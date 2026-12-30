@@ -1,3 +1,4 @@
+use super::data::DataReply;
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
@@ -8,9 +9,7 @@ use ko_sys::event::{Interest, Token};
 use ko_wire::ids::PaneId;
 use ko_wire::protocol::tools::{
     ClientHello, ErrorKind, FrameLimit, Reply, Request, RequestId, ServerHello, Service,
-    ServiceRowFields,
-    data::{Operation, Outcome},
-    invoke, transaction,
+    ServiceRowFields, data::Operation, invoke, transaction,
 };
 
 use super::{Call, DataCall, PeerKey, Proof, Ticket, data::DataOp, message};
@@ -569,7 +568,7 @@ impl Peer {
     pub(super) fn complete_data(
         &mut self,
         ticket: Ticket,
-        result: Result<Outcome, ErrorKind>,
+        result: DataReply,
         room: usize,
     ) -> io::Result<bool> {
         let job = self.take_completed(ticket)?;
@@ -578,7 +577,7 @@ impl Peer {
         };
         let reclaim = watch && job.cancel != Cancel::None && result.is_ok();
         let result = if reclaim {
-            Err(ErrorKind::Cancelled)
+            Err((ErrorKind::Cancelled, None))
         } else {
             result
         };
@@ -587,10 +586,13 @@ impl Peer {
                 id: job.id,
                 outcome,
             },
-            Err(kind) => Reply::Error {
+            Err((kind, text)) => Reply::Error {
                 id: job.id,
                 kind,
-                message: message(kind)?,
+                message: match text {
+                    Some(text) => text,
+                    None => message(kind)?,
+                },
             },
         };
         self.data_reply(&reply, room)?;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { isTxHandle, isTxOperation, isTxOutcome, matchesTx, type TxOperation, type TxOutcome } from "./transaction-wire.ts";
+import { expiredMessage, isTxHandle, isTxOperation, isTxOutcome, matchesTx, type TxOperation, type TxOutcome } from "./transaction-wire.ts";
 
 const checks = { handle: isTxHandle, operation: isTxOperation, outcome: isTxOutcome };
 const vectors = JSON.parse(readFileSync(new URL("./transaction-wire.json", import.meta.url), "utf8")) as
@@ -39,4 +39,9 @@ test("guards reject fields that do not encode as checked JSON data", () => {
   assert.equal(isTxOutcome(Object.assign(Object(1), { type: "committed" })), false);
   assert.equal(isTxOperation({ __proto__: null, type: "begin" }), true);
   assert.equal(isTxOutcome({ __proto__: null, type: "committed" }), true);
+});
+
+test("the SDK has the text of the broker for an expired transaction", () => {
+  assert.equal(expiredMessage, "The transaction ended because it was idle. Nothing was saved. "
+    + "Do slow work before transact(), and use tx.execute inside it.");
 });

@@ -8,13 +8,6 @@ use super::{function_error, read_id};
 mod capture;
 mod check;
 mod codec;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired by the next step of plans/koapp-sql-limits.md"
-    )
-)]
 mod explain;
 mod query;
 mod row_id;

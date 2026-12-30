@@ -1,5 +1,5 @@
 use ko_wire::protocol::tools::{
-    data,
+    Message, data,
     transaction::{Handle, Operation, Outcome},
 };
 
@@ -380,7 +380,10 @@ fn transaction_reports_storage_rejection_but_cannot_confirm_cleanup_failure() {
     let begin = h.transaction(2);
     h.tools.transaction_dispatched(begin.job).unwrap();
     h.tools
-        .complete_transaction(begin.job, TransactionResult::Rejected(ErrorKind::Invalid))
+        .complete_transaction(
+            begin.job,
+            TransactionResult::Rejected(ErrorKind::Invalid, None),
+        )
         .unwrap();
     assert_eq!(
         h.reply(&peer),
@@ -420,4 +423,50 @@ fn transaction_reports_storage_rejection_but_cannot_confirm_cleanup_failure() {
         h.tools.reject_unsent(rollback).unwrap_err().kind(),
         io::ErrorKind::Other
     );
+}
+
+#[test]
+fn the_commit_after_an_own_failed_statement_repeats_its_text() {
+    let mut h = Harness::new();
+    let (peer, _) = authenticated(&mut h);
+    let tx = h.root(&peer, 2);
+    send(
+        &peer,
+        Request::Data {
+            id: id(3),
+            op: protocol::decode(
+                br#"{"type":"execute","statement":{"sql":"SELECT nope","params":[]}}"#,
+            )
+            .unwrap(),
+            tx: Some(tx.clone()),
+        },
+    );
+    let call = h.transaction(3);
+    h.tools.transaction_dispatched(call.job).unwrap();
+    let text = Message::try_from("no such column: nope".to_owned()).unwrap();
+    h.tools
+        .complete_transaction(
+            call.job,
+            TransactionResult::Rejected(ErrorKind::Invalid, Some(text.clone())),
+        )
+        .unwrap();
+    let refused = |n| Reply::Error {
+        id: id(n),
+        kind: ErrorKind::Invalid,
+        message: text.clone(),
+    };
+    assert_eq!(h.reply(&peer), refused(3));
+    send(&peer, control(4, Operation::Commit { tx }));
+    h.until(|tools| {
+        tools
+            .peers
+            .iter()
+            .any(|peer| peer.last == Some(id(4)) && peer.transaction_ready())
+    });
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    // No job for storage: the manager replies at once.
+    assert!(h.tools.take_transaction(lease).is_none());
+    assert_eq!(h.reply(&peer), refused(4));
 }

@@ -3,7 +3,7 @@ import { createConnection, type Socket } from "node:net";
 import { isAbsolute } from "node:path";
 import { matchesData, MAX_WATCHES, type DataOperation, type DataResult } from "./data-wire.ts";
 import { matchesInvoke, type InvokeEvent, type InvokeOperation, type InvokeOutcome } from "./invoke-wire.ts";
-import { expiredMessage, isTxOperation, matchesTx, type TxHandle, type TxOperation, type TxOutcome } from "./transaction-wire.ts";
+import { isTxOperation, matchesTx, type TxHandle, type TxOperation, type TxOutcome } from "./transaction-wire.ts";
 import {
   decodeFrame, encodeFrame, MAX_FRAME_BYTES, MAX_REQUEST_ID, PRE_AUTH_BYTES, prepareOperationFrame,
   type ClientHello, type ErrorKind, type Reply, type Request, type ServerHello,
@@ -29,8 +29,8 @@ export function checkSignal(signal?: AbortSignal): void {
   if (isAborted) throw cancelled();
 }
 
-function rejection(kind: ErrorKind) {
-  return Object.assign(new Error(kind === "expired" ? expiredMessage : `Service broker rejected the operation (${kind}).`), { kind });
+function rejection({ kind, message }: { kind: ErrorKind; message: string }) {
+  return Object.assign(new Error(message), { kind });
 }
 
 const expected = { enroll: "enrolled", auth: "authenticated", ready: "ready", list_services: "services" } as const;
@@ -429,7 +429,7 @@ export class ToolsSocket {
         } else if (reply.type !== "error") throw new Error();
         // Each other reply proves that the broker closed the transaction.
         if (reply.type === "error" && reply.kind === "unknown_outcome") {
-          ticket.caller?.reject(rejection(reply.kind));
+          ticket.caller?.reject(rejection(reply));
           ticket.caller = undefined;
           this.#fail(new Error("Service transaction outcome is unconfirmed."));
           return;
@@ -446,7 +446,7 @@ export class ToolsSocket {
           ticket.caller?.resolve({ type: "returned" });
         } else {
           const error = reply.kind === "cancelled" && operation.type !== "transaction" ? cancelled()
-            : reply.kind === "unknown_outcome" ? unknownOutcome() : rejection(reply.kind);
+            : reply.kind === "unknown_outcome" ? unknownOutcome() : rejection(reply);
           if (reply.kind === "unknown_outcome" && (operation.type === "ready"
               || operation.type === "invoke" && operation.op === "register")) {
             ticket.caller?.reject(error);
@@ -590,7 +590,7 @@ export class ToolsSocket {
     if (this.#phase !== "hello") throw new Error("Invalid service connection phase.");
     const reply = await this.#send(encodeFrame("clientHello", hello), bytes => decodeFrame("serverHello", bytes), this.#helloDeadline);
     if (reply.type === "refused") {
-      const error = rejection(reply.kind);
+      const error = rejection(reply);
       this.#fail(error);
       throw error;
     }
@@ -636,7 +636,7 @@ export class ToolsSocket {
       return reply;
     });
     if (reply.type === "error") {
-      const error = rejection(reply.kind);
+      const error = rejection(reply);
       this.#fail(error);
       throw error;
     }
