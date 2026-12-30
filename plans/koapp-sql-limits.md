@@ -501,7 +501,10 @@ aarch64-unknown-linux-musl'`.
      `docs/design-node-app.md`.
 2. Done. Exact start, seeds in portions, watch counts. See
    `docs/design-node-app.md`. A page still has at most three watches (step 5).
-   Not measured: 1,000,000 rows through the real threads.
+   Through the real threads, one run, 1,000,000 rows, a grouped watch:
+   first result 233 ms, live after 1.37 s, a commit to its update 0.42 ms.
+   A small INSERT takes 0.25 ms without a watch and 7.0 ms with 5,000
+   different watches on its table. The cause of that is not examined.
 3. Parts, windows and temporary files. Remove the row, cell and value
    limits. Set the SQLite limits. Digest for SQLite watches: hash column
    names, types, lengths and values. A second member needs a new query.
