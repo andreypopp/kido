@@ -1,7 +1,7 @@
 # Limits of the SQL transport
 
-Status: approved by @ko on 2026-12-30. This unit owns all five steps.
-Step 1 is in work. Base: `ac92bd13a`.
+Status: approved by @ko on 2026-12-30. Steps 1, 2 and 4a are done. The user
+ended the work there: steps 3 to 5 are not started, apart from 4a.
 
 A limit stays only if a crash, unbounded memory of a process or a wrong
 result would follow without it. Such a limit comes from memory or from
@@ -499,13 +499,9 @@ aarch64-unknown-linux-musl'`.
      failed `CHECK` and the refused row id. `define` still has a fixed text;
      broker-storage-mgr adds its texts with the indexes. See
      `docs/design-node-app.md`.
-2. Exact start, seeds in portions, watch counts. ivm-sql-mgr builds the
-   registry side, broker-core-mgr the old values and the recorded columns.
-   Replace `storage/worker/data/known.rs` by the cache of ivm-workloads-mgr
-   in `storage/sql/verdicts.rs`, when it is on `koapp-ivm`: add `readonly` to
-   an entry, and a lookup by the exact text that accepts each capture
-   state. Use it only to choose the thread: the run still prepares under the
-   authorizer. An entry can go away at any time.
+2. Done. Exact start, seeds in portions, watch counts. See
+   `docs/design-node-app.md`. A page still has at most three watches (step 5).
+   Not measured: 1,000,000 rows through the real threads.
 3. Parts, windows and temporary files. Remove the row, cell and value
    limits. Set the SQLite limits. Digest for SQLite watches: hash column
    names, types, lengths and values. A second member needs a new query.
@@ -516,7 +512,7 @@ aarch64-unknown-linux-musl'`.
    have a window of their own (32 requests, 8 MiB) beside the common one, so up
    to 32 more large results can be in flight. Count these too.
 4. Requests, calls, tools and connections. SDK queue.
-   - 4a, before step 2 because it does not need the registry: no count of
+   - 4a: done, before step 2 because it does not need the registry: no count of
      statements in a batch, the SDK queue, and no limit of open
      transactions in the SDK. The SDK sends 32 data requests at a time.
      Raise this to 1,024 only with the credits of step 3: before them, an

@@ -1687,8 +1687,10 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
             (Duration::from_secs(5), Duration::from_millis(50)),
             || {
                 check_errors();
-                let feed = dashboard.services();
+                let mut feed = dashboard.services();
                 assert!(!feed.iter().any(|row| row["kind"] == "failed"), "{feed:?}");
+                // The host adds this row when a start() takes a second, and this one waits.
+                feed.retain(|row| row["kind"] != "starting");
                 provider = feed
                     .iter()
                     .find(|row| {

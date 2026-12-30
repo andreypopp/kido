@@ -131,8 +131,10 @@ leap second only on the last day of a month, and writes it as
 
 `watch` returns a handle synchronously. Its one iterator starts the
 query at the first `next()`, not when the caller creates the handle.
-Closing before that call sends nothing. At most 16 watches can start or
-run at once per client. The first snapshot includes all rows, even when
+Closing before that call sends nothing. A client has no fixed number of
+watches: the broker refuses only a faulty one, with more than 16,384 on one
+connection. It opens 32 at a time, so slow first queries do not hold back its
+writes. The first snapshot includes all rows, even when
 the array is empty. Later snapshots also contain all rows. The caller
 does not receive keys, patches or versions. A pending pull can renew an
 idle request or skip an unchanged snapshot. There is no background poll
@@ -151,6 +153,14 @@ reserve capacity for cleanup and bound its duration. Only an
 `unwatched` reply for the same ID permits reuse of the slot on a
 live connection. If the port cannot confirm removal, it must end
 that connection.
+
+The query of a watch runs on a read thread of the broker. A slow one
+does not delay a write. At most half of these threads run watches, and
+the last of these places is for a service that has no watch query in work.
+On a computer with four processors, one service thus runs one watch query at
+a time, and its other watches wait. A large table gets its first rows from
+SQLite. The incremental plan starts after that, from the same database state,
+and takes over later. The client then gets all rows once more.
 
 ## The table catalog
 

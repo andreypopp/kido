@@ -619,6 +619,8 @@ wait for different things:
   because the broker refuses a second one. A tool that the transaction
   calls gets a handle of its own. A rollback does not wait: the client
   rejects the requests of the handle that it did not send.
+- **Opening watches** have a window of their own with the same size as the common
+  one, so slow first queries do not hold back the writes.
 - **Everything else** goes at once: `next` of each watch, a cancel, a tool
   return and a tool call outside a transaction. Such a call does not wait
   in a queue, because its own caller can hold the place that it needs.
@@ -626,7 +628,7 @@ wait for different things:
 The broker accepts far more open requests than the client sends. Its
 limit stops only a faulty client.
 
-A connection has up to 16 watches and eight open tool calls; one more is
+A connection has up to eight open tool calls; one more is
 refused as busy and leaves the connection usable. Tool returns have eight
 separate slots. Each return has
 room for a 1 MiB JSON result, the extra escaping of that text inside
@@ -1720,10 +1722,21 @@ The child has three kinds of threads. The link thread in
 `ko_app_broker/src/storage/worker/data/relay.rs` owns both sockets and
 the order of the jobs. It runs no SQL, so it answers a `ping` or a
 `cancel` while a statement runs. The storage thread owns the database,
-the transactions and the watches and runs one job at a time. It alone
+the transactions and the plans of the watches and runs one job at a time. It alone
 writes, commits and makes checkpoints. The read threads in
 `ko_app_broker/src/storage/worker/data/read.rs` run the statements that
 only read, each on its own `query_only` connection.
+
+The queries of the watches also run on the read threads
+(`ko_app_broker/src/storage/worker/data/watches.rs`). The storage thread
+keeps the waiting clients. For the start of a plan, the reader must have its
+snapshot between two commits. So the storage thread runs no job until the
+reader confirms it, for at most 100 ms. After that time the reader hands the
+work back and the run starts again. The reader then sends the rows in portions
+of at most 256 KiB, two at a time. The storage thread applies them in slices
+of about 2 ms between other jobs. If the WAL passes 4 GiB, the storage thread
+stops the readers that fill a plan. Their watches stay on SQLite for some
+time. See [Shared query watches](design-ivm-registry.md).
 
 The storage process must not start another process, and the supervisor
 must have one thread only. While a process starts, the kernel holds a copy
@@ -1756,8 +1769,8 @@ A `cancel` works in each state of a job. A job that has not started ends
 as cancelled. A running statement stops, and its write is rolled back.
 After the commit starts, the real result counts. A cancelled `begin` or
 statement of a transaction also ends the transaction.
-The first read and the refresh of a watch do not stop, because an
-interrupted refresh would rebuild the watches of all services. A storage
+The cancel of a watch request removes only that client from the waiting
+ones. The query stops when no client waits for it. A storage
 error stays fatal even if its job is cancelled. If the supervisor
 disconnects, the child stops the running statement of any job.
 

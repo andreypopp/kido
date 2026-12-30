@@ -18,9 +18,8 @@ A token identifies one subscription, not a permission to read it. Each
 operation must match the peer that opened the subscription. A new
 connection for the same service cannot use the old connection's tokens.
 On disconnect, retire the peer. Remove a shared view when its last
-subscriber leaves. Admit at most 16 subscriptions per peer and 128 per
-registry. This is separate from the temporary work budget for the
-active plan.
+subscriber leaves. Admit at most 16,384 subscriptions per peer. This is
+only a guard against a faulty client: the memory budget is the limit.
 
 The views and the open recordings of changes share one memory budget:
 an eighth of the memory of the host or of its cgroup, but at least 64
@@ -57,10 +56,10 @@ thus be one of these:
   other than the service and tool catalogs.
 - A read. The child checks before commit that it did not write.
 
-One storage thread runs all writes, all commits and all SQL of the
-watches. It gives the changes of a commit to the registry before it
-starts the next job. Read threads run plain reads on `query_only`
-connections and do not touch the registry. SQLite permits one writer
+One storage thread runs all writes, all commits and all calls of the
+registry. It gives the changes of a commit to the registry before it
+starts the next job. Read threads run plain reads and the queries of the
+watches on `query_only` connections and do not touch the registry. SQLite permits one writer
 at a time and refuses a write from an old snapshot. The registry thus
 gets the changes in commit order, also when commits come from different
 connections.
