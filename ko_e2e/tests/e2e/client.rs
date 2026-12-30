@@ -886,20 +886,16 @@ fn client_grouped_list_crosses_sessions_and_adds_a_window_to_the_shown_session()
 }
 
 #[derive(Debug)]
-struct Resume<'a> {
-    outer: &'a Outer,
+struct Resume {
+    shell: Pid,
     client: Pid,
-    client_stopped: bool,
-    shell_stopped: bool,
+    stopped: bool,
 }
 
-impl Drop for Resume<'_> {
+impl Drop for Resume {
     fn drop(&mut self) {
-        if self.client_stopped {
-            let _ = signal_descendant(self.outer.shell_pid(), self.client, Signal::Cont);
-        }
-        if self.shell_stopped {
-            self.outer.resume_shell();
+        if self.stopped {
+            let _ = signal_descendant(self.shell, self.client, Signal::Cont);
         }
     }
 }
@@ -969,15 +965,12 @@ fn client_history_and_alternate_screen() {
 
     let (client, shell) = (o.client_pid(), o.shell_pid());
     let mut resume = Resume {
-        outer: &o,
+        shell,
         client,
-        client_stopped: false,
-        shell_stopped: false,
+        stopped: false,
     };
-    o.stop_shell();
-    resume.shell_stopped = true;
     signal_descendant(shell, client, Signal::Stop).unwrap();
-    resume.client_stopped = true;
+    resume.stopped = true;
     let producer = "for i in range(20000): print('H%05d'%i+'x'*70)";
     s.text(
         &alt_pane,
@@ -996,7 +989,7 @@ fn client_history_and_alternate_screen() {
         .contains("FLOOD-DONE")
     });
     signal_descendant(shell, client, Signal::Cont).unwrap();
-    resume.client_stopped = false;
+    resume.stopped = false;
     let flooded = o.within(DEADLINE, || o.screen().contains("FLOOD-DONE"));
     assert!(
         flooded,
@@ -1012,13 +1005,7 @@ fn client_history_and_alternate_screen() {
     o.wheel_up(40, 5);
     o.contains("H19970");
 
-    o.prefix("d");
-    o.wait("client exits before its shell resumes", || {
-        client.has_ended()
-    });
-    o.resume_shell();
-    resume.shell_stopped = false;
-    o.detached();
+    o.detach();
 }
 
 // A blocked SIGWINCH stays pending until sigwait. macOS discards it without a handler.

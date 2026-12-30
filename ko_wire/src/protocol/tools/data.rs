@@ -16,7 +16,6 @@ const MIB: usize = 1024 * KIB;
 const MAX_COLUMNS: usize = 128;
 const MAX_ROWS: usize = 10_000;
 const MAX_CELLS: usize = 250_000;
-const MAX_BATCH: usize = 32;
 const RESULT_BYTES: usize = 8 * MIB;
 const BATCH_INPUT_BYTES: usize = 8 * MIB;
 const MAX_PARAMS: usize = 256;
@@ -693,7 +692,6 @@ fn unique<T: Eq + std::hash::Hash>(mut entries: impl Iterator<Item = T>) -> bool
 
 fn batch_fits<T>(entries: &[T], mut budget: usize, charge: impl Fn(&T) -> Option<usize>) -> bool {
     !entries.is_empty()
-        && entries.len() <= MAX_BATCH
         && entries.iter().all(|entry| {
             let Some(left) = charge(entry).and_then(|charge| budget.checked_sub(charge)) else {
                 return false;
@@ -774,7 +772,6 @@ data_enum!(Operation, "Operation" {
     Define { definition: Definition },
     Execute { statement: Statement },
     ExecuteBatch {
-        #[serde(deserialize_with = "bounded::<_, _, MAX_BATCH>")]
         statements: Vec<Statement>,
     },
     Watch { statement: Statement },
@@ -818,7 +815,6 @@ data_enum!(Outcome, "Outcome" {
     Defined {},
     Executed { result: Query },
     Batch {
-        #[serde(deserialize_with = "bounded::<_, _, MAX_BATCH>")]
         results: Vec<Query>,
     },
     Reset {

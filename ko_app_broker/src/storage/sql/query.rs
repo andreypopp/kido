@@ -11,7 +11,7 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::super::{catalog::bounded_text, function_error};
+use super::super::{cancel::Cancel, catalog::bounded_text, function_error};
 #[cfg(test)]
 use super::verdicts;
 use super::{
@@ -32,7 +32,6 @@ const MAX_COLUMN_NAME_BYTES: usize = 256;
 const MAX_ROWS: usize = 10_000;
 const MAX_CELLS: usize = 250_000;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_STATEMENTS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -505,9 +504,12 @@ fn authorize<'db>(
 }
 
 fn charge(left: &mut usize, bytes: usize) -> rusqlite::Result<()> {
-    *left = left
-        .checked_sub(bytes)
-        .ok_or_else(|| function_error("SQL byte limit exceeded"))?;
+    *left = left.checked_sub(bytes).ok_or_else(|| {
+        let limit = MAX_BYTES / (1024 * 1024);
+        let text =
+            format!("the result is larger than {limit} MiB; read or write fewer rows at a time");
+        rusqlite::Error::UserFunctionError(text.into())
+    })?;
     Ok(())
 }
 
@@ -525,7 +527,9 @@ fn input(statement: &Statement) -> rusqlite::Result<usize> {
             Scalar::Real(n) if !n.is_finite() => return Err(function_error("invalid SQL number")),
             _ => 0,
         };
-        charge(&mut left, 16_usize.saturating_add(bytes))?;
+        left = left
+            .checked_sub(16_usize.saturating_add(bytes))
+            .ok_or_else(|| function_error("the parameters of a statement are larger than 1 MiB"))?;
     }
     Ok(32_usize
         .saturating_add(statement.sql.len())
@@ -1329,6 +1333,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         &self,
         statements: &[Statement],
         batch: bool,
+        cancel: &Cancel,
         prepared: &mut dyn FnMut(bool) -> rusqlite::Result<()>,
     ) -> Result<Vec<QueryResult>, QueryError> {
         let mut bytes = if batch {
@@ -1339,7 +1344,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             }
             MAX_BYTES
         };
-        self.run_all(statements, batch, &mut bytes, prepared)
+        self.run_all(statements, batch, &mut bytes, cancel, prepared)
     }
 
     /// Whether each statement only reads. It prepares them and runs no step, so the
@@ -1348,6 +1353,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         &self,
         statements: &[Statement],
         batch: bool,
+        cancel: &Cancel,
     ) -> Result<bool, QueryError> {
         let counters = if batch {
             Counters::Work { written: false }
@@ -1355,6 +1361,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             Counters::Refused
         };
         for statement in statements {
+            running(cancel).map_err(QueryError::Statement)?;
             input(statement).map_err(QueryError::Statement)?;
             preflight(&statement.sql, &self.policy.capture)
                 .and_then(|names| names.map(|names| self.policy.joined(names)).transpose())
@@ -1387,6 +1394,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         statements: &[Statement],
         batch: bool,
         bytes: &mut usize,
+        cancel: &Cancel,
         prepared: &mut dyn FnMut(bool) -> rusqlite::Result<()>,
     ) -> Result<Vec<QueryResult>, QueryError> {
         let mut written = false;
@@ -1400,6 +1408,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                     Counters::Refused
                 };
                 self.run_one(statement, Mode::Execute, bytes, counters, |readonly| {
+                    running(cancel)?;
                     written |= !readonly;
                     prepared(readonly)
                 })
@@ -1551,11 +1560,11 @@ pub(in crate::storage) fn execute_batch_checked(
     let mut bytes = batch_budget(statements)?;
     QueryContext::new(tx)
         .map_err(QueryError::Storage)?
-        .run_batch(statements, &mut bytes)
+        .run_batch(statements, &mut bytes, &Cancel::new())
 }
 
 pub(super) fn batch_budget(statements: &[Statement]) -> Result<usize, QueryError> {
-    if statements.is_empty() || statements.len() > MAX_STATEMENTS {
+    if statements.is_empty() {
         return Err(QueryError::Statement(function_error(
             "SQL batch job limit exceeded",
         )));
@@ -1573,9 +1582,20 @@ impl QueryContext<'_, '_> {
         &self,
         statements: &[Statement],
         bytes: &mut usize,
+        cancel: &Cancel,
     ) -> Result<Vec<QueryResult>, QueryError> {
-        self.run_all(statements, true, bytes, &mut |_| Ok(()))
+        self.run_all(statements, true, bytes, cancel, &mut |_| Ok(()))
     }
+}
+
+/// A short statement ends before SQLite calls the progress handler, so each loop of
+/// statements asks this.
+fn running(cancel: &Cancel) -> rusqlite::Result<()> {
+    if cancel.stops() {
+        let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT);
+        return Err(rusqlite::Error::SqliteFailure(code, None));
+    }
+    Ok(())
 }
 
 pub(super) fn statement_budget(statement: &Statement) -> Result<usize, QueryError> {

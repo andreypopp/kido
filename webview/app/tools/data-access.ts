@@ -3,7 +3,7 @@ import type { IndexLists } from "./table-schema.ts";
 import type { JsonObject } from "./definitions.ts";
 import { dataWatch } from "./data-watch.ts";
 import { decodeRow, encodeScalar, safeInteger, type SqlRow, type SqlScalar } from "./data-values.ts";
-import { isDataOperation, MAX_BATCH, MAX_PARAMS, MAX_WATCHES, type DataOperation, type DataResult,
+import { batchExcess, isDataOperation, MAX_PARAMS, MAX_WATCHES, type DataOperation, type DataResult,
   type Definition, type Query, type Statement } from "./data-wire.ts";
 import type { TxHandle } from "./transaction-wire.ts";
 
@@ -75,7 +75,9 @@ export function dataAccess(port: DataPort, limit = MAX_WATCHES): Omit<DataClient
   return {
     execute: dataExecute(port),
     async executeBatch(statements, options) {
-      const encoded = mapInput(statements, MAX_BATCH, ({ sql, params }) => statement(sql, params));
+      const encoded = mapInput(statements, Infinity, ({ sql, params }) => statement(sql, params));
+      const excess = batchExcess(encoded);
+      if (excess) throw Object.assign(new Error(excess), { kind: "invalid" as const });
       const reply = await requestData(port, { type: "execute_batch", statements: encoded }, options);
       if (reply.type !== "batch" || reply.results.length !== encoded.length) throw new Error("Invalid batch reply.");
       return reply.results.map(result);

@@ -177,6 +177,8 @@ struct Active<P, T> {
     begun: bool,
     /// Nobody will end the transaction.
     orphan: bool,
+    /// The handles of the frames which `unwind` closed. They stay in the index until the root goes.
+    unwound: Vec<Handle>,
 }
 
 impl<P: Copy + Ord, T: Copy> Active<P, T> {
@@ -215,7 +217,9 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
     }
 
     fn unwind(&mut self, effects: &mut Vec<Effect<T>>) {
+        let unwound = &mut self.unwound;
         effects.extend(self.children.drain(..).rev().filter_map(|child| {
+            unwound.push(child.handle);
             child
                 .invocation
                 .map(|invocation| Effect::Interrupt { invocation })
@@ -302,6 +306,14 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
 #[derive(Debug)]
 pub(super) struct Transactions<P, T> {
     roots: BTreeMap<RootKey, Active<P, T>>,
+    /// The root of each handle, also of the handles of children.
+    handles: BTreeMap<String, RootKey>,
+    /// The number of roots of each owner.
+    open: BTreeMap<P, usize>,
+    /// The root of each invocation which began one.
+    invocations: BTreeMap<String, RootKey>,
+    /// `MAX_OPEN_PER_CONNECTION`, except in a test.
+    limit: usize,
     last_key: u64,
 }
 
@@ -309,6 +321,10 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
     pub(super) fn new() -> Self {
         Self {
             roots: BTreeMap::new(),
+            handles: BTreeMap::new(),
+            open: BTreeMap::new(),
+            invocations: BTreeMap::new(),
+            limit: MAX_OPEN_PER_CONNECTION,
             last_key: 0,
         }
     }
@@ -316,11 +332,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
     fn mint(&self) -> Result<Handle, Error> {
         let handle = Handle::try_from(ko_sys::entropy::hex(16).map_err(|_| Error::Busy)?)
             .map_err(|_| Error::Busy)?;
-        if self.roots.values().any(|tx| {
-            std::iter::once(&tx.root)
-                .chain(&tx.children)
-                .any(|frame| frame.handle == handle)
-        }) {
+        if self.handles.contains_key(handle.as_ref()) {
             return Err(Error::Busy);
         }
         Ok(handle)
@@ -334,16 +346,17 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         read_only: bool,
     ) -> Result<Job, Error> {
         // One invocation has one transaction at a time.
-        if invocation.is_some()
-            && self
-                .roots
-                .values()
-                .any(|tx| tx.root.invocation == invocation)
+        if invocation
+            .as_ref()
+            .is_some_and(|invocation| self.invocations.contains_key(invocation.as_ref()))
         {
             return Err(Error::Inactive);
         }
-        let open = self.roots.values().filter(|tx| tx.root.peer == owner);
-        if open.count() >= MAX_OPEN_PER_CONNECTION {
+        if self
+            .open
+            .get(&owner)
+            .is_some_and(|&open| open >= self.limit)
+        {
             return Err(Error::Busy);
         }
         let key = self
@@ -370,17 +383,58 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             end: None,
             begun: false,
             orphan: false,
+            unwound: Vec::new(),
         };
         let job = tx.stage(root, Operation::Begin, Some(ticket));
+        self.handles
+            .insert(tx.root.handle.as_ref().to_owned(), root);
+        if let Some(invocation) = &tx.root.invocation {
+            self.invocations
+                .insert(invocation.as_ref().to_owned(), root);
+        }
+        let open = self.open.entry(owner).or_default();
+        *open = open.saturating_add(1);
         self.roots.insert(root, tx);
         self.last_key = key.get();
         Ok(job)
     }
 
+    /// The root of the transaction which has a frame with this handle, or had one.
+    fn root(&self, handle: &Handle) -> Option<(RootKey, &Active<P, T>)> {
+        let &key = self.handles.get(handle.as_ref())?;
+        Some((key, self.roots.get(&key)?))
+    }
+
+    /// The transaction whose owner has this handle.
+    fn owned(&self, peer: P, handle: &Handle) -> Option<&Active<P, T>> {
+        let (_, tx) = self.root(handle)?;
+        tx.root.matches(peer, handle).then_some(tx)
+    }
+
+    fn remove(&mut self, root: RootKey) {
+        let Some(tx) = self.roots.remove(&root) else {
+            return;
+        };
+        for handle in tx.frames().map(|frame| &frame.handle).chain(&tx.unwound) {
+            self.handles.remove(handle.as_ref());
+        }
+        if let Some(invocation) = &tx.root.invocation {
+            self.invocations.remove(invocation.as_ref());
+        }
+        if let Some(open) = self.open.get_mut(&tx.root.peer) {
+            *open = open.saturating_sub(1);
+            if *open == 0 {
+                self.open.remove(&tx.root.peer);
+            }
+        }
+    }
+
     fn frame(&mut self, peer: P, handle: &Handle) -> Result<(RootKey, &mut Active<P, T>), Error> {
+        let &key = self.handles.get(handle.as_ref()).ok_or(Error::Inactive)?;
         self.roots
-            .iter_mut()
-            .find_map(|(&key, tx)| tx.active_frame(peer, handle).then_some((key, tx)))
+            .get_mut(&key)
+            .filter(|tx| tx.active_frame(peer, handle))
+            .map(|tx| (key, tx))
             .ok_or(Error::Inactive)
     }
 
@@ -408,6 +462,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             invocation: Some(invocation),
         });
         tx.participants.insert(callee);
+        self.handles.insert(child.as_ref().to_owned(), key);
         Ok(child)
     }
 
@@ -417,17 +472,14 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         handle: &Handle,
         invocation: &InvocationId,
     ) -> Result<(), Error> {
+        let &key = self.handles.get(handle.as_ref()).ok_or(Error::Inactive)?;
         let tx = self
             .roots
-            .values_mut()
-            .find(|tx| {
-                std::iter::once(&tx.root)
-                    .chain(&tx.children)
-                    .zip(&tx.children)
-                    .any(|(parent, child)| {
-                        parent.matches(peer, handle)
-                            && child.invocation.as_ref() == Some(invocation)
-                    })
+            .get_mut(&key)
+            .filter(|tx| {
+                tx.frames().zip(&tx.children).any(|(parent, child)| {
+                    parent.matches(peer, handle) && child.invocation.as_ref() == Some(invocation)
+                })
             })
             .ok_or(Error::Inactive)?;
         if tx.poisoned
@@ -440,33 +492,28 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             tx.poisoned = true;
             return Err(Error::MustAbort);
         }
-        tx.children.pop();
+        if let Some(child) = tx.children.pop() {
+            self.handles.remove(child.handle.as_ref());
+        }
         Ok(())
     }
 
     /// Why the transaction of this owner closed, if it did.
     pub(super) fn closed(&self, peer: P, handle: &Handle) -> Option<ErrorKind> {
-        self.roots
-            .values()
-            .find(|tx| tx.root.matches(peer, handle))
-            .and_then(|tx| tx.closed)
+        self.owned(peer, handle).and_then(|tx| tx.closed)
     }
 
     /// The text of the own statement which closed the transaction of this owner.
     pub(super) fn text(&self, peer: P, handle: &Handle) -> Option<&Message> {
-        self.roots
-            .values()
-            .find(|tx| tx.root.matches(peer, handle))
-            .and_then(|tx| tx.text.as_ref())
+        self.owned(peer, handle).and_then(|tx| tx.text.as_ref())
     }
 
     /// The kind which the failed call in this frame replies with: its transaction closed, so
     /// nothing was saved. `None` if the transaction goes on, or storage could not confirm.
     pub(super) fn call_close(&self, peer: P, handle: &Handle) -> Option<ErrorKind> {
-        let Some(tx) = self
-            .roots
-            .values()
-            .find(|tx| tx.frames().any(|frame| frame.matches(peer, handle)))
+        let Some((_, tx)) = self
+            .root(handle)
+            .filter(|(_, tx)| tx.frames().any(|frame| frame.matches(peer, handle)))
         else {
             return Some(ErrorKind::Cancelled);
         };
@@ -500,10 +547,11 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         ticket: T,
         operation: Operation,
     ) -> Result<(Option<Job>, Vec<Effect<T>>), Error> {
-        let (&root, tx) = self
+        let &root = self.handles.get(handle.as_ref()).ok_or(Error::Inactive)?;
+        let tx = self
             .roots
-            .iter_mut()
-            .find(|(_, tx)| tx.root.matches(peer, handle))
+            .get_mut(&root)
+            .filter(|tx| tx.root.matches(peer, handle))
             .ok_or(Error::Inactive)?;
         let ending = matches!(&tx.phase, Phase::Pending(pending)
             if pending.ticket.is_some()
@@ -529,7 +577,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             tx.invalidate(root, &mut effects)
         };
         if !keep {
-            self.roots.remove(&root);
+            self.remove(root);
         }
         Ok((None, effects))
     }
@@ -567,16 +615,15 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
 
     /// Whether this frame is in a transaction which holds the write lock.
     pub(super) fn writes(&self, peer: P, handle: &Handle) -> bool {
-        self.roots.values().any(|tx| {
+        self.root(handle).is_some_and(|(_, tx)| {
             !tx.read_only && tx.begun && tx.frames().any(|frame| frame.matches(peer, handle))
         })
     }
 
     /// Whether the transaction of an active frame is read-only.
     pub(super) fn frame_read_only(&self, peer: P, handle: &Handle) -> bool {
-        self.roots
-            .values()
-            .any(|tx| tx.read_only && tx.active_frame(peer, handle))
+        self.root(handle)
+            .is_some_and(|(_, tx)| tx.read_only && tx.active_frame(peer, handle))
     }
 
     pub(super) fn dispatched(&mut self, job: Job) -> Result<(), Error> {
@@ -619,7 +666,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             tx.phase = Phase::Unconfirmed;
             effects.push(Effect::Unconfirmed(job.root));
         } else if !tx.invalidate(job.root, &mut effects) {
-            self.roots.remove(&job.root);
+            self.remove(job.root);
         }
         Ok(effects)
     }
@@ -705,34 +752,70 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             _ => return Err(Error::UnexpectedAck),
         };
         if !keep {
-            self.roots.remove(&job.root);
+            self.remove(job.root);
         }
         Ok(effects)
     }
 
     fn invalidate(&mut self, matches: impl Fn(&Active<P, T>) -> bool) -> Vec<Effect<T>> {
         let mut effects = Vec::new();
-        self.roots
-            .retain(|&key, tx| !matches(tx) || tx.invalidate(key, &mut effects));
+        let mut gone = Vec::new();
+        for (&key, tx) in &mut self.roots {
+            if matches(tx) && !tx.invalidate(key, &mut effects) {
+                gone.push(key);
+            }
+        }
+        for key in gone {
+            self.remove(key);
+        }
         effects
     }
 
+    /// `invalidate` for one root, which an index found.
+    fn invalidate_root(
+        &mut self,
+        key: Option<RootKey>,
+        matches: impl Fn(&Active<P, T>) -> bool,
+    ) -> Vec<Effect<T>> {
+        let mut effects = Vec::new();
+        if let Some(key) = key
+            && let Some(tx) = self.roots.get_mut(&key)
+            && matches(tx)
+            && !tx.invalidate(key, &mut effects)
+        {
+            self.remove(key);
+        }
+        effects
+    }
+
+    fn key(&self, handle: &Handle) -> Option<RootKey> {
+        self.handles.get(handle.as_ref()).copied()
+    }
+
     pub(super) fn fail(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {
-        self.invalidate(|tx| tx.frames().any(|frame| frame.matches(peer, handle)))
+        self.invalidate_root(self.key(handle), |tx| {
+            tx.frames().any(|frame| frame.matches(peer, handle))
+        })
     }
 
     pub(super) fn frame_ready(&self, peer: P, handle: &Handle) -> bool {
-        self.roots.values().any(|tx| tx.active_frame(peer, handle))
+        self.root(handle)
+            .is_some_and(|(_, tx)| tx.active_frame(peer, handle))
     }
 
     pub(super) fn fail_active(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {
-        self.invalidate(|tx| tx.active_frame(peer, handle))
+        self.invalidate_root(self.key(handle), |tx| tx.active_frame(peer, handle))
     }
 
     /// The owner cancelled its queued commit, so it sends no other end.
     pub(super) fn veto_commit(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {
-        self.orphan(|tx| tx.root.matches(peer, handle));
-        self.invalidate(|tx| tx.root.matches(peer, handle))
+        let key = self.key(handle);
+        if let Some(tx) = key.and_then(|key| self.roots.get_mut(&key))
+            && tx.root.matches(peer, handle)
+        {
+            tx.orphan = true;
+        }
+        self.invalidate_root(key, |tx| tx.root.matches(peer, handle))
     }
 
     fn orphan(&mut self, matches: impl Fn(&Active<P, T>) -> bool) {
@@ -756,17 +839,19 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
     }
 
     pub(super) fn finish_invocation(&mut self, invocation: &InvocationId) -> Vec<Effect<T>> {
-        self.orphan(|tx| tx.root.invocation.as_ref() == Some(invocation));
-        self.invalidate(|tx| {
-            tx.root.invocation.as_ref() == Some(invocation)
-                && !matches!(
-                    &tx.phase,
-                    Phase::Pending(Pending {
-                        operation: Operation::Commit,
-                        dispatch: Dispatch::Dispatched,
-                        ..
-                    })
-                )
+        let key = self.invocations.get(invocation.as_ref()).copied();
+        if let Some(tx) = key.and_then(|key| self.roots.get_mut(&key)) {
+            tx.orphan = true;
+        }
+        self.invalidate_root(key, |tx| {
+            !matches!(
+                &tx.phase,
+                Phase::Pending(Pending {
+                    operation: Operation::Commit,
+                    dispatch: Dispatch::Dispatched,
+                    ..
+                })
+            )
         })
     }
 

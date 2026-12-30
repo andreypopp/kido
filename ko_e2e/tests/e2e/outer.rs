@@ -289,20 +289,6 @@ impl Outer {
         self.shell_pid
     }
 
-    fn signal_shell(&self, signal: Signal) {
-        if let Some(shell) = &self.shell {
-            shell.signal(signal).unwrap();
-        }
-    }
-
-    pub(crate) fn stop_shell(&self) {
-        self.signal_shell(Signal::Stop);
-    }
-
-    pub(crate) fn resume_shell(&self) {
-        self.signal_shell(Signal::Cont);
-    }
-
     pub(crate) fn output(&self) -> Vec<u8> {
         self.lock().raw.clone()
     }
@@ -456,12 +442,15 @@ impl Outer {
             program.push(' ');
             program.push_str(&quote(argument));
         }
+        let client = quote(&format!(
+            "echo $$ > {}; exec env {pager_env} {extra_env} {program} {tail}",
+            quote(text_of(&self.pidfile)),
+        ));
+        // The sh between them hides a stopped client from the interactive shell, which
+        // would take the tty back. The exit keeps that sh from becoming the client.
         let command = format!(
             "/bin/sh -c {}; printf '\\nKO-DETACHED\\n'",
-            quote(&format!(
-                "echo $$ > {}; exec env {pager_env} {extra_env} {program} {tail}",
-                quote(text_of(&self.pidfile)),
-            ))
+            quote(&format!("/bin/sh -c {client}; exit"))
         );
         self.attaches.fetch_add(1, Ordering::Relaxed);
         self.line(&command);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dataClient, type DataPort, type SqlScalar, type SqlStatement } from "./data-client.ts";
-import { MAX_BATCH, MAX_PARAMS, type DataOperation, type DataResult } from "./data-wire.ts";
+import { MAX_PARAMS, type DataOperation, type DataResult } from "./data-wire.ts";
 import { id, nullable, num, obj, opt } from "./definitions.ts";
 
 type Reset = Extract<DataResult, { type: "reset" }>;
@@ -55,14 +55,27 @@ test("sends a number outside the safe integer range as a real with its bits", as
 test("rejects oversized, sparse and null inputs before dispatch", async () => {
   const { client, calls } = fake(async () => { throw new Error("Unexpected dispatch"); });
   const params = new Array<SqlScalar>(MAX_PARAMS + 1);
-  const batch = new Array<SqlStatement>(MAX_BATCH + 1);
-  for (const array of [params, batch]) Object.defineProperty(array, 0, { get() { throw new Error("Unexpected read"); } });
+  Object.defineProperty(params, 0, { get() { throw new Error("Unexpected read"); } });
   await assert.rejects(client.execute("select", params), TypeError);
-  await assert.rejects(client.executeBatch(batch), TypeError);
   await assert.rejects(client.execute("select", new Array<SqlScalar>(1)), TypeError);
   await assert.rejects(client.executeBatch(new Array<SqlStatement>(1)), TypeError);
   await assert.rejects(client.execute("select", null as unknown as SqlScalar[]), TypeError);
   assert.equal(calls.length, 0);
+});
+
+test("a batch too large to send fails with its size and the limit", async () => {
+  const { client, calls } = fake(async op => ({ type: "batch",
+    results: op.type === "execute_batch" ? op.statements.map(() => ({ columns: [], rows: [], row_count: "0" })) : [] }));
+  const many = (count: number, sql: string, params: readonly SqlScalar[] = []) =>
+    client.executeBatch(Array.from({ length: count }, () => ({ sql, params })));
+  assert.equal((await many(1000, "select")).length, 1000);
+  await assert.rejects(many(10, "select ?", ["x".repeat(953_000)]),
+    { kind: "invalid", message: "the batch has 9.1 MiB; the limit is 8 MiB. Split it." });
+  // Each control character is six bytes of JSON.
+  await assert.rejects(many(3, "select ?", ["\0".repeat(950_000)]),
+    { kind: "invalid", message: "the batch has 16.4 MiB as a message; the limit is 15.9 MiB. Split it." });
+  assert.equal(calls.length, 1);
+  assert.equal((await many(1, "select")).length, 1);
 });
 
 test("rejects unsafe integer outputs and affected counts", async () => {

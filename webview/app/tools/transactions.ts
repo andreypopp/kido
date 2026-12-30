@@ -62,8 +62,25 @@ export function transactionClient(port: TransactionPort) {
     let close: (() => void) | undefined;
     try {
       return await interruptible(signal, () => {
-        const { execute, call, client } = port.operations(signal, () => tx);
-        const run = () => work({ signal, execute, call, client } as Transaction);
+        const operations = port.operations(signal, () => tx);
+        const started: Promise<unknown>[] = [];
+        const track = <A extends unknown[], R>(operation: (...args: A) => Promise<R>) => (...args: A) => {
+          const promise = operation(...args);
+          // Nothing awaits it if the callback throws.
+          promise.catch(() => {});
+          started.push(promise);
+          return promise;
+        };
+        const execute = track(operations.execute) as ScopedOperations["execute"];
+        const call = track(operations.call) as Operations["call"];
+        const client = <T>(service: string) => clientProxy<T>(call, service);
+        const run = async () => {
+          const result = await work({ signal, execute, call, client } as Transaction);
+          // Also one which the callback did not await or caught: its failure fails the transaction.
+          // The loop also sees one which unawaited code starts during the wait.
+          for (const promise of started) await promise;
+          return result;
+        };
         if (!guard) return run();
         return guard.enter(end => {
           close = end;
