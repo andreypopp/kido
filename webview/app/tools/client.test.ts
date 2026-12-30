@@ -11,7 +11,7 @@ import { serviceHost } from "../dashboard-services/host.ts";
 import { authorize } from "../dashboard-trust.ts";
 import { hostTools } from "./client.ts";
 import type { DataResult, Definition } from "./data-wire.ts";
-import { obj, str, tool, type ClientOf } from "./definitions.ts";
+import { id, newId, obj, str, tool, type ClientOf } from "./definitions.ts";
 import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerFrame, type ServerHello } from "./wire.ts";
 
 const identity = { id: "00000000-0000-4000-8000-000000000001", name: "example" };
@@ -193,14 +193,14 @@ test("lost enrollment reply preserves the pending secret for the next explicit c
   assert.equal(f.disposers.length, 1);
 });
 
-test("refusal and authentication errors are redacted; saved credentials are not replaced", async t => {
+test("refusal and authentication errors have the text of the broker; saved credentials are not replaced", async t => {
   const f = await fixture(t);
   const initial = await f.broker();
   await (await connect(initial.tools())).close();
   const refused = await f.broker({ hello(_frame, peer) {
     peer.socket.write(encodeFrame("serverHello", { type: "refused", kind: "refused", message: peerSecret }));
   } });
-  await assert.rejects(connect(refused.tools()), /^Error: Service broker rejected the operation \(refused\)\.$/);
+  await assert.rejects(connect(refused.tools()), /^Error: do not show this remote detail$/);
   for (const service of [undefined, { ...identity, id: pins.database }, { ...identity, name: "other" }]) {
     const b = await f.broker({ request(frame, peer) {
       assert.equal(frame.type, "auth");
@@ -209,7 +209,7 @@ test("refusal and authentication errors are redacted; saved credentials are not 
       return true;
     } });
     await assert.rejects(connect(b.tools()), service ? /^Error: Invalid service authentication identity\.$/
-      : /^Error: Service broker rejected the operation \(credential\)\.$/);
+      : /^Error: do not show this remote detail$/);
     await f.peers.at(-1)!.closed;
     assert.deepEqual(b.frames.map(frames => frames.map(frame => frame.type)), [["host_hello", "auth"]]);
   }
@@ -305,7 +305,7 @@ test("a refused Ready permits an explicit retry and does not reject a concurrent
   } });
   const service = await connect(b.tools());
   const [, rows] = await Promise.all([
-    assert.rejects(service.ready(), /^Error: Service broker rejected the operation \(invalid\)\.$/),
+    assert.rejects(service.ready(), /^Error: do not show this remote detail$/),
     service.listServices(),
   ]);
   assert.equal(rows[0].ready, false);
@@ -430,20 +430,18 @@ test("writer backpressure preserves FIFO and an unsent abort consumes no ID", as
   ]);
 });
 
-test("a queued timeout does not retire the socket or consume an ID", async t => {
+test("a queued request waits for the socket without a time limit", async t => {
   const f = await fixture(t);
   const b = await f.broker();
   const service = await connect(b.tools());
   const blocked = blockNextWrite(t);
   await service.listServices();
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const pending = assert.rejects(service.ready(), /^Error: Service broker operation timed out\.$/);
-  t.mock.timers.tick(10_000);
-  await pending;
+  const pending = service.ready();
+  t.mock.timers.tick(600_000);
   assert.equal(service.signal.aborted, false);
   (await blocked).emit("drain");
-  await service.ready();
-  assert.deepEqual(b.frames[0].slice(3), [{ type: "list_services", id: 3 }, { type: "ready", id: 4 }]);
+  await pending;
 });
 
 test("Ready uses its original terminal outcome, not the abort or acknowledgement", async t => {
@@ -467,7 +465,7 @@ test("Ready uses its original terminal outcome, not the abort or acknowledgement
     const result = service.ready({ signal: caller.signal });
     const outcome = kind === "success" ? result : assert.rejects(result, kind === "cancelled"
       ? /^Error: Service operation cancelled\.$/ : kind === "busy"
-        ? /^Error: Service broker rejected the operation \(busy\)\.$/
+        ? /^Error: do not show this remote detail$/
         : { kind: "unknown_outcome", message: "Service operation outcome is unknown." });
     const id = await request.promise;
     caller.abort(peerSecret);
@@ -553,7 +551,7 @@ test("a lost acknowledgement retires the socket without replacing known Ready su
   assert.equal(b.frames.length, 1);
 });
 
-test("a partial response expires at the request deadline and cannot become a later reply", async t => {
+test("a partial response waits without a time limit", async t => {
   const f = await fixture(t);
   const response = Promise.withResolvers<() => void>();
   const b = await f.broker({ request(frame, peer) {
@@ -564,13 +562,11 @@ test("a partial response expires at the request deadline and cannot become a lat
   } });
   const service = await connect(b.tools());
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const pending = assert.rejects(service.listServices(), /^Error: Service broker operation timed out\.$/);
+  const pending = service.listServices();
   const late = await response.promise;
-  t.mock.timers.tick(10_000);
+  t.mock.timers.tick(600_000);
   late();
-  await pending;
-  await assert.rejects(service.ready(), /timed out/);
-  await f.peers[0].closed;
+  assert.deepEqual(await pending, []);
 });
 
 test("an unterminated welcome expires within the handshake deadline", async t => {
@@ -602,34 +598,6 @@ test("invalid JS signals do not open a socket or reserve a request", async t => 
   assert.deepEqual(b.frames.map(frames => frames.map(frame => frame.type)), [["host_hello", "enroll", "auth", "ready"]]);
 });
 
-test("an expired dispatched request prevents a new write before the timer callback runs", async t => {
-  const f = await fixture(t);
-  let advance = 0;
-  const clock = performance.now.bind(performance);
-  t.mock.method(performance, "now", () => clock() + advance);
-  for (const waitForDrain of [false, true]) {
-    const received = Promise.withResolvers<void>();
-    const b = await f.broker({ request(frame) {
-      if (frame.type !== "list_services") return false;
-      received.resolve();
-      return true;
-    } });
-    const service = await connect(b.tools());
-    const blocked = waitForDrain ? blockNextWrite(t) : undefined;
-    const list = assert.rejects(service.listServices(), /timed out/);
-    await received.promise;
-    if (!waitForDrain) advance += 10_001;
-    const ready = assert.rejects(service.ready(), /timed out/);
-    if (blocked) {
-      advance += 10_001;
-      (await blocked).emit("drain");
-    }
-    await Promise.all([list, ready]);
-    await f.peers.at(-1)!.closed;
-    assert.deepEqual(b.frames[0].slice(-1).map(frame => frame.type), ["list_services"]);
-  }
-});
-
 test("a partial reply cannot predict a request ID that has not been sent", async t => {
   const f = await fixture(t);
   const b = await f.broker({ request(frame, peer) {
@@ -652,22 +620,6 @@ test("a partial reply cannot predict a request ID that has not been sent", async
   await Promise.all([list, ready]);
   await f.peers[0].closed;
   assert.equal(b.frames[0].at(-1)?.type, "ready");
-});
-
-test("a reply cannot pass an expired monotonic deadline before the timer callback runs", async t => {
-  const f = await fixture(t);
-  let advance = 0;
-  const clock = performance.now.bind(performance);
-  t.mock.method(performance, "now", () => clock() + advance);
-  const b = await f.broker({ request(frame, peer) {
-    if (frame.type !== "list_services") return false;
-    advance = 10_001;
-    peer.send({ type: "services", id: frame.id, rows: [] });
-    return true;
-  } });
-  const service = await connect(b.tools());
-  await assert.rejects(service.listServices(), /^Error: Service broker operation timed out\.$/);
-  await f.peers[0].closed;
 });
 
 test("scope disposal waits for a started credential write after the socket closes", async t => {
@@ -745,7 +697,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     if (frame.type !== "data") return false;
     switch (frame.op.type) {
       case "define":
-        assert.deepEqual(frame.op.definition.schema.properties, { id: { type: "integer" } });
+        assert.deepEqual(frame.op.definition.schema.properties, { id: JSON.parse(JSON.stringify(id("notes"))) });
         peer.send({ type: "data", id: frame.id, outcome: { type: "defined" } });
         return true;
       case "execute":
@@ -760,13 +712,15 @@ test("service data uses the SDK and snapshots a queued definition without invoki
       default: assert.fail("Unexpected data operation.");
     }
   } });
-  const service = await connect(b.tools());
+  const hosted = b.tools();
+  assert.deepEqual([hosted.id, hosted.newId], [id, newId]);
+  const service = await connect(hosted);
   assert.deepEqual(Object.keys(service).filter(key => ["define", "execute", "executeBatch", "watch", "data"].includes(key)).sort(),
     ["define", "execute", "executeBatch", "watch"]);
   const blocked = blockNextWrite(t);
   await service.ready();
   const schema: Definition["schema"] = runInNewContext(`({ type: "object", required: ["id"],
-    additionalProperties: false, properties: { id: { type: "integer" } } })`);
+    additionalProperties: false, properties: { id: { type: "string", pattern: "^notes_[0-9a-hjkmnp-tv-z]{20}$", description: ${JSON.stringify(id("notes").description)} } } })`);
   const withToJson = runInNewContext(`(() => {
     const properties = { id: { type: "integer" } };
     Object.defineProperty(properties, "toJSON", { value() { throw new Error("Do not call toJSON."); } });
@@ -779,7 +733,9 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     properties: { id: { type: "integer", extra: true } } })`);
   const plain = "Table: the schema must be plain JSON data.";
   for (const [invalid, message] of [[withToJson, plain], [withAccessor, plain], [withClass, plain],
-    [unsupported, 'Field "id": keyword "extra" is not supported.']]) {
+    [unsupported, 'Field "id": keyword "extra" is not supported.'],
+    [{ type: "object", properties: {}, required: [], additionalProperties: false },
+      'Field "id": must be the required row id of the table: id: id("unsafe").']]) {
     await assert.rejects(service.define("unsafe", invalid), { name: "TypeError", message });
   }
   const definition = service.define("notes", schema);
@@ -1170,7 +1126,7 @@ test("malformed and wrongly correlated data replies retire only their connection
 
 test("aborted Watch waits for Reset and the SDK requires an independent Unwatch reply", { timeout: 5000 }, async t => {
   const f = await fixture(t);
-  for (const disposition of ["success", "invalid", "wrong token", "timeout"] as const) {
+  for (const disposition of ["success", "invalid", "wrong token"] as const) {
     const opened = Promise.withResolvers<number>();
     const cancelled = Promise.withResolvers<number>();
     const unwatch = Promise.withResolvers<number>();
@@ -1187,7 +1143,6 @@ test("aborted Watch waits for Reset and the SDK requires an independent Unwatch 
     const service = await connect(tools);
     const other = await connect(tools);
     const caller = new AbortController();
-    if (disposition === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
     const watch = service.watch("SELECT 42", [], { signal: caller.signal });
     let settled = false;
     const read = assert.rejects(watch[Symbol.asyncIterator]().next(), { name: "AbortError" })
@@ -1204,15 +1159,10 @@ test("aborted Watch waits for Reset and the SDK requires an independent Unwatch 
     assert.equal(id, original + 2);
     assert.equal(settled, false);
     const retirement = disposition === "success" ? undefined : once(service.signal, "abort");
-    if (disposition === "timeout") t.mock.timers.tick(50_000);
-    else if (disposition === "invalid") peer.send({ type: "error", id, kind: "invalid", message: peerSecret });
+    if (disposition === "invalid") peer.send({ type: "error", id, kind: "invalid", message: peerSecret });
     else peer.send({ type: "data", id, outcome: { type: "unwatched", watch: disposition === "success" ? "1" : "2" } });
     await retirement;
     await Promise.all([closing, read]);
-    if (disposition === "timeout") {
-      t.mock.timers.reset();
-      assert.match(String(service.signal.reason), /operation timed out/);
-    }
     if (disposition === "success") assert.equal((await service.listServices()).length, 2);
     assert.equal(service.signal.aborted, disposition !== "success");
     assert.equal((await other.listServices()).length, 2);
@@ -1377,7 +1327,7 @@ test("abort after the port resolves Watch Reset leaves exactly one cleanup to th
     ["watch", "unwatch", "ready"]);
 });
 
-test("data execute and Next have separate 50s and 65s operation deadlines", { timeout: 5000 }, async t => {
+test("data execute and Next have no time limit", { timeout: 5000 }, async t => {
   const f = await fixture(t);
   for (const operation of ["execute", "next"] as const) {
     const received = Promise.withResolvers<void>();
@@ -1394,17 +1344,16 @@ test("data execute and Next have separate 50s and 65s operation deadlines", { ti
     const iterator = service.watch("SELECT 42")[Symbol.asyncIterator]();
     if (operation === "next") await iterator.next();
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    const result = operation === "execute"
-      ? assert.rejects(service.execute("SELECT 1"), { kind: "unknown_outcome" })
-      : assert.rejects(iterator.next(), /operation timed out/);
+    let settled = false;
+    const result = assert.rejects(operation === "execute" ? service.execute("SELECT 1") : iterator.next())
+      .then(() => { settled = true; });
     await received.promise;
-    t.mock.timers.tick(operation === "execute" ? 49_999 : 64_999);
+    t.mock.timers.tick(600_000);
     assert.equal(service.signal.aborted, false);
-    t.mock.timers.tick(1);
-    await result;
-    assert.match(String(service.signal.reason), /operation timed out/);
+    assert.equal(settled, false);
     t.mock.timers.reset();
     await service.close();
+    await result;
   }
 });
 
@@ -1542,7 +1491,7 @@ test("transaction rolls back a late successful Begin after cancellation", { time
     ["begin", "cancel", "rollback", "list_services"]);
 });
 
-test("transaction retires on uncertainty without retry or second rollback and preserves a known Commit rejection", { timeout: 5000 }, async t => {
+test("transaction closes the connection only on an unknown or impossible reply", { timeout: 5000 }, async t => {
   const f = await fixture(t);
   for (const fault of ["lost begin", "wrong begin", "cancelled begin", "wrong commit", "lost commit", "ambiguous commit", "refused commit",
     "busy commit", "cancelled commit", "check failed", "wrong rollback", "refused rollback"] as const) {
@@ -1572,10 +1521,10 @@ test("transaction retires on uncertainty without retry or second rollback and pr
     const rollsBack = fault.endsWith("rollback");
     await assert.rejects(service.transact(async () => { if (rollsBack) throw reason; }), error => {
       if (rollsBack) return error === reason;
-      assert.ok(error instanceof Error && !error.message.includes(peerSecret));
+      assert.ok(error instanceof Error);
       return "kind" in error && error.kind === kind;
     });
-    if (kind === "invalid" || kind === "busy" || kind === "cancelled") await service.listServices();
+    if (kind !== "unknown_outcome" || fault === "refused rollback") await service.listServices();
     else {
       assert.equal(service.signal.aborted, true);
       await f.peers.at(-1)!.closed;
@@ -1585,14 +1534,15 @@ test("transaction retires on uncertainty without retry or second rollback and pr
   }
 });
 
-test("transaction preserves a definitive scoped Execute rejection without sending a stale end", { timeout: 5000 }, async t => {
+test("transaction sends its one end after a rejected Execute and keeps the first error", { timeout: 5000 }, async t => {
   const f = await fixture(t);
-  for (const kind of ["invalid", "conflict"] as const) for (const caught of [false, true]) {
+  for (const kind of ["invalid", "conflict", "expired"] as const) for (const caught of [false, true]) {
     const b = await f.broker({ request(frame, peer) {
       const { id } = frame;
       if (frame.type === "transaction") {
-        assert.deepEqual(frame.op, { type: "begin" });
-        peer.send({ type: "transaction", id, outcome: { type: "begun", tx: rootTx } });
+        if (frame.op.type === "begin") peer.send({ type: "transaction", id, outcome: { type: "begun", tx: rootTx } });
+        else if (frame.op.type === "rollback") peer.send({ type: "transaction", id, outcome: { type: "rolled_back" } });
+        else peer.send({ type: "error", id, kind, message: peerSecret });
       } else if (frame.type === "data" && frame.op.type === "execute") {
         assert.equal(frame.tx, rootTx);
         if (frame.op.statement.sql === "UPDATE notes SET n = 1") {
@@ -1609,7 +1559,7 @@ test("transaction preserves a definitive scoped Execute rejection without sendin
       await tx.execute("UPDATE notes SET n = 1");
       try { await tx.execute("UPDATE notes SET n = -1"); }
       catch (error) {
-        assert.ok(error instanceof Error && !error.message.includes(peerSecret));
+        assert.ok(error instanceof Error && error.message === peerSecret);
         statementError = error;
         if (!caught) throw error;
       }
@@ -1617,7 +1567,7 @@ test("transaction preserves a definitive scoped Execute rejection without sendin
     await service.listServices();
     const ops = b.frames[0].filter(frame => frame.type === "transaction" || frame.type === "data" || frame.type === "list_services");
     assert.deepEqual(ops.map(frame => frame.type === "transaction" ? frame.op.type : frame.type),
-      ["begin", "data", "data", "list_services"]);
+      ["begin", "data", "data", caught ? "commit" : "rollback", "list_services"]);
   }
 });
 
@@ -1649,32 +1599,38 @@ test("transaction binds late Execute rejection to the root that dispatched it", 
     ["begin", "commit", "begin", "commit"]);
 });
 
-test("transaction serializes its end credit alongside Unwatch under ordinary saturation", { timeout: 5000 }, async t => {
+test("transaction ends and Unwatch pass ordinary saturation", { timeout: 5000 }, async t => {
   const f = await fixture(t);
   const saturated = Promise.withResolvers<void>();
-  const rollback = Promise.withResolvers<{ peer: Peer; id: number }>();
-  const unwatch = Promise.withResolvers<void>();
+  const rollback = Promise.withResolvers<{ id: number }>();
+  const commit = Promise.withResolvers<{ id: number }>();
+  const unwatch = Promise.withResolvers<{ id: number; watch: typeof childTx }>();
   const held: number[] = [];
   let begun = 0;
+  const active = new Set<number>();
   const b = await f.broker({ request(frame, peer) {
     const { id } = frame;
+    if (frame.type === "enroll" || frame.type === "auth") return false;
+    active.add(id);
+    // The broker closes a connection which has more than 32 requests.
+    if (active.size > 32) { peer.socket.destroy(); return true; }
+    const answer = (reply: Extract<Reply, { id: number }>) => { active.delete(reply.id); peer.send(reply); };
     if (frame.type === "transaction") {
-      if (frame.op.type === "begin") peer.send({ type: "transaction", id, outcome: { type: "begun", tx: begun++ ? childTx : rootTx } });
+      if (frame.op.type === "begin") answer({ type: "transaction", id, outcome: { type: "begun", tx: begun++ ? childTx : rootTx } });
       else if (frame.op.type === "rollback") {
         assert.equal(frame.op.tx, rootTx);
-        rollback.resolve({ peer, id });
+        rollback.resolve({ id });
       } else {
         assert.equal(frame.op.tx, childTx);
-        peer.send({ type: "transaction", id, outcome: { type: "committed" } });
+        commit.resolve({ id });
       }
     } else if (frame.type === "list_services") {
       held.push(id);
-      if (held.length === 30) saturated.resolve();
+      if (held.length === 29) saturated.resolve();
     } else if (frame.type === "data" && frame.op.type === "watch") {
-      peer.send({ type: "data", id, outcome: watchReset() });
+      answer({ type: "data", id, outcome: watchReset() });
     } else if (frame.type === "data" && frame.op.type === "unwatch") {
-      peer.send({ type: "data", id, outcome: { type: "unwatched", watch: frame.op.watch } });
-      unwatch.resolve();
+      unwatch.resolve({ id, watch: frame.op.watch });
     } else return false;
     return true;
   } });
@@ -1691,62 +1647,27 @@ test("transaction serializes its end credit alongside Unwatch under ordinary sat
   await entered.promise;
   const second = service.transact(async () => { enteredSecond.resolve(); await finish.promise; });
   await enteredSecond.promise;
-  const ordinary = Array.from({ length: 30 }, () => service.listServices());
+  let refused = 0;
+  const ordinary = Array.from({ length: 30 }, () => service.listServices().catch(error => {
+    assert.match(String(error), /busy/);
+    refused++;
+  }));
   await saturated.promise;
-  await assert.rejects(service.listServices(), /busy/);
   fail.resolve();
-  const { peer, id } = await rollback.promise;
+  const rolled = await rollback.promise;
   finish.resolve();
-  await watch.close();
-  await unwatch.promise;
-  assert.equal(b.frames[0].at(-1)?.type, "data");
-  peer.send({ type: "transaction", id, outcome: { type: "rolled_back" } });
-  await Promise.all([first, second]);
+  const committed = await commit.promise;
+  const closed = watch.close();
+  const unwatched = await unwatch.promise;
+  assert.equal(active.size, 32);
+  assert.equal(refused, 1);
+  const peer = f.peers[0]!;
+  peer.send({ type: "data", id: unwatched.id, outcome: { type: "unwatched", watch: unwatched.watch } });
+  peer.send({ type: "transaction", id: rolled.id, outcome: { type: "rolled_back" } });
+  peer.send({ type: "transaction", id: committed.id, outcome: { type: "committed" } });
+  await Promise.all([first, second, closed]);
   for (const id of held) peer.send({ type: "services", id, rows: [] });
   await Promise.all(ordinary);
-  assert.deepEqual(b.frames[0].slice(-3).map(frame => frame.type === "transaction" ? frame.op.type : frame.type),
-    ["rollback", "data", "commit"]);
-});
-
-test("transaction settles an unsent end locally when Execute proves closure while the lane is occupied", { timeout: 5000 }, async t => {
-  const f = await fixture(t);
-  for (const commits of [false, true]) {
-    const firstEnd = Promise.withResolvers<{ peer: Peer; id: number }>();
-    const execute = Promise.withResolvers<number>();
-    let begun = 0;
-    const b = await f.broker({ request(frame, peer) {
-      const { id } = frame;
-      if (frame.type === "transaction" && frame.op.type === "begin") {
-        peer.send({ type: "transaction", id, outcome: { type: "begun", tx: begun++ ? childTx : rootTx } });
-      } else if (frame.type === "transaction") {
-        assert.deepEqual(frame.op, { type: "commit", tx: rootTx });
-        firstEnd.resolve({ peer, id });
-      } else if (frame.type === "data" && frame.op.type === "execute") {
-        assert.equal(frame.tx, childTx);
-        execute.resolve(id);
-      } else return false;
-      return true;
-    } });
-    const service = await connect(b.tools());
-    const first = service.transact(async () => "done");
-    const { peer, id } = await firstEnd.promise;
-    const reason = new Error("Roll back the second transaction.");
-    const checked = Promise.withResolvers<void>();
-    const second = assert.rejects(service.transact(async tx => {
-      checked.resolve(assert.rejects(tx.execute("UPDATE notes SET n = -1"), { kind: "invalid" }));
-      await execute.promise;
-      if (!commits) throw reason;
-    }), error => commits ? (error as { kind?: string }).kind === "invalid" : error === reason);
-    const executeId = await execute.promise;
-    await new Promise<void>(resolve => setImmediate(resolve));
-    peer.send({ type: "error", id: executeId, kind: "invalid", message: peerSecret });
-    await Promise.all([checked.promise, second]);
-    peer.send({ type: "transaction", id, outcome: { type: "committed" } });
-    assert.equal(await first, "done");
-    await service.listServices();
-    assert.deepEqual(b.frames[0].filter(frame => frame.type === "transaction").map(frame => frame.op.type),
-      ["begin", "commit", "begin"]);
-  }
 });
 
 test("transaction allows Commit settlement beyond the broker root lifetime", { timeout: 5000 }, async t => {
@@ -1786,4 +1707,60 @@ test("transaction rejects an Interrupt with a scoped handle at the connection ed
   await assert.rejects(service.transact(async () => assert.fail("Invalid Begin must not run the callback.")), { kind: "unknown_outcome" });
   assert.equal(service.signal.aborted, true);
   await f.peers[0].closed;
+});
+
+test("enrollment, authentication and begin wait for the write lock without a time limit", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  let held = Promise.withResolvers<() => void>();
+  const b = await f.broker({ request(frame, peer) {
+    const { id } = frame;
+    if (frame.type === "enroll") {
+      held.resolve(() => peer.send({ type: "enrolled", id, service: identity }));
+    } else if (frame.type === "auth") {
+      held.resolve(() => { peer.send({ type: "authenticated", id, service: identity }); });
+    } else if (frame.type === "transaction") {
+      if (frame.op.type === "begin") held.resolve(() => peer.send({ type: "transaction", id, outcome: { type: "begun", tx: rootTx } }));
+      else peer.send({ type: "transaction", id, outcome: { type: "committed" } });
+    } else return false;
+    return true;
+  } });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const release = async () => {
+    const reply = await held.promise;
+    held = Promise.withResolvers();
+    t.mock.timers.tick(600_000);
+    reply();
+  };
+  const connecting = connect(b.tools());
+  await release();
+  await release();
+  const service = await connecting;
+  const done = service.transact(async () => "done");
+  await release();
+  assert.equal(await done, "done");
+  assert.equal(service.signal.aborted, false);
+});
+
+test("the end of one transaction does not hold back the end of another", { timeout: 2000 }, async t => {
+  const f = await fixture(t);
+  for (const commits of [true, false]) {
+    const held = Promise.withResolvers<() => void>();
+    let begun = 0;
+    const b = await f.broker({ request(frame, peer) {
+      if (frame.type !== "transaction") return false;
+      const { id, op } = frame;
+      const end = () => peer.send({ type: "transaction", id, outcome: { type: op.type === "commit" ? "committed" : "rolled_back" } });
+      if (op.type === "begin") peer.send({ type: "transaction", id, outcome: { type: "begun", tx: begun++ ? childTx : rootTx } });
+      else if (op.tx === rootTx) held.resolve(end);
+      else end();
+      return true;
+    } });
+    const service = await connect(b.tools());
+    const work = async () => { if (!commits) throw new Error("Roll back."); };
+    const first = Promise.allSettled([service.transact(work)]);
+    const release = await held.promise;
+    await Promise.allSettled([service.transact(work)]);
+    release();
+    await first;
+  }
 });

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt, time::Instant};
+use std::{collections::BTreeMap, fmt};
 
 use ko_wire::protocol::tools::{
     Service, ToolName,
@@ -73,7 +73,6 @@ struct Job<P> {
     caller: P,
     provider: P,
     invocation: InvocationId,
-    deadline: Instant,
     phase: Phase,
 }
 
@@ -130,7 +129,6 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
         ticket: T,
         name: &ToolName,
         args: Args,
-        deadline: Instant,
     ) -> Result<P, Error> {
         if !self.peers.contains_key(&caller) {
             return Err(Error::Refused);
@@ -171,7 +169,6 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
                 caller,
                 provider,
                 invocation,
-                deadline,
                 phase: Phase::Staged { name, args },
             },
         );
@@ -183,14 +180,10 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
         matches!(job.phase, Phase::Staged { .. }).then_some(&job.invocation)
     }
 
-    pub(super) fn dispatch(&mut self, ticket: T, now: Instant) -> Result<Targeted<P>, Error> {
+    pub(super) fn dispatch(&mut self, ticket: T) -> Result<Targeted<P>, Error> {
         let job = self.jobs.get_mut(&ticket).ok_or(Error::Refused)?;
         if !matches!(job.phase, Phase::Staged { .. }) {
             return Err(Error::Refused);
-        }
-        if job.deadline <= now {
-            self.jobs.remove(&ticket);
-            return Err(Error::Cancelled);
         }
         let caller = &self.peers.get(&job.caller).ok_or(Error::Refused)?.actor;
         let Phase::Staged { name, args } = std::mem::replace(&mut job.phase, Phase::Dispatched)
@@ -204,6 +197,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
                 caller: caller.clone(),
                 name,
                 args,
+                read_only: false,
             },
         })
     }
@@ -232,14 +226,6 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
             Completion::Failure { kind } => Err(Error::Provider(kind)),
         };
         Ok((Outcome::Returned {}, Effect::Caller { ticket, outcome }))
-    }
-
-    pub(super) fn next_deadline(&self) -> Option<Instant> {
-        self.jobs.values().map(|job| job.deadline).min()
-    }
-
-    pub(super) fn expire(&mut self, now: Instant) -> Vec<Effect<P, T>> {
-        self.settle(|job| job.deadline <= now, None)
     }
 
     pub(super) fn cancel(&mut self, ticket: T) -> Vec<Effect<P, T>> {

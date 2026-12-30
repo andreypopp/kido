@@ -2,7 +2,7 @@ use std::io;
 use std::num::NonZeroU64;
 
 use ko_wire::protocol::tools::{
-    Service, ToolName,
+    Message, Service, ToolName,
     data::{Operation, Outcome, Query, Statement},
     invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
 };
@@ -31,6 +31,8 @@ pub enum Failure {
     Refused,
     Cancelled,
     UnknownOutcome,
+    /// The transaction ended for silence: nothing was saved, and it is closed.
+    Expired,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -92,6 +94,9 @@ enum Reply {
     Error {
         sequence: NonZeroU64,
         kind: Failure,
+        /// The text of SQLite for the app, only for an error of its own statement.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<Message>,
     },
 }
 
@@ -114,8 +119,9 @@ pub(crate) enum ToolResult {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum TxOp {
-    #[serde(deserialize_with = "decode_empty")]
-    Begin,
+    Begin {
+        read_only: bool,
+    },
     Execute {
         actor: Service,
         #[serde(deserialize_with = "decode_statement")]
@@ -186,8 +192,8 @@ mod tests {
     #[test]
     fn transaction_unit_records_reject_extra_fields() {
         assert!(matches!(
-            decode::<TxOp>(br#"{"type":"begin"}"#),
-            Ok(TxOp::Begin)
+            decode::<TxOp>(br#"{"type":"begin","read_only":false}"#),
+            Ok(TxOp::Begin { .. })
         ));
         assert!(matches!(
             decode::<TxResult>(br#"{"type":"committed"}"#),

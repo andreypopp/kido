@@ -1,12 +1,78 @@
 // Each function must accept exactly what pi-schema does (checks.js, formats/typebox/*.js).
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    net::{Ipv4Addr, Ipv6Addr},
+};
 
 use ko_wire::protocol::{
     decode, json,
-    tools::data::{FieldType, Format, Pattern},
+    tools::data::{Field, FieldType, Format},
 };
 use rusqlite::{Connection, functions::FunctionFlags, types::ValueRef};
+
+use super::{
+    row_id,
+    schema::{self, identifier},
+};
+
+thread_local! {
+    /// The table of the last refused row id of this thread, and the error text for it.
+    static REFUSED: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+}
+
+/// The error text for the failed CHECK `constraint`, if it refused a row id. Call it on the
+/// thread of the statement, before anything else runs there.
+pub(super) fn refusal(
+    tables: &BTreeMap<String, schema::Table>,
+    constraint: &str,
+) -> Option<String> {
+    let (source, field) = constraint.rsplit_once('.')?;
+    let kind = tables
+        .get(source)?
+        .definition
+        .schema
+        .properties
+        .get(field)?;
+    let (Field::Value(kind) | Field::Nullable { any_of: (kind, _) }) = kind;
+    let FieldType::String { pattern, .. } = kind else {
+        return None;
+    };
+    let table = row_id::table(pattern.as_deref()?)?;
+    // Service SQL can call koapp_valid, so the note can belong to another call.
+    REFUSED.with_borrow(|note| {
+        let (of, text) = note.as_ref()?;
+        (of == table).then(|| format!("{constraint}: {text}"))
+    })
+}
+
+/// Call it before each statement: a row that `OR IGNORE` skipped leaves its note.
+pub(super) fn clear_refusal() {
+    REFUSED.set(None);
+}
+
+/// The table and the text of a refusal, without the value, if `value` is not the row id of
+/// the rule.
+fn row_refusal(kind: &FieldType, value: ValueRef<'_>) -> Option<(String, String)> {
+    let (FieldType::String { pattern, .. }, ValueRef::Text(bytes)) = (kind, value) else {
+        return None;
+    };
+    let table = row_id::table(pattern.as_deref()?)?;
+    let value = std::str::from_utf8(bytes).ok()?;
+    if row_id::matches(table, value) {
+        return None;
+    }
+    let got = match value.rsplit_once('_') {
+        Some((prefix, _)) if prefix == table => {
+            format!("one with other characters or another length after \"{table}_\"")
+        }
+        Some((prefix, _)) if identifier(prefix) => format!("one with the prefix \"{prefix}\""),
+        _ => "one without a table prefix".to_owned(),
+    };
+    let text = format!("expected an id of \"{table}\" ({table}_ and 20 characters), got {got}");
+    Some((table.to_owned(), text))
+}
 
 /// NULL passes: NOT NULL is the column's matter.
 fn accepts(kind: &FieldType, value: ValueRef<'_>) -> bool {
@@ -36,7 +102,10 @@ fn accepts(kind: &FieldType, value: ValueRef<'_>) -> bool {
             values.as_ref().is_none_or(|v| v.iter().any(|v| v == value))
                 && min_length.is_none_or(|n| length >= n as usize)
                 && max_length.is_none_or(|n| length <= n as usize)
-                && pattern.is_none_or(|Pattern::NonSpace| has_non_space(value))
+                && pattern.as_deref().is_none_or(|pattern| match pattern {
+                    r"\S" => has_non_space(value),
+                    _ => row_id::table(pattern).is_some_and(|table| row_id::matches(table, value)),
+                })
                 && format.is_none_or(|format| match format {
                     Format::Uuid => uuid(value),
                     Format::DateTime => date_time(value),
@@ -122,7 +191,10 @@ pub(in crate::storage) fn register(db: &Connection) -> rusqlite::Result<()> {
                 Ok(schema)
             },
         )?;
-        Ok(accepts(&schema, ctx.get_raw(1)))
+        let value = ctx.get_raw(1);
+        let accepted = accepts(&schema, value);
+        REFUSED.set((!accepted).then(|| row_refusal(&schema, value)).flatten());
+        Ok(accepted)
     })
 }
 

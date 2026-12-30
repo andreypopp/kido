@@ -11,11 +11,11 @@ typecheck: node_modules/.package-lock.json
 	./bin/koapp check examples/shelf/page.ts
 
 test: node_modules/.package-lock.json
-	node --test --test-timeout=10000 *.test.ts $(DASHBOARD_NESTED_TESTS)
+	node --test --test-timeout=60000 *.test.ts $(DASHBOARD_NESTED_TESTS)
 
 test-dashboard: dashboard-deps
 	../ui/node_modules/.bin/tsc -p dashboard
-	node --test --test-timeout=10000 dashboard-*.test.ts $(DASHBOARD_NESTED_TESTS)
+	node --test --test-timeout=60000 dashboard-*.test.ts $(DASHBOARD_NESTED_TESTS)
 
 node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent

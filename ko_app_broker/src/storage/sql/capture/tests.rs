@@ -46,8 +46,9 @@ fn peer() -> Peer {
     Peer::new(NonZeroU64::MIN)
 }
 
-fn id(n: u64) -> String {
-    format!("00000000-0000-4000-8000-{n:012}")
+fn id(table: &str, n: u64) -> String {
+    let name = table.trim_start_matches("p.");
+    format!("{name}_00000000{n:012}")
 }
 
 fn statement(sql: String) -> Statement {
@@ -60,9 +61,10 @@ fn statement(sql: String) -> Statement {
 /// Rows `first..first + count`, with `n` equal to the number of the row.
 fn fill(table: &str, first: u64, count: u64) -> String {
     let last = first.saturating_add(count).saturating_sub(1);
+    let name = table.trim_start_matches("p.");
     format!(
         r#"WITH RECURSIVE s(i) AS (VALUES({first}) UNION ALL SELECT i+1 FROM s WHERE i<{last})
-        INSERT INTO "{table}" (id,n) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || i,-12), i FROM s"#
+        INSERT INTO "{table}" (id,n) SELECT '{name}_00000000' || substr('000000000000' || i,-12), i FROM s"#
     )
 }
 
@@ -94,7 +96,7 @@ fn read<T>(db: &mut Database, work: impl FnOnce(&Transaction<'_>) -> T) -> T {
 }
 
 fn row(n: u64, value: i64) -> Image {
-    Image::Row(vec![Scalar::Text(id(n)), Scalar::Integer(value)])
+    Image::Row(vec![Scalar::Text(id(A, n)), Scalar::Integer(value)])
 }
 
 fn changed(before: Image, after: Image) -> RowChange {
@@ -120,7 +122,7 @@ impl Fixture {
                 for name in ["a", "b"] {
                     let definition = format!(
                         r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,
-                        "properties":{{"id":{{"type":"string","format":"uuid"}},"n":{{"type":"integer"}},
+                        "properties":{{"id":{{"type":"string","pattern":"^{name}_[0-9a-hjkmnp-tv-z]{{20}}$"}},"n":{{"type":"integer"}},
                         "spare":{{"type":"string"}}}},"required":["id","n"]}}}}"#
                     );
                     sql::define(tx, &actor, &decode(definition.as_bytes()).unwrap())?;
@@ -231,8 +233,7 @@ impl Fixture {
         if pooled {
             let key = Key::new(NonZeroU64::MIN);
             let mut slots = self.pool.as_mut().unwrap().slots();
-            let deadline = crate::ipc::until(WAIT).unwrap();
-            slots.begin(&mut self.db, key, deadline).unwrap().unwrap();
+            slots.begin(&mut self.db, key).unwrap().unwrap();
             for sql in statements {
                 let statement = data::Statement {
                     sql: sql.clone(),
@@ -280,8 +281,8 @@ fn random_statements(state: &mut u64) -> Vec<String> {
     let mut statements = Vec::new();
     while statements.len() < 8 {
         let table = if random(state, 2) == 0 { A } else { B };
-        let key = id(random(state, 6));
-        let other = id(random(state, 6));
+        let key = id(table, random(state, 6));
+        let other = id(table, random(state, 6));
         let rowid = random(state, 6);
         let n = random(state, 3);
         let insert = format!(r#"INSERT OR IGNORE INTO "{table}" (id,n) VALUES ('{key}',{n})"#);
@@ -297,7 +298,7 @@ fn random_statements(state: &mut u64) -> Vec<String> {
                 r#"UPDATE OR REPLACE "{table}" SET id='{other}' WHERE id='{key}'"#
             )),
             4 => {
-                let away = id(99);
+                let away = id(table, 99);
                 statements.push(format!(
                     r#"UPDATE "{table}" SET id='{away}' WHERE id='{key}'"#
                 ));
@@ -313,8 +314,8 @@ fn random_statements(state: &mut u64) -> Vec<String> {
                 r#"UPDATE "{table}" SET spare='s{n}' WHERE id='{key}'"#
             )),
             8 => {
-                let third = id(random(state, 6));
-                let fourth = id(random(state, 6));
+                let third = id(table, random(state, 6));
+                let fourth = id(table, random(state, 6));
                 statements.push(format!(
                     r#"UPDATE OR REPLACE "{table}" SET id=CASE id WHEN '{key}' THEN '{other}' WHEN '{other}' THEN '{third}' ELSE '{fourth}' END WHERE id IN ('{key}','{other}','{third}')"#
                 ));
@@ -396,7 +397,7 @@ fn each_fold_rule_gives_the_documented_change() {
         let mut fixture = Fixture::watched(None);
         fixture.registry.record_old(true);
         fixture.commit(pooled, &[fill(A, 1, 4), fill(A, 6, 2)]);
-        let update = |set: &str, n| format!(r#"UPDATE "p.a" SET {set} WHERE id='{}'"#, id(n));
+        let update = |set: &str, n| format!(r#"UPDATE "p.a" SET {set} WHERE id='{}'"#, id(A, n));
         let changes = tables(fixture.commit(
             pooled,
             &[
@@ -411,31 +412,31 @@ fn each_fold_rule_gives_the_documented_change() {
                 update("spare='x'", 3),
                 // Unchanged, then deleted.
                 update("spare='x'", 6),
-                format!(r#"DELETE FROM "p.a" WHERE id='{}'"#, id(6)),
+                format!(r#"DELETE FROM "p.a" WHERE id='{}'"#, id(A, 6)),
                 // Deleted, then inserted.
-                format!(r#"DELETE FROM "p.a" WHERE id='{}'"#, id(7)),
-                format!(r#"INSERT INTO "p.a" (id,n) VALUES ('{}',70)"#, id(7)),
+                format!(r#"DELETE FROM "p.a" WHERE id='{}'"#, id(A, 7)),
+                format!(r#"INSERT INTO "p.a" (id,n) VALUES ('{}',70)"#, id(A, 7)),
                 // Inserted, then deleted.
                 fill(A, 5, 1),
-                format!(r#"DELETE FROM "p.a" WHERE id='{}'"#, id(5)),
+                format!(r#"DELETE FROM "p.a" WHERE id='{}'"#, id(A, 5)),
             ],
         ));
         let (_, keys) = keys(&changes[A]);
         assert_eq!(
             *keys,
             BTreeMap::from([
-                (id(1), changed(row(1, 1), row(1, 1))),
-                (id(2), changed(row(2, 2), row(2, 8))),
-                (id(3), changed(row(3, 3), row(3, 7))),
-                (id(5), changed(Image::Absent, Image::Absent)),
-                (id(6), changed(row(6, 6), Image::Absent)),
-                (id(7), changed(row(7, 7), row(7, 70))),
+                (id(A, 1), changed(row(1, 1), row(1, 1))),
+                (id(A, 2), changed(row(2, 2), row(2, 8))),
+                (id(A, 3), changed(row(3, 3), row(3, 7))),
+                (id(A, 5), changed(Image::Absent, Image::Absent)),
+                (id(A, 6), changed(row(6, 6), Image::Absent)),
+                (id(A, 7), changed(row(7, 7), row(7, 70))),
             ]),
             "pooled {pooled}"
         );
         let changes = tables(fixture.commit(pooled, &[update("spare='y'", 4)]));
         let (recorded, keys) = self::keys(&changes[A]);
-        assert_eq!(*keys, BTreeMap::from([(id(4), RowChange::Unchanged)]));
+        assert_eq!(*keys, BTreeMap::from([(id(A, 4), RowChange::Unchanged)]));
         assert!(recorded.as_ref().unwrap().old);
     }
 }
@@ -450,7 +451,11 @@ fn a_flag_change_reinstalls_the_triggers() {
             let changes = tables(fixture.commit(pooled, &[format!(r#"UPDATE "p.a" SET n={n}"#)]));
             let before = if old { row(1, n - 1) } else { Image::Unknown };
             let (_, keys) = keys(&changes[A]);
-            assert_eq!(keys[&id(1)], changed(before, row(1, n)), "pooled {pooled}");
+            assert_eq!(
+                keys[&id(A, 1)],
+                changed(before, row(1, n)),
+                "pooled {pooled}"
+            );
         }
     }
 }
@@ -462,7 +467,7 @@ fn memory_pressure_drops_images_then_the_largest_table() {
         let mut fixture = Fixture::watched(Some((1 << 20, 0)));
         let changes = tables(fixture.commit(pooled, &[fill(B, 1, 200), fill(A, 1, 1200)]));
         assert!(matches!(
-            keys(&changes[A]).1[&id(1)],
+            keys(&changes[A]).1[&id(A, 1)],
             RowChange::Changed {
                 after: Image::Row(_),
                 ..
@@ -521,11 +526,7 @@ fn abandoned_transactions_release_their_memory() {
     };
     for ending in ["rollback", "failed", "expired", "dropped"] {
         let mut slots = fixture.pool.as_mut().unwrap().slots();
-        let deadline = crate::ipc::until(WAIT).unwrap();
-        slots
-            .begin(&mut fixture.db, key, deadline)
-            .unwrap()
-            .unwrap();
+        slots.begin(&mut fixture.db, key).unwrap().unwrap();
         slots
             .execute(
                 &mut fixture.db,
@@ -556,7 +557,7 @@ fn abandoned_transactions_release_their_memory() {
                     .unwrap();
                 assert!(result.is_err());
             }
-            "expired" => slots.expire(deadline).unwrap(),
+            "expired" => slots.expire(&mut fixture.db, key).unwrap(),
             _ => drop(slots),
         }
         assert_eq!(allowance.recorded(), 0, "{ending}");
@@ -595,10 +596,10 @@ fn views_at_the_cap_leave_room_for_a_small_write() {
         let before = fixture.registry.stats();
         let changes = tables(fixture.commit(
             pooled,
-            &[format!(r#"UPDATE "p.a" SET n=999 WHERE id='{}'"#, id(1))],
+            &[format!(r#"UPDATE "p.a" SET n=999 WHERE id='{}'"#, id(A, 1))],
         ));
         assert_eq!(
-            keys(&changes[A]).1[&id(1)],
+            keys(&changes[A]).1[&id(A, 1)],
             changed(Image::Unknown, row(1, 999))
         );
         assert!(matches!(fixture.pull(0, A), Outcome::Patch { .. }));
@@ -614,7 +615,7 @@ fn a_commit_of_100000_rows_keeps_keys() {
         let (_, keys) = keys(&changes[A]);
         assert_eq!(keys.len(), 100_000, "pooled {pooled}");
         assert_eq!(
-            keys[&id(100_000)],
+            keys[&id(A, 100_000)],
             changed(Image::Absent, row(100_000, 100_000))
         );
         assert_eq!(fixture.registry.allowance().recorded(), 0);
@@ -661,11 +662,7 @@ fn a_large_recording_takes_no_room_from_the_views() {
     let mut pool = fixture.pool.take().unwrap();
     let mut slots = pool.slots();
     let key = Key::new(NonZeroU64::MIN);
-    let deadline = crate::ipc::until(WAIT).unwrap();
-    slots
-        .begin(&mut fixture.db, key, deadline)
-        .unwrap()
-        .unwrap();
+    slots.begin(&mut fixture.db, key).unwrap().unwrap();
     let large = data::Statement {
         sql: fill(B, 101, 5000),
         params: Vec::new(),
@@ -734,7 +731,7 @@ fn a_wide_table_records_what_fits_in_the_arguments() {
             .collect();
         let definition = format!(
             r#"{{"name":"w","schema":{{"type":"object","additionalProperties":false,
-            "properties":{{"id":{{"type":"string","format":"uuid"}}{properties}}},"required":["id"]}}}}"#
+            "properties":{{"id":{{"type":"string","pattern":"^w_[0-9a-hjkmnp-tv-z]{{20}}$"}}{properties}}},"required":["id"]}}}}"#
         );
         let actor = &fixture.actor;
         fixture
@@ -778,7 +775,7 @@ fn a_wide_table_records_what_fits_in_the_arguments() {
             false,
             &[format!(
                 r#"INSERT INTO "p.w" (id,{first}) VALUES ('{}',1)"#,
-                id(1)
+                id("p.w", 1)
             )],
         );
         // The second write starts from the triggers which the first one left.
@@ -791,7 +788,7 @@ fn a_wide_table_records_what_fits_in_the_arguments() {
                 new.then_some(old),
                 "limit {limit}"
             );
-            let RowChange::Changed { before, after } = &keys[&id(1)] else {
+            let RowChange::Changed { before, after } = &keys[&id("p.w", 1)] else {
                 panic!("limit {limit}: unchanged");
             };
             assert_eq!(matches!(before, Image::Row(_)), old, "limit {limit}");

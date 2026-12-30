@@ -74,13 +74,13 @@ fn outcome(output: Output) -> Outcome {
 }
 
 fn id(row: usize) -> String {
-    format!("00000000-0000-4000-8000-{row:012}")
+    format!("t0_00000000{row:012}")
 }
 
 fn definition(table: usize) -> Definition {
     let text = format!(
         r#"{{"name":"T{table}","schema":{{"type":"object","additionalProperties":false,"properties":{{
-        "id":{{"type":"string","format":"uuid"}},
+        "id":{{"type":"string","pattern":"^t{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}},
         "name":{{"type":"string"}},
         "kind":{{"type":"string","enum":["a","b","c"]}},
         "qty":{{"type":"integer"}},
@@ -366,14 +366,7 @@ fn benchmark(tables: usize) {
                     .unwrap()
                     .unwrap();
             }
-            slots
-                .begin(
-                    &mut server.db,
-                    key,
-                    crate::ipc::until(Duration::from_secs(30)).unwrap(),
-                )
-                .unwrap()
-                .unwrap();
+            slots.begin(&mut server.db, key).unwrap().unwrap();
             open = true;
             read(&mut slots, &mut server, key, point(0));
         }
@@ -396,14 +389,7 @@ fn benchmark(tables: usize) {
         .map(|n| {
             let mut pool = Pool::open(&mut server.db).unwrap();
             let mut slots = pool.slots();
-            slots
-                .begin(
-                    &mut server.db,
-                    key,
-                    crate::ipc::until(Duration::from_secs(30)).unwrap(),
-                )
-                .unwrap()
-                .unwrap();
+            slots.begin(&mut server.db, key).unwrap().unwrap();
             let time = read(&mut slots, &mut server, key, point(n % ROWS));
             slots
                 .end(&mut server.db, &mut server.registry, key, false)

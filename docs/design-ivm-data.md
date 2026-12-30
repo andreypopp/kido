@@ -106,7 +106,7 @@ boolean, an integer, a number or a string, alone or nullable. All types
 support `enum`, `const`, `title` and `description`. Integers and numbers
 also support `minimum`, `maximum`, `exclusiveMinimum`,
 `exclusiveMaximum` and `multipleOf`. Strings also support `minLength`,
-`maxLength`, the `pattern` `\S` and the `format` `uuid`, `date-time`,
+`maxLength`, the `pattern` `\S` or of a row id and the `format` `uuid`, `date-time`,
 `date`, `time`, `email` or `uri`. An `anyOf` can contain only literal
 values and null, or one schema and null. `define` refuses all other
 keywords and forms. The error names the field and the keyword.
@@ -157,21 +157,37 @@ table or start a watch through that handle. When the callback returns,
 the handle expires. A client made from the handle expires with it.
 An abort stops the wait even if the callback does not stop.
 
-A tool joins the transaction of its caller if there is one. Otherwise
-its first `context.transact` starts a transaction for that invocation.
-Later callbacks use the same transaction. Wait for one callback to
-finish before starting another. The handler must wait for its last
-callback before it returns. Context operations cannot run outside
-the transaction while `begin` is pending. A client made before the
-first callback uses the current transaction when it sends a call.
+A tool joins the transaction of its caller if there is one, and the
+outermost owner commits. Otherwise each `context.transact` starts a
+transaction for that invocation and commits it when the callback ends.
+Wait for one callback to finish before starting another. If the handler
+returns before its callback, the call fails, and the transaction ends
+before the return is sent. `context.execute` and `context.call` use an
+inherited transaction, never one that the handler started.
+
+A callback that throws rolls back its own transaction, and the handler can
+catch the error. In a joined transaction it aborts the invocation and the
+whole transaction, even if the handler catches the error. There are no
+savepoints, because capture cannot undo a part of the recorded changes.
+Rollback must not hide the original error.
+
+`transact(work, { readOnly: true })` gives one snapshot and takes no lock.
+The broker refuses a write in it. A nested write transaction in a
+read-only one fails before its callback runs. In a write transaction,
+both forms join.
+
+In Node, the outer objects refuse work inside a callback: the service, the
+tool context, and each client made from them. The error names the correct
+form. Such a write would wait for the lock that its own caller holds.
+`webview/app/tools/node-guard.ts` keeps this state in one
+`AsyncLocalStorage` for all services of the process. The state closes
+before the commit or rollback, so later work of the same code is accepted.
+A tool handler starts outside of each callback. A page has no such guard;
+there a silent transaction ends with `expired`.
 
 The invocation adapter gives the handler only `context`. It keeps
-`finish` private and calls it once. The work includes the handler,
-JSON encoding, validation of the encoded result and reservation of
-space for the reply. Each of these steps must succeed before the
-owner can commit. A participant cannot commit the caller's transaction.
-A failed transaction callback aborts its invocation even if the handler
-catches the error. Rollback must not hide the original error.
+`finish` private and calls it once. A participant cannot commit the
+caller's transaction.
 
 The port must report a successful `begin` even after cancellation.
 This lets the owner roll back with an independent request. If the

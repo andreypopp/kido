@@ -29,8 +29,8 @@ export function checkSignal(signal?: AbortSignal): void {
   if (isAborted) throw cancelled();
 }
 
-function rejection(kind: ErrorKind) {
-  return Object.assign(new Error(`Service broker rejected the operation (${kind}).`), { kind });
+function rejection({ kind, message }: { kind: ErrorKind; message: string }) {
+  return Object.assign(new Error(message), { kind });
 }
 
 const expected = { enroll: "enrolled", auth: "authenticated", ready: "ready", list_services: "services" } as const;
@@ -56,19 +56,19 @@ type InvokeContext = { type: "invoke"; op: "describe"; name: string }
 type DataContext = { type: "define" | "watch" } | { type: "execute"; tx?: TxHandle }
   | { type: "execute_batch"; count: number } | { type: "next" | "unwatch"; watch: string };
 type Context = { type: SimpleOperation } | { type: "data"; op: DataContext } | InvokeContext | TransactionContext;
-type Root = { ending: boolean; executeRejected?: "invalid" | "conflict" };
+type Root = { ending: boolean };
 type Outcome = Reply | DataResult | InvokeOutcome | TxOutcome;
 type Clock = { deadline: number; timer: ReturnType<typeof setTimeout> };
 type Ticket = {
   operation: Context;
   caller?: PromiseWithResolvers<Outcome>;
-  original?: Clock;
+  /** No reply yet. */
+  waiting: boolean;
   listener?: ReturnType<typeof addAbortListener>;
   id?: number;
   cancel?: Clock;
   bytes: number;
   writing?: boolean;
-  executeRoot?: Root;
 };
 type Outgoing = { type: "operation"; ticket: Ticket; request: Operation }
   | { type: "cancel"; ticket: Ticket; target: number };
@@ -77,10 +77,8 @@ const MAX_ROOTS = 8;
 const MAX_CALLS = 8;
 export const RETURN_SLOTS = 8;
 const INVOKE_CREDIT = 2 * 1024 * 1024 + 1024;
-const CALL_MS = 55_000;
-const REQUEST_MS = 10_000;
-const DATA_MS = 50_000;
-const NEXT_MS = 65_000;
+// Only a cancel has a time limit: an operation can wait for the write lock.
+const CANCEL_WRITE_MS = 10_000;
 const CANCEL_ACK_MS = 15_000;
 const OUTGOING_BYTES = 32 * 1024 * 1024;
 const CONTROL_BYTES = 64 * 1024;
@@ -128,7 +126,6 @@ export class ToolsSocket {
   #watches = new Set<string>();
   #roots = new Map<TxHandle, Root>();
   #cleanup?: Ticket;
-  #txEnd?: Ticket;
   #blocked = false;
   #phase: Phase = "hello";
   #next = 1;
@@ -167,7 +164,7 @@ export class ToolsSocket {
     this.#roots.clear();
     for (const ticket of this.#tickets) {
       this.#release(ticket);
-      ticket.caller?.reject(ticket.id !== undefined && ticket.original && cancellation(ticket.operation) === "authoritative"
+      ticket.caller?.reject(ticket.id !== undefined && ticket.waiting && cancellation(ticket.operation) === "authoritative"
         ? unknownOutcome() : error);
     }
     this.#socket.destroy();
@@ -227,8 +224,6 @@ export class ToolsSocket {
   #release(ticket: Ticket) {
     this.#tickets.delete(ticket);
     if (this.#cleanup === ticket) this.#cleanup = undefined;
-    if (this.#txEnd === ticket) this.#txEnd = undefined;
-    clearTimeout(ticket.original?.timer);
     clearTimeout(ticket.cancel?.timer);
     this.#detach(ticket);
   }
@@ -238,18 +233,16 @@ export class ToolsSocket {
     ticket.listener = undefined;
   }
 
-  #clock(ticket: Ticket, ms: number): Clock {
-    return { deadline: performance.now() + ms, timer: setTimeout(() => this.#expire(ticket), ms) };
+  #clock(ms: number): Clock {
+    return { deadline: performance.now() + ms, timer: setTimeout(() => this.#expire(), ms) };
   }
 
   #expired(ticket: Ticket, now: number) {
-    return now >= Math.min(ticket.original?.deadline ?? Infinity, ticket.cancel?.deadline ?? Infinity);
+    return now >= (ticket.cancel?.deadline ?? Infinity);
   }
 
-  #expire(ticket: Ticket) {
-    const error = new Error("Service broker operation timed out.");
-    if (ticket.id !== undefined || lane(ticket.operation) !== "ordinary") this.#fail(error);
-    else this.#drop(ticket, error);
+  #expire() {
+    this.#fail(new Error("Service broker operation timed out."));
   }
 
   #drop(ticket: Ticket, error: Error) {
@@ -264,11 +257,7 @@ export class ToolsSocket {
       this.#drop(ticket, cancelled());
       return;
     }
-    if (this.#expired(ticket, performance.now())) {
-      this.#expire(ticket);
-      return;
-    }
-    ticket.cancel = this.#clock(ticket, REQUEST_MS);
+    ticket.cancel = this.#clock(CANCEL_WRITE_MS);
     const { operation } = ticket;
     if (cancellation(operation) === "early") {
       ticket.caller?.reject(cancelled());
@@ -284,16 +273,17 @@ export class ToolsSocket {
     let calls = 0;
     let returns = 0;
     let roots = this.#roots.size;
-    for (const { operation, original } of this.#tickets) {
+    for (const { operation, waiting } of this.#tickets) {
       const slot = lane(operation);
       if (slot === "return") returns++;
       if (slot === "ordinary") ordinary++;
       if (operation.type === "invoke" && operation.op === "call") calls++;
-      if (operation.type === "data" && operation.op.type === "watch" && original) watches++;
-      if (operation.type === "transaction" && operation.op.type === "begin" && original) roots++;
+      if (operation.type === "data" && operation.op.type === "watch" && waiting) watches++;
+      if (operation.type === "transaction" && operation.op.type === "begin" && waiting) roots++;
     }
+    // Keep places for one Unwatch and for the end of each root: the ends go out together.
     if (invokes === "return" ? returns >= RETURN_SLOTS
-      : ordinary >= MAX_OPERATIONS - Number(opening || watches > 0) - Number(beginning || roots > 0)
+      : ordinary >= MAX_OPERATIONS - Number(opening || watches > 0) - roots - Number(beginning)
         || beginning && roots >= MAX_ROOTS || opening && watches >= MAX_WATCHES
         || invokes === "call" && calls >= MAX_CALLS) {
       throw new Error("Service connection is busy.");
@@ -306,18 +296,14 @@ export class ToolsSocket {
   #submit(operation: { type: SimpleOperation }, signal?: AbortSignal): Promise<Reply>;
   #submit(operation: Operation, signal?: AbortSignal): Promise<Outcome> {
     const { frame, ...context } = "frame" in operation ? operation : { ...operation, frame: undefined };
-    const { type } = context;
     const bytes = lane(context) === "ordinary" ? frame?.bytes ?? 0 : 0;
     if (bytes) {
       let charged = bytes;
-      for (const ticket of this.#tickets) if (ticket.original || ticket.writing) charged += ticket.bytes;
+      for (const ticket of this.#tickets) if (ticket.waiting || ticket.writing) charged += ticket.bytes;
       if (charged > OUTGOING_BYTES - CONTROL_BYTES) throw new Error("Service connection is busy.");
     }
     const result = Promise.withResolvers<Outcome>();
-    const ticket: Ticket = { operation: context, caller: result, bytes };
-    const ms = type === "data" ? context.op.type === "next" ? NEXT_MS : DATA_MS
-      : type === "invoke" && context.op === "call" ? CALL_MS : type === "transaction" ? DATA_MS : REQUEST_MS;
-    ticket.original = this.#clock(ticket, ms);
+    const ticket: Ticket = { operation: context, caller: result, bytes, waiting: true };
     if (signal) ticket.listener = addAbortListener(signal, () => this.#abort(ticket));
     this.#tickets.add(ticket);
     this.#queue.push({ type: "operation", ticket, request: operation });
@@ -325,25 +311,24 @@ export class ToolsSocket {
     return result.promise;
   }
 
-  #canWrite(current: Ticket) {
+  #cancelsInTime() {
     const now = performance.now();
     for (const ticket of this.#tickets) {
       if (ticket.id !== undefined && this.#expired(ticket, now)) {
-        this.#expire(ticket);
+        this.#expire();
         return false;
       }
     }
-    if (!this.#expired(current, now)) return true;
-    this.#expire(current);
-    return false;
+    return true;
   }
 
   #pump() {
     while (!this.signal.aborted && !this.#blocked && this.#queue.length) {
-      let index = this.#txEnd ? -1 : this.#queue.findIndex(frame => lane(frame.ticket.operation) === "rollback");
+      // Each transaction sends one end, so the ends need no order among them.
+      let index = this.#queue.findIndex(frame => lane(frame.ticket.operation) === "rollback");
       if (index < 0) index = this.#queue.findIndex(frame => {
         const slot = lane(frame.ticket.operation);
-        return slot === "return" || slot === "commit" && !this.#txEnd;
+        return slot === "return" || slot === "commit";
       });
       if (index < 0) index = this.#queue.findIndex(frame => {
         const slot = lane(frame.ticket.operation);
@@ -352,26 +337,22 @@ export class ToolsSocket {
       if (index < 0) return;
       const outgoing = this.#queue[index]!;
       const { ticket, type } = outgoing;
-      if (!this.#canWrite(ticket)) continue;
+      if (!this.#cancelsInTime()) continue;
       try {
         if (this.#next > MAX_REQUEST_ID) this.#allocateId();
         const id = this.#next;
         const bytes = type === "cancel" ? encodeFrame("request", { type, id, target: outgoing.target }, "established")
           : "frame" in outgoing.request ? outgoing.request.frame.encode(id)
             : encodeFrame("request", { type: outgoing.request.type, id }, "established");
-        if (!this.#canWrite(ticket)) continue;
+        if (!this.#cancelsInTime()) continue;
         this.#allocateId();
         this.#queue.splice(index, 1);
         const { operation } = ticket;
         const slot = lane(operation);
         if (slot === "unwatch") this.#cleanup = ticket;
-        if (slot === "commit" || slot === "rollback") this.#txEnd = ticket;
         if (type === "operation") {
           ticket.id = id;
           if (operation.type === "ready") this.#acceptsEvents = true;
-          if (operation.type === "data" && operation.op.type === "execute" && operation.op.tx !== undefined) {
-            ticket.executeRoot = this.#roots.get(operation.op.tx);
-          }
         }
         this.#pending.set(id, { type, ticket });
         const queued = ticket.cancel;
@@ -382,12 +363,12 @@ export class ToolsSocket {
           if (error) this.#fail(new Error("Cannot write to the service broker."));
           else if (trackWrite) {
             ticket.writing = undefined;
-            if (!ticket.original && !ticket.cancel) this.#release(ticket);
+            if (!ticket.waiting && !ticket.cancel) this.#release(ticket);
           } else if (ticket.cancel === queued) {
-            if (this.#expired(ticket, performance.now())) this.#expire(ticket);
+            if (this.#expired(ticket, performance.now())) this.#expire();
             else {
               clearTimeout(queued?.timer);
-              ticket.cancel = this.#clock(ticket, CANCEL_ACK_MS);
+              ticket.cancel = this.#clock(CANCEL_ACK_MS);
             }
           }
         });
@@ -413,7 +394,7 @@ export class ToolsSocket {
     if (!outgoing) throw new Error();
     const { ticket, type } = outgoing;
     if (this.#expired(ticket, performance.now())) {
-      this.#expire(ticket);
+      this.#expire();
       return;
     }
     if (type === "cancel") {
@@ -430,11 +411,6 @@ export class ToolsSocket {
           ticket.caller = undefined;
           this.#fail(new Error("Service watch allocation is unconfirmed."));
           return;
-        } else if ((reply.kind === "invalid" || reply.kind === "conflict") && operation.op.type === "execute" && operation.op.tx !== undefined && ticket.executeRoot) {
-          const { tx } = operation.op;
-          const root = ticket.executeRoot;
-          root.executeRejected = reply.kind;
-          if (root.ending && this.#roots.get(tx) === root) this.#settleUnsentEnd(tx);
         }
       } else if (operation.type === "invoke") {
         if (reply.type === "invoke") {
@@ -443,39 +419,34 @@ export class ToolsSocket {
               || reply.outcome.type === "called" && line.length > INVOKE_CREDIT) throw new Error();
         } else if (reply.type !== "error") throw new Error();
       } else if (operation.type === "transaction") {
-        const root = operation.op.type === "begin" ? undefined : this.#roots.get(operation.op.tx);
         if (reply.type === "transaction") {
           if (!matchesTx(operation.op.type, reply.outcome)) throw new Error();
           if (reply.outcome.type === "begun") {
             const tx = reply.outcome.tx;
             if (this.#roots.has(tx)) throw new Error();
             this.#roots.set(tx, { ending: false });
-          } else if (reply.outcome.type === "committed" && root?.executeRejected) throw new Error();
+          }
         } else if (reply.type !== "error") throw new Error();
-        if (reply.type === "error" && operation.op.type === "rollback" && reply.kind === "refused" && root?.executeRejected) {
-          reply = { type: "transaction", id: reply.id, outcome: { type: "rolled_back" } };
-        }
-        if (reply.type === "error" && (reply.kind === "unknown_outcome" || operation.op.type === "rollback"
-            || operation.op.type === "commit" && reply.kind === "refused" && !root?.executeRejected)) {
-          ticket.caller?.reject(rejection(reply.kind));
+        // Each other reply proves that the broker closed the transaction.
+        if (reply.type === "error" && reply.kind === "unknown_outcome") {
+          ticket.caller?.reject(rejection(reply));
           ticket.caller = undefined;
           this.#fail(new Error("Service transaction outcome is unconfirmed."));
           return;
         }
         if (operation.op.type !== "begin") this.#roots.delete(operation.op.tx);
       } else if (reply.type !== expected[operation.type] && reply.type !== "error") throw new Error();
-      clearTimeout(ticket.original?.timer);
-      ticket.original = undefined;
+      ticket.waiting = false;
       this.#detach(ticket);
       if (reply.type === "error") {
         if (operation.type === "ready") this.#acceptsEvents = false;
         const slot = lane(operation);
         if (slot === "return" && reply.kind === "refused") {
-          // The broker can expire or interrupt a call before it sees its Return.
+          // The broker can interrupt a call before it sees its Return.
           ticket.caller?.resolve({ type: "returned" });
         } else {
           const error = reply.kind === "cancelled" && operation.type !== "transaction" ? cancelled()
-            : reply.kind === "unknown_outcome" ? unknownOutcome() : rejection(reply.kind);
+            : reply.kind === "unknown_outcome" ? unknownOutcome() : rejection(reply);
           if (reply.kind === "unknown_outcome" && (operation.type === "ready"
               || operation.type === "invoke" && operation.op === "register")) {
             ticket.caller?.reject(error);
@@ -493,7 +464,7 @@ export class ToolsSocket {
       ticket.caller = undefined;
     }
     this.#pending.delete(reply.id);
-    if (!ticket.original && !ticket.cancel && !ticket.writing) this.#release(ticket);
+    if (!ticket.waiting && !ticket.cancel && !ticket.writing) this.#release(ticket);
   }
 
   #receiveData(op: DataContext, outcome: DataResult) {
@@ -510,19 +481,6 @@ export class ToolsSocket {
     } else if (op.type === "unwatch") this.#watches.delete(op.watch);
   }
 
-  #settleUnsentEnd(tx: TxHandle) {
-    const index = this.#queue.findIndex(({ ticket: { operation } }) =>
-      operation.type === "transaction" && operation.op.type !== "begin" && operation.op.tx === tx);
-    const root = this.#roots.get(tx);
-    if (index < 0 || !root?.executeRejected) return;
-    const ticket = this.#queue[index]!.ticket;
-    this.#queue.splice(index, 1);
-    this.#roots.delete(tx);
-    this.#release(ticket);
-    if (lane(ticket.operation) === "rollback") ticket.caller?.resolve({ type: "rolled_back" });
-    else ticket.caller?.reject(rejection(root.executeRejected));
-  }
-
   transaction(op: TxOperation, signal?: AbortSignal): Promise<TxOutcome> {
     let ownsEnd = false;
     try {
@@ -534,10 +492,6 @@ export class ToolsSocket {
         root.ending = true;
         ownsEnd = true;
         if (!isTxOperation(op)) throw new Error("Invalid service transaction operation.");
-        if (root.executeRejected) {
-          this.#roots.delete(op.tx);
-          return op.type === "rollback" ? Promise.resolve({ type: "rolled_back" }) : Promise.reject(rejection(root.executeRejected));
-        }
       } else {
         if (!isTxOperation(op)) throw new Error("Invalid service transaction operation.");
         checkSignal(signal);
@@ -593,22 +547,18 @@ export class ToolsSocket {
     if (this.#exchange) throw new Error("Service connection is busy.");
   }
 
-  #deadline(deadline: number) {
-    if (performance.now() >= deadline) {
-      this.#fail(new Error("Service broker operation timed out."));
-      this.signal.throwIfAborted();
-    }
-  }
-
-  async #send<T>(line: Uint8Array, decode: (line: Buffer) => T, deadline: number): Promise<T> {
-    this.#deadline(deadline);
+  async #send<T>(line: Uint8Array, decode: (line: Buffer) => T, deadline?: number): Promise<T> {
+    const late = () => {
+      const late = deadline !== undefined && performance.now() >= deadline;
+      if (late) this.#fail(new Error("Service broker operation timed out."));
+      return late;
+    };
+    if (late()) this.signal.throwIfAborted();
     const result = Promise.withResolvers<T>();
     let reply: { value: T } | undefined;
     let flushed = false;
     const complete = () => {
-      if (performance.now() >= deadline) {
-        this.#fail(new Error("Service broker operation timed out."));
-      } else if (flushed && reply) {
+      if (!late() && flushed && reply) {
         this.#exchange = undefined;
         result.resolve(reply.value);
       }
@@ -621,7 +571,8 @@ export class ToolsSocket {
         complete();
       },
     };
-    const timer = setTimeout(() => this.#fail(new Error("Service broker operation timed out.")), deadline - performance.now());
+    const timer = deadline === undefined ? undefined
+      : setTimeout(() => this.#fail(new Error("Service broker operation timed out.")), deadline - performance.now());
     try {
       try {
         this.#socket.write(line, error => {
@@ -639,7 +590,7 @@ export class ToolsSocket {
     if (this.#phase !== "hello") throw new Error("Invalid service connection phase.");
     const reply = await this.#send(encodeFrame("clientHello", hello), bytes => decodeFrame("serverHello", bytes), this.#helloDeadline);
     if (reply.type === "refused") {
-      const error = rejection(reply.kind);
+      const error = rejection(reply);
       this.#fail(error);
       throw error;
     }
@@ -678,15 +629,14 @@ export class ToolsSocket {
     const allowed = type === "enroll" ? this.#phase === "welcomed"
       : type === "auth" && (this.#phase === "welcomed" || this.#phase === "enrolled");
     if (!allowed) throw new Error("Invalid service connection phase.");
-    const deadline = performance.now() + REQUEST_MS;
     const id = this.#allocateId();
     const reply = await this.#send(encodeFrame("request", { ...request, id } as Request, "pre_auth"), bytes => {
       const reply = decodeFrame("reply", bytes, "pre_auth");
       if (reply.type === "event" || reply.id !== id || (reply.type !== "error" && reply.type !== expected[type])) throw new Error();
       return reply;
-    }, deadline);
+    });
     if (reply.type === "error") {
-      const error = rejection(reply.kind);
+      const error = rejection(reply);
       this.#fail(error);
       throw error;
     }

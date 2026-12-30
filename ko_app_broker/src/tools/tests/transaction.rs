@@ -1,5 +1,5 @@
 use ko_wire::protocol::tools::{
-    data,
+    Message, data,
     transaction::{Handle, Operation, Outcome},
 };
 
@@ -32,8 +32,17 @@ impl Harness {
         self.tools.take_transaction(lease).unwrap()
     }
 
-    fn root(&mut self, peer: &UnixStream, n: u32) -> Handle {
-        send(peer, control(n, Operation::Begin { invocation: None }));
+    pub(super) fn root(&mut self, peer: &UnixStream, n: u32) -> Handle {
+        send(
+            peer,
+            control(
+                n,
+                Operation::Begin {
+                    invocation: None,
+                    read_only: false,
+                },
+            ),
+        );
         let call = self.transaction(n);
         assert_eq!(call.execute, None);
         assert_eq!(call.job.operation(), JobOp::Begin);
@@ -268,21 +277,19 @@ fn refused_commit_vetoes_pending_execute_but_preserves_explicit_rollback() {
     h.tools.reject_unsent(execute).unwrap();
     h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 4)));
     let mut reader = BufReader::new(&peer);
-    for (n, kind) in [(3, ErrorKind::Cancelled), (4, ErrorKind::Refused)] {
-        assert_eq!(
-            mux_reply(&mut reader),
-            Reply::Error {
-                id: id(n),
-                kind,
-                message: message(kind).unwrap()
-            }
-        );
-    }
+    let error = |n, kind| Reply::Error {
+        id: id(n),
+        kind,
+        message: message(kind).unwrap(),
+    };
+    assert_eq!(mux_reply(&mut reader), error(3, ErrorKind::Cancelled));
     let cleanup = h.tools.take_rollback().unwrap();
     h.tools.transaction_dispatched(cleanup).unwrap();
     h.tools
         .complete_transaction(cleanup, TransactionResult::RolledBack)
         .unwrap();
+    // The commit replies after the close is confirmed.
+    assert_eq!(h.reply(&peer), error(4, ErrorKind::Refused));
 
     let tx = h.root(&peer, 5);
     send(&peer, control(6, Operation::Rollback { tx: tx.clone() }));
@@ -326,7 +333,16 @@ fn refused_commit_vetoes_pending_execute_but_preserves_explicit_rollback() {
 fn undeliverable_begin_retires_the_peer_and_stages_cleanup_without_a_lease() {
     let mut h = Harness::new();
     let (peer, _) = authenticated(&mut h);
-    send(&peer, control(2, Operation::Begin { invocation: None }));
+    send(
+        &peer,
+        control(
+            2,
+            Operation::Begin {
+                invocation: None,
+                read_only: false,
+            },
+        ),
+    );
     let begin = h.transaction(2).job;
     h.tools.transaction_dispatched(begin).unwrap();
     h.tools
@@ -351,11 +367,23 @@ fn undeliverable_begin_retires_the_peer_and_stages_cleanup_without_a_lease() {
 fn transaction_reports_storage_rejection_but_cannot_confirm_cleanup_failure() {
     let mut h = Harness::new();
     let (peer, _) = authenticated(&mut h);
-    send(&peer, control(2, Operation::Begin { invocation: None }));
+    send(
+        &peer,
+        control(
+            2,
+            Operation::Begin {
+                invocation: None,
+                read_only: false,
+            },
+        ),
+    );
     let begin = h.transaction(2);
     h.tools.transaction_dispatched(begin.job).unwrap();
     h.tools
-        .complete_transaction(begin.job, TransactionResult::Rejected(ErrorKind::Invalid))
+        .complete_transaction(
+            begin.job,
+            TransactionResult::Rejected(ErrorKind::Invalid, None),
+        )
         .unwrap();
     assert_eq!(
         h.reply(&peer),
@@ -395,4 +423,50 @@ fn transaction_reports_storage_rejection_but_cannot_confirm_cleanup_failure() {
         h.tools.reject_unsent(rollback).unwrap_err().kind(),
         io::ErrorKind::Other
     );
+}
+
+#[test]
+fn the_commit_after_an_own_failed_statement_repeats_its_text() {
+    let mut h = Harness::new();
+    let (peer, _) = authenticated(&mut h);
+    let tx = h.root(&peer, 2);
+    send(
+        &peer,
+        Request::Data {
+            id: id(3),
+            op: protocol::decode(
+                br#"{"type":"execute","statement":{"sql":"SELECT nope","params":[]}}"#,
+            )
+            .unwrap(),
+            tx: Some(tx.clone()),
+        },
+    );
+    let call = h.transaction(3);
+    h.tools.transaction_dispatched(call.job).unwrap();
+    let text = Message::try_from("no such column: nope".to_owned()).unwrap();
+    h.tools
+        .complete_transaction(
+            call.job,
+            TransactionResult::Rejected(ErrorKind::Invalid, Some(text.clone())),
+        )
+        .unwrap();
+    let refused = |n| Reply::Error {
+        id: id(n),
+        kind: ErrorKind::Invalid,
+        message: text.clone(),
+    };
+    assert_eq!(h.reply(&peer), refused(3));
+    send(&peer, control(4, Operation::Commit { tx }));
+    h.until(|tools| {
+        tools
+            .peers
+            .iter()
+            .any(|peer| peer.last == Some(id(4)) && peer.transaction_ready())
+    });
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    // No job for storage: the manager replies at once.
+    assert!(h.tools.take_transaction(lease).is_none());
+    assert_eq!(h.reply(&peer), refused(4));
 }

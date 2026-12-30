@@ -8,7 +8,7 @@ use rusqlite::{ErrorCode, Transaction, TransactionState};
 use uuid::Uuid;
 
 use super::super::function_error;
-use super::{check_transaction, query, schema};
+use super::{check_transaction, query, schema, verdicts::Verdicts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::storage) struct SchemaVersion(i64);
@@ -27,6 +27,8 @@ pub(super) struct Schema {
     /// The table of each b-tree of `main`, by root page. The program check trusts it,
     /// so a wrong entry is a security fault.
     pub(super) roots: BTreeMap<i64, String>,
+    /// What the program check found, which dies with this schema.
+    pub(super) verdicts: Verdicts,
 }
 
 #[derive(Debug)]
@@ -100,6 +102,15 @@ impl SchemaStore {
             store: self.clone(),
             ddl: Cell::new(false),
             failed: Cell::new(false),
+            no_ddl: false,
+        }
+    }
+
+    /// For a transaction which cannot change the schema.
+    pub(in crate::storage) fn transaction_without_ddl(&self) -> SchemaTx {
+        SchemaTx {
+            no_ddl: true,
+            ..self.transaction()
         }
     }
 
@@ -120,6 +131,7 @@ pub(in crate::storage) struct SchemaTx {
     store: SchemaStore,
     ddl: Cell<bool>,
     failed: Cell<bool>,
+    no_ddl: bool,
 }
 
 impl SchemaTx {
@@ -160,7 +172,7 @@ impl SchemaTx {
         }
         let compiled = Compiled::read(tx, version)?;
         // A write transaction can hold DDL that another `SchemaTx` marked.
-        if tx.transaction_state(Some("main"))? == TransactionState::Write {
+        if !self.no_ddl && tx.transaction_state(Some("main"))? == TransactionState::Write {
             return Ok(compiled);
         }
         Ok(self.store.lock()?.insert(compiled))

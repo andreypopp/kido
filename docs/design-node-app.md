@@ -573,7 +573,8 @@ from plain records and arrays. It does not call schema accessors.
 
 To make several operations atomic, use `service.transact(async tx => …)`.
 Inside that callback use `tx.execute`, `tx.call` or `tx.client<T>`.
-A direct operation on the service does not use a callback's transaction.
+The service itself refuses work there, because it would wait for the lock
+that its own caller holds.
 The SDK sends a transaction handle only on a scoped SQL statement or
 tool call. It does not expose the handle value to service code. See
 [Transaction callbacks](design-ivm-data.md#transaction-callbacks).
@@ -625,8 +626,13 @@ start before the client writes `ready()`, even if the frame ends after
 that write. A handler can start work before the promise for `ready()`
 resumes. A second `ready()` fails
 locally and does not prevent a list on the same connection.
-The client does not show the broker's
-error text, which can contain private data.
+An error from the broker has the
+broker's `message` and its `kind`. The message of a statement error has
+the text of SQLite or of the broker's check, and it can be only about
+the app's own statement. A storage fault has a fixed text, and so does
+the caller of a nested tool. The page gets the same message. A function
+that the authorizer refuses gives `refused`. A rejected watch gives the
+same kind as `execute`: `invalid` or `refused`.
 
 Cancellation before the first write sends nothing. After dispatch,
 the client sends a separate `cancel` request for the original ID. It
@@ -643,24 +649,14 @@ result is known, the call rejects with an error whose `kind` is
 `unknown_outcome`. A missing acknowledgement cannot change a known
 result.
 
-Wait for a dispatched `begin` or commit even if the caller cancels.
-If the socket cannot confirm commit, it ends the connection and
-reports `unknown_outcome`. It must not try to undo a possible commit.
-An unconfirmed begin or rollback also ends the connection. See
+Wait for a dispatched `begin` or commit even if the caller cancels. The
+client sends exactly one commit or rollback for each `begun`. Each reply
+to it except `unknown_outcome` proves that the broker closed the
+transaction, and only `committed` means that something was saved. After
+`unknown_outcome` the client ends the connection. It must not try to undo
+a possible commit. A `begin` that gets an error has no transaction. See
 [Transaction callbacks](design-ivm-data.md#transaction-callbacks) for
-ownership and cancellation. A terminal `cancelled` reply to `begin` or
-commit means the broker owns any remaining cleanup. A `cancel_ack`
-alone does not give that guarantee.
-
-For a valid scoped `execute` on an authenticated connection, a broker
-reply of `invalid` or `conflict` means that storage rejected the
-statement and closed the transaction. The socket records that kind only
-for the matching
-owned root. It can then finish rollback locally and preserve the original
-SQL error. A local validation error or a generic `refused` reply does
-not prove that storage closed the transaction. If a commit is refused
-and the socket cannot confirm closure, preserve the refusal and end
-the connection.
+ownership and cancellation.
 
 The [data client](design-ivm-data.md#data-client) owns watch cleanup.
 The transport sends `unwatch` without waiting for a pending `next`.
@@ -668,20 +664,16 @@ Only an `unwatched` reply for the same ID confirms cleanup. If the
 client cannot confirm cleanup, it ends that connection before it
 releases the slot. The watch reports a cleanup error through `close()`.
 
-The welcome has five seconds. Enrollment, authentication, `ready()`
-and `listServices()` each have ten seconds. A transaction or data
-request has 50 seconds, except that `next` has 65 seconds. A tool call
-has 55 seconds. These deadlines include the wait to write and the
-time to read the reply. A pending `next` can wait 20 seconds at the
-worker before it returns an idle result. A cancel
-has a separate deadline. The client allows ten seconds for the write
-and then 15 seconds for the acknowledgement. It does not extend the
-original request's deadline.
+The welcome has five seconds. No other request has a time limit, because
+each can wait for the write lock or run for a long time. The broker
+closes the connection if it cannot continue. A cancel has ten seconds for
+the write and then 15 seconds for the acknowledgement, which the broker
+sends at once, also while the work still runs. After the acknowledgement
+the client waits for the end of the work without a limit.
 
-Before each write, the client checks the deadlines of all dispatched
-calls. Expiry before dispatch removes only that call, except when
-cleanup is necessary. Expiry after dispatch, a malformed frame or an
-unexpected reply ends that connection. An idle authenticated connection
+Before each write, the client checks the deadlines of the cancels. A
+late cancel, a malformed frame or an unexpected reply ends the
+connection. An idle authenticated connection
 has no deadline. The client does not retry a request or reconnect.
 
 ## Service tool definitions and calls
@@ -727,7 +719,7 @@ invocations, including pending replies. Argument text in use and result
 text pending delivery each have an 8 MiB limit. The port must reserve
 capacity for control traffic. Accepting a return commits the port to
 drain its reply even if the invocation is then interrupted. A broker
-refusal of a stale return can occur after an interrupt or expiry. It
+refusal of a stale return can occur after an interrupt. It
 completes that return without closing the connection. A transport
 failure is different: the client cannot confirm delivery.
 
@@ -739,20 +731,18 @@ stops admission and cancels outstanding work. It does not wait for
 uncooperative service code.
 
 A handler can use `ctx.execute` and `ctx.transact`. If the caller used a
-transaction, the handler joins it. Otherwise `ctx.transact` starts a
-transaction on first use. Later operations on the same context use
-that transaction. For example, a todo handler can schedule an event
+transaction, the handler joins it. Otherwise each `ctx.transact` is a
+transaction of its own, and commits when its callback ends. For example, a todo handler can schedule an event
 through `tx.client<Calendar>("calendar")` and then insert the todo with
 `tx.execute`. A failure in the insert rolls back both writes. The
 calendar handler sees the todo service as its caller, not the original
 caller of the todo tool.
 
-Only the owner can commit. For a transaction that a handler starts,
-the SDK checks the encoded result and reserves space for the reply
-before it asks for commit. Ending the handler context does not cancel
-the separate wait for commit or the return to the broker. A return can
-fail after commit. Never retry a call on the assumption that a missing
-reply means rollback.
+Only the owner can commit. A result that fails validation after
+`ctx.transact` does not undo that commit. A handler that must undo
+everything puts all its work into one callback. A return can fail after
+commit. Never retry a call on the assumption that a missing reply means
+rollback.
 
 ## Local service credentials
 
@@ -909,12 +899,15 @@ not replay a failed request or reload the page into a different grant.
 Loss of a reply is not proof of rollback.
 
 A document can have three watches and four ordinary requests in flight.
-A separate request can close a watch or finish a transaction. The page
-limits the transaction callback to 20 seconds. The server rolls back an
-abandoned transaction after 25 seconds and closes a watch after 90
-seconds without a pull. Build replacement ends the previous build's
-operations and releases its handles before the new build uses the
-connection.
+A separate request can close a watch or finish a transaction. An
+operation has no time limit. The server sends the head of the response
+when it admits the request, because Kido.app waits at most 40 seconds for
+it. The body follows when the operation ends, and carries its error. This
+limit still applies to a server function that returns one value. If the page goes away, its
+open requests end, and the server cancels their operations. A watch or a
+transaction without an open request ends after 90 seconds. Build
+replacement ends the previous build's operations and releases its handles
+before the new build uses the connection.
 
 ## Dashboard service modules
 
@@ -1564,7 +1557,7 @@ and the transaction checks in "Service catalog". A sequence number
 identifies the operation on this connection only. It must increase
 even after a refusal. It is not a request ID from a service. The
 child returns the sequence and either the effective service metadata
-or a refusal. A name conflict, an invalid credential or a busy writer
+or a refusal. A name conflict, an invalid credential or a full disk
 does not end the connection. A framing error, a repeated sequence or a storage
 error ends it. The caller must wait for the full reply before it sends
 another request. The child checks for early input even while it waits
@@ -1597,9 +1590,8 @@ loses access. Drain each receipt once, even after retirement.
 
 The link carries many jobs at once. The first record of a job prepares
 it. It does not authorize the child to run it. Immediately before the
-first byte of the `go` record, check the lease, the ticket and the
-deadline again. From that byte on, the job counts as dispatched and the
-admission deadline no longer applies. A prepared job without `go` does not
+first byte of the `go` record, check the lease and the ticket again.
+From that byte on, the job counts as dispatched. A prepared job without `go` does not
 start and does not hold back the jobs of other peers. The jobs of one
 peer or one transaction run in the order of their `go` records.
 
@@ -1647,12 +1639,34 @@ batch or transaction.
 
 A `cancel` works in each state of a job. A job that has not started ends
 as cancelled. A running statement stops, and its write is rolled back.
-After the commit starts, the real result counts. A dispatched job of a
-transaction ignores a `cancel`: its owner requests a rollback instead.
+After the commit starts, the real result counts. A cancelled `begin` or
+statement of a transaction also ends the transaction.
 The first read and the refresh of a watch do not stop, because an
 interrupted refresh would rebuild the watches of all services. A storage
 error stays fatal even if its job is cancelled. If the supervisor
 disconnects, the child stops the running statement of any job.
+
+The storage thread never waits inside SQLite: the holder of the write lock
+runs on the same thread. So one queue in order of arrival holds everything
+that needs the lock: writes, batches, definitions, transactions,
+enrollment, authentication and tool registration. A job waits there
+before it takes a connection. A transaction takes the lock at its start.
+Reads and watches do not wait for it. `SQLITE_BUSY` is thus a fault of the
+broker.
+
+A transaction has no time limit. The storage process rolls back the
+holder of the lock only if another job waits for the lock and the holder
+ran no statement for ten seconds. The count starts at the end of its last
+statement or at the start of the wait, whichever is later. The owner then
+gets `expired`. A read-only transaction has a snapshot and no lock. It has
+a connection of its own, but uses a read thread only while a statement
+runs. If the WAL is so large that it must be reset, one that ran no
+statement for ten seconds also expires.
+
+A full disk in a `COMMIT` is not an unknown outcome. The storage thread
+asks SQLite if the transaction is still open, rolls it back, and replies
+`busy`. All commits go through one function in
+`ko_app_broker/src/storage.rs`.
 
 The same dispatch rule applies to a transaction across tool calls.
 The private request carries a storage key, not the public handle. For
@@ -1725,13 +1739,10 @@ as the same user and changes a path during a filesystem call.
 limits and registers the SQL functions. UUID and timestamp conversion
 preserve nulls. Timestamp conversion gives UTC text of fixed width so
 text order matches time order. Random UUID generation is not a
-deterministic function. A transaction has a separate SQLite progress
-budget from the wait for a database lock. The progress check applies
-only to that job. A failed operation rolls back before the next job.
+deterministic function. A failed operation rolls back before the next job.
 
-SQLite cannot check the progress budget inside one function call. A call
-on very large text can run past the deadline and hold the storage
-worker. For example, one `replace` with a search text of 500 KB on 1 MiB
+SQLite cannot check for a cancel inside one function call. A call on
+very large text can thus hold the storage thread or a read thread. For example, one `replace` with a search text of 500 KB on 1 MiB
 of text took between 5 and 8 seconds in a release build. Storage sets no
 size limit to prevent this. The service must limit the text that it
 gives to such a function.
@@ -1744,20 +1755,19 @@ send messages. The storage owner must use a private key for each
 reservation. A frame handle is not that key. Do not send the key to
 a service or use a client-supplied value to select a storage slot.
 
-Reserve a slot before starting a transaction. The 30-second lifetime
-starts at reservation. A session can have up to eight reservations,
-including those that are starting or closing. Check the deadline
-before processing work. An invocation that owns a new transaction
-must be live on the requesting provider. The caller of the frame
-manager must verify this binding.
+A transaction has no lifetime here; storage ends a silent holder of the
+write lock. An invocation that owns a new transaction must be live on the
+requesting provider, and it can have one open transaction at a time. The
+caller of the frame manager must verify this binding. The limit of open
+transactions for a connection only bounds the memory of a faulty client.
 
 A frame belongs to one authenticated connection generation. Give each
 frame a fresh random handle. Only the top frame can run a statement
 or enter another call. For example, when a to-do service calls a
 calendar service, suspend the to-do frame and give the calendar
 service a new handle for the same transaction. Do not let either
-service use the suspended handle. The limit is 32 frames, including
-the root. Resume the caller only after the matching child returns
+service use the suspended handle. The limit of frames ends an endless
+recursion. Resume the caller only after the matching child returns
 successfully with no statement or nested call pending. A participant
 remains a participant after its frame returns. A return does not commit
 an independent transaction that the provider started for this
@@ -1766,9 +1776,20 @@ the return, unless commit was already dispatched.
 
 A failed statement or child call, cancellation, expiry or loss of any
 participant invalidates the entire stack. If the owner cannot receive
-a successful begin reply, invalidate its frame. Drain outstanding
-storage work and request rollback once if the transaction is still
-open. A rollback is mandatory even if the original request is stale.
+a successful begin reply, invalidate its frame. Stop a statement that
+runs, drain outstanding storage work, and request rollback once if the
+transaction is still open. A rollback is mandatory even if the original
+request is stale.
+
+The frame manager keeps the root of a closed transaction until its owner
+ends it, with the first reason for the close. It needs no storage work or
+lock. A rollback of it gets `rolled_back`, and a commit gets the reason. A
+new statement or call of the owner also gets the reason, but does not end
+it. If the close still runs in storage, the reply to the end waits for it.
+Thus an error in a nested tool cannot look like an unknown outcome to its
+caller. The record also goes away with the connection of the owner, or
+with the return or interrupt of its invocation.
+
 Interrupt each outstanding child call once. Do not interrupt a call
 that has already returned. Reject a stale frame or a wrong connection
 without changing the transaction. If an authorized call exceeds a
@@ -1781,15 +1802,13 @@ worker. Record the transfer only when the write succeeds. If the
 socket blocks, check again on the next attempt. Before this transfer, a
 cancelled commit requires rollback. After the transfer, drain the
 result even if the owner disconnects. Do not issue a rollback or retry
-the commit. Keep the reservation until storage confirms that the
-transaction is closed. A late reply must not release a different
-reservation.
+the commit. A late reply must not release a different transaction.
 
 A refusal from storage proves closure only if storage confirms that
 no transaction remains for that key. Do not treat a dispatch refusal
 as such a reply. If a statement or commit did not reach the worker,
 the open transaction still needs rollback. If the worker cannot
-confirm closure, keep the slot reserved and stop the broker.
+confirm closure, stop the broker.
 
 ## Live service tool routing
 
@@ -1837,14 +1856,15 @@ connection and the caller's ticket.
 The transport must check membership again and reserve space for
 the invocation, reply and interrupt before it takes the invocation.
 This transfer is the dispatch boundary. Before dispatch, cancellation
-or expiry prevents execution. After dispatch, if the call expires, the
-caller cancels, delivery fails or the provider leaves, the effects can
-be unknown. Send an interrupt when possible. Do not retry.
+prevents execution. After dispatch, if the caller cancels, delivery
+fails or the provider leaves, the effects can be unknown. Send an
+interrupt when possible. Do not retry. If the call has a transaction
+handle and storage confirms that the transaction closed, nothing was
+saved, so the caller gets the reason for the close.
 
-The transport arms the earliest deadline and expires due calls
-before it processes returns. The call deadline starts when the router
-reserves a provider. Neither activity on that connection nor a nested
-call extends the deadline. Only the chosen connection can return a
+A call has no time limit, because the tool can wait for the write lock or
+run for a long time. It ends with its return, a cancel, or the loss of
+one of the two connections. Only the chosen connection can return a
 result, and only once. The router returns actions to the transport
 directly. It does not keep a queue for slow peers or a history of
 completed calls. The transport must release each reservation once,
@@ -1992,8 +2012,8 @@ transaction through a statement or call.
 A provider can start one transaction for an active invocation that
 it owns, unless the invocation already has an inherited frame. The
 transport checks the invocation ID and the connection before accepting
-the request. A second begin for that invocation is not permitted, even
-after the first transaction ends. A return does not commit unfinished
+the request. The invocation can begin another transaction after the first
+one ends, but not beside it. A return does not commit unfinished
 work. The broker rolls it back unless the commit was already sent.
 In that case it waits for the storage result.
 
@@ -2014,13 +2034,8 @@ request ID to match them. The client reserves an ordinary request slot
 for `unwatch`. A supervisor that must release an undelivered watch uses
 the storage link directly, not a client request slot.
 
-The queue deadline applies until the supervisor takes the operation.
-The deadline on the call then limits admission to storage, not the
-return of a result. Storage starts its own deadline at dispatch. The
-transport allows time for both steps, including the idle wait for
-`next`. Expiry of the admission deadline alone does not invalidate a
-returned result. None of these deadlines extends an input or output
-deadline.
+No deadline limits the wait of an operation or its result. Input and
+output have deadlines of their own.
 
 Transactional statements use the authenticated service of the active
 frame. The worker receives a private key, not the public handle. The
@@ -2031,22 +2046,15 @@ cancelled commit requires rollback. If the owner tries to commit while
 a statement or child call is pending, the broker refuses the commit
 and aborts the transaction. It preserves any rollback already in
 progress and its reply. After dispatch of a commit, the broker must
-drain the commit result. Cancellation or expiry cannot replace that
-result. The storage link has a separate deadline for the reply. If it
-cannot confirm the outcome, the broker cannot retry or infer rollback.
+drain the commit result. Cancellation cannot replace that
+result. If the storage link cannot confirm the outcome, the broker cannot
+retry or infer rollback.
 
 Rollback has priority over ordinary jobs. It does not need a live
 client, an available client request slot or a fresh lease. The broker
 can process a storage acknowledgment while the observer has a partial
 record. It must not write to a client until it has a fresh lease. The
 broker stops if it cannot confirm that storage closed a transaction.
-
-For an authenticated client with valid request IDs, an `invalid` or
-`conflict` reply to a well-formed transactional `execute` means that
-storage rejected the statement and closed the transaction. Preserve
-this error. A local
-validation error or a `refused` reply to a later rollback does not by
-itself prove that the transaction closed.
 
 The supervisor drains cancellation and retirement notices before it
 takes more work. A call to `take_data` can itself detect a retirement
@@ -2104,11 +2112,10 @@ The project can supply an existing database. Before it reads the
 identities, the owner checks the definitions of all private tables.
 A matching table name and column list are not sufficient: a view can
 supply a false identity, and a trigger can change other data during
-enrollment. At open, the owner checks all service rows and the
-integrity of the catalog and its indexes in one read snapshot with a
-progress budget. Each write transaction checks the schema again and
-compares the database identity with the one from open. It checks only
-the service rows that the operation addresses. Invalid stored values
+enrollment. At open, the owner checks all service and tool rows in one
+read snapshot (see "What open checks"). Each write transaction checks
+the schema again and compares the database identity with the one from
+open. It checks only the service rows that the operation addresses. Invalid stored values
 are database errors, not evidence that a name is available.
 
 Enrollment reserves a name and assigns a random service ID. The
@@ -2158,11 +2165,8 @@ The child uses one SQLite connection for catalog operations and
 single-job service work. It checks the control socket before it runs
 a data job. A partial data record or a blocked data reply must not
 prevent a catalog operation or shutdown. An ordinary statement and
-an atomic batch each use a deferred transaction. A read can thus see
-committed rows while a tool call holds a write lock. SQLite determines
-whether the statement needs the lock. The worker does not inspect the
-first word of the statement or run it twice. It can report contention
-only after it knows the operation did not commit.
+an atomic batch each use one transaction. A read can see committed rows
+while a tool call holds the write lock.
 
 For a single-job write with active watches, check the schema version
 and start capture once, before the first statement. Check the complete
@@ -2196,7 +2200,7 @@ objects it would create from the stored definitions. The name of a table
 alone never grants access.
 
 The checks have three times. When the database opens, storage checks the
-physical schema, the catalogs and the integrity of the rows. For a
+physical schema and the catalogs. For a
 `schema_version` that it has not seen, it checks the private schema, the
 database identity and the physical schema again, and it compiles the
 definitions (`ko_app_broker/src/storage/sql/store.rs`). In each
@@ -2222,8 +2226,8 @@ Each keyword other than `title` and `description` calls the function
 `koapp_valid`, and the canonical field type is a JSON argument of that
 call in the DDL. The function accepts the same values as pi-schema.
 NULL passes; `NOT NULL` is a separate property of the column. SQLite
-applies the constraints on writes and checks the stored rows during the
-integrity check at open. It does not replace the text. Each constraint
+applies the constraints on writes only; open does not check the stored
+rows again. It does not replace the text. Each constraint
 has the name `service.table.field`, so that the SQLite error names the
 column.
 
@@ -2247,7 +2251,8 @@ in effect from preparation through execution. Service SQL can read and
 write the active service tables, including those of another service.
 It cannot control the transaction, change the schema or access the
 private catalogs. A watch query can only read. It reports its source
-tables and cannot call the clock or generate a random UUID. Each
+tables. A watch shows the value that a function such as `random`,
+`gen_random_uuid` or `new_id` gave at its last refresh. Each
 statement uses either positional question marks or numbered dollar
 parameters. A dollar parameter selects its argument by number, not by
 order of use. Result rows follow the order of the columns. For a
@@ -2269,10 +2274,79 @@ triggers included, and finds each table that the program opens. This
 check fails closed: an unknown opcode, root page or database refuses
 the statement. Its `OPCODES` list in `query.rs` must be examined at
 each SQLite upgrade.
+
+The tables that a program opens are remembered for each compiled
+schema, so a new schema version starts with nothing. The key is the
+exact text of the statement. Parameters are not in the key: they can
+change the index of a plan, but not its tables. A capture with tables
+in `temp`, which only the tests have, does not use this memory. The
+triggers of the other captures open no table. Only a result without
+error is stored. The authorizer and the checks of names run for each
+statement as before. The limit is 16 MiB for each compiled schema that
+is alive. A new entry is in a part with 1/8 of this limit, which is
+emptied when it is full, and moves to the used part at its first hit.
+A full used part becomes the old one, and the old one before it goes.
+A text that runs again in each such generation stays. An app that runs
+many large texts twice can thus remove the entries of others, which
+costs time and does not change a result. The check of a watch at its
+open does not use this memory.
+
 The checks of names read a text literal as a name, because SQLite
-accepts `'name'` as a table name. Thus a statement that has `USING`,
-`NATURAL`, `json_each` or `json_tree` and also a literal such as
-`'rtree'` or `'koapp_x'` is refused. Pass such a value as a parameter.
+accepts `'name'` as a table name. A literal that comes after `=`, `<`,
+`>` or `|` is not a name: no table name can be there. A statement that
+has `USING`, `NATURAL` or a JSON table function and also a literal such
+as `'rtree'` or `'koapp_x'` in another place is refused. Pass such a
+value as a parameter.
+
+### Row ids
+
+A row id is `<table>_` and 20 characters of lower-case Crockford base32,
+for example `todo_01jgc3k9x2v7m4q8t5wz`. The prefix is the table name in
+lower case, without the service. The 20 characters are 100 bits: 48 bits
+of Unix milliseconds and then 52 random bits. Thus the text order of the
+ids of one table is the order of their creation, and new rows go to the
+end of the primary key index.
+
+Each table has the field `id`, and it is the row id of the table:
+`id: id("Todo")`, a string with the `pattern` of the table. `define`
+refuses every other form. The column gets `DEFAULT (new_id('todo'))`, so
+an `INSERT` needs no id. The field takes no other constraint than the
+pattern, because that could refuse every default id. Each other field can
+use the row id pattern of any table, also of one that does not exist. It
+is not a foreign key. A database that has a table with another `id` is
+not migrated: open refuses it and leaves its files as they are.
+
+`new_id(table)` in SQL and `newId(table)` in TypeScript make an id
+(`ko_app_broker/src/storage/sql/row_id.rs`, `webview/app/row-id.ts`).
+When the clock stands still or goes back, the next id is the last one
+plus a random number of at most 32 bits. The order holds only in one
+process, or in one instance of the module.
+
+A row id shows when its row was made. Where an app must not show this,
+use `gen_random_uuid()` in an ordinary column. `INSERT OR REPLACE`
+without an id makes a new row with a new id. With `OR REPLACE`, an
+explicit NULL id also gets a new id, in `INSERT` and in `UPDATE`,
+because SQLite replaces the NULL with the default.
+
+### What open checks
+
+Open checks the database identity, the format (`user_version`), the
+catalog, and the table definitions against `sqlite_schema`. It runs
+`PRAGMA integrity_check` on the four `koapp_*` tables and their indexes
+only. SQLite recovers the WAL. The cost of the checks grows with the number of
+tables, services and tools, not with the number of rows, so open has no
+deadline of its own. SQLite reads the whole WAL to recover it. The
+start deadline of the supervisor (10 s for the complete start) still
+applies: if it ends, the start fails and the supervisor kills the storage
+process. The WAL stays as it was, and the next start recovers it again.
+
+Open does not run `PRAGMA integrity_check` on the whole database, as
+stock SQLite does not. Thus, for a service table, open does not find a wrong value, a wrong index or a damaged page
+that another program or the disk made. A statement that reads a wrong
+value gets the value, or an error if it cannot convert it. A statement
+that reads a damaged page gets `SQLITE_CORRUPT` or `SQLITE_NOTADB`,
+which ends the storage process with an error that names the code. The
+broker does not change or delete the files to repair them.
 
 ### Change capture
 
@@ -2389,8 +2463,10 @@ whether the sender owns the active frame.
 
 ### Transactions across tool calls
 
-`ko_app_broker/src/storage/transactions.rs` manages a separate pool of
-SQLite connections for tool calls that must commit together. The pool
+`ko_app_broker/src/storage/transactions.rs` manages separate SQLite
+connections for tool calls that must commit together: one for write
+transactions, because only one can hold the lock, and one for each open
+read-only transaction, up to a limit. The pool
 opens the same database under the existing directory lock and file
 checks. It does not create a database. The database and its pool share
 one directory lock. A second pool cannot open under that lock. Stop
@@ -2403,21 +2479,16 @@ caller checks which participant can act. Storage checks the service
 identity of the current participant before it runs a statement. A key
 identifies a transaction inside the worker. It is not a credential.
 
-A deferred transaction takes no read snapshot or write lock at start.
-This lets another tool call commit before the first statement. Once a
-transaction reads, it keeps its snapshot. A competing write can then
-fail even after the other writer commits. Do not retry the statement
-on a new snapshot. A failed statement or an expired deadline ends the
-whole transaction. Storage checks that SQLite has left the transaction
-before it uses that connection again.
+A write transaction takes the write lock at its start. It thus never
+fails because another writer committed after its first read, and generated
+apps need no retry. The cost is that it blocks other writers from its
+start. See "Dashboard storage" for the queue and the end of a silent holder.
+A read-only transaction takes its snapshot at its start.
 
-The pool permits eight transactions. The worker starts its 30-second
-limit when it dispatches the request to begin. An earlier deadline
-from the caller still applies. The worker checks for expiry even when
-it cannot write a reply. Each operation has at most eight seconds of
-SQLite progress time and one second of lock wait, subject to the
-transaction deadline. Rollback succeeds if the worker has already
-removed the transaction. A commit cannot succeed on an absent key.
+A failed statement ends the whole transaction. Storage checks that SQLite
+has left the transaction before it uses that connection again. Rollback
+succeeds if the worker has already removed the transaction. A commit
+cannot succeed on an absent key.
 
 A successful write commit gives its captured changes to the watch
 registry. If capture did not cover the whole transaction, the commit

@@ -2,15 +2,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     num::NonZeroU64,
-    time::{Duration, Instant},
 };
 
-use ko_wire::protocol::tools::{invoke::InvocationId, transaction::Handle};
+use ko_wire::protocol::tools::{ErrorKind, Message, invoke::InvocationId, transaction::Handle};
 
-const MAX_ROOTS: usize = 8;
-const MAX_CHILDREN: usize = 31;
-const MAX_PARTICIPANTS: usize = 128;
-const LIFETIME: Duration = Duration::from_secs(30);
+/// It ends endless recursion.
+const MAX_CHILDREN: usize = 256;
+/// The open transactions of one connection. It only bounds the memory of a faulty client.
+const MAX_OPEN_PER_CONNECTION: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Error {
@@ -22,6 +21,8 @@ pub(super) enum Error {
     UnknownOutcome,
     Storage,
     UnexpectedAck,
+    /// The transaction closed before its owner ended it.
+    Closed(ErrorKind),
 }
 
 impl fmt::Display for Error {
@@ -35,6 +36,7 @@ impl fmt::Display for Error {
             Self::UnknownOutcome => "transaction outcome unknown",
             Self::Storage => "transaction storage operation failed",
             Self::UnexpectedAck => "unexpected transaction storage acknowledgment",
+            Self::Closed(_) => "transaction closed",
         })
     }
 }
@@ -60,15 +62,16 @@ pub(super) enum Operation {
 pub(super) struct Job {
     root: RootKey,
     operation: Operation,
-    deadline: Instant,
+    read_only: bool,
 }
 impl Job {
     pub(super) fn key(self) -> NonZeroU64 {
         self.root.get()
     }
 
-    pub(super) fn deadline(self) -> Instant {
-        self.deadline
+    /// Whether the transaction of the job is read-only.
+    pub(super) fn read_only(self) -> bool {
+        self.read_only
     }
 
     pub(super) fn operation(self) -> Operation {
@@ -81,7 +84,7 @@ pub(super) enum Ack {
     Began,
     BeginRefused,
     Executed,
-    ExecuteRejected,
+    ExecuteRejected(ErrorKind),
     Committed,
     RolledBack,
     EndRejected,
@@ -99,6 +102,8 @@ pub(super) enum Reply {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Effect<T> {
     Storage(Job),
+    /// Stops a dispatched job whose result nobody wants.
+    Cancel(Job),
     Reply {
         ticket: T,
         outcome: Result<Reply, Error>,
@@ -148,6 +153,8 @@ impl<T> Pending<T> {
 enum Phase<T> {
     Pending(Pending<T>),
     Ready,
+    /// Storage holds nothing; the owner has not ended the transaction yet.
+    Closed,
     Unconfirmed,
 }
 
@@ -156,10 +163,20 @@ struct Active<P, T> {
     root: Frame<P>,
     children: Vec<Frame<P>>,
     participants: BTreeSet<P>,
-    deadline: Instant,
+    read_only: bool,
     sequence: u64,
     poisoned: bool,
     phase: Phase<T>,
+    /// The first reason which closed the transaction without its owner.
+    closed: Option<ErrorKind>,
+    /// The text of the statement of the owner which closed the transaction.
+    text: Option<Message>,
+    /// The end of the owner, which waits until storage confirms the close.
+    end: Option<(Operation, T)>,
+    /// The owner has the handle.
+    begun: bool,
+    /// Nobody will end the transaction.
+    orphan: bool,
 }
 
 impl<P: Copy + Ord, T: Copy> Active<P, T> {
@@ -176,9 +193,8 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
     }
 
     fn matches_pending(&self, job: Job, dispatch: Dispatch) -> bool {
-        job.deadline == self.deadline
-            && matches!(&self.phase, Phase::Pending(pending)
-                if pending.operation == job.operation && pending.dispatch == dispatch)
+        matches!(&self.phase, Phase::Pending(pending)
+            if pending.operation == job.operation && pending.dispatch == dispatch)
     }
 
     fn stage(&mut self, root: RootKey, operation: Operation, ticket: Option<T>) -> Job {
@@ -190,20 +206,12 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
         Job {
             root,
             operation,
-            deadline: self.deadline,
+            read_only: self.read_only,
         }
     }
 
     fn rollback(&mut self, root: RootKey, effects: &mut Vec<Effect<T>>) {
         effects.push(Effect::Storage(self.stage(root, Operation::Rollback, None)));
-    }
-
-    fn needs_deadline(&self) -> bool {
-        match &self.phase {
-            Phase::Ready => true,
-            Phase::Pending(pending) => pending.ticket.is_some() && !pending.irrevocable(),
-            Phase::Unconfirmed => false,
-        }
     }
 
     fn unwind(&mut self, effects: &mut Vec<Effect<T>>) {
@@ -214,26 +222,69 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
         }));
     }
 
+    fn reply_end(&mut self, effects: &mut Vec<Effect<T>>, unconfirmed: bool) -> bool {
+        let Some((operation, ticket)) = self.end.take() else {
+            return false;
+        };
+        let outcome = match operation {
+            _ if unconfirmed => Err(Error::UnknownOutcome),
+            Operation::Rollback => Ok(Reply::RolledBack),
+            Operation::Begin => Err(Error::Aborted),
+            _ => Err(Error::Closed(self.closed.unwrap_or(ErrorKind::Cancelled))),
+        };
+        effects.push(Effect::Reply { ticket, outcome });
+        true
+    }
+
+    /// Storage holds nothing now. Returns whether the root stays.
+    fn settle(&mut self, effects: &mut Vec<Effect<T>>) -> bool {
+        self.unwind(effects);
+        self.closed.get_or_insert(ErrorKind::Cancelled);
+        self.phase = Phase::Closed;
+        !self.reply_end(effects, false) && self.begun && !self.orphan
+    }
+
     fn invalidate(&mut self, root: RootKey, effects: &mut Vec<Effect<T>>) -> bool {
         self.unwind(effects);
         match &mut self.phase {
-            Phase::Ready => self.rollback(root, effects),
+            Phase::Ready => {
+                self.closed.get_or_insert(ErrorKind::Cancelled);
+                self.rollback(root, effects);
+            }
             Phase::Pending(pending) => {
                 if pending.irrevocable() {
                     return true;
                 }
+                self.closed.get_or_insert(ErrorKind::Cancelled);
                 let Some(ticket) = pending.ticket.take() else {
                     return true;
                 };
-                let error = match pending.dispatch {
-                    Dispatch::Staged => Error::Cancelled,
-                    Dispatch::Dispatched => Error::Aborted,
-                };
-                effects.push(Effect::Reply {
-                    ticket,
-                    outcome: Err(error),
-                });
-                match (pending.operation, pending.dispatch) {
+                let (operation, dispatch) = (pending.operation, pending.dispatch);
+                if operation == Operation::Commit
+                    || (operation, dispatch) == (Operation::Begin, Dispatch::Dispatched)
+                {
+                    // An end, and a begin which runs, get their reply after the close.
+                    self.end = Some((operation, ticket));
+                } else {
+                    let error = match dispatch {
+                        Dispatch::Staged => Error::Cancelled,
+                        Dispatch::Dispatched => Error::Aborted,
+                    };
+                    effects.push(Effect::Reply {
+                        ticket,
+                        outcome: Err(error),
+                    });
+                }
+                if dispatch == Dispatch::Dispatched
+                    && matches!(operation, Operation::Begin | Operation::Execute(_))
+                {
+                    effects.push(Effect::Cancel(Job {
+                        root,
+                        operation,
+                        read_only: self.read_only,
+                    }));
+                }
+                match (operation, dispatch) {
                     (Operation::Begin, Dispatch::Staged) => return false,
                     (Operation::Execute(_) | Operation::Commit, Dispatch::Staged) => {
                         self.rollback(root, effects)
@@ -241,6 +292,7 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
                     _ => {}
                 }
             }
+            Phase::Closed => return !self.orphan,
             Phase::Unconfirmed => {}
         }
         true
@@ -279,9 +331,19 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         owner: P,
         ticket: T,
         invocation: Option<InvocationId>,
-        now: Instant,
+        read_only: bool,
     ) -> Result<Job, Error> {
-        if self.roots.len() >= MAX_ROOTS {
+        // One invocation has one transaction at a time.
+        if invocation.is_some()
+            && self
+                .roots
+                .values()
+                .any(|tx| tx.root.invocation == invocation)
+        {
+            return Err(Error::Inactive);
+        }
+        let open = self.roots.values().filter(|tx| tx.root.peer == owner);
+        if open.count() >= MAX_OPEN_PER_CONNECTION {
             return Err(Error::Busy);
         }
         let key = self
@@ -289,7 +351,6 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             .checked_add(1)
             .and_then(NonZeroU64::new)
             .ok_or(Error::Busy)?;
-        let deadline = now.checked_add(LIFETIME).ok_or(Error::Busy)?;
         let handle = self.mint()?;
         let root = RootKey(key);
         let mut tx = Active {
@@ -300,10 +361,15 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             },
             children: Vec::new(),
             participants: BTreeSet::from([owner]),
-            deadline,
+            read_only,
             sequence: 0,
             poisoned: false,
             phase: Phase::Ready,
+            closed: None,
+            text: None,
+            end: None,
+            begun: false,
+            orphan: false,
         };
         let job = tx.stage(root, Operation::Begin, Some(ticket));
         self.roots.insert(root, tx);
@@ -326,9 +392,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         invocation: InvocationId,
     ) -> Result<Handle, Error> {
         let (key, tx) = self.frame(peer, handle)?;
-        if tx.children.len() >= MAX_CHILDREN
-            || (tx.participants.len() >= MAX_PARTICIPANTS && !tx.participants.contains(&callee))
-        {
+        if tx.children.len() >= MAX_CHILDREN {
             tx.poisoned = true;
             return Err(Error::MustAbort);
         }
@@ -380,7 +444,44 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         Ok(())
     }
 
+    /// Why the transaction of this owner closed, if it did.
+    pub(super) fn closed(&self, peer: P, handle: &Handle) -> Option<ErrorKind> {
+        self.roots
+            .values()
+            .find(|tx| tx.root.matches(peer, handle))
+            .and_then(|tx| tx.closed)
+    }
+
+    /// The text of the own statement which closed the transaction of this owner.
+    pub(super) fn text(&self, peer: P, handle: &Handle) -> Option<&Message> {
+        self.roots
+            .values()
+            .find(|tx| tx.root.matches(peer, handle))
+            .and_then(|tx| tx.text.as_ref())
+    }
+
+    /// The kind which the failed call in this frame replies with: its transaction closed, so
+    /// nothing was saved. `None` if the transaction goes on, or storage could not confirm.
+    pub(super) fn call_close(&self, peer: P, handle: &Handle) -> Option<ErrorKind> {
+        let Some(tx) = self
+            .roots
+            .values()
+            .find(|tx| tx.frames().any(|frame| frame.matches(peer, handle)))
+        else {
+            return Some(ErrorKind::Cancelled);
+        };
+        match tx.phase {
+            Phase::Unconfirmed => None,
+            Phase::Closed => tx.closed,
+            // The close still runs.
+            _ => tx.closed.map(|_| ErrorKind::Cancelled),
+        }
+    }
+
     pub(super) fn execute(&mut self, peer: P, handle: &Handle, ticket: T) -> Result<Job, Error> {
+        if let Some(kind) = self.closed(peer, handle) {
+            return Err(Error::Closed(kind));
+        }
         let (root, tx) = self.frame(peer, handle)?;
         let Some(sequence) = tx.sequence.checked_add(1) else {
             tx.poisoned = true;
@@ -390,33 +491,92 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         Ok(tx.stage(root, Operation::Execute(sequence), Some(ticket)))
     }
 
+    /// The one end of the owner. It returns the storage job, or `None` when the
+    /// reply is in the effects or follows the close which runs.
     fn end(
         &mut self,
         peer: P,
         handle: &Handle,
         ticket: T,
         operation: Operation,
-    ) -> Result<Job, Error> {
-        let (root, tx) = self.frame(peer, handle)?;
-        if !tx.children.is_empty() {
+    ) -> Result<(Option<Job>, Vec<Effect<T>>), Error> {
+        let (&root, tx) = self
+            .roots
+            .iter_mut()
+            .find(|(_, tx)| tx.root.matches(peer, handle))
+            .ok_or(Error::Inactive)?;
+        let ending = matches!(&tx.phase, Phase::Pending(pending)
+            if pending.ticket.is_some()
+                && matches!(pending.operation, Operation::Commit | Operation::Rollback));
+        if tx.end.is_some() || ending {
             return Err(Error::Inactive);
         }
-        Ok(tx.stage(root, operation, Some(ticket)))
+        if matches!(tx.phase, Phase::Unconfirmed) {
+            return Err(Error::UnknownOutcome);
+        }
+        if tx.active_frame(peer, handle) && tx.children.is_empty() {
+            return Ok((Some(tx.stage(root, operation, Some(ticket))), Vec::new()));
+        }
+        tx.closed.get_or_insert(match operation {
+            Operation::Commit if !tx.poisoned => ErrorKind::Refused,
+            _ => ErrorKind::Cancelled,
+        });
+        let mut effects = Vec::new();
+        tx.end = Some((operation, ticket));
+        let keep = if matches!(tx.phase, Phase::Closed) {
+            tx.settle(&mut effects)
+        } else {
+            tx.invalidate(root, &mut effects)
+        };
+        if !keep {
+            self.roots.remove(&root);
+        }
+        Ok((None, effects))
     }
 
-    pub(super) fn commit(&mut self, peer: P, handle: &Handle, ticket: T) -> Result<Job, Error> {
+    pub(super) fn commit(
+        &mut self,
+        peer: P,
+        handle: &Handle,
+        ticket: T,
+    ) -> Result<(Option<Job>, Vec<Effect<T>>), Error> {
         self.end(peer, handle, ticket, Operation::Commit)
     }
 
-    pub(super) fn rollback(&mut self, peer: P, handle: &Handle, ticket: T) -> Result<Job, Error> {
+    pub(super) fn rollback(
+        &mut self,
+        peer: P,
+        handle: &Handle,
+        ticket: T,
+    ) -> Result<(Option<Job>, Vec<Effect<T>>), Error> {
         self.end(peer, handle, ticket, Operation::Rollback)
     }
 
-    pub(super) fn current(&self, job: Job, now: Instant) -> bool {
+    pub(super) fn current(&self, job: Job) -> bool {
         self.roots.get(&job.root).is_some_and(|tx| {
-            (job.operation == Operation::Rollback || (!tx.poisoned && now < tx.deadline))
+            (job.operation == Operation::Rollback || !tx.poisoned)
                 && tx.matches_pending(job, Dispatch::Staged)
         })
+    }
+
+    pub(super) fn is_dispatched(&self, job: Job) -> bool {
+        self.roots
+            .get(&job.root)
+            .is_some_and(|tx| tx.matches_pending(job, Dispatch::Dispatched))
+    }
+
+    /// Whether this frame is in a transaction which holds the write lock.
+    pub(super) fn writes(&self, peer: P, handle: &Handle) -> bool {
+        self.roots.values().any(|tx| {
+            !tx.read_only && tx.begun && tx.frames().any(|frame| frame.matches(peer, handle))
+        })
+    }
+
+    /// Whether the transaction of an active frame is read-only.
+    pub(super) fn frame_read_only(&self, peer: P, handle: &Handle) -> bool {
+        self.roots
+            .values()
+            .any(|tx| tx.read_only && tx.active_frame(peer, handle))
     }
 
     pub(super) fn dispatched(&mut self, job: Job) -> Result<(), Error> {
@@ -455,12 +615,24 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
                     outcome: Err(Error::UnknownOutcome),
                 });
             }
+            tx.reply_end(&mut effects, true);
             tx.phase = Phase::Unconfirmed;
             effects.push(Effect::Unconfirmed(job.root));
         } else if !tx.invalidate(job.root, &mut effects) {
             self.roots.remove(&job.root);
         }
         Ok(effects)
+    }
+
+    /// Keeps the text of a rejected statement, before its acknowledge. A statement of a nested
+    /// tool leaves none: its text is not for the owner.
+    pub(super) fn keep_text(&mut self, job: Job, text: Message) {
+        if let Some(tx) = self.roots.get_mut(&job.root)
+            && tx.closed.is_none()
+            && tx.children.is_empty()
+        {
+            tx.text = Some(text);
+        }
     }
 
     pub(super) fn acknowledge(&mut self, job: Job, ack: Ack) -> Result<Vec<Effect<T>>, Error> {
@@ -473,52 +645,67 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         };
         let ticket = pending.ticket;
         let mut effects = Vec::new();
-        let (outcome, closed) = match (job.operation, ack) {
-            (Operation::Begin, Ack::Began) => (
-                ticket.map(|_| Ok(Reply::Begun(tx.root.handle.clone()))),
-                false,
-            ),
-            (Operation::Execute(_), Ack::Executed) => (Some(Ok(Reply::Executed)), false),
-            (Operation::Commit, Ack::Committed) => (Some(Ok(Reply::Committed)), true),
-            (Operation::Rollback, Ack::RolledBack) => (Some(Ok(Reply::RolledBack)), true),
+        let reply = |effects: &mut Vec<Effect<T>>, outcome| {
+            if let Some(ticket) = ticket {
+                effects.push(Effect::Reply { ticket, outcome });
+            }
+        };
+        let keep = match (job.operation, ack) {
+            (Operation::Begin, Ack::Began) if ticket.is_some() && !tx.poisoned => {
+                tx.begun = true;
+                tx.phase = Phase::Ready;
+                reply(&mut effects, Ok(Reply::Begun(tx.root.handle.clone())));
+                true
+            }
+            (Operation::Execute(_), Ack::Executed) if ticket.is_some() && !tx.poisoned => {
+                tx.phase = Phase::Ready;
+                reply(&mut effects, Ok(Reply::Executed));
+                true
+            }
+            // Nobody wants this result, or the frames are invalid.
+            (Operation::Begin, Ack::Began) | (Operation::Execute(_), Ack::Executed) => {
+                tx.closed.get_or_insert(ErrorKind::Cancelled);
+                tx.unwind(&mut effects);
+                tx.rollback(job.root, &mut effects);
+                reply(&mut effects, Err(Error::Aborted));
+                true
+            }
+            (Operation::Commit, Ack::Committed) => {
+                tx.unwind(&mut effects);
+                reply(&mut effects, Ok(Reply::Committed));
+                false
+            }
+            (Operation::Rollback, Ack::RolledBack) if ticket.is_none() => tx.settle(&mut effects),
+            (Operation::Rollback, Ack::RolledBack) => {
+                tx.unwind(&mut effects);
+                reply(&mut effects, Ok(Reply::RolledBack));
+                false
+            }
+            (Operation::Execute(_), Ack::ExecuteRejected(kind)) => {
+                tx.closed.get_or_insert(kind);
+                tx.unwind(&mut effects);
+                reply(&mut effects, Err(Error::Storage));
+                tx.settle(&mut effects)
+            }
             (Operation::Begin, Ack::BeginRefused)
-            | (Operation::Execute(_), Ack::ExecuteRejected)
             | (Operation::Commit | Operation::Rollback, Ack::EndRejected) => {
-                (Some(Err(Error::Storage)), true)
+                tx.unwind(&mut effects);
+                reply(&mut effects, Err(Error::Storage));
+                tx.reply_end(&mut effects, false);
+                false
             }
             (_, Ack::Unconfirmed) => {
                 tx.unwind(&mut effects);
                 tx.phase = Phase::Unconfirmed;
                 effects.push(Effect::Unconfirmed(job.root));
-                if let Some(ticket) = ticket {
-                    effects.push(Effect::Reply {
-                        ticket,
-                        outcome: Err(Error::UnknownOutcome),
-                    });
-                }
-                return Ok(effects);
+                reply(&mut effects, Err(Error::UnknownOutcome));
+                tx.reply_end(&mut effects, true);
+                true
             }
             _ => return Err(Error::UnexpectedAck),
         };
-        let poisoned = tx.poisoned && !closed;
-        if closed {
-            tx.unwind(&mut effects);
+        if !keep {
             self.roots.remove(&job.root);
-        } else if ticket.is_some() && !poisoned {
-            tx.phase = Phase::Ready;
-        } else {
-            tx.unwind(&mut effects);
-            tx.rollback(job.root, &mut effects);
-        }
-        if let Some((ticket, outcome)) = ticket.zip(outcome) {
-            effects.push(Effect::Reply {
-                ticket,
-                outcome: if poisoned {
-                    Err(Error::Aborted)
-                } else {
-                    outcome
-                },
-            });
         }
         Ok(effects)
     }
@@ -542,8 +729,16 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         self.invalidate(|tx| tx.active_frame(peer, handle))
     }
 
+    /// The owner cancelled its queued commit, so it sends no other end.
     pub(super) fn veto_commit(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {
+        self.orphan(|tx| tx.root.matches(peer, handle));
         self.invalidate(|tx| tx.root.matches(peer, handle))
+    }
+
+    fn orphan(&mut self, matches: impl Fn(&Active<P, T>) -> bool) {
+        for tx in self.roots.values_mut().filter(|tx| matches(tx)) {
+            tx.orphan = true;
+        }
     }
 
     pub(super) fn cancel_request(&mut self, ticket: T) -> Vec<Effect<T>> {
@@ -553,6 +748,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
     }
 
     pub(super) fn cancel_invocation(&mut self, invocation: &InvocationId) -> Vec<Effect<T>> {
+        self.orphan(|tx| tx.root.invocation.as_ref() == Some(invocation));
         self.invalidate(|tx| {
             tx.frames()
                 .any(|frame| frame.invocation.as_ref() == Some(invocation))
@@ -560,6 +756,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
     }
 
     pub(super) fn finish_invocation(&mut self, invocation: &InvocationId) -> Vec<Effect<T>> {
+        self.orphan(|tx| tx.root.invocation.as_ref() == Some(invocation));
         self.invalidate(|tx| {
             tx.root.invocation.as_ref() == Some(invocation)
                 && !matches!(
@@ -574,23 +771,8 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
     }
 
     pub(super) fn disconnect(&mut self, peer: P) -> Vec<Effect<T>> {
+        self.orphan(|tx| tx.root.peer == peer);
         self.invalidate(|tx| tx.participants.contains(&peer))
-    }
-
-    pub(super) fn expire(&mut self, now: Instant) -> Vec<Effect<T>> {
-        self.invalidate(|tx| tx.needs_deadline() && tx.deadline <= now)
-    }
-
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        self.roots
-            .values()
-            .filter(|tx| tx.needs_deadline())
-            .map(|tx| tx.deadline)
-            .min()
-    }
-
-    pub(super) fn due(&self, now: Instant) -> bool {
-        self.deadline().is_some_and(|deadline| deadline <= now)
     }
 }
 

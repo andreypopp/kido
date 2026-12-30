@@ -62,7 +62,7 @@ test("refused schemas", () => {
     [{ ...int(), const: 1.5 }, `keyword "const" has a value that is not of type "integer".`],
     [{ ...str(), minimum: 1 }, `keyword "minimum" does not apply to type "string".`],
     [{ ...bool(), format: "date" }, `keyword "format" does not apply to type "boolean".`],
-    [str({ pattern: "a" }), `keyword "pattern" supports only "\\S".`],
+    [str({ pattern: "a" }), `keyword "pattern" supports only "\\S" and id().`],
     [str({ format: "ipv4" }), `keyword "format" has an unsupported value.`],
     [str({ minLength: -1 }), `keyword "minLength" must be an integer from 0 to 2147483647.`],
     [str({ maxLength: 2147483648 }), `keyword "maxLength" must be an integer from 0 to 2147483647.`],

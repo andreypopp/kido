@@ -20,9 +20,9 @@ use crate::storage::{
     Database,
     cancel::Cancel,
     catalog::ServiceMetadata,
-    checkpoint::{Checkpoint, Gauge, Step},
+    checkpoint::{Checkpoint, Gauge, Limits, Step},
     memory, sql, sql_error,
-    transactions::{Key, LIFETIME, Slots},
+    transactions::{Key, Slots},
     watch::{Peer, Registry},
     worker,
 };
@@ -52,6 +52,8 @@ pub(in crate::storage::worker) enum Work {
     },
     /// An `Enroll` or `Auth` record of the control socket.
     Catalog(worker::Request),
+    /// Ends the write transaction of `key`, which was silent while a job waited for the lock.
+    Expire { key: NonZeroU64 },
 }
 
 /// From the link thread.
@@ -78,7 +80,12 @@ pub(in crate::storage::worker) enum FromStorage {
     /// The end of a parked `Next`.
     Answered(NonZeroU64, Output),
     Catalog(worker::Reply),
-    Done,
+    Done {
+        /// Whether the transaction of the job is still open.
+        open: bool,
+    },
+    /// Only wakes the link thread, which reads the gauge.
+    Large,
     /// Start no new read for a time, so that a checkpoint can restart the WAL.
     Hold,
     Release,
@@ -120,10 +127,10 @@ impl<'pool> Child<'pool> {
         database: Uuid,
         slots: Slots<'pool>,
         link: Sender<FromStorage>,
-        wake: Arc<Wake>,
-        unsent: Arc<AtomicUsize>,
+        (wake, unsent): (Arc<Wake>, Arc<AtomicUsize>),
         stop: Cancel,
         gauge: Arc<Gauge>,
+        limits: Limits,
     ) -> Self {
         let memory = ko_sys::host::memory_limit().ok();
         let allowance = sql::Allowance::new(memory::watch_bytes(memory));
@@ -136,7 +143,7 @@ impl<'pool> Child<'pool> {
             wake,
             unsent,
             stop,
-            checkpoint: Checkpoint::default(),
+            checkpoint: Checkpoint::new(limits),
             gauge,
         }
     }
@@ -152,14 +159,7 @@ impl<'pool> Child<'pool> {
         inbox: &Receiver<ToStorage>,
     ) -> io::Result<()> {
         database.store.cancel = self.stop.clone();
-        #[cfg(test)]
-        if let Some(limits) =
-            crate::storage::checkpoint::injected::take(&database.store.files.state)
-        {
-            self.checkpoint = Checkpoint::new(limits);
-        }
         loop {
-            self.slots.expire(Instant::now())?;
             let message = match inbox.try_recv() {
                 Ok(message) => Some(message),
                 Err(TryRecvError::Empty) => None,
@@ -173,17 +173,12 @@ impl<'pool> Child<'pool> {
             if self.refresh_one(database)? || busy {
                 continue;
             }
-            let deadline = [
-                self.slots.next_deadline(),
-                self.parked
-                    .values()
-                    .map(|waiter| waiter.cutoff)
-                    .min()
-                    .filter(|_| self.has_room()),
-            ]
-            .into_iter()
-            .flatten()
-            .min();
+            let deadline = self
+                .parked
+                .values()
+                .map(|waiter| waiter.cutoff)
+                .min()
+                .filter(|_| self.has_room());
             let message = match deadline {
                 Some(end) => inbox.recv_timeout(end.saturating_duration_since(Instant::now())),
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -197,7 +192,8 @@ impl<'pool> Child<'pool> {
     }
 
     fn checkpoint(&mut self, database: &Database) -> io::Result<()> {
-        let transaction = self.slots.next_deadline().is_some();
+        let transaction = self.slots.active();
+        let large = self.gauge.large.load(Ordering::SeqCst);
         let step = self
             .checkpoint
             .run(&database.store.connection, transaction, &self.gauge)
@@ -205,6 +201,9 @@ impl<'pool> Child<'pool> {
         self.gauge
             .wanted
             .store(self.checkpoint.waits(), Ordering::SeqCst);
+        if !large && self.gauge.large.load(Ordering::SeqCst) {
+            self.post(FromStorage::Large)?;
+        }
         match step {
             Step::Hold => self.post(FromStorage::Hold),
             Step::Restarted => self.post(FromStorage::Release),
@@ -220,7 +219,7 @@ impl<'pool> Child<'pool> {
             ToStorage::Queued(work, cancel) => {
                 // The SQL of a `Watch` or `Next` does not get the job's flag: an interrupted
                 // refresh invalidates the watches of all apps.
-                database.store.cancel = if matches!(work, Work::Tool { .. })
+                database.store.cancel = if matches!(work, Work::Tool { .. } | Work::Tx { .. })
                     || matches!(&work, Work::Job { op, .. }
                         if !matches!(op, Operation::Watch { .. } | Operation::Next { .. }))
                 {
@@ -228,10 +227,15 @@ impl<'pool> Child<'pool> {
                 } else {
                     self.stop.clone()
                 };
+                let key = match &work {
+                    Work::Tx { key, .. } | Work::Expire { key } => Some(Key::new(*key)),
+                    _ => None,
+                };
                 let result = self.run(database, work, &cancel);
                 database.store.cancel = self.stop.clone();
                 result?;
-                self.post(FromStorage::Done)
+                let open = key.is_some_and(|key| self.slots.holds(key));
+                self.post(FromStorage::Done { open })
             }
             ToStorage::ReadEnded => {
                 self.checkpoint.retry();
@@ -279,6 +283,7 @@ impl<'pool> Child<'pool> {
             Work::Tx { sequence, key, op } => {
                 self.transaction(database, sequence, Key::new(key), op)
             }
+            Work::Expire { key } => self.slots.expire(database, Key::new(key)),
             Work::Job {
                 sequence,
                 peer,
@@ -381,10 +386,11 @@ impl<'pool> Child<'pool> {
     ) -> io::Result<()> {
         let execute = matches!(&op, TxOp::Execute { .. });
         let result = match op {
-            TxOp::Begin => self
-                .slots
-                .begin(database, key, super::super::until(LIFETIME)?)?
-                .map(|()| TxResult::Begun),
+            // A read transaction runs on the read threads.
+            TxOp::Begin { read_only: true } => return Err(invalid()),
+            TxOp::Begin { read_only: false } => {
+                self.slots.begin(database, key)?.map(|()| TxResult::Begun)
+            }
             TxOp::Execute { actor, statement } => self
                 .slots
                 .execute(database, &self.registry, key, &actor, statement)?
@@ -411,7 +417,10 @@ impl<'pool> Child<'pool> {
                 }
                 Err(error) => Err(error),
             },
-            Err(kind) => self.queue(error(sequence, kind)?),
+            Err(kind) => {
+                let message = self.slots.take_message();
+                self.queue(job::refusal(sequence, (kind, message))?)
+            }
         }
     }
 
@@ -499,7 +508,7 @@ impl<'pool> Child<'pool> {
 }
 
 pub(super) fn error(sequence: NonZeroU64, kind: Failure) -> io::Result<Output> {
-    Output::record(&Reply::Error { sequence, kind })
+    job::refusal(sequence, (kind, None))
 }
 
 fn catalog(database: &mut Database, request: worker::Request) -> io::Result<worker::Reply> {
@@ -590,7 +599,7 @@ mod tests {
         };
         let live = Cancel::new();
         let define = operation(
-            r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}}"#,
+            r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}}"#,
         );
         run(&mut registry, 1, define, &live);
         let watch =
@@ -657,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transaction_expires_while_no_message_arrives() {
+    fn an_expired_key_learns_it_once() {
         let project = Project::new();
         let mut database = project.open();
         let mut pool = Pool::open(&mut database).unwrap();
@@ -666,32 +675,39 @@ mod tests {
             database.id(),
             pool.slots(),
             sender,
-            Arc::new(Wake::new().unwrap()),
-            Arc::default(),
+            (Arc::new(Wake::new().unwrap()), Arc::default()),
             Cancel::new(),
             Arc::default(),
+            Limits::default(),
         );
         let number = NonZeroU64::MIN;
         let begin = Work::Tx {
             sequence: number,
             key: number,
-            op: TxOp::Begin,
+            op: TxOp::Begin { read_only: false },
         };
-        child
-            .handle(&mut database, ToStorage::Queued(begin, Cancel::new()))
-            .unwrap();
-        let expiry = child.slots.next_deadline().unwrap();
+        for work in [begin, Work::Expire { key: number }] {
+            child
+                .handle(&mut database, ToStorage::Queued(work, Cancel::new()))
+                .unwrap();
+        }
         assert!(matches!(receiver.try_recv(), Ok(FromStorage::Data(_))));
-        assert!(matches!(receiver.try_recv(), Ok(FromStorage::Done)));
-        child.slots.expire(expiry).unwrap();
-        assert_eq!(child.slots.next_deadline(), None);
-        assert_eq!(
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(FromStorage::Done { open: true })
+        ));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(FromStorage::Done { open: false })
+        ));
+        let commit = |child: &mut Child<'_>, database: &mut Database| {
             child
                 .slots
-                .end(&mut database, &mut child.registry, Key::new(number), true)
-                .unwrap(),
-            Err(Failure::Refused)
-        );
+                .end(database, &mut child.registry, Key::new(number), true)
+                .unwrap()
+        };
+        assert_eq!(commit(&mut child, &mut database), Err(Failure::Expired));
+        assert_eq!(commit(&mut child, &mut database), Err(Failure::Refused));
         child.close().unwrap();
         pool.close().unwrap();
         database.close().unwrap();
