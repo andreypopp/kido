@@ -1385,8 +1385,10 @@ or expiry prevents execution. After dispatch, if the call expires, the
 caller cancels, delivery fails or the provider leaves, the effects can
 be unknown. Send an interrupt when possible. Do not retry.
 
-The transport must arm the earliest deadline and expire due calls
-before processing returns. Only the chosen connection can return a
+The transport arms the earliest deadline and expires due calls
+before it processes returns. The call deadline starts when the router
+reserves a provider. Neither activity on that connection nor a nested
+call extends the deadline. Only the chosen connection can return a
 result, and only once. The router returns actions to the transport
 directly. It does not keep a queue for slow peers or a history of
 completed calls. The transport must release each reservation once,
@@ -1482,6 +1484,33 @@ the new state. A second ready request with a new ID returns `invalid`
 without cancelling later requests. A repeated request ID, a malformed
 frame or a request in the wrong phase ends the connection.
 
+The transport binds the authenticated service to the live router.
+Registration adds the full tool names to this connection's list row,
+even before readiness. A list must account for the encoded tool names
+as well as the service metadata. A ready connection can receive a call
+while it waits for another result, including one from itself. The broker
+does not wait for a handler to return before it reads the next frame.
+A return uses a separate control slot. It can pass ordinary requests
+that wait for storage. Otherwise two services that call each other
+could each wait for an ordinary slot to send a result. The writer
+still finishes the current frame before it starts a control reply.
+
+Before the router transfers a call, the transport checks that both
+connections still have access. It reserves space for the invocation,
+a possible interrupt and the replies. If it cannot reserve space, it
+can report `busy` before dispatch. After dispatch, delivery failure
+cannot prove that the handler did not run. Do not retry the call or
+report it as `busy`.
+
+The invocation output budget is separate from the ordinary reply
+budget. It counts queued invocation events and the largest possible
+successful result for each outstanding call. When the result arrives,
+the encoded reply replaces that reservation. The writer releases the
+charge when it finishes the frame. A disconnect releases all remaining
+charges for that connection. A provider return uses the same bounded
+input buffer as other requests. Interrupts and return acknowledgments
+have separate output space.
+
 The supervisor takes a data operation only when the storage link has
 capacity. A taken operation has its own ticket. Its peer key identifies
 one authenticated connection, not a file descriptor, a client request
@@ -1511,8 +1540,8 @@ The supervisor drains cancellation and retirement notices before it
 takes more work. A call to `take_data` can itself detect a retirement
 and return no work. Before the supervisor waits, it must drain these
 new notices and try again if storage has capacity. It retires each
-storage peer when its connection ends,
-even if that peer has no outstanding operation. On shutdown it retires
+storage peer when its connection ends, even if that peer has no
+outstanding operation. On shutdown it retires
 all remaining mappings before it stops the transport. After a peer
 leaves, the supervisor must still drain storage replies. It must not
 deliver them to a new connection. If the transport cannot queue a
@@ -1614,6 +1643,20 @@ duplicates. The codecs check the names, not the order.
 Match the complete service name before the separator:
 a service name can itself contain a period. No list or diagnostic
 may include a pane token, grant or enrollment secret.
+
+An authenticated peer uses `invoke` requests to register, find,
+describe, call and return from tools. A successful `invoke` reply has
+the request ID. The broker can also send an `event` without a request
+ID. The provider uses the invocation ID in the event to match a call
+and its interrupt. A return has its own request ID, in the same
+increasing sequence as ordinary requests and cancellations.
+
+A return can cross an interrupt. A late, duplicate or wrong-provider
+return gets `refused` without ending that connection or changing the
+call result. An invalid argument report maps to `invalid`. A handler
+failure, an invalid result or cancellation after dispatch can leave
+side effects. The caller gets `unknown_outcome`, not exception text
+or a promise that nothing changed.
 
 An authenticated peer can send a `data` request. The operation and
 successful outcome use the types in `ko_wire/src/protocol/tools/data.rs`.
