@@ -211,7 +211,7 @@ A service is a file in `.koapp/services` with one default export:
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/tools";
+import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/data";
 
 const todo = obj({ id: id("Todo"), title: str({ minLength: 1 }), done: bool() });
 type Todo = Static<typeof todo>;
@@ -259,7 +259,7 @@ export default service("todo", {
 
 ## Call dashboard services from a page
 
-Use `ko:app/tools` in a host pane with a dashboard in the same session.
+Use `ko:app/data` in a host pane with a dashboard in the same session.
 This works in an ordinary app and in a single-file dashboard app. No
 server module or npm package is necessary. A browser start, including
 `--ko-browser`, cannot use this connection.
@@ -269,7 +269,7 @@ the types of that service. `import type` does not load the service:
 
 ```ts
 // .koapp/apps/today.ts
-import { client } from "ko:app/tools";
+import { client } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
 const todos = client<typeof todo>("todo");

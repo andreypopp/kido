@@ -537,7 +537,7 @@ opens the database and protect them until it closes it.
 
 ## The hosted tools client
 
-`webview/app/tools/client.ts` supplies `ko:app/tools` to one generation
+`webview/app/tools/client.ts` supplies `ko:app/data` to one generation
 of a service module, and a connect function to its host. The binding is
 private to the host. A module cannot select an endpoint and cannot
 connect by itself: it exports a definition, and the host opens one
@@ -581,7 +581,7 @@ tool call. It does not expose the handle value to service code. See
 [Transaction callbacks](design-ivm-data.md#transaction-callbacks).
 
 The same authenticated connection carries tool calls in both directions.
-Import `service`, `tool` and the schema builders from `ko:app/tools`. The
+Import `service`, `tool` and the schema builders from `ko:app/data`. The
 host registers the `tools` of the definition in one batch before it
 reports readiness. Use `search()`, `describe(name)`, `call(name, args)`
 or `client<typeof todo>("todo")` to use another service's tools, where
@@ -873,7 +873,7 @@ wait for the socket and any credential writes to finish.
 
 ## Page tools
 
-A value import from `ko:app/tools` in the browser graph selects the
+A value import from `ko:app/data` in the browser graph selects the
 page client. This works for an ordinary app and for a dashboard app
 with only a page. It does not let the latter import a `"use server"`
 module. A type import alone does not select the client. A build without
@@ -942,7 +942,7 @@ the same file start only one service.
 make one CommonJS bundle per entry. Each start gets a new Node VM
 context. This separates globals and module state, not privileges. The
 services share the process, thread and Node built-ins. The host supplies
-`ko:app/tools` for that start only. It must release the connections of
+`ko:app/data` for that start only. It must release the connections of
 that start even if the service fails before it can return them. The SDK
 must register cleanup with the scope before it starts an asynchronous
 connection. Cleanup must cover a pending connection as well as an open
@@ -2458,10 +2458,11 @@ open compares its DDL as it compares the table DDL.
 A `where` is SQL of the app. It is the last part of one `CREATE INDEX`,
 which runs under an authorizer that allows only this index, the fields
 of its table and the scalar SQL functions of SQLite itself. It refuses
-the `koapp_*`, `kodb_*`, `fts5_*` and `sqlite_*` functions, the date
-functions and each function whose value depends on more than its
-arguments. A condition that fails on a row, such as one that makes a
-value that is too large, makes `define` invalid. SQLite refuses subqueries, parameters
+the `koapp_*`, `fts5_*` and `sqlite_*` functions, `to_timestamp`,
+`to_uuid`, the date functions and each function whose value depends on
+more than its arguments. A condition that fails on a row, such as one
+that makes a value that is too large, makes `define` invalid. SQLite
+refuses subqueries, parameters
 and other tables. The broker also refuses a text that the stored DDL
 does not keep, such as one with a final `;`. A refused text is invalid,
 and a unique index over duplicate rows is a conflict. In both cases

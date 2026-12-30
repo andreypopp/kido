@@ -1,5 +1,5 @@
 import { strictEqual } from 'node:assert';
-import { id, int, obj, service, str, tool, type RunningService } from 'ko:app/tools';
+import { id, int, obj, service, str, tool, type RunningService } from 'ko:app/data';
 import type caller from './caller.ts';
 import { gate, mark } from '../j-gates.ts';
 

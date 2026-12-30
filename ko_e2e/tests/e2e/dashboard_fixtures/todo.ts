@@ -1,4 +1,4 @@
-import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/tools";
+import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
 import type calendar from "./calendar.ts";
 
 const todoId = id("Todo");
@@ -17,7 +17,7 @@ const add = tool({
         : await tx.client<typeof calendar>("calendar").schedule({ title, startsAt: dueTo });
       const { rows } = await tx.execute<Todo>(
         `INSERT INTO "todo.Todo" (title, "dueTo", done, "createdBy", "eventId")
-           VALUES ($1, kodb_timestamp($2), false, $3, $4) RETURNING *`,
+           VALUES ($1, to_timestamp($2), false, $3, $4) RETURNING *`,
         [title, dueTo ?? null, ctx.caller.id, event?.id ?? null]);
       return rows[0]!;
     });

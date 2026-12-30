@@ -56,7 +56,7 @@ async function fixture(t: TestContext, external = false) {
   return { root, dir, outside, host, failures: () => rows };
 }
 
-const record = 'import { record, service } from "ko:app/tools";';
+const record = 'import { record, service } from "ko:app/data";';
 const starting = (body: string, name = "main") => `export default service(${JSON.stringify(name)}, { start() { ${body} } });`;
 
 function replace(path: string, text: string) {
@@ -89,7 +89,7 @@ test("isolated services collaborate through an injected SDK and close before rep
   const calendar = join(f.dir, "calendar.mjs");
   const notes = join(f.dir, "notes.ts");
   writeFileSync(calendar, `
-    import { service, tool, record } from 'ko:app/tools';
+    import { service, tool, record } from 'ko:app/data';
     import { next } from '../../lib.ts';
     import { basename } from 'node:path';
     if (import.meta.main || globalThis.started) throw Error('Not isolated.');
@@ -104,7 +104,7 @@ test("isolated services collaborate through an injected SDK and close before rep
     });
   `);
   const notesSource = `
-    import { service, record } from 'ko:app/tools';
+    import { service, record } from 'ko:app/data';
     import { next } from ${JSON.stringify(pathToFileURL(lib).href)};
     if (globalThis.started) throw Error('Not isolated.');
     globalThis.started = true;
@@ -207,7 +207,7 @@ test("checks entry escapes, file URLs, package aliases and the post-build input 
     return { record: (event: string) => events.push(event) };
   });
   writeFileSync(helper, "export const value = 'safe';");
-  writeFileSync(join(f.root, "tsconfig.json"), '{"compilerOptions":{"paths":{"helper-package":["./helper.js"],"ko:app/tools":["./helper.js"]}}}');
+  writeFileSync(join(f.root, "tsconfig.json"), '{"compilerOptions":{"paths":{"helper-package":["./helper.js"],"ko:app/data":["./helper.js"]}}}');
   const source = `${record}
     import { local } from 'helper-package';
     import { value } from ${JSON.stringify(pathToFileURL(helper).href)};
@@ -288,7 +288,7 @@ test("shutdown aborts pending startup, disposes clients and closes a late result
     record(event: string) { events.push(event); closed.resolve(); },
   }), { timeoutMs: 500 });
   writeFileSync(join(f.dir, "main.js"), `${record}
-    import { wait } from 'ko:app/tools';
+    import { wait } from 'ko:app/data';
     export default service('main', { async start() { await wait(); return () => record('late close'); } });
   `);
   await host.scan();
@@ -310,7 +310,7 @@ test("startup failure and timeout both dispose the acquired clients", async t =>
   }), { startMs: 250 });
   for (const [name, body] of [["broken", "throw Error('startup failed');"], ["stalled", "await new Promise(() => {});"]]) {
     writeFileSync(join(f.dir, `${name}.ts`), `
-      import { acquire, service } from 'ko:app/tools';
+      import { acquire, service } from 'ko:app/data';
       export default service('${name}', { async start() { acquire(${JSON.stringify(name)}); ${body} } });
     `);
   }
@@ -319,7 +319,7 @@ test("startup failure and timeout both dispose the acquired clients", async t =>
   const stalled = "Start the dashboard again. start(): did not end in 0.25 seconds.";
   assert.deepEqual(failed(f.failures()), ["start(): startup failed", stalled]);
   for (const name of ["broken", "stalled"]) {
-    replace(join(f.dir, `${name}.ts`), `import { acquire, service } from 'ko:app/tools'; ${starting("acquire('" + name + " again')", name)}`);
+    replace(join(f.dir, `${name}.ts`), `import { acquire, service } from 'ko:app/data'; ${starting("acquire('" + name + " again')", name)}`);
   }
   await host.started();
   assert.deepEqual(failed(f.failures()), [stalled]);
@@ -357,9 +357,9 @@ test("dynamic imports use the injected SDK and checked builtin require", async t
   mkdirSync(f.dir);
   const events: string[] = [];
   const host = f.host(() => ({ record: (event: string) => events.push(event) }));
-  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/data';
   export default service('main', { async start() {
-    const { record } = await import('ko:app/tools');
+    const { record } = await import('ko:app/data');
     const { basename } = await import('node:path');
     record(basename('/sdk/loaded'));
   } });`);
@@ -409,7 +409,7 @@ test("a throwing error proxy cannot prevent scope cleanup or hide the exact entr
     record: (event: string) => events.push(event),
   }));
   writeFileSync(path, `
-    import { acquire, service } from 'ko:app/tools';
+    import { acquire, service } from 'ko:app/data';
     export default service('main', { start() {
       acquire();
       throw new Proxy({}, { get() { throw Error('getter'); }, getPrototypeOf() { throw Error('prototype'); } });
@@ -447,7 +447,7 @@ test("replacement waits for cleanup of a pending SDK acquisition registered in a
       return acquisition;
     },
   }));
-  writeFileSync(path, `import { acquire, service } from 'ko:app/tools'; ${starting("void acquire()")}`);
+  writeFileSync(path, `import { acquire, service } from 'ko:app/data'; ${starting("void acquire()")}`);
   await host.started();
   replace(path, `${record} ${starting("record('replacement')")}`);
   const scan = host.scan();
@@ -539,7 +539,7 @@ test("tables, tools and start() of a definition run in order, and each error nam
       ready: async () => { events.push("ready"); },
     }),
   });
-  writeFileSync(join(f.dir, "a.ts"), `${record} import { tool } from 'ko:app/tools';
+  writeFileSync(join(f.dir, "a.ts"), `${record} import { tool } from 'ko:app/data';
     const run = tool({ description: '', input: { type: 'object' }, output: { type: 'null' }, async run() { return null; } });
     export default service('a', {
       tables: { One: { type: 'object' }, Two: { schema: { type: 'object' }, unique: [['x']] } },
@@ -580,7 +580,7 @@ test("errors keep their text, show source positions and hide the secrets of the 
     secrets: [grant],
     connect(_name, _scope, { onSecret }) { onSecret(credential); return fakeService(); },
   });
-  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/data';
 type Unused = { value: string };
 export default service('main', { start() {
   throw new Error('${grant} ${credential} ${other}\\nsecond');
@@ -766,7 +766,7 @@ test("the step of a row is cleaned like an error", async t => {
     progressMs: 0, secrets: [secret],
     connect: () => fakeService({ define: () => { began.resolve(); return new Promise<void>(() => {}); } }),
   });
-  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/data';
     export default service('main', { tables: { 'a\\u0001b\\u200bc${secret}': { type: 'object' } } });`);
   await host.scan();
   await began.promise;
@@ -778,8 +778,8 @@ test("start() which throws a value without text", async t => {
   const f = await fixture(t);
   mkdirSync(f.dir);
   const host = f.host(() => ({}));
-  writeFileSync(join(f.dir, "a.ts"), `import { service } from 'ko:app/tools'; export default service('a', { start() { throw { code: 1 }; } });`);
-  writeFileSync(join(f.dir, "b.ts"), `import { service } from 'ko:app/tools'; export default service('b', { start() { throw ""; } });`);
+  writeFileSync(join(f.dir, "a.ts"), `import { service } from 'ko:app/data'; export default service('a', { start() { throw { code: 1 }; } });`);
+  writeFileSync(join(f.dir, "b.ts"), `import { service } from 'ko:app/data'; export default service('b', { start() { throw ""; } });`);
   await host.started();
   assert.deepEqual(failed(f.failures()), ["start(): Unknown error.", "start(): Unknown error."]);
 });
@@ -794,7 +794,7 @@ test("the log holds what a service and its host did, and writing it restarts not
   const host = f.host(() => ({ record: (event: string) => events.push(event) }), { secrets: [secret] });
   // The service imports a file beside the log and .gitignore.
   writeFileSync(join(f.root, ".koapp/helper.ts"), "export const word = 'helped';");
-  writeFileSync(join(f.dir, "main.ts"), `import { record, service } from 'ko:app/tools';
+  writeFileSync(join(f.dir, "main.ts"), `import { record, service } from 'ko:app/data';
     import own, { warn } from 'node:console';
     import { word } from '../helper.ts';
     console.log('loading', require('console') === console, own === console);
@@ -838,7 +838,7 @@ test("console output shows the positions of the source files", async t => {
   mkdirSync(f.dir);
   const host = f.host(() => ({}));
   writeFileSync(join(f.root, ".koapp/helper.ts"), "\n\nexport const make = () => new Error('imported');");
-  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/data';
     import { make } from '../helper.ts';
     export default service('main', { start() {
       console.error(new Error('x'));
@@ -856,8 +856,8 @@ test("an entry of the host repeats no message, and keeps a head which says more"
   const f = await fixture(t);
   mkdirSync(f.dir);
   const host = f.host(() => ({}));
-  writeFileSync(join(f.dir, "a.ts"), `import { service } from 'ko:app/tools'; export default service('a', { start() { throw new TypeError('boom'); } });`);
-  writeFileSync(join(f.dir, "b.ts"), `import { service } from 'ko:app/tools';
+  writeFileSync(join(f.dir, "a.ts"), `import { service } from 'ko:app/data'; export default service('a', { start() { throw new TypeError('boom'); } });`);
+  writeFileSync(join(f.dir, "b.ts"), `import { service } from 'ko:app/data';
     export default service('b', { start() { const e = new Error('short'); e.stack = 'more to say\\n    at x'; throw e; } });`);
   await host.started();
   const text = logged(f.root);
@@ -872,7 +872,7 @@ test("close() ends while a service goes on printing", async t => {
   t.after(() => { on = false; });
   const began = Promise.withResolvers<void>();
   const host = f.host(() => ({ more: () => on, began: () => began.resolve() }));
-  writeFileSync(join(f.dir, "main.ts"), `import { service, more, began } from 'ko:app/tools';
+  writeFileSync(join(f.dir, "main.ts"), `import { service, more, began } from 'ko:app/data';
     export default service('main', { start() {
       const print = () => { if (more()) { console.log('again'); setImmediate(print); } };
       print();
@@ -885,4 +885,13 @@ test("close() ends while a service goes on printing", async t => {
   try { await Promise.race([host.close(), late]); }
   finally { clearTimeout(timer); }
   assert.match(logged(f.root), /main\.ts main  again/);
+});
+
+test("the old name of the data module is an error with its place", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const host = f.host(() => ({}));
+  writeFileSync(join(f.dir, "main.ts"), "\nimport { service } from 'ko:app/tools'; export default service('main');");
+  await host.started();
+  assert.deepEqual(failed(f.failures()), ['Build failed: .koapp/services/main.ts:2:25: "ko:app/tools" is now "ko:app/data".']);
 });

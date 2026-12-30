@@ -636,12 +636,15 @@ fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite:
             Reindex { index_name } => index_name == name,
             // An index keeps results, so each function must give what its arguments alone
             // give in each build and connection: a `Scalar` of SQLite itself, not of koapp
-            // (`koapp_`, `kodb_`), of the full-text module or about the library (`sqlite_`).
+            // (`koapp_`, `to_timestamp`, `to_uuid`), of the full-text module or about the library (`sqlite_`).
             Function { function_name } => {
                 class(function_name) == Class::Scalar
-                    && !["koapp_", "kodb_", "fts5_", "sqlite_"]
+                    && !["koapp_", "fts5_", "sqlite_"]
                         .iter()
                         .any(|prefix| function_name.starts_with(prefix))
+                    && !["to_timestamp", "to_uuid"]
+                        .iter()
+                        .any(|name| function_name.eq_ignore_ascii_case(name))
             }
             _ => false,
         };

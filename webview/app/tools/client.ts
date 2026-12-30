@@ -121,7 +121,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
 }
 
 export function hostTools(binding: Readonly<Binding>, scope: Scope): {
-  /** What a service module gets as ko:app/tools. */
+  /** What a service module gets as ko:app/data. */
   module: Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable" | "id" | "newId">
     & { service: typeof defineService };
   connect: Connect;
