@@ -16,6 +16,7 @@ use uuid::{Uuid, Variant, Version};
 use crate::admission::{Pinned, Target};
 
 pub mod sql;
+pub mod watch;
 pub(crate) mod worker;
 pub use worker::data;
 pub use worker::run as storage_child;

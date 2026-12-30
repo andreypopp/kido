@@ -384,9 +384,75 @@ pub fn execute(
     statement: &Statement,
     mode: Mode,
 ) -> rusqlite::Result<QueryResult> {
+    if mode == Mode::Watch {
+        return watch_query(tx, statement)?;
+    }
     input(statement)?;
     let mut bytes = MAX_BYTES;
     run(tx, statement, mode, policy(tx)?, &mut bytes)
+}
+
+pub(in crate::storage) fn watch_query(
+    tx: &Transaction<'_>,
+    statement: &Statement,
+) -> rusqlite::Result<rusqlite::Result<QueryResult>> {
+    if let Err(error) = input(statement) {
+        return Ok(Err(error));
+    }
+    let policy = policy(tx)?;
+    let mut bytes = MAX_BYTES;
+    Ok(run(tx, statement, Mode::Watch, policy, &mut bytes))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::storage) enum Projection {
+    Scan,
+    Probe,
+}
+
+pub(in crate::storage) fn with_projections<T>(
+    tx: &Transaction<'_>,
+    sources: &[crate::ivm_plan::SourceSpec],
+    projection: Projection,
+    read: impl FnOnce(&mut [rusqlite::Statement<'_>]) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let invalid = || function_error("invalid watch projection");
+    let policy = policy(tx)?;
+    let suffix = match projection {
+        Projection::Scan => "ORDER BY \"id\"",
+        Projection::Probe => "WHERE \"id\" = ?1",
+    };
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let _guard = authorize(tx, Mode::Watch, policy.clone(), Arc::default());
+    let mut statements = Vec::new();
+    for source in sources {
+        if !policy.tables.contains(&source.name)
+            || !source
+                .columns
+                .get(source.primary_key)
+                .is_some_and(|column| column.name == "id")
+            || source.columns.len() > MAX_COLUMNS
+        {
+            return Err(invalid());
+        }
+        let columns = source
+            .columns
+            .iter()
+            .map(|column| {
+                if column.name.len() > MAX_COLUMN_NAME_BYTES || column.name.contains('\0') {
+                    return Err(invalid());
+                }
+                Ok(quote(&column.name))
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .join(", ");
+        let sql = format!(
+            "SELECT {columns} FROM main.{} {suffix}",
+            quote(&source.name)
+        );
+        statements.push(tx.prepare(&sql)?);
+    }
+    read(&mut statements)
 }
 
 pub fn execute_batch(
