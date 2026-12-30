@@ -1,4 +1,3 @@
-import { addAbortListener } from "node:events";
 import { toolHandler, type CallContext, type CheckedTools, type Operations, type Options, type Tools } from "./definitions.ts";
 import { invokeCalls, invokeDiscovery, requestInvoke, type InvokePort } from "./invoke-calls.ts";
 import { interruptible } from "./interruptible.ts";
