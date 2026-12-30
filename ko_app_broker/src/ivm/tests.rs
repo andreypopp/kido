@@ -59,16 +59,21 @@ pub(super) fn fill<const N: usize>(db: &Connection, table: &str, rows: &[[Option
 }
 
 pub(super) fn select<const N: usize>(db: &Connection, sql: &str) -> Vec<[Option<i64>; N]> {
+    let mut rows = query(db, sql);
+    rows.sort_unstable();
+    rows
+}
+
+/// The rows in the order that SQLite returns them.
+pub(super) fn query<const N: usize>(db: &Connection, sql: &str) -> Vec<[Option<i64>; N]> {
     let mut query = db.prepare(sql).unwrap();
-    let mut rows: Vec<_> = query
+    query
         .query_map([], |row| {
             Ok(std::array::from_fn(|column| row.get(column).unwrap()))
         })
         .unwrap()
         .map(Result::unwrap)
-        .collect();
-    rows.sort_unstable();
-    rows
+        .collect()
 }
 
 pub(super) fn copies<R: Ord + Clone>(batch: &Batch<R>) -> Vec<R> {

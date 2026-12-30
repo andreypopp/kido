@@ -1,3 +1,8 @@
+use std::collections::BTreeSet;
+
+use rusqlite::{Connection, params_from_iter, types};
+
+use super::execute::{Change, Executable, Limits, Live, Value};
 use super::*;
 
 fn source(name: &str, columns: &[(&str, Kind, bool)]) -> SourceSpec {
@@ -311,11 +316,11 @@ fn typed_parameters_and_reversed_join() {
                 test: Test::Compare(Comparison::GreaterOrEqual, Operand::Parameter(1))
             }),
             Predicate::Atom(Atom {
-                column: col(1, 1),
+                column: col(0, 3),
                 test: Test::Compare(Comparison::Equal, Operand::Parameter(0))
             }),
             Predicate::Atom(Atom {
-                column: col(0, 3),
+                column: col(1, 1),
                 test: Test::Compare(Comparison::Equal, Operand::Parameter(0))
             }),
         ]
@@ -585,4 +590,255 @@ fn join_order_and_group_scope() {
         ),
         None
     );
+}
+
+fn shop() -> [SourceSpec; 2] {
+    use Kind::*;
+    [
+        source(
+            "sales.order",
+            &[
+                ("id", Text, false),
+                ("customerId", Text, false),
+                ("amountCents", NonNegativeInteger, true),
+                ("status", Text, false),
+                ("done", Bool, false),
+                ("dueAt", Text, true),
+            ],
+        ),
+        source(
+            "sales.customer",
+            &[
+                ("id", Text, false),
+                ("region", Text, false),
+                ("name", Text, false),
+            ],
+        ),
+    ]
+}
+
+fn database() -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        r#"
+        CREATE TABLE "sales.order" (id TEXT PRIMARY KEY, customerId TEXT, amountCents INTEGER,
+            status TEXT, done INTEGER, dueAt TEXT) STRICT;
+        CREATE TABLE "sales.customer" (id TEXT PRIMARY KEY, region TEXT, name TEXT) STRICT;
+        INSERT INTO "sales.customer" VALUES
+            ('c1','north','n1'), ('c2','south','n2'), ('c3','north','n3');
+        INSERT INTO "sales.order" VALUES ('o1','c1',5,'a',1,'d1'), ('o2','c1',NULL,'a',0,NULL),
+            ('o3','c2',7,'b',0,'d2'), ('o4','c9',1,'c',1,'d0'), ('o5','c3',9,'b',1,NULL),
+            ('c1','c2',2,'c',0,'d3');
+        "#,
+    )
+    .unwrap();
+    db
+}
+
+/// The rows of the changed ids, or of every id, for each input of the plan.
+fn changes(
+    db: &Connection,
+    specs: &[SourceSpec],
+    inputs: &[Source],
+    ids: Option<&[&str]>,
+) -> Vec<Result<Change, crate::ivm::Error>> {
+    let mut changes = Vec::new();
+    for (slot, input) in inputs.iter().enumerate() {
+        let spec = specs.get(input.schema).unwrap();
+        let columns: Vec<_> = input
+            .required
+            .iter()
+            .map(|&index| spec.columns.get(index).unwrap())
+            .collect();
+        let names: Vec<_> = columns.iter().map(|column| column.name.as_str()).collect();
+        let sql = format!("SELECT id, {} FROM \"{}\"", names.join(","), spec.name);
+        let mut statement = db.prepare(&sql).unwrap();
+        let mut rows = statement.query([]).unwrap();
+        let mut present = BTreeSet::new();
+        while let Some(row) = rows.next().unwrap() {
+            let id: String = row.get(0).unwrap();
+            if ids.is_some_and(|ids| !ids.contains(&id.as_str())) {
+                continue;
+            }
+            let values: Vec<_> = columns
+                .iter()
+                .zip(1..)
+                .map(|(column, at)| match row.get(at).unwrap() {
+                    types::Value::Null => Value::Null,
+                    types::Value::Integer(n) if column.kind == Kind::Bool => Value::Bool(n != 0),
+                    types::Value::Integer(n) => Value::Integer(n),
+                    types::Value::Text(text) => Value::Text(text.into()),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            present.insert(id.clone());
+            changes.push(Ok(Change {
+                source: slot,
+                id: id.into(),
+                current: Some(values.into()),
+            }));
+        }
+        for &id in ids.into_iter().flatten() {
+            if !present.contains(id) {
+                changes.push(Ok(Change {
+                    source: slot,
+                    id: id.into(),
+                    current: None,
+                }));
+            }
+        }
+    }
+    changes
+}
+
+fn assert_matches(db: &Connection, sql: &str, params: &[Value], live: &Live) {
+    let sqlite = |value: &Value| match value {
+        Value::Null => types::Value::Null,
+        Value::Bool(value) => types::Value::Integer(i64::from(*value)),
+        Value::Integer(n) => types::Value::Integer(*n),
+        Value::Real(value) => types::Value::Real(value.get()),
+        Value::Text(text) => types::Value::Text(text.to_string()),
+    };
+    let mut statement = db.prepare_cached(sql).unwrap();
+    let width = statement.column_count();
+    let expected: Vec<Vec<types::Value>> = statement
+        .query_map(params_from_iter(params.iter().map(sqlite)), |row| {
+            (0..width).map(|at| row.get(at)).collect()
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let actual: Vec<Vec<_>> = live
+        .rows()
+        .map(|(_, row)| row.iter().map(sqlite).collect())
+        .collect();
+    assert_eq!(actual, expected, "{sql} {params:?}");
+}
+
+#[test]
+fn every_accepted_combination_of_clauses_matches_sqlite_after_seed_and_step() {
+    let selects = [
+        "*",
+        "o.*",
+        "o.id",
+        "o.status, count(*) AS n",
+        "o.status, sum(o.amountCents) AS t, min(o.id)",
+        "count(*)",
+        "DISTINCT o.status",
+        "o.status AS id",
+        "o.id AS x, o.status AS X",
+        "max(o.id), count(o.amountCents)",
+        "c.region, count(*) AS n",
+        "c.*, o.id AS k",
+    ];
+    let sources = [
+        r#""sales.order" AS o"#,
+        r#""sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id"#,
+        r#""sales.order" AS o LEFT JOIN "sales.customer" AS c ON c.id=o.customerId"#,
+        r#""sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id LEFT OUTER JOIN "sales.order" AS p ON p.id=o.id"#,
+    ];
+    let text = || Value::Text("a".into());
+    let wheres = [
+        ("", vec![]),
+        (" WHERE o.status=?", vec![text()]),
+        (
+            " WHERE o.amountCents>1 AND o.status IN ('a','b',NULL)",
+            vec![],
+        ),
+        (
+            " WHERE (o.status='a' OR c.region IS NULL) AND o.amountCents<9",
+            vec![],
+        ),
+        (" WHERE status<'c' AND o.id IS NOT NULL", vec![]),
+    ];
+    let groups = [
+        "",
+        " GROUP BY o.status",
+        " GROUP BY c.region, o.status",
+        " GROUP BY status",
+    ];
+    let havings = [
+        ("", vec![]),
+        (" HAVING count(*)>?", vec![Value::Integer(1)]),
+        (" HAVING n>1 AND status='a'", vec![]),
+        (" HAVING sum(o.amountCents)>6 OR max(o.id) IS NULL", vec![]),
+    ];
+    let orders = [
+        "",
+        " ORDER BY o.id",
+        " ORDER BY o.id, c.id, p.id",
+        " ORDER BY o.status, c.region",
+        " ORDER BY n DESC NULLS LAST, o.status",
+        " ORDER BY sum(o.amountCents), c.region, o.status",
+        " ORDER BY id",
+    ];
+    let limits = [
+        ("", vec![]),
+        (" LIMIT ?, ?", vec![Value::Integer(1), Value::Integer(2)]),
+    ];
+    let specs = shop();
+    let before = database();
+    let after = database();
+    after
+        .execute_batch(
+            r#"
+            UPDATE "sales.order" SET status='a', amountCents=8 WHERE id='o3';
+            UPDATE "sales.customer" SET region='west' WHERE id='c1';
+            DELETE FROM "sales.order" WHERE id='o1';
+            DELETE FROM "sales.customer" WHERE id='c3';
+            INSERT INTO "sales.order" VALUES ('o0','c2',3,'b',0,'d4');
+            "#,
+        )
+        .unwrap();
+    let changed = ["o0", "o1", "o3", "c1", "c3"];
+    let mut compared = 0usize;
+    let mut check = |sql: &str, params: Vec<Value>| {
+        let kinds: Vec<_> = params
+            .iter()
+            .map(|value| match value {
+                Value::Integer(_) => ParameterKind::Integer,
+                _ => ParameterKind::Text,
+            })
+            .collect();
+        if compile(sql, &kinds, &specs).is_none() {
+            return;
+        }
+        let Some(exec) = Executable::compile(sql, &params, &specs, Limits::default()) else {
+            // The engine has no operator for both.
+            assert!(
+                sql.contains("DISTINCT") && sql.contains("GROUP BY"),
+                "{sql}"
+            );
+            return;
+        };
+        let inputs = exec.inputs().to_vec();
+        let live = exec.seed(changes(&before, &specs, &inputs, None)).unwrap();
+        assert_matches(&before, sql, &params, &live);
+        let (live, _) = live
+            .step(changes(&after, &specs, &inputs, Some(&changed)))
+            .unwrap();
+        assert_matches(&after, sql, &params, &live);
+        compared += 1;
+    };
+    for select in selects {
+        for from in sources {
+            for (filter, first) in &wheres {
+                for group in groups {
+                    for (having, second) in &havings {
+                        for order in orders {
+                            for (limit, third) in &limits {
+                                check(
+                                    &format!(
+                                        "SELECT {select} FROM {from}{filter}{group}{having}{order}{limit}"
+                                    ),
+                                    [&first[..], second, third].concat(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(compared > 1000, "{compared}");
 }
