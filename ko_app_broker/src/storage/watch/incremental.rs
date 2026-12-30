@@ -555,6 +555,55 @@ fn read_changes<T, E>(
     })
 }
 
+/// A stored value that fits its column.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Stored<'a> {
+    Null,
+    Bool(bool),
+    Integer(i64),
+    Real(Real),
+    Text(&'a str),
+}
+
+/// The cells of a row of `spec`, or `None` if a value does not fit.
+pub(super) fn cells<T>(
+    row: &Row<'_>,
+    spec: &SourceSpec,
+    make: impl Fn(Stored<'_>) -> T,
+) -> rusqlite::Result<Option<Vec<T>>> {
+    let mut values = Vec::with_capacity(spec.columns.len());
+    for (index, column) in spec.columns.iter().enumerate() {
+        let cell = match (row.get_ref(index)?, column.kind) {
+            (ValueRef::Null, _) if column.nullable => Some(Stored::Null),
+            (ValueRef::Integer(n @ (0 | 1)), Kind::Bool) => Some(Stored::Bool(n == 1)),
+            (ValueRef::Integer(n), Kind::Integer) if INTEGERS.contains(&n) => {
+                Some(Stored::Integer(n))
+            }
+            (ValueRef::Real(n), Kind::Real) => Real::new(n).map(Stored::Real),
+            (ValueRef::Text(text), Kind::Text) => std::str::from_utf8(text).ok().map(Stored::Text),
+            _ => None,
+        };
+        match cell {
+            // The id is a text.
+            Some(cell) if index != spec.primary_key || matches!(cell, Stored::Text(_)) => {
+                values.push(make(cell));
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok((spec.primary_key < values.len()).then_some(values))
+}
+
+pub(super) fn scalar(cell: Stored<'_>) -> Scalar {
+    match cell {
+        Stored::Null => Scalar::Null,
+        Stored::Bool(value) => Scalar::Boolean(value),
+        Stored::Integer(value) => Scalar::Integer(value),
+        Stored::Real(value) => Scalar::Real(value.get()),
+        Stored::Text(value) => Scalar::Text(value.to_owned()),
+    }
+}
+
 fn decode(
     row: &Row<'_>,
     source: usize,
@@ -565,23 +614,14 @@ fn decode(
     if let Err(error) = deadline.check() {
         return Ok(Err(error));
     }
-    let values = spec
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            Ok(match (row.get_ref(index)?, column.kind) {
-                (ValueRef::Null, _) if column.nullable => Value::Null,
-                (ValueRef::Integer(n @ (0 | 1)), Kind::Bool) => Value::Bool(n == 1),
-                (ValueRef::Integer(n), Kind::Integer) if INTEGERS.contains(&n) => Value::Integer(n),
-                (ValueRef::Real(n), Kind::Real) => Value::Real(Real::new(n).ok_or_else(invalid)?),
-                (ValueRef::Text(text), Kind::Text) => {
-                    Value::Text(Rc::from(std::str::from_utf8(text).map_err(|_| invalid())?))
-                }
-                _ => return Err(invalid()),
-            })
-        })
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let values = cells(row, spec, |cell| match cell {
+        Stored::Null => Value::Null,
+        Stored::Bool(value) => Value::Bool(value),
+        Stored::Integer(value) => Value::Integer(value),
+        Stored::Real(value) => Value::Real(value),
+        Stored::Text(value) => Value::Text(Rc::from(value)),
+    })?
+    .ok_or_else(invalid)?;
     let Some(Value::Text(id)) = values.get(spec.primary_key) else {
         return Err(invalid());
     };

@@ -25,6 +25,8 @@ mod incremental;
 mod near_tie;
 mod projected;
 mod sqlite;
+#[expect(dead_code, reason = "the read threads do not run watches yet")]
+mod start;
 mod wire;
 
 #[cfg(test)]
@@ -138,6 +140,11 @@ pub struct WatchStats {
 #[derive(Debug)]
 pub struct Registry {
     database: Uuid,
+    /// The calls that made the views. One registry has only one kind.
+    caller: Option<Caller>,
+    last_run: Option<NonZeroU64>,
+    runs: BTreeMap<start::Run, start::Owed>,
+    ended: Vec<start::Run>,
     observed: Option<SchemaVersion>,
     sqlite_only: bool,
     last_token: Option<NonZeroU64>,
@@ -155,11 +162,21 @@ pub struct Registry {
     committed: Option<Vec<Changes>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    /// [`Registry::watch`] and [`Registry::next`] run SQL themselves.
+    Watch,
+    /// [`Registry::open`] and [`Registry::refresh`] leave SQL to readers.
+    Readers,
+}
+
 #[derive(Debug)]
 struct View {
     service: Service,
     statement: Statement,
     version: NonZeroU64,
+    /// The view had rows once.
+    answered: bool,
     members: usize,
     statement_bytes: usize,
     state_bytes: usize,
@@ -191,6 +208,10 @@ impl Registry {
     pub(in crate::storage) fn with_allowance(database: Uuid, allowance: Allowance) -> Self {
         Self {
             database,
+            caller: None,
+            last_run: None,
+            runs: BTreeMap::new(),
+            ended: Vec::new(),
             observed: None,
             sqlite_only: false,
             last_token: None,
@@ -302,7 +323,16 @@ impl Registry {
         tx: &Transaction<'_>,
         compiled: &Compiled,
     ) -> rusqlite::Result<()> {
-        if tx.is_autocommit() || compiled.database != self.database {
+        if tx.is_autocommit() {
+            self.invalidate();
+            return Err(function_error("watch database identity changed"));
+        }
+        self.observe(compiled)
+    }
+
+    /// Ends what an older schema made.
+    fn observe(&mut self, compiled: &Compiled) -> rusqlite::Result<()> {
+        if compiled.database != self.database {
             self.invalidate();
             return Err(function_error("watch database identity changed"));
         }
@@ -316,7 +346,16 @@ impl Registry {
         Ok(())
     }
 
+    fn caller(&mut self, caller: Caller) -> Result<(), WatchError> {
+        if *self.caller.get_or_insert(caller) == caller {
+            Ok(())
+        } else {
+            Err(WatchError::Rejected)
+        }
+    }
+
     pub fn invalidate(&mut self) {
+        self.end_runs(None);
         for view in self.views.values_mut() {
             view.state = State::Recover;
             view.state_bytes = 0;
@@ -346,6 +385,9 @@ impl Registry {
         };
         if tables.is_empty() {
             return;
+        }
+        for owed in self.runs.values_mut() {
+            owed.committed(tables.keys());
         }
         self.recover_readers(&tables);
         // A plan at its limit still has a small room for the keys of a commit.
@@ -422,6 +464,7 @@ impl Registry {
         service: &Service,
         statement: Statement,
     ) -> Result<Outcome, WatchError> {
+        self.caller(Caller::Watch)?;
         if self
             .peers
             .get(&peer)
@@ -443,7 +486,7 @@ impl Registry {
             .then_some(key)
         });
         let (key, result) = if let Some(key) = existing {
-            self.refresh(tx, compiled, key)?;
+            self.refresh_key(tx, compiled, key)?;
             let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
             let reset = view.reset(watch)?;
             view.members = view.members.saturating_add(1);
@@ -456,6 +499,7 @@ impl Registry {
                 state_bytes: 0,
                 statement,
                 version: NonZeroU64::MIN,
+                answered: true,
                 members: 1,
                 state: State::Recover,
             };
@@ -495,10 +539,11 @@ impl Registry {
         watch: Watch,
         after: Option<Version>,
     ) -> Result<Next, WatchError> {
+        self.caller(Caller::Watch)?;
         let key = self.view_id(peer, watch)?;
         self.view(key)?.check_version(after)?;
         self.sample(tx, compiled).map_err(WatchError::Storage)?;
-        if let Err(error) = self.refresh(tx, compiled, key) {
+        if let Err(error) = self.refresh_key(tx, compiled, key) {
             if matches!(
                 error,
                 WatchError::Rejected | WatchError::Limit | WatchError::Exhausted
@@ -507,6 +552,15 @@ impl Registry {
             }
             return Err(error);
         }
+        self.deliver(key, watch, after)
+    }
+
+    fn deliver(
+        &mut self,
+        key: Watch,
+        watch: Watch,
+        after: Option<Version>,
+    ) -> Result<Next, WatchError> {
         let view = self.view(key)?;
         let version = view.version.into();
         if after == Some(version) {
@@ -578,6 +632,7 @@ impl Registry {
         if let std::collections::btree_map::Entry::Occupied(mut entry) = self.views.entry(key) {
             if entry.get().members == 1 {
                 entry.remove();
+                self.end_runs(Some(key));
             } else {
                 let view = entry.get_mut();
                 view.members = view.members.saturating_sub(1);
@@ -586,7 +641,7 @@ impl Registry {
         self.account();
     }
 
-    fn refresh(
+    fn refresh_key(
         &mut self,
         tx: &Transaction<'_>,
         compiled: &Compiled,
