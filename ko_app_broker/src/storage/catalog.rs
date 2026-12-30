@@ -24,6 +24,8 @@ pub(super) const SERVICES_DDL: &str = "CREATE TABLE koapp_services (
     description TEXT NOT NULL
 ) STRICT";
 
+#[cfg(test)]
+mod tables;
 mod tools;
 pub(super) use tools::{TOOLS_DDL, tool_operation};
 
