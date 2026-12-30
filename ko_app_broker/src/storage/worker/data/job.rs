@@ -18,21 +18,25 @@ use super::{Failure, Reply, invalid};
 
 const BUDGET: Duration = Duration::from_secs(2);
 
-enum Rejection {
+pub(in crate::storage) enum Rejection {
     Job(Failure),
     Fatal(io::Error),
 }
 
-type Work<T> = Result<T, Rejection>;
+pub(in crate::storage) type Work<T> = Result<T, Rejection>;
 
-fn verify(tx: &Transaction<'_>, database: uuid::Uuid, actor: Option<&Service>) -> Work<()> {
-    if sql::check_transaction(tx).map_err(storage)? != database {
+pub(in crate::storage) fn verify(
+    tx: &Transaction<'_>,
+    database: uuid::Uuid,
+    actor: Option<&Service>,
+) -> Work<()> {
+    if sql::check_transaction(tx).map_err(verified)? != database {
         return Err(Rejection::Fatal(invalid()));
     }
     if let Some(actor) = actor {
         sql::verify_owner(tx, actor).map_err(|error| match error {
             Error::QueryReturnedNoRows => Rejection::Job(Failure::Refused),
-            _ => storage(error),
+            _ => verified(error),
         })?;
     }
     Ok(())
@@ -45,7 +49,7 @@ fn storage(error: Error) -> Rejection {
     }
 }
 
-fn verified(error: Error) -> Rejection {
+pub(in crate::storage) fn verified(error: Error) -> Rejection {
     if error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) {
         return Rejection::Job(Failure::Refused);
     }
@@ -87,7 +91,7 @@ fn definition_error(error: Error) -> Rejection {
     verified(error)
 }
 
-fn query_error(error: sql::QueryError) -> Rejection {
+pub(in crate::storage) fn query_error(error: sql::QueryError) -> Rejection {
     match error {
         sql::QueryError::Statement(error) => statement(error),
         sql::QueryError::Storage(error) => verified(error),

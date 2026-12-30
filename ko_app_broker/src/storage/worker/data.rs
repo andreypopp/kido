@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod child;
 mod frame;
-mod job;
+pub(in crate::storage) mod job;
 mod link;
 
 pub(super) use child::Child;

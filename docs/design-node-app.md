@@ -1511,10 +1511,10 @@ child checks both in the transaction in which it runs service SQL.
 The private data connection does not give the client a transaction
 handle.
 
-The child uses one SQLite connection for catalog and service work.
-It checks the control socket before it runs a data job. A partial data
-record or a blocked data reply must not prevent a catalog operation
-or shutdown. A statement and an atomic batch use the same transaction
+The child uses one SQLite connection for catalog operations and
+single-job service work. It checks the control socket before it runs
+a data job. A partial data record or a blocked data reply must not
+prevent a catalog operation or shutdown. A statement and an atomic batch use the same transaction
 boundary. For a write with active watches, sample the database and
 start capture once, before the first statement. Check the complete
 success reply, including its encoded size, before commit. Report the
@@ -1580,6 +1580,37 @@ with capture still active. On overflow, the caller must repeat the
 full query. It must not publish any changes until the outer commit
 succeeds. The log covers only this connection. It cannot certify the
 absence of writes from another connection.
+
+### Transactions across tool calls
+
+`ko_app_broker/src/storage/transactions.rs` manages a separate pool of
+SQLite connections for tool calls that must commit together. The pool
+opens the same database under the existing directory lock and file
+checks. It does not create a database. The database and its pool share
+one directory lock. A second pool cannot open under that lock. Stop
+all transactions and close the pool before the primary connection
+makes its final checkpoint.
+
+One transaction uses one connection for the full call chain. Each
+nested call uses the same storage key and sees earlier writes. The
+caller checks which participant can act. Storage checks the service
+identity of the current participant before it runs a statement. A key
+identifies a transaction inside the worker. It is not a credential.
+
+A deferred transaction takes no read snapshot or write lock at start.
+This lets another tool call commit before the first statement. Once a
+transaction reads, it keeps its snapshot. A competing write can then
+fail even after the other writer commits. Do not retry the statement
+on a new snapshot. A failed statement or an expired deadline ends the
+whole transaction. Storage checks that SQLite has left the transaction
+before it uses that connection again.
+
+The pool permits eight transactions. Each has at most 30 seconds from
+start to finish. Each operation has at most eight seconds of SQLite
+progress time and one second of lock wait, subject to the transaction
+deadline. A successful write commit makes the cached views stale. A
+failed commit with an unknown outcome also requires a refresh, not a
+retry. A rollback does not publish changes.
 
 ## Local tools protocol
 
