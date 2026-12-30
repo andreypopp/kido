@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import { isAbsolute } from "node:path";
 import { credential } from "./credentials.ts";
+import { dataClient, type DataClient } from "./data-client.ts";
 import { checkSignal, socketPath, ToolsSocket } from "./socket.ts";
 import { isServiceName, type Service as Identity, type ServiceRow } from "./wire.ts";
 
@@ -16,7 +17,7 @@ type Scope = { signal: AbortSignal; onDispose(fn: () => Promise<void>): void };
 type Options = { signal?: AbortSignal };
 type ConnectOptions = Options & { title?: string; description?: string };
 export type ConnectedService = Omit<ServiceRow, "connected_at"> & { connectedAt: string };
-export type Service = {
+export type Service = DataClient & {
   readonly identity: Readonly<Identity>;
   readonly signal: AbortSignal;
   ready(options?: Options): Promise<void>;
@@ -86,6 +87,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope) {
         return {
           identity: Object.freeze(service),
           signal: link.signal,
+          ...dataClient({ signal: link.signal, request: (op, signal) => link.data(op, signal) }),
           async ready({ signal }: Options = {}) { await link.request({ type: "ready" }, signal); },
           async listServices({ signal }: Options = {}) {
             const { rows } = await link.request({ type: "list_services" }, signal);
