@@ -94,7 +94,7 @@ impl Text<'_> {
             let from = self.query.from;
             write!(
                 self.sql,
-                "WITH c AS (SELECT * FROM \"sales.t{from}\" WHERE i <> {n}) "
+                "WITH c AS (SELECT * FROM \"s{from}.t\" WHERE i <> {n}) "
             )
             .unwrap();
         }
@@ -112,9 +112,9 @@ impl Text<'_> {
                 // A window needs a total order to have one result.
                 _ => format!(" ORDER BY io DESC, s, id LIMIT {}", n + 3),
             };
-            write!(self.sql, "(SELECT * FROM \"sales.t{from}\"{inner})").unwrap();
+            write!(self.sql, "(SELECT * FROM \"s{from}.t\"{inner})").unwrap();
         } else {
-            write!(self.sql, "\"sales.t{from}\"").unwrap();
+            write!(self.sql, "\"s{from}.t\"").unwrap();
         }
     }
 
@@ -158,13 +158,13 @@ impl Text<'_> {
     pub(super) fn join_form(&mut self) {
         let text = if let Some((table, variant, _)) = self.form(Shape::Using) {
             let left = if variant % 2 == 0 { "" } else { " LEFT" };
-            format!("{left} JOIN \"sales.t{table}\" AS u USING (id)")
+            format!("{left} JOIN \"s{table}.t\" AS u USING (id)")
         } else if let Some((table, variant, _)) = self.form(Shape::Natural) {
             let left = if variant % 2 == 0 { "" } else { " LEFT" };
-            format!(" NATURAL{left} JOIN (SELECT id FROM \"sales.t{table}\") AS u")
+            format!(" NATURAL{left} JOIN (SELECT id FROM \"s{table}.t\") AS u")
         } else if let Some((table, variant, _)) = self.form(Shape::OuterJoin) {
             let side = if variant % 2 == 0 { "RIGHT" } else { "FULL" };
-            format!(" {side} JOIN \"sales.t{table}\" AS u ON u.k = a{}.id", ID)
+            format!(" {side} JOIN \"s{table}.t\" AS u ON u.k = a{}.id", ID)
         } else if let Some((_, variant, n)) = self.form(Shape::JsonEach)
             && variant % 2 == 0
         {
@@ -179,12 +179,12 @@ impl Text<'_> {
         if let Some((table, variant, n)) = self.form(Shape::Exists) {
             let not = if variant % 2 == 0 { "" } else { "NOT " };
             Some(format!(
-                "{not}EXISTS (SELECT 1 FROM \"sales.t{table}\" AS e WHERE e.k = a0.id AND e.i <> {n})"
+                "{not}EXISTS (SELECT 1 FROM \"s{table}.t\" AS e WHERE e.k = a0.id AND e.i <> {n})"
             ))
         } else if let Some((table, variant, n)) = self.form(Shape::InSelect) {
             let (field, not) = (["id", "s", "i", "r"][variant % 4], ["", "NOT "][n % 2]);
             Some(format!(
-                "a0.{field} {not}IN (SELECT e.{field} FROM \"sales.t{table}\" AS e WHERE e.b)"
+                "a0.{field} {not}IN (SELECT e.{field} FROM \"s{table}.t\" AS e WHERE e.b)"
             ))
         } else if let Some((_, variant, n)) = self.form(Shape::JsonEach)
             && variant % 2 == 1

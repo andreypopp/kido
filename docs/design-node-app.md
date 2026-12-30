@@ -2285,15 +2285,14 @@ of Unix milliseconds and then 52 random bits. Thus the text order of the
 ids of one table is the order of their creation, and new rows go to the
 end of the primary key index.
 
-An app declares the column as `id: id("Todo")`, a string with the
-`pattern` of the table. The column of the own table gets
-`DEFAULT (new_id('todo'))`, so an `INSERT` needs no id. It takes no
-other constraint than the pattern, because that could refuse every
-default id. The pattern of
-another table is refused for `id`. Each other field can use the row id
-pattern of any table, also of one that does not exist. It is not a
-foreign key. `id` with the `format` `uuid` is also accepted and has no
-`DEFAULT`.
+Each table has the field `id`, and it is the row id of the table:
+`id: id("Todo")`, a string with the `pattern` of the table. `define`
+refuses every other form. The column gets `DEFAULT (new_id('todo'))`, so
+an `INSERT` needs no id. The field takes no other constraint than the
+pattern, because that could refuse every default id. Each other field can
+use the row id pattern of any table, also of one that does not exist. It
+is not a foreign key. A database that has a table with another `id` is
+not migrated: open refuses it and leaves its files as they are.
 
 `new_id(table)` in SQL and `newId(table)` in TypeScript make an id
 (`ko_app_broker/src/storage/sql/row_id.rs`, `webview/app/row-id.ts`).

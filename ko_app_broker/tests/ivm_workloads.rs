@@ -1,7 +1,7 @@
 mod sales;
 
 use rusqlite::Connection;
-use sales::trace::{Step, Trace, id};
+use sales::trace::{Step, Trace, order_id};
 use sales::{Statement, WORKLOADS, WorkloadKind, apply, edges, int, read, text, trace};
 
 fn sales_db() -> rusqlite::Result<Connection> {
@@ -104,7 +104,7 @@ fn scalable_sales_cold_and_hot_region_moves() -> rusqlite::Result<()> {
                         .into_iter()
                         .zip(regions)
                         .map(|(number, region)| {
-                            vec![id(number), text(region), text("open"), int(500)]
+                            vec![order_id(number), text(region), text("open"), int(500)]
                         })
                         .collect();
                     assert_eq!(

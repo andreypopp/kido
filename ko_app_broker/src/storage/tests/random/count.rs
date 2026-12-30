@@ -252,7 +252,7 @@ impl Observer {
         self.changed |= changed;
         if changed && !commit.rollback {
             let touches = |table: usize| {
-                let name = format!("sales.t{table}\"");
+                let name = format!("s{table}.t\"");
                 commit.statements.iter().any(|s| s.sql.contains(&name))
             };
             let tables = query.tables();
@@ -272,11 +272,10 @@ impl Observer {
         }
         if self.incremental {
             let tables = query.reads();
-            let reads = commit.statements.iter().any(|s| {
-                tables
-                    .iter()
-                    .any(|t| s.sql.contains(&format!("sales.t{t}\"")))
-            });
+            let reads = commit
+                .statements
+                .iter()
+                .any(|s| tables.iter().any(|t| s.sql.contains(&format!("s{t}.t\""))));
             if commit.rollback {
                 tally.rolled_back += 1;
             } else if changed {

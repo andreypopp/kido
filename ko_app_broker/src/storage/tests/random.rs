@@ -197,7 +197,8 @@ fn pull_other(
     Ok(true)
 }
 
-fn definition(table: usize) -> String {
+/// The table `t` of each service.
+fn definition() -> String {
     let mut properties = Vec::new();
     let mut required = Vec::new();
     for field in &FIELDS {
@@ -208,8 +209,9 @@ fn definition(table: usize) -> String {
             Ty::Real => "number",
             Ty::Bool => "boolean",
         };
+        // The row id prefix omits the service, so all tables share their id values.
         let format = if name == "id" {
-            r#","format":"uuid""#
+            r#","pattern":"^t_[0-9a-hjkmnp-tv-z]{20}$""#
         } else {
             ""
         };
@@ -219,7 +221,7 @@ fn definition(table: usize) -> String {
         }
     }
     format!(
-        r#"{{"name":"t{table}","schema":{{"type":"object","additionalProperties":false,"properties":{{{}}},"required":[{}]}}}}"#,
+        r#"{{"name":"t","schema":{{"type":"object","additionalProperties":false,"properties":{{{}}},"required":[{}]}}}}"#,
         properties.join(","),
         required.join(",")
     )
@@ -227,20 +229,24 @@ fn definition(table: usize) -> String {
 
 fn setup(project: &Project, statements: &[Statement]) -> Result<(Database, Service), Failure> {
     let mut db = project.open();
-    let service = db
-        .enroll(
-            &ServiceName::try_from("sales".to_owned()).unwrap(),
-            &EnrollmentSecret::try_from("1".repeat(64)).unwrap(),
-            None,
-            None,
-        )
-        .unwrap()
-        .unwrap()
-        .service;
+    let services: Vec<Service> = (0..TABLES)
+        .map(|table| {
+            db.enroll(
+                &ServiceName::try_from(format!("s{table}")).unwrap(),
+                &EnrollmentSecret::try_from("1".repeat(64)).unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service
+        })
+        .collect();
+    let service = services[0].clone();
     db.store
         .transaction(WAIT, |tx| {
-            for table in 0..TABLES {
-                sql::define(tx, &service, &decode(definition(table).as_bytes()).unwrap())?;
+            for owner in &services {
+                sql::define(tx, owner, &decode(definition().as_bytes()).unwrap())?;
             }
             for statement in statements {
                 sql::execute(tx, statement, sql::Mode::Execute)?;

@@ -38,7 +38,7 @@ test("a name that is not a table identifier is refused", () => {
 });
 
 test("the id field of a table", () => {
-  for (const field of [id("Todo"), str({ format: "uuid" })]) checkRowId("Todo", tableSchema(obj({ id: field })));
+  checkRowId("Todo", tableSchema(obj({ id: id("Todo") })));
   checkRowId("Todo", tableSchema(obj({ id: { ...id("Todo"), title: "Row" } })));
   checkRowId("Todo", tableSchema(obj({ id: id("Todo"), other: { ...id("elsewhere"), maxLength: 40 } })));
   const pattern = id("Todo").pattern;
@@ -46,7 +46,7 @@ test("the id field of a table", () => {
     assert.throws(() => checkRowId(name, tableSchema(obj({ id: str() }))),
       { name: "TypeError", message: /is not a table name\./ });
   }
-  for (const source of [obj({ id: str() }), obj({ id: id("done") }), obj({ id: opt(id("Todo")) }),
+  for (const source of [obj({ id: str() }), obj({ id: str({ format: "uuid" }) }), obj({ id: id("done") }), obj({ id: opt(id("Todo")) }),
     obj({ id: nullable(id("Todo")) }), obj({ id: int() }), obj({ other: str() }),
     ...[{ enum: ["a"] }, { minLength: 1 }, { maxLength: 40 }, { format: "uuid" }].map(extra =>
       obj({ id: str({ pattern, ...extra } as never) }))]) {
