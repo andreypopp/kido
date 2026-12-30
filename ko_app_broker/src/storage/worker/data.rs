@@ -7,9 +7,12 @@ use ko_wire::protocol::tools::{
 };
 use serde::{Deserialize, Serialize};
 
+mod child;
 mod frame;
+mod job;
 mod link;
 
+pub(super) use child::Child;
 pub use link::{Completion, DataLink, Dispatch, PeerHandle, Receipt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +20,7 @@ pub use link::{Completion, DataLink, Dispatch, PeerHandle, Receipt};
 pub enum Failure {
     Invalid,
     Busy,
+    Conflict,
     Refused,
     Cancelled,
     UnknownOutcome,

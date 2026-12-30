@@ -5,7 +5,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use ko_sys::{retry::retry, sock};
+use ko_sys::{fd::Queue, retry::retry, sock};
 use ko_wire::protocol;
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -72,39 +72,46 @@ impl Input {
         protocol::decode(&bytes).map(Some).map_err(|_| invalid())
     }
 
+    pub(super) fn byte(&mut self, stream: &UnixStream) -> io::Result<Option<u8>> {
+        if !self.read_chunk(stream)? {
+            return Ok(None);
+        }
+        let byte = self.tail.first().copied().ok_or_else(invalid)?;
+        self.tail.drain(..1);
+        Ok(Some(byte))
+    }
+
     pub(super) fn buffered(&self) -> bool {
         !self.tail.is_empty()
     }
 }
 
 #[derive(Debug)]
-pub(super) struct Output {
-    bytes: Vec<u8>,
-    sent: usize,
-}
+pub(super) struct Output(Queue);
 
 impl Output {
     pub(super) fn record(value: &impl Serialize) -> io::Result<Self> {
-        let mut bytes = protocol::json(value).into_bytes();
-        if bytes.is_empty() || bytes.len() >= LIMIT {
-            return Err(invalid());
-        }
-        bytes.push(b'\n');
-        Ok(Self { bytes, sent: 0 })
+        crate::ipc::limited_record(value, LIMIT)?
+            .map(Self)
+            .ok_or_else(invalid)
     }
 
     pub(super) fn started(&self) -> bool {
-        self.sent != 0
+        self.0.written() != 0
     }
 
     pub(super) fn write(&mut self, stream: &UnixStream) -> io::Result<bool> {
-        let end = self.sent.saturating_add(CHUNK).min(self.bytes.len());
-        let bytes = self.bytes.get(self.sent..end).ok_or_else(invalid)?;
-        self.sent = self
-            .sent
-            .checked_add(send(stream, bytes)?)
-            .ok_or_else(invalid)?;
-        Ok(self.sent == self.bytes.len())
+        let mut attempted = false;
+        self.0.flush_with(|pending| {
+            if std::mem::replace(&mut attempted, true) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let bytes = pending
+                .get(..pending.len().min(CHUNK))
+                .ok_or_else(invalid)?;
+            sock::send(stream.as_fd(), bytes)
+        })?;
+        Ok(self.0.is_empty())
     }
 }
 

@@ -497,6 +497,9 @@ pub fn run(
     }
     let mut database = Database::open(&project)?;
     let action = (|| {
+        if trailing(&data)? {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         if !reply(
             &stream,
             &Reply::Ready {
@@ -506,9 +509,10 @@ pub fn run(
         )? {
             return Ok(false);
         }
+        let mut data = data::Child::new(data, database.id());
         let mut poll = Poll::new();
         let control_watch = poll.watch(stream.as_fd(), Interest::Read);
-        poll.watch(data.as_fd(), Interest::Read);
+        let data_watch = poll.watch(data.as_fd(), data.interest());
         let timer = poll.timer();
         let mut events = Events::default();
         let mut previous = None;
@@ -590,19 +594,21 @@ pub fn run(
                 output = record(&response)?;
                 deadline = Some(until(record_timeout)?);
             }
-            if trailing(&data)? {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
+            data.turn(&mut database, record_timeout, deadline.is_none())?;
             poll.interest(control_watch, Interest::of(true, !output.is_empty()));
-            if let Some(end) = deadline {
-                poll.start(timer, remaining(end)?, None)?;
+            poll.interest(data_watch, data.interest());
+            if let Some(end) = deadline
+                .into_iter()
+                .chain(data.deadline(deadline.is_none()))
+                .min()
+            {
+                poll.start(timer, end.saturating_duration_since(Instant::now()), None)?;
             } else {
                 poll.stop(timer);
             }
             poll.turn(Mode::Wait, &mut events)?;
         }
     })();
-    drop(data);
     let close = database.close();
     if close.and(action)? {
         reply(&stream, &Reply::Closed {}, until(startup)?)?;
@@ -679,6 +685,355 @@ mod tests {
             title: None,
             description: None,
         }
+    }
+
+    fn execute_data(
+        link: &mut data::DataLink,
+        peer: data::PeerHandle,
+        op: wire::data::Operation,
+    ) -> Result<wire::data::Outcome, data::Failure> {
+        let end = until(Duration::from_secs(2)).unwrap();
+        let receipt = link.submit(peer, op, end).unwrap();
+        loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            if let Some(completion) = link.take_completion() {
+                assert_eq!(completion.receipt, receipt);
+                return completion.result;
+            }
+            wait_data(link, end);
+        }
+    }
+
+    fn wait_data(link: &data::DataLink, end: Instant) {
+        let left = remaining(end).unwrap();
+        if link
+            .deadline()
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            return;
+        }
+        let wait = if link.interest().writes() {
+            Want::Write
+        } else {
+            Want::Read
+        };
+        assert_eq!(
+            fd::wait(link.as_fd(), wait, None, Some(left)).unwrap(),
+            Waited::Ready
+        );
+    }
+
+    fn item_definition() -> wire::data::Definition {
+        protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap()
+    }
+
+    #[test]
+    fn close_does_not_wait_for_an_unread_data_reply() {
+        use wire::data::{Cell, Operation, Statement};
+
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut unread = stream.try_clone().unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service.clone()).unwrap();
+        let end = until(Duration::from_secs(2)).unwrap();
+        let statement = Statement {
+            sql: "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) SELECT $1 AS text FROM n".to_owned(),
+            params: vec![Cell::Text { value: "x".repeat(512) }],
+        };
+        link.submit(peer, Operation::Execute { statement }, end)
+            .unwrap();
+        link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+            .unwrap();
+        assert_eq!(
+            fd::wait(
+                link.as_fd(),
+                Want::Read,
+                None,
+                Some(remaining(end).unwrap())
+            )
+            .unwrap(),
+            Waited::Ready
+        );
+        send(
+            &mut client,
+            &Request::Auth {
+                sequence: seq(2),
+                credential: wire::Credential {
+                    service,
+                    secret: wire::EnrollmentSecret::try_from(format!("{:064}", 1)).unwrap(),
+                },
+                title: None,
+                description: None,
+            },
+        );
+        assert!(
+            matches!(receive_reply(&mut client), Reply::Accepted { sequence, .. } if sequence == seq(2))
+        );
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+        drop(link);
+        let mut partial = Vec::new();
+        unread.read_to_end(&mut partial).unwrap();
+        assert!(partial.starts_with(br#"{"type":"result""#));
+        assert!(!partial.contains(&b'\n'));
+    }
+
+    #[test]
+    fn close_does_not_wait_for_a_parked_next_or_drop_sibling_watches_on_cancel() {
+        use wire::data::{Operation, Outcome, Statement};
+
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service.clone()).unwrap();
+        let foreign = link.open_peer(service.clone()).unwrap();
+        let mut revoked_actor = service;
+        revoked_actor.id =
+            wire::ServiceId::try_from("00000000-0000-4000-8000-000000000000".to_owned()).unwrap();
+        let revoked = link.open_peer(revoked_actor).unwrap();
+        execute_data(
+            &mut link,
+            peer,
+            Operation::Define {
+                definition: item_definition(),
+            },
+        )
+        .unwrap();
+        let watch_op = Operation::Watch {
+            statement: Statement {
+                sql: r#"SELECT id FROM "example.item" ORDER BY id"#.to_owned(),
+                params: Vec::new(),
+            },
+        };
+        let Outcome::Reset { watch, version, .. } =
+            execute_data(&mut link, peer, watch_op.clone()).unwrap()
+        else {
+            panic!("expected Reset")
+        };
+        let end = until(Duration::from_secs(2)).unwrap();
+        let receipt = link.submit(peer, watch_op, end).unwrap();
+        link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+            .unwrap();
+        link.cancel(receipt).unwrap();
+        assert_eq!(
+            fd::wait(
+                link.as_fd(),
+                Want::Read,
+                None,
+                Some(remaining(end).unwrap())
+            )
+            .unwrap(),
+            Waited::Ready
+        );
+        link.turn(Instant::now(), |_| {
+            panic!("the registration already crossed")
+        })
+        .unwrap();
+        let completion = link.take_completion().unwrap();
+        assert_eq!(completion.receipt, receipt);
+        let Outcome::Reset { watch: orphan, .. } = completion.result.unwrap() else {
+            panic!("expected late Reset")
+        };
+        assert_ne!(orphan, watch);
+        let blocker = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        for (actor, token) in [(foreign, watch), (revoked, watch), (peer, orphan)] {
+            assert!(
+                matches!(execute_data(&mut link, actor, Operation::Unwatch { watch: token }), Ok(Outcome::Unwatched { watch }) if watch == token)
+            );
+        }
+        blocker.execute_batch("ROLLBACK").unwrap();
+        let future = seq(NonZeroU64::from(version).get().checked_add(1).unwrap()).into();
+        for (actor, token, after, error) in [
+            (foreign, watch, None, data::Failure::Invalid),
+            (peer, orphan, None, data::Failure::Invalid),
+            (peer, watch, Some(future), data::Failure::Invalid),
+            (revoked, watch, None, data::Failure::Refused),
+        ] {
+            assert_eq!(
+                execute_data(
+                    &mut link,
+                    actor,
+                    Operation::Next {
+                        watch: token,
+                        after
+                    }
+                )
+                .unwrap_err(),
+                error
+            );
+        }
+        let end = until(Duration::from_secs(2)).unwrap();
+        link.submit(
+            peer,
+            Operation::Next {
+                watch,
+                after: Some(version),
+            },
+            end,
+        )
+        .unwrap();
+        link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+            .unwrap();
+        assert_eq!(
+            fd::wait(
+                link.as_fd(),
+                Want::Read,
+                None,
+                Some(remaining(end).unwrap())
+            )
+            .unwrap(),
+            Waited::Ready
+        );
+        link.turn(Instant::now(), |_| unreachable!()).unwrap();
+        assert!(link.capacity());
+        assert!(link.take_completion().is_none());
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+        drop(link);
+    }
+
+    #[test]
+    fn data_rejects_bad_sql_and_rolls_back_the_batch_without_stopping_the_worker() {
+        use wire::data::{Operation, Outcome, Statement};
+
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service).unwrap();
+        let statement = |sql: &str| Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        let execute = |sql| Operation::Execute {
+            statement: statement(sql),
+        };
+        assert_eq!(
+            execute_data(&mut link, peer, execute("SELECT FROM")).unwrap_err(),
+            data::Failure::Invalid
+        );
+        assert!(matches!(
+            execute_data(
+                &mut link,
+                peer,
+                Operation::Define {
+                    definition: item_definition()
+                }
+            ),
+            Ok(Outcome::Defined {})
+        ));
+        let query = r#"SELECT id FROM "example.item" ORDER BY id"#;
+        let Outcome::Reset {
+            watch,
+            version,
+            items,
+            ..
+        } = execute_data(
+            &mut link,
+            peer,
+            Operation::Watch {
+                statement: statement(query),
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected initial Reset")
+        };
+        assert!(items.is_empty());
+        let end = until(Duration::from_secs(2)).unwrap();
+        let next = link
+            .submit(
+                peer,
+                Operation::Next {
+                    watch,
+                    after: Some(version),
+                },
+                end,
+            )
+            .unwrap();
+        while !link.capacity() {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            assert!(link.take_completion().is_none());
+            if !link.capacity() {
+                wait_data(&link, end);
+            }
+        }
+        let fail = r#"INSERT OR FAIL INTO "example.item" VALUES
+            ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000001')"#;
+        assert_eq!(
+            execute_data(&mut link, peer, execute(fail)).unwrap_err(),
+            data::Failure::Conflict
+        );
+        let end = until(Duration::from_secs(2)).unwrap();
+        let batch = link.submit(peer, Operation::ExecuteBatch { statements: vec![
+            statement(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001')"#),
+            statement(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000002')"#),
+        ] }, end).unwrap();
+        let mut batch_seen = false;
+        let mut next_seen = false;
+        while !(batch_seen && next_seen) {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            if let Some(completion) = link.take_completion() {
+                let outcome = completion.result.unwrap();
+                if completion.receipt == batch {
+                    assert!(!batch_seen);
+                    assert!(matches!(outcome, Outcome::Batch { results } if results.len() == 2));
+                    batch_seen = true;
+                } else {
+                    assert_eq!(completion.receipt, next);
+                    assert!(!next_seen);
+                    match outcome {
+                        Outcome::Patch {
+                            watch: token,
+                            from,
+                            put,
+                            ..
+                        } => {
+                            assert_eq!((token, from, put.len()), (watch, version, 2));
+                        }
+                        Outcome::Reset {
+                            watch: token,
+                            items,
+                            ..
+                        } => {
+                            assert_eq!((token, items.len()), (watch, 2));
+                        }
+                        _ => panic!("expected committed watch update"),
+                    }
+                    next_seen = true;
+                }
+            }
+            if !(batch_seen && next_seen) {
+                wait_data(&link, end);
+            }
+        }
+        assert!(
+            matches!(execute_data(&mut link, peer, execute(query)), Ok(Outcome::Executed { result }) if result.rows.len() == 2)
+        );
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
     }
 
     #[test]
