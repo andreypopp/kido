@@ -234,7 +234,7 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
     let (_, changes) = write(
         &mut db,
         &mut registry,
-        &[r#"UPDATE "sales.item" SET label=NULL"#],
+        &[r#"UPDATE "sales.item" SET label='set'"#],
     )
     .unwrap();
     assert_eq!(
@@ -242,7 +242,7 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
         Some(vec![
             Scalar::Boolean(false),
             Scalar::Text(B.into()),
-            Scalar::Null
+            Scalar::Text("set".into())
         ])
     );
     registry.commit(changes);

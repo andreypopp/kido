@@ -1345,7 +1345,7 @@ impl QueryContext<'_, '_> {
     ) -> rusqlite::Result<T> {
         let invalid = || function_error("invalid watch projection");
         let suffix = match projection {
-            Projection::Scan => "ORDER BY \"id\"",
+            Projection::Scan => "",
             Projection::Probe => "WHERE \"id\" = ?1",
         };
         let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));

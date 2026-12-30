@@ -20,6 +20,16 @@ impl Prefix {
         }
     }
 
+    /// The bytes of the visible rows' keys.
+    pub(super) fn retained_bytes(&self) -> Result<usize, Error> {
+        self.visible.len().checked_mul(192).ok_or(Error::Overflow)
+    }
+
+    /// The rows of `total` that are in the window.
+    pub(super) fn shows(&self, total: usize) -> usize {
+        total.saturating_sub(self.offset).min(self.limit)
+    }
+
     pub(super) fn key(&self, sort: &SortKey) -> Option<Key> {
         self.visible.get(sort).map(|&(_, public)| public)
     }
@@ -50,6 +60,16 @@ impl Prefix {
                 put: Vec::new(),
             });
         }
+        self.walk(ordered, next, remaining)
+    }
+
+    /// Reads the window anew.
+    pub(super) fn walk(
+        &mut self,
+        ordered: &Ordered<SortKey, (Key, Row)>,
+        next: &mut u64,
+        remaining: &mut usize,
+    ) -> Result<Edits, Error> {
         let mut previous = std::mem::take(&mut self.visible);
         spend(
             remaining,

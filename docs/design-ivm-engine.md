@@ -115,18 +115,17 @@ again. Replacing the only match in one step must not create an extra
 row. Count the matches for the join key, not the number of different
 values in the output.
 
-Use the bounded join for production queries. A chain shares one limit
-of 250,000 pair contributions across all stages of a step. Charge
+A plan has no limit on the number of pairs. It charges each pair to the
+work of the step, before use, across all stages of a chain. Charge
 intermediate tuples to the work and retained state budgets. Before a
 chain indexes a tuple or combines a pair, charge for the text in the
 tuple or pair. A shared text value can need a comparison for each
-match. Include the output width in the charge at the last stage. Count
-pairs before the join adds them to the output, including pairs whose
-changes cancel. A small final result does not imply a small join. If the budget
-runs out, the join rejects the step without changing either index. As
-with an arithmetic error, invalidate the query and use SQLite. A pair
-limit does not bound bytes. The caller must bound the input batches and
-row sizes for both the seed and subsequent steps. For large payloads,
+match. Include the output width in the charge at the last stage. Charge
+also the pairs whose changes cancel. A small final result does not imply
+a small join. If the work runs out, a part of the step can be in the
+indexes, so discard the plan. The registry then seeds it again or uses
+SQLite. The caller must bound the input batches and row sizes for both
+the seed and subsequent steps. For large payloads,
 index compact row identities or shared row handles.
 
 ## Ordered results

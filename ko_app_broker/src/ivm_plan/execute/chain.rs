@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::ivm::{Batch, Error, Join};
 use crate::ivm_plan::{Column, JoinKind};
 
-use super::{Delta, Row, Value, sort::Rows, spend, text_len};
+use super::{Row, Value, sort::Rows, spend, step::Ledger, text_len};
 
 type Tuple = Rc<[Option<Row>]>;
 const KEYED_BYTES: usize = 512;
@@ -46,6 +46,11 @@ pub(super) struct Stage {
 }
 
 impl Stage {
+    /// The position of the join key in a row of the joined source.
+    pub(super) fn key(&self) -> usize {
+        self.right
+    }
+
     pub(super) fn new(kind: JoinKind, left: Column, right: usize) -> Self {
         Self {
             kind,
@@ -59,12 +64,17 @@ impl Stage {
 pub(super) fn step(
     stages: &mut [Stage],
     inputs: Vec<Batch<Row>>,
-    scratch: &mut usize,
-    retained: &mut Delta,
-    retained_used: usize,
-    limits: super::Limits,
+    ledger: &mut Ledger,
     output_width: usize,
 ) -> Result<Batch<Tuple>, Error> {
+    let Ledger {
+        scratch,
+        clock,
+        retained,
+        used,
+        limits,
+    } = ledger;
+    let (retained_used, limits) = (*used, *limits);
     let mut inputs = inputs.into_iter();
     let seed = inputs.next().ok_or(Error::InvalidValue)?;
     let mut current = Batch::new();
@@ -73,7 +83,6 @@ pub(super) fn step(
         charge_input(scratch, row)?;
         current.add(Rc::from([Some(row.clone())]), weight)?;
     }
-    let mut pairs = limits.max_pairs;
     let last = stages.len().checked_sub(1).ok_or(Error::InvalidValue)?;
     for (slot, (stage, source)) in stages.iter_mut().zip(inputs).enumerate() {
         let mut left = Batch::new();
@@ -106,7 +115,7 @@ pub(super) fn step(
             TEXT_WORK_FACTOR
         };
         let mut debit = |left: &Tuple, right: Option<&Row>| {
-            spend(&mut pairs, 1)?;
+            clock.tick()?;
             let bytes = tuple_text(left).saturating_add(right.map_or(0, text_bytes));
             spend(
                 scratch,
@@ -146,6 +155,7 @@ pub(super) fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ivm_plan::execute::{Clock, Delta};
 
     #[test]
     fn amplified_text_charges_next_stage_even_when_right_is_empty() {
@@ -176,15 +186,14 @@ mod tests {
             )
         };
         let run = |stages: &mut [Stage], inputs| {
-            step(
-                stages,
-                inputs,
-                &mut 500_000,
-                &mut Delta::default(),
-                0,
-                super::super::Limits::default(),
-                0,
-            )
+            let mut ledger = Ledger {
+                scratch: 500_000,
+                retained: Delta::default(),
+                used: 0,
+                limits: super::super::Limits::default(),
+                clock: Clock::new(None),
+            };
+            step(stages, inputs, &mut ledger, 0)
         };
         assert_eq!(
             run(&mut [first()], vec![left.clone(), right.clone()])

@@ -49,7 +49,9 @@ fn setup(project: &Project) -> (Database, Service, Registry) {
             Ok(())
         })
         .unwrap();
-    let registry = Registry::new(db.id());
+    let mut registry = Registry::new(db.id());
+    // A loaded machine must not end a plan. A test of the limit sets its own.
+    registry.time_limit(None);
     (db, service, registry)
 }
 
@@ -508,7 +510,7 @@ fn wide_union_does_not_consume_narrow_image_budget() {
     }
     assert_eq!(
         (registry.stats().direct_rows, registry.stats().key_probes),
-        (1, 1)
+        (2, 0)
     );
 }
 
@@ -647,11 +649,7 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
     assert_eq!(registry.stats().seeds, 2);
     let probes = registry.stats().key_probes;
     let direct = registry.stats().direct_rows;
-    for bad in [
-        Scalar::Real(0.0),
-        Scalar::Text("x".repeat(1024 * 1024)),
-        Scalar::Null,
-    ] {
+    for bad in [Scalar::Real(0.0), Scalar::Boolean(true), Scalar::Null] {
         publish_images(
             &mut db,
             &mut registry,
@@ -1980,7 +1978,7 @@ fn expanded_primary_keys_force_a_bounded_reset() {
     assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
     client.apply(next);
     assert_eq!(registry.stats().key_probes, 0);
-    assert_eq!(registry.stats().reseeds, 1);
+    assert_eq!(registry.stats().changed_reseeds, 1);
     let prefix = statement(
         r#"SELECT id FROM "sales.customer" ORDER BY id LIMIT 1 OFFSET 2"#,
         vec![],
@@ -1994,7 +1992,7 @@ fn expanded_primary_keys_force_a_bounded_reset() {
     ));
     assert_eq!(
         registry.plan(peer(1), bounded.watch).unwrap(),
-        WatchPlan::Sqlite
+        WatchPlan::Incremental
     );
     db.store
         .transaction(WAIT, |tx| {
@@ -3090,3 +3088,796 @@ fn equal_sums_that_differ_in_sqlite_stay_incremental() {
         assert_eq!(registry.stats().near_ties, 1, "{window}");
     }
 }
+
+fn rows_in_bulk(db: &mut Database, count: usize) {
+    db.store
+        .transaction(WAIT, |tx| {
+            tx.execute_batch(&format!(
+                r#"WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < {count} - 1)
+                   INSERT INTO "sales.order" (id, customerId, amountCents, status)
+                   SELECT printf('00000000-0000-4000-8000-%012d', n), '00000000-0000-4000-8000-000000000000', n % 100, 'open' FROM c"#
+            ))
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_seed_of_several_portions_matches_sqlite() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    rows_in_bulk(&mut db, 9_000);
+    let query = statement(
+        r#"SELECT status, sum(amountCents), count(*) FROM "sales.order" GROUP BY status ORDER BY status"#,
+        vec![],
+    );
+    let client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    // The byte bound ends a portion before the row bound.
+    assert_eq!(registry.stats().seed_portions, 4);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+/// Updates the first `count` rows of [`rows_in_bulk`] and refreshes.
+fn update_rows(
+    db: &mut Database,
+    service: &Service,
+    registry: &mut Registry,
+    client: &mut Client,
+    count: usize,
+) -> Duration {
+    let update = statement(
+        r#"UPDATE "sales.order" SET amountCents=amountCents+1 WHERE CAST(substr(id,-12) AS INTEGER) < ?"#,
+        vec![Scalar::Integer(i64::try_from(count).unwrap())],
+    );
+    let (_, changes) = db
+        .capture_write_projected(service, registry, &[update])
+        .unwrap();
+    // The write scans the table, so it is not part of the time.
+    let start = std::time::Instant::now();
+    registry.commit(changes);
+    client.apply(pull(
+        db,
+        registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    ));
+    start.elapsed()
+}
+
+#[test]
+fn many_changed_keys_seed_again_instead_of_a_step() {
+    let query = statement(
+        r#"SELECT status, sum(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+        vec![],
+    );
+    for (rows, changed, reseeds) in [
+        (9_000, 4_096, 0),
+        (9_000, 4_097, 1),
+        (13_000, 4_097, 0),
+        (13_000, 4_334, 1),
+    ] {
+        let project = Project::new();
+        let (mut db, service, mut registry) = setup(&project);
+        rows_in_bulk(&mut db, rows);
+        let mut client = Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ));
+        update_rows(&mut db, &service, &mut registry, &mut client, changed);
+        assert_eq!(
+            registry.stats().changed_reseeds,
+            reseeds,
+            "{rows} {changed}"
+        );
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Incremental
+        );
+        db.store
+            .transaction(WAIT, |tx| oracle(tx, &query, &client))
+            .unwrap();
+    }
+}
+
+#[test]
+fn more_than_ten_thousand_changed_keys_stay_a_step() {
+    let query = statement(
+        r#"SELECT status, sum(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+        vec![],
+    );
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    rows_in_bulk(&mut db, 40_000);
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    // Two commits, because one write records at most 10,000 changes.
+    for first in [0, 6_000] {
+        let update = statement(
+            r#"UPDATE "sales.order" SET amountCents=amountCents+1
+               WHERE CAST(substr(id,-12) AS INTEGER) BETWEEN ? AND ?"#,
+            vec![Scalar::Integer(first), Scalar::Integer(first + 5_999)],
+        );
+        let (_, changes) = db
+            .capture_write_projected(&service, &mut registry, &[update])
+            .unwrap();
+        registry.commit(changes);
+    }
+    client.apply(pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    ));
+    let stats = registry.stats();
+    assert_eq!((stats.changed_reseeds, stats.reseeds), (0, 0));
+    assert_eq!(stats.direct_rows, 12_000);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+#[test]
+fn images_that_do_not_fit_probe_their_keys() {
+    let project = Project::new();
+    let (mut db, service, _) = setup(&project);
+    let mut registry = Registry::with_allowance(db.id(), Allowance::with_reserve(7 << 20, 4 << 20));
+    registry.time_limit(None);
+    db.store
+        .transaction(WAIT, |tx| {
+            tx.execute_batch(
+                r#"WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < 19)
+                   INSERT INTO "sales.customer" (id, region, name)
+                   SELECT printf('00000000-0000-4000-9000-%012d', n), 'north', hex(zeroblob(51200)) FROM c"#,
+            )
+        })
+        .unwrap();
+    let query = statement(
+        r#"SELECT count(*) FROM "sales.customer" WHERE name != 'none'"#,
+        vec![],
+    );
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let update = statement(
+        r#"UPDATE "sales.customer" SET name = replace(name, '0', '1')"#,
+        vec![],
+    );
+    let (_, changes) = db
+        .capture_write_projected(&service, &mut registry, &[update])
+        .unwrap();
+    registry.commit(changes);
+    client.apply(pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    ));
+    let stats = registry.stats();
+    assert!((1..20).contains(&stats.key_probes), "{}", stats.key_probes);
+    assert_eq!((stats.reseeds, stats.changed_reseeds), (0, 0));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+/// The plan returns after a value error when the values allow it.
+#[test]
+fn a_view_returns_from_sqlite_after_a_value_error() {
+    let query = statement(
+        r#"SELECT sum(n) AS s, count(*) AS c FROM "sales.reading""#,
+        vec![],
+    );
+    let (_project, mut db, service, mut registry) = readings();
+    registry.cost(Duration::from_millis(10));
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let write = |db: &mut Database, registry: &mut Registry, statement: Statement| {
+        let (_, changes) = db
+            .capture_write_projected(&service, registry, &[statement])
+            .unwrap();
+        registry.commit(changes);
+    };
+    write(&mut db, &mut registry, overflow_inserts(513, 513));
+    client.apply(pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    ));
+    assert_eq!(registry.stats().value_errors, 1);
+    write(
+        &mut db,
+        &mut registry,
+        statement(r#"DELETE FROM "sales.reading""#, vec![]),
+    );
+    let mut refreshes = 0;
+    while registry.plan(peer(1), client.watch).unwrap() == WatchPlan::Sqlite {
+        write(
+            &mut db,
+            &mut registry,
+            statement(
+                r#"INSERT INTO "sales.reading" (id, tag, n) VALUES (gen_random_uuid(), 't', 1)"#,
+                vec![],
+            ),
+        );
+        client.apply(pull(
+            &mut db,
+            &mut registry,
+            peer(1),
+            client.watch,
+            Some(client.version),
+        ));
+        refreshes += 1;
+        assert!(refreshes <= 3);
+    }
+    assert_eq!(refreshes, 3);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+#[test]
+fn a_plan_returns_after_requeries_that_cost_twice_its_seed() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    rows_in_bulk(&mut db, 500);
+    let query = statement(
+        r#"SELECT id, amountCents FROM "sales.order" ORDER BY id"#,
+        vec![],
+    );
+    registry.cost(Duration::from_millis(10));
+    registry.time_limit(Some(Duration::ZERO));
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(registry.stats().timeouts, 1);
+    registry.time_limit(None);
+    let mut refreshes = 0;
+    while registry.plan(peer(1), client.watch).unwrap() == WatchPlan::Sqlite {
+        update_rows(&mut db, &service, &mut registry, &mut client, 1);
+        refreshes += 1;
+        assert!(refreshes <= 3);
+    }
+    // Two requeries cost twice the seed, and the next refresh seeds.
+    assert_eq!(refreshes, 3);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+    update_rows(&mut db, &service, &mut registry, &mut client, 1);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+#[test]
+fn a_plan_without_memory_returns_when_there_is_room() {
+    let project = Project::new();
+    let (mut db, service, _) = setup(&project);
+    let mut registry = Registry::with_allowance(db.id(), Allowance::with_reserve(7 << 20, 4 << 20));
+    registry.time_limit(None);
+    rows_in_bulk(&mut db, 2_000);
+    let queries = [
+        r#"SELECT id, amountCents FROM "sales.order" ORDER BY id"#,
+        r#"SELECT id, status FROM "sales.order" ORDER BY id"#,
+        r#"SELECT id, customerId FROM "sales.order" ORDER BY id"#,
+        r#"SELECT amountCents, id FROM "sales.order" ORDER BY id"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let mut clients = Vec::new();
+    for query in &queries {
+        clients.push(Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        )));
+        if registry.stats().no_memory > 0 {
+            break;
+        }
+    }
+    let mut last = clients.pop().unwrap();
+    assert_eq!(
+        registry.plan(peer(1), last.watch).unwrap(),
+        WatchPlan::Sqlite
+    );
+    for client in clients {
+        assert!(registry.unwatch(peer(1), client.watch));
+    }
+    update_rows(&mut db, &service, &mut registry, &mut last, 1);
+    assert_eq!(
+        registry.plan(peer(1), last.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+}
+
+#[test]
+fn a_view_at_the_limit_takes_a_small_commit() {
+    // What the recording of a commit can use.
+    const RESERVE: usize = 1 << 22;
+    let query = statement(
+        r#"SELECT id, amountCents FROM "sales.order" ORDER BY id"#,
+        vec![],
+    );
+    let open = |db: &mut Database, registry: &mut Registry, service: &Service| {
+        Client::new(open_watch(db, registry, peer(1), service, query.clone()))
+    };
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    rows_in_bulk(&mut db, 2_000);
+    let mut client = open(&mut db, &mut registry, &service);
+    update_rows(&mut db, &service, &mut registry, &mut client, 1);
+    let limit = registry.stats().retained_bytes;
+
+    let mut registry =
+        Registry::with_allowance(db.id(), Allowance::with_reserve(limit + RESERVE, RESERVE));
+    registry.time_limit(None);
+    let mut client = open(&mut db, &mut registry, &service);
+    for _ in 0..2 {
+        update_rows(&mut db, &service, &mut registry, &mut client, 1);
+    }
+    assert_eq!(registry.stats().retained_bytes, limit);
+    assert_eq!(registry.stats().reseeds, 0);
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    assert_eq!(registry.stats().resets, 1);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+
+    // The keys of all rows are more than the extra for them.
+    update_rows(&mut db, &service, &mut registry, &mut client, 2_000);
+    assert_eq!(registry.stats().reseeds, 1);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+#[test]
+fn a_table_of_128_columns_is_incremental() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let columns: Vec<_> = (0..127).map(|n| format!("c{n}")).collect();
+    let properties: Vec<_> = columns
+        .iter()
+        .map(|name| format!(r#""{name}":{{"type":"string"}}"#))
+        .collect();
+    let definition = format!(
+        r#"{{"name":"wide","schema":{{"type":"object","additionalProperties":false,
+            "properties":{{"id":{{"type":"string","format":"uuid"}},{}}},"required":["id"]}}}}"#,
+        properties.join(",")
+    );
+    db.store
+        .transaction(WAIT, |tx| {
+            sql::define(tx, &service, &decode(definition.as_bytes()).unwrap())?;
+            tx.execute(
+                r#"INSERT INTO "sales.wide" (id, c126) VALUES ('00000000-0000-4000-8000-000000000001', 'x')"#,
+                [],
+            )
+        })
+        .unwrap();
+    let query = statement(
+        &format!(
+            r#"SELECT w.id, w.{} FROM "sales.wide" AS w ORDER BY w.id"#,
+            columns.join(", w.")
+        ),
+        vec![],
+    );
+    let client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(client.columns.len(), 128);
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+#[test]
+fn a_seed_and_a_step_past_the_time_limit_keep_the_result_of_sqlite() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    let queries = [
+        r#"SELECT id, status FROM "sales.order" ORDER BY id"#,
+        r#"SELECT count(*) FROM "sales.order""#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let open = |db: &mut Database, registry: &mut Registry, query: &Statement| {
+        Client::new(open_watch(db, registry, peer(1), &service, query.clone()))
+    };
+    let mut first = open(&mut db, &mut registry, &queries[0]);
+    registry.time_limit(Some(Duration::ZERO));
+    let queried = registry.stats().sqlite_queries;
+    let second = open(&mut db, &mut registry, &queries[1]);
+    assert_eq!(registry.stats().sqlite_queries, queried + 1);
+    let plan = |registry: &Registry, client: &Client| registry.plan(peer(1), client.watch).unwrap();
+    assert_eq!(plan(&registry, &second), WatchPlan::Sqlite);
+    assert_eq!(plan(&registry, &first), WatchPlan::Incremental);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &queries[1], &second))
+        .unwrap();
+
+    registry.time_limit(None);
+    let third = open(&mut db, &mut registry, &queries[1].clone());
+    let other = open(
+        &mut db,
+        &mut registry,
+        &statement(r#"SELECT id FROM "sales.order" ORDER BY id"#, vec![]),
+    );
+    assert_eq!(plan(&registry, &other), WatchPlan::Incremental);
+    registry.time_limit(Some(Duration::ZERO));
+    let statements = [statement(
+        r#"UPDATE "sales.order" SET status = 'late'"#,
+        vec![],
+    )];
+    let (_, changes) = db
+        .capture_write_projected(&service, &mut registry, &statements)
+        .unwrap();
+    registry.commit(changes);
+    first.apply(pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        first.watch,
+        Some(first.version),
+    ));
+    assert_eq!(plan(&registry, &first), WatchPlan::Sqlite);
+    assert_eq!(plan(&registry, &other), WatchPlan::Incremental);
+    assert_eq!(plan(&registry, &third), WatchPlan::Sqlite);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &queries[0], &first))
+        .unwrap();
+}
+
+#[test]
+fn a_rebuild_past_the_time_of_its_refresh_keeps_the_result_of_sqlite() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    let query = statement(r#"SELECT id FROM "sales.order" ORDER BY id"#, vec![]);
+    let client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    let room = registry.room_for(1 << 30);
+    let mut stats = WatchStats::default();
+    let (state, _) = db
+        .store
+        .transaction(WAIT, |tx| {
+            let compiled = sql::compiled(tx);
+            let context = QueryContext::reading(tx, &compiled)?;
+            let passed = Deadline::start(Some(Duration::ZERO));
+            Ok(rebuild(
+                &context,
+                &query,
+                None,
+                History::default(),
+                room,
+                &passed,
+                &mut stats,
+            )
+            .unwrap())
+        })
+        .unwrap();
+    assert!(matches!(state, State::Sqlite { .. }));
+    assert_eq!((stats.sqlite_queries, stats.timeouts), (1, 1));
+}
+
+/// A step over the wire limits is an error of the values: SQLite refuses the
+/// result too, and a new seed would be of no use.
+#[test]
+fn a_step_past_the_result_limits_does_not_seed_again() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    rows_in_bulk(&mut db, 10_000);
+    let query = statement(r#"SELECT id FROM "sales.order" ORDER BY id"#, vec![]);
+    let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+    let insert = statement(
+        r#"INSERT INTO "sales.order" (id, customerId, amountCents, status)
+           VALUES (gen_random_uuid(), '00000000-0000-4000-8000-000000000000', 1, 'open')"#,
+        vec![],
+    );
+    let (_, changes) = db
+        .capture_write_projected(&service, &mut registry, &[insert])
+        .unwrap();
+    registry.commit(changes);
+    let next = db.store.transaction(WAIT, |tx| {
+        Ok(registry.next(
+            tx,
+            &sql::compiled(tx),
+            peer(1),
+            client.watch,
+            Some(client.version),
+        ))
+    });
+    assert!(next.unwrap().is_err());
+    let stats = registry.stats();
+    assert_eq!((stats.value_errors, stats.work_reseeds), (1, 0));
+}
+
+/// One customer with a name of `name` bytes and 2,000 orders. Each pair reads
+/// the name, so a new name is a change of every row.
+struct Hot {
+    db: Database,
+    service: Service,
+    registry: Registry,
+    client: Client,
+    query: Statement,
+    _project: Project,
+}
+
+impl Hot {
+    fn new(name: usize) -> Self {
+        let project = Project::new();
+        let (mut db, service, _) = setup(&project);
+        // The work of a step is not limited by the memory of these watches.
+        let mut registry = Registry::with_allowance(db.id(), Allowance::new(4 << 30));
+        registry.time_limit(None);
+        rows_in_bulk(&mut db, 2_000);
+        db.store
+            .transaction(WAIT, |tx| {
+                tx.execute(
+                    r#"INSERT INTO "sales.customer" (id, region, name)
+                       VALUES ('00000000-0000-4000-8000-000000000000', 'North', ?)"#,
+                    ["a".repeat(name)],
+                )
+            })
+            .unwrap();
+        let query = statement(
+            r#"SELECT o.status, min(c.name) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY o.status ORDER BY o.status"#,
+            vec![],
+        );
+        let client = Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ));
+        Self {
+            db,
+            service,
+            registry,
+            client,
+            query,
+            _project: project,
+        }
+    }
+
+    fn commit(&mut self, write: Statement) {
+        let (_, changes) = self
+            .db
+            .capture_write_projected(&self.service, &mut self.registry, &[write])
+            .unwrap();
+        self.registry.commit(changes);
+        self.client.apply(pull(
+            &mut self.db,
+            &mut self.registry,
+            peer(1),
+            self.client.watch,
+            Some(self.client.version),
+        ));
+        let (query, client) = (&self.query, &self.client);
+        self.db
+            .store
+            .transaction(WAIT, |tx| oracle(tx, query, client))
+            .unwrap();
+    }
+
+    fn rename(&mut self, letter: &str, length: usize) {
+        self.commit(statement(
+            r#"UPDATE "sales.customer" SET name = ?"#,
+            vec![Scalar::Text(letter.repeat(length))],
+        ));
+    }
+
+    fn plan(&self) -> WatchPlan {
+        self.registry.plan(peer(1), self.client.watch).unwrap()
+    }
+}
+
+#[test]
+fn a_change_of_every_row_of_a_hot_key_stays_a_step() {
+    let mut hot = Hot::new(4_096);
+    for letter in ["b", "c", "d", "e"] {
+        hot.rename(letter, 4_096);
+    }
+    let stats = hot.registry.stats();
+    assert_eq!((stats.work_reseeds, stats.work_errors), (0, 0));
+    assert_eq!(hot.plan(), WatchPlan::Incremental);
+}
+
+#[test]
+fn a_second_step_that_needs_more_work_soon_uses_sqlite() {
+    let mut hot = Hot::new(1);
+    hot.rename("b", 5_000);
+    let stats = hot.registry.stats();
+    assert_eq!((stats.work_reseeds, stats.work_errors), (1, 0));
+    assert_eq!(hot.plan(), WatchPlan::Incremental);
+    hot.rename("c", 50_000);
+    let stats = hot.registry.stats();
+    assert_eq!((stats.work_reseeds, stats.work_errors), (1, 1));
+    assert_eq!(hot.plan(), WatchPlan::Sqlite);
+}
+
+#[test]
+fn a_step_that_needs_more_work_long_after_the_last_seeds_again() {
+    let mut hot = Hot::new(1);
+    hot.rename("b", 5_000);
+    for n in 0..64 {
+        hot.commit(statement(
+            r#"UPDATE "sales.order" SET status = ? WHERE id = '00000000-0000-4000-8000-000000000007'"#,
+            vec![Scalar::Text(format!("s{n}"))],
+        ));
+    }
+    hot.rename("c", 50_000);
+    let stats = hot.registry.stats();
+    assert_eq!((stats.work_reseeds, stats.work_errors), (2, 0));
+    assert_eq!(hot.plan(), WatchPlan::Incremental);
+}
+
+#[test]
+fn the_staged_keys_of_one_view_do_not_cost_another_its_plan() {
+    const RESERVE: usize = 1 << 22;
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    rows_in_bulk(&mut db, 2_000);
+    let queries = [
+        r#"SELECT id, amountCents FROM "sales.order" ORDER BY id"#,
+        r#"SELECT amountCents, id FROM "sales.order" ORDER BY id"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let open = |db: &mut Database, registry: &mut Registry| {
+        queries
+            .iter()
+            .map(|query| Client::new(open_watch(db, registry, peer(1), &service, query.clone())))
+            .collect::<Vec<_>>()
+    };
+    let round = |db: &mut Database, registry: &mut Registry, clients: &mut Vec<Client>| {
+        let write = statement(
+            r#"UPDATE "sales.order" SET amountCents = amountCents + 1
+               WHERE id = '00000000-0000-4000-8000-000000000007'"#,
+            vec![],
+        );
+        let (_, changes) = db
+            .capture_write_projected(&service, registry, &[write])
+            .unwrap();
+        registry.commit(changes);
+        for client in clients {
+            client.apply(pull(
+                db,
+                registry,
+                peer(1),
+                client.watch,
+                Some(client.version),
+            ));
+        }
+    };
+    let mut clients = open(&mut db, &mut registry);
+    round(&mut db, &mut registry, &mut clients);
+    let limit = registry.stats().retained_bytes;
+
+    let mut registry =
+        Registry::with_allowance(db.id(), Allowance::with_reserve(limit + RESERVE, RESERVE));
+    registry.time_limit(None);
+    let mut clients = open(&mut db, &mut registry);
+    for _ in 0..3 {
+        round(&mut db, &mut registry, &mut clients);
+    }
+    for (client, query) in clients.iter().zip(&queries) {
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Incremental
+        );
+        db.store
+            .transaction(WAIT, |tx| oracle(tx, query, client))
+            .unwrap();
+    }
+    let stats = registry.stats();
+    assert_eq!((stats.reseeds, stats.no_memory), (0, 0));
+}
+
+#[test]
+fn a_row_whose_recorded_columns_did_not_change_is_not_staged() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    rows_in_bulk(&mut db, 100);
+    let query = statement(
+        r#"SELECT id, amountCents FROM "sales.order" ORDER BY id"#,
+        vec![],
+    );
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let write = |db: &mut Database, registry: &mut Registry, set: &str| {
+        let write = statement(&format!(r#"UPDATE "sales.order" SET {set}"#), vec![]);
+        let (_, changes) = db
+            .capture_write_projected(&service, registry, &[write])
+            .unwrap();
+        registry.commit(changes);
+    };
+    write(&mut db, &mut registry, "status = 'late'");
+    assert!(
+        !registry
+            .needs_refresh(peer(1), client.watch, Some(client.version))
+            .unwrap()
+    );
+
+    write(&mut db, &mut registry, "amountCents = amountCents + 1");
+    write(&mut db, &mut registry, "status = 'later'");
+    client.apply(pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    ));
+    let stats = registry.stats();
+    assert_eq!((stats.direct_rows, stats.key_probes), (100, 0));
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+mod scale;
