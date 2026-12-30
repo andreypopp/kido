@@ -130,6 +130,7 @@ pub(super) enum Predicate {
     Compare(Term, &'static str, Operand),
     Null(Term, bool),
     In(Term, Vec<Operand>),
+    NotIn(Term, Vec<Operand>),
     And(Vec<Predicate>),
     Or(Vec<Predicate>),
 }
@@ -182,6 +183,7 @@ pub(super) struct Query {
 pub(super) enum Reason {
     /// `DISTINCT` with a term of `ORDER BY` that is not selected.
     DistinctOrder,
+    NotIn,
     Form(Shape),
 }
 
@@ -258,6 +260,8 @@ impl Query {
     pub(super) fn expected(&self) -> Expected {
         if let Some(form) = &self.form {
             Expected::Sqlite(Reason::Form(form.shape))
+        } else if matches!(self.filter, Some(Predicate::NotIn(..))) {
+            Expected::Sqlite(Reason::NotIn)
         } else if self.distinct && {
             let outputs = self.outputs();
             self.order.iter().any(|o| !outputs.contains(&o.term))
@@ -307,7 +311,10 @@ impl Query {
     /// The columns that tell tied rows of a plan apart, as the registry design
     /// says under "Tied rows". The outputs of `DISTINCT` are its cells.
     fn hidden(&self) -> Vec<Column> {
-        if self.grouped() {
+        // A total order has no hidden term: its values and the cells are the row.
+        if self.total() {
+            Vec::new()
+        } else if self.grouped() {
             self.group.clone()
         } else if self.distinct {
             Vec::new()
@@ -421,9 +428,10 @@ impl<'a> Text<'a> {
                 self.sql
                     .push_str(if *negated { " IS NOT NULL" } else { " IS NULL" });
             }
-            Predicate::In(term, operands) => {
+            Predicate::In(term, operands) | Predicate::NotIn(term, operands) => {
                 self.term(*term);
-                self.sql.push_str(" IN (");
+                let not = matches!(predicate, Predicate::NotIn(..));
+                self.sql.push_str(if not { " NOT IN (" } else { " IN (" });
                 for (at, operand) in operands.iter().enumerate() {
                     if at > 0 {
                         self.sql.push_str(", ");

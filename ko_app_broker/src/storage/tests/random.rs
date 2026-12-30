@@ -12,6 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
     panic::{AssertUnwindSafe, catch_unwind},
+    time::{Duration, Instant},
 };
 
 use ko_wire::protocol::{
@@ -24,14 +25,17 @@ use super::Project;
 use crate::ipc::GUARD;
 use crate::storage::{
     Database,
-    sql::{self, Statement},
-    watch::{Next, Peer, Registry, WatchPlan},
+    sql::{self, Allowance, Statement},
+    watch::{Next, Peer, Registry, WatchError, WatchPlan},
 };
 
 mod compare;
 mod count;
 mod data;
+mod heavy;
+mod limits;
 mod query;
+mod reader;
 mod reduce;
 mod sums;
 
@@ -60,6 +64,10 @@ struct Case {
     path: Path,
     /// A second watch of the same registry, which shares its captured rows.
     second: Option<Query>,
+    heavy: Option<heavy::Kind>,
+    /// Whether to wait at the end for the return of a view.
+    calm: bool,
+    tight: Option<limits::Tight>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +108,10 @@ enum End {
     Unrepresentable,
     /// SQLite gives an INTEGER from a REAL column, which `compare.rs` describes.
     SqliteKind,
+    /// A watch went to SQLite at the time limit.
+    TimedOut,
+    /// Not even the result of SQLite fits a small watch memory.
+    Refused,
 }
 
 /// A fifth of the seeds have many ids and weak or no filters.
@@ -115,6 +127,23 @@ fn generate(seed: u64) -> Case {
     );
     for _ in 0..4 {
         rng.below(2);
+    }
+    if seed >= heavy::HEAVY {
+        let (case, calm, tight) = if seed >= limits::LIMITS {
+            limits::case(seed, &mut rng)
+        } else {
+            (heavy::case(seed, &mut rng), false, None)
+        };
+        return Case {
+            query: case.query,
+            setup: case.setup,
+            commits: case.commits,
+            path: Path::Images,
+            second: None,
+            heavy: Some(case.kind),
+            calm,
+            tight,
+        };
     }
     let query = query_of(&mut rng);
     let mut model = Model::default();
@@ -141,6 +170,9 @@ fn generate(seed: u64) -> Case {
         commits,
         path: Path::Images,
         second,
+        heavy: None,
+        calm: false,
+        tight: None,
     }
 }
 
@@ -289,13 +321,59 @@ fn opened(tx: &Transaction<'_>, statement: &Statement) -> rusqlite::Result<BTree
     Ok(tables)
 }
 
+/// Whether a table holds a value that a sum of `REAL` values cannot take.
+fn holds_large(db: &mut Database) -> Result<bool, Failure> {
+    let sql = r#"SELECT count(*) FROM "s0.t" WHERE abs(r) >= ?"#;
+    db.store
+        .connection
+        .query_row(sql, [heavy::big()], |row| row.get::<_, i64>(0))
+        .map(|count| count > 0)
+        .map_err(invalid)
+}
+
+/// A limit refusal never counts as unsupported, and a view on SQLite has a reason.
+fn refusal(registry: &Registry, plan: WatchPlan) -> Result<(), Failure> {
+    let stats = registry.stats();
+    let reasons = stats.work_errors + stats.timeouts + stats.no_memory + stats.value_errors;
+    if stats.unsupported > 0 || plan == WatchPlan::Sqlite && reasons == 0 {
+        return Err(failure(Kind::Stats, format!("{plan:?} with {stats:?}")));
+    }
+    Ok(())
+}
+
+/// Whether a watch can end for `error`: under a small memory, with a result
+/// of at least half of it.
+fn too_large(case: &Case, error: &WatchError, full: &[compare::Keyed]) -> bool {
+    matches!(error, WatchError::Limit)
+        && matches!(case.tight, Some(limits::Tight::Memory(views))
+            if format!("{full:?}").len() >= views / 2)
+}
+
+/// The rows of the table that the large cases write.
+fn rows_of_first(db: &mut Database) -> Result<usize, Failure> {
+    db.store
+        .connection
+        .query_row(r#"SELECT count(*) FROM "s0.t""#, [], |row| row.get(0))
+        .map_err(invalid)
+}
+
 fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
     let query = &case.query;
     let project = Project::new();
     let (mut db, service) = setup(&project, &case.setup)?;
-    let mut registry = Registry::new(db.id());
+    let mut registry = match case.tight {
+        Some(limits::Tight::Memory(views)) => {
+            // The reserve is for the recordings of changes.
+            let reserve = 4 << 20;
+            Registry::with_allowance(db.id(), Allowance::with_reserve(views + reserve, reserve))
+        }
+        _ => Registry::new(db.id()),
+    };
     // A slow host must not fail a case.
-    registry.time_limit(None);
+    registry.time_limit(match case.tight {
+        Some(limits::Tight::Time(limit)) => Some(limit),
+        _ => None,
+    });
     let schema = db.store.schema.clone();
     let statement = query.statement();
     let expected = query.expected();
@@ -305,6 +383,13 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
     };
     let peer = |n| Peer::new(NonZeroU64::new(n).unwrap());
 
+    let thrown = case.heavy == Some(heavy::Kind::Thrown);
+    let first = if thrown && holds_large(&mut db)? {
+        WatchPlan::Sqlite
+    } else {
+        want
+    };
+    let limited = case.heavy == Some(heavy::Kind::Limits);
     let mut observer = tally.is_some().then(|| Observer::new(query));
     let mut clients = Vec::new();
     let mut held: Held = Vec::new();
@@ -333,6 +418,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         };
         let watch = match opened_watch {
             Ok(watch) => watch,
+            Err(error) if too_large(case, &error, &full) => return Ok(End::Refused),
             Err(error) => return Err(failure(Kind::Watch, format!("open: {error:?}"))),
         };
         if let Some((tables, sources)) = tables
@@ -346,7 +432,17 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         let client = Client::new(watch);
         rows_match(&client, &full, query)?;
         let plan = registry.plan(peer(who), client.watch).unwrap();
-        if plan != want {
+        // The third profile takes each plan.
+        let first = if limited {
+            refusal(&registry, plan)?;
+            plan
+        } else {
+            first
+        };
+        if plan != first && registry.stats().timeouts > 0 {
+            return Ok(End::TimedOut);
+        }
+        if plan != first {
             return Err(failure(
                 Kind::Plan,
                 format!("expected {expected:?}, planner chose {plan:?}"),
@@ -354,7 +450,9 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         }
         if who == LEADER {
             held = remember(&client, &full, query);
-            if want == WatchPlan::Incremental {
+            if plan == WatchPlan::Sqlite {
+                history.record(&Shown::new(&client, Vec::new(), query));
+            } else {
                 let all = db
                     .store
                     .transaction(GUARD, |tx| Ok(identities(tx, query)))
@@ -382,7 +480,49 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         other = Some((client, second));
     }
 
-    for (at, commit) in case.commits.iter().enumerate() {
+    let mut last = registry.plan(peer(LEADER), leader.watch).unwrap();
+    // Successful steps since a work reseed of the present plan.
+    let mut since_work: Option<u32> = None;
+    let mut overflowed = false;
+    let (mut listed, mut touches, mut at) = (0, 0_u64, 0_usize);
+    let mut large_now = thrown && holds_large(&mut db)?;
+    loop {
+        // A view on SQLite without a large value must come back.
+        let stats = registry.stats();
+        // After the commits of a limit case, a view that left for work, time or
+        // a value must be able to return.
+        let calm = limited
+            && listed == case.commits.len()
+            && case.calm
+            && last == WatchPlan::Sqlite
+            && stats.work_errors + stats.timeouts + stats.value_errors > 0
+            && stats.no_memory == 0;
+        let touching = calm || thrown && last == WatchPlan::Sqlite && !large_now;
+        let commit = if touching {
+            touches += 1;
+            if touches > if calm { 3_000 } else { 20_000 } {
+                return Err(failure(
+                    Kind::Plan,
+                    format!("after commit {at}: no return to a plan"),
+                ));
+            }
+            heavy::seen(|seen| seen.touches += 1);
+            &if calm {
+                limits::touch(touches)
+            } else {
+                heavy::touch(touches)
+            }
+        } else if let Some(commit) = case.commits.get(listed) {
+            listed += 1;
+            commit
+        } else {
+            break;
+        };
+        at += 1;
+        let before = registry.stats();
+        let large = case.heavy.is_some() && case.path == Path::Probes;
+        let held_before = if large { rows_of_first(&mut db)? } else { 0 };
+        let reseeds = before.changed_reseeds;
         // The reducer can leave a commit empty, and storage refuses that.
         if commit.statements.is_empty() {
             continue;
@@ -407,6 +547,9 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
                 )));
             }
         }
+        // The capture of keys gives up after 10,000 rows, and each view is rebuilt.
+        let over = large && held_before + rows_of_first(&mut db)? > 10_000;
+        overflowed |= over;
         if let Some((client, second)) = &mut other
             && let Some(end) =
                 pull_other(&mut db, &mut registry, client, second).map_err(|mut f| {
@@ -416,8 +559,8 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         {
             return Ok(end);
         }
-        let before = registry.stats();
-        let lags = at % 3 == 2 || at + 1 == case.commits.len();
+        let lags = at % 3 == 0 || listed == case.commits.len();
+        let mut took = Duration::ZERO;
         let (leader_next, lagger_next, full) = db
             .store
             .transaction(GUARD, |tx| {
@@ -426,7 +569,10 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
                     let (watch, after) = (client.watch, Some(client.version));
                     registry.next(tx, &compiled, peer(who), watch, after)
                 };
+                // The first pull refreshes the view.
+                let start = Instant::now();
                 let first = next(LEADER, &leader);
+                took = start.elapsed();
                 let second = lags.then(|| next(LAGGER, &lagger));
                 Ok((first, second, oracle(tx, query)))
             })
@@ -435,6 +581,13 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             Ok(full) => full,
             Err(end) => return Ok(end),
         };
+        if [Some(&leader_next), lagger_next.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|next| matches!(next, Err(error) if too_large(case, error, &full)))
+        {
+            return Ok(End::Refused);
+        }
         let here = |mut f: Failure| {
             f.detail = format!("after commit {at}: {}", f.detail);
             f
@@ -449,17 +602,93 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             rows_match(&lagger, &full, query).map_err(here)?;
         }
         let plan = registry.plan(peer(LEADER), leader.watch).unwrap();
-        if plan != want {
+        let stats = registry.stats();
+        let mut wanted = if limited { plan } else { want };
+        if thrown {
+            large_now = holds_large(&mut db)?;
+            wanted = match (large_now, last) {
+                (true, _) => WatchPlan::Sqlite,
+                (false, WatchPlan::Incremental) => WatchPlan::Incremental,
+                (false, WatchPlan::Sqlite) => plan,
+            };
+        }
+        if plan != wanted && stats.timeouts > 0 {
+            return Ok(End::TimedOut);
+        }
+        let moved = plan != last;
+        if moved {
+            heavy::seen(|seen| match plan {
+                WatchPlan::Incremental => seen.returns += 1,
+                WatchPlan::Sqlite => seen.throws += 1,
+            });
+        }
+        last = plan;
+        if limited {
+            let worked = stats.work_reseeds - before.work_reseeds;
+            refusal(&registry, plan).map_err(here)?;
+            heavy::seen(|seen| seen.slowest = seen.slowest.max(took));
+            if worked > 0 {
+                if worked > 1 || since_work.is_some() {
+                    return Err(here(failure(
+                        Kind::Stats,
+                        format!("a second work reseed after {since_work:?} steps: {stats:?}"),
+                    )));
+                }
+                since_work = Some(0);
+            } else if stats.refreshes > before.refreshes
+                && plan == WatchPlan::Incremental
+                && !moved
+                && stats.changed_reseeds == reseeds
+            {
+                since_work = since_work.map(|n| n + 1).filter(|&n| n < 64);
+            }
+            if plan == WatchPlan::Sqlite {
+                since_work = None;
+            }
+            heavy::seen(|seen| {
+                seen.work_reseeds = stats.work_reseeds;
+                seen.work_errors = stats.work_errors;
+                seen.timeouts = stats.timeouts;
+                seen.no_memory = stats.no_memory;
+                seen.value_errors = stats.value_errors;
+                seen.changed |= !unchanged;
+            });
+        } else if case.heavy.is_some() {
+            let seeded = stats.changed_reseeds - reseeds;
+            heavy::seen(|seen| {
+                seen.reseeds += seeded;
+                seen.work_reseeds = stats.work_reseeds;
+            });
+            // Without an expectation, only a commit of more than 4,096 keys may.
+            let fine = match commit.reseed {
+                Some(expected) => seeded == u64::from(expected),
+                None => seeded == 0 || case.heavy == Some(heavy::Kind::BulkLarge),
+            };
+            if !fine {
+                return Err(here(failure(
+                    Kind::Stats,
+                    format!("expected reseed {:?}: {stats:?}", commit.reseed),
+                )));
+            }
+            if !unchanged && !commit.rollback {
+                heavy::seen(|seen| seen.changed = true);
+            }
+        }
+        if plan != wanted {
             return Err(here(failure(
                 Kind::Plan,
-                format!("expected {expected:?}, planner now has {plan:?}"),
+                format!("expected {expected:?}, wanted {wanted:?}, planner now has {plan:?}"),
             )));
         }
-        let stats = registry.stats();
         // The counters of the registry are of all its watches.
         if want == WatchPlan::Incremental
+            && !matches!(case.tight, Some(limits::Tight::Memory(_)))
             && other.is_none()
-            && (stats.reseeds, stats.read_misses, stats.near_ties) != (0, 0, 0)
+            && (
+                stats.reseeds * u64::from(!overflowed),
+                stats.read_misses,
+                stats.near_ties,
+            ) != (0, 0, 0)
         {
             return Err(here(failure(Kind::Stats, format!("{stats:?}"))));
         }
@@ -471,17 +700,18 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
                 .map_err(invalid)?;
             observer.commit(tally, query, commit, &full, snapshot);
         }
-        if want == WatchPlan::Incremental {
+        // A seed in place of a step gives a new version and new keys.
+        let reseeded = stats.changed_reseeds != reseeds
+            || stats.work_reseeds != before.work_reseeds
+            || stats.reseeds != before.reseeds;
+        if plan == WatchPlan::Incremental {
             let all = db
                 .store
                 .transaction(GUARD, |tx| Ok(identities(tx, query)))
                 .map_err(invalid)??;
             let after = Shown::new(&leader, all, query);
             // The counters are of all watches, so they speak only for one.
-            let seeded = other.is_none()
-                && (stats.reseeds, stats.changed_reseeds, stats.work_reseeds)
-                    != (before.reseeds, before.changed_reseeds, before.work_reseeds);
-            let check = if seeded {
+            let check = if moved || (other.is_none() && reseeded) {
                 history.seeded(&after)
             } else {
                 history.follows(&shown, &after, unchanged)
@@ -489,15 +719,23 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             check.map_err(|(kind, detail)| here(failure(kind, detail)))?;
             history.record(&after);
             shown = after;
-        } else if query.total()
-            && held.iter().map(|h| &h.0.1).eq(now.iter().map(|n| &n.0.1))
-            && !unchanged
-        {
-            // The plan of SQLite compares rows.
-            return Err(here(failure(
-                Kind::Version,
-                "a new version for an unchanged result",
-            )));
+        } else {
+            // A capture that gave up drops the result, so the next version is new.
+            if query.total()
+                && !over
+                && !moved
+                && !reseeded
+                && held.iter().map(|h| &h.0.1).eq(now.iter().map(|n| &n.0.1))
+                && !unchanged
+            {
+                // The plan of SQLite compares rows.
+                return Err(here(failure(
+                    Kind::Version,
+                    "a new version for an unchanged result",
+                )));
+            }
+            // Its keys count for the next plan.
+            history.record(&Shown::new(&leader, Vec::new(), query));
         }
         held = now;
     }
@@ -520,9 +758,30 @@ fn attempt(case: &Case, tally: Option<&mut Tally>) -> Result<End, Failure> {
 }
 
 #[derive(Debug, Default)]
+struct HeavyCount {
+    cases: u64,
+    incremental: u64,
+    /// Incremental cases with a commit that changed the result.
+    incremental_changed: u64,
+    changed: u64,
+    throws: u64,
+    returns: u64,
+    cases_with_two_returns: u64,
+    reseeds: u64,
+    touches: u64,
+    work_reseeds: u64,
+    /// The cases in which each counter grew.
+    in_cases: BTreeMap<&'static str, u64>,
+    slowest: Duration,
+}
+
+#[derive(Debug, Default)]
 struct Counts {
     cases: u64,
     unrepresentable: u64,
+    timed_out: u64,
+    refused: u64,
+    heavy: BTreeMap<heavy::Kind, HeavyCount>,
     sqlite_kind: u64,
     incremental: u64,
     reasons: BTreeMap<Reason, u64>,
@@ -552,18 +811,64 @@ fn check(
                 .as_deref_mut()
                 .filter(|_| path == Path::Images)
                 .map(|[small, big]| if large(seed) { big } else { small });
-            match attempt(&case, counted) {
+            heavy::SEEN.set(heavy::Seen::default());
+            let counted = counted.filter(|_| case.heavy.is_none());
+            let result = attempt(&case, counted);
+            if let Some(kind) = case.heavy
+                && path == Path::Images
+            {
+                let seen = heavy::SEEN.get();
+                let incremental = case.query.expected() == Expected::Incremental;
+                let count = counts.heavy.entry(kind).or_default();
+                count.cases += 1;
+                count.incremental += u64::from(incremental);
+                count.incremental_changed += u64::from(incremental && seen.changed);
+                count.changed += u64::from(seen.changed);
+                count.throws += seen.throws;
+                count.returns += seen.returns;
+                count.cases_with_two_returns += u64::from(seen.returns > 1);
+                count.reseeds += seen.reseeds;
+                count.touches += seen.touches;
+                count.slowest = count.slowest.max(seen.slowest);
+                count.work_reseeds += seen.work_reseeds;
+                for (name, value) in [
+                    ("work_errors", seen.work_errors),
+                    ("work_reseeds", seen.work_reseeds),
+                    ("timeouts", seen.timeouts),
+                    ("no_memory", seen.no_memory),
+                    ("value_errors", seen.value_errors),
+                    ("returns", seen.returns),
+                ] {
+                    if value > 0 {
+                        *count.in_cases.entry(name).or_default() += 1;
+                    }
+                }
+            }
+            match result {
                 Ok(End::Compared) => {}
                 Ok(End::Unrepresentable) => counts.unrepresentable += 1,
                 Ok(End::SqliteKind) => counts.sqlite_kind += 1,
+                Ok(End::TimedOut) => counts.timed_out += 1,
+                Ok(End::Refused) => counts.refused += 1,
                 Err(failure) => {
                     counts.failures += 1;
                     // One reduced case for each kind of failure of each plan.
                     let class = (failure.kind, case.query.expected(), path);
                     if !seen.contains(&class) && reports.len() < 12 {
                         seen.push(class);
-                        let small = reduce(case.clone(), failure.kind);
-                        reports.push(report(seed, &small));
+                        if progress {
+                            println!("seed {seed} {path:?}: {failure:?}");
+                        }
+                        // A large case takes too long to reduce.
+                        if matches!(
+                            case.heavy,
+                            Some(heavy::Kind::BulkLarge | heavy::Kind::Limits)
+                        ) {
+                            reports.push(format!("seed {seed} {path:?}: {failure:?}"));
+                        } else {
+                            let small = reduce(case.clone(), failure.kind);
+                            reports.push(report(seed, &small));
+                        }
                         if progress {
                             println!("{}", reports.last().unwrap());
                         }

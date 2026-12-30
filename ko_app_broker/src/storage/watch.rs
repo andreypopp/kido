@@ -291,7 +291,7 @@ impl Registry {
     }
 
     #[cfg(test)]
-    fn step_keys(&mut self, keys: usize) {
+    pub(in crate::storage) fn step_keys(&mut self, keys: usize) {
         self.step_keys = keys;
     }
 

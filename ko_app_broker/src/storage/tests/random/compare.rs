@@ -318,7 +318,7 @@ impl Shown {
     }
 
     /// Each group of equal values of ORDER BY that the window touches: its
-    /// visible positions and its identities.
+    /// visible positions in the group and its identities.
     fn window(&self) -> Vec<(&str, usize, usize, Vec<&Identity>)> {
         let end = self.offset + self.rows.len();
         let mut groups = Vec::new();
@@ -334,7 +334,7 @@ impl Shown {
             if from < to {
                 let mut rows: Vec<&Identity> = self.full[at..next].iter().collect();
                 rows.sort();
-                groups.push((sort, from, to, rows));
+                groups.push((sort, from - at, to - at, rows));
             }
             at = next;
         }
@@ -371,6 +371,52 @@ impl History {
             )),
             None => Ok(()),
         }
+    }
+
+    /// Two versions of one plan with a step in parts between them: a row can
+    /// have left and returned, so it can get a new key, above all before.
+    pub(super) fn stepped(
+        &self,
+        before: &Shown,
+        after: &Shown,
+        unchanged: bool,
+    ) -> Result<(), (Kind, String)> {
+        if unchanged && before.rows != after.rows {
+            return Err((Kind::Version, "other rows without a new version".to_owned()));
+        }
+        let old: BTreeMap<_, _> = before.keys().collect();
+        let highest = self.all.last();
+        let mut kept: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for (key, set) in after.keys() {
+            match old.get(&key) {
+                Some(&had) if had == set => *kept.entry(set).or_default() += 1,
+                None if Some(&key) > highest => {}
+                had => {
+                    return Err((
+                        Kind::Keys,
+                        format!("after a step, key {key} went from {had:?} to {set:?}"),
+                    ));
+                }
+            }
+        }
+        for (set, count) in kept {
+            let mut left = after.hidden_of(set);
+            let common = before
+                .hidden_of(set)
+                .iter()
+                .filter(|hidden| {
+                    let found = left.iter().position(|other| other == *hidden);
+                    found.map(|at| left.swap_remove(at)).is_some()
+                })
+                .count();
+            if count > common {
+                return Err((
+                    Kind::Keys,
+                    format!("{set:?} keeps {count} keys, and {common} rows stay"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Two versions of one plan. `unchanged` says that there was no new one.
@@ -510,6 +556,34 @@ mod tests {
             follows(&before, &shown(&[1, 2], 0, &[2, 1]), true),
             Some(Kind::Keys)
         );
+    }
+
+    #[test]
+    fn after_a_step_a_key_stays_or_is_above_all() {
+        let before = shown(&[1, 2], 0, &[1, 2]);
+        let mut history = History::default();
+        history.record(&shown(&[9], 0, &[5]));
+        history.record(&before);
+        let stepped = |keys: &[u64]| {
+            let after = shown(&[1, 3], 0, keys);
+            history.stepped(&before, &after, false).err().map(|e| e.0)
+        };
+        assert_eq!(stepped(&[1, 6]), None);
+        assert_eq!(stepped(&[6, 7]), None);
+        assert_eq!(stepped(&[1, 5]), Some(Kind::Keys));
+        // Only the row 1 stays.
+        assert_eq!(stepped(&[1, 2]), Some(Kind::Keys));
+        let other = shown(&[1, 2], 0, &[1, 6]);
+        assert!(history.stepped(&before, &other, true).is_err());
+    }
+
+    #[test]
+    fn a_tie_group_that_moved_can_show_other_rows() {
+        // A row of an earlier sort value takes the place of the offset.
+        let before = shown(&[1, 2, 3], 1, &[1, 2]);
+        let mut after = shown(&[0, 1, 2, 3], 1, &[1, 3]);
+        after.full[0].sort = "a".to_owned();
+        assert_eq!(follows(&before, &after, false), None);
     }
 
     #[test]

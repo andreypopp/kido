@@ -70,6 +70,8 @@ fn random_value(rng: &mut Rng, field: usize) -> Scalar {
 pub(super) struct Commit {
     pub statements: Vec<Statement>,
     pub rollback: bool,
+    /// Of the second profile: whether this commit must seed again.
+    pub reseed: Option<bool>,
 }
 
 /// The rows that each table holds, by id.
@@ -303,6 +305,7 @@ impl Model {
         Commit {
             statements,
             rollback,
+            reseed: None,
         }
     }
 }
