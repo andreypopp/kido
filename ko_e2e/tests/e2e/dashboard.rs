@@ -1538,6 +1538,12 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
         fs::read_to_string(project.join("done")).unwrap(),
         r#"[{"note":"after"}]"#
     );
+    // The author of clerk.bad finds the reason in its log, once for each of the three calls.
+    let log = fs::read_to_string(project.join(".koapp/logs/services.log")).unwrap();
+    let entry = r#"error clerk.ts clerk  Tool "bad": no such table: missing"#;
+    assert_eq!(log.matches(entry).count(), 3, "{log}");
+    assert_eq!(log.matches(r#"Tool "bad""#).count(), 3, "{log}");
+    assert!(log.contains(".koapp/services/clerk.ts:4:"), "{log}");
     dashboard.stop();
 }
 

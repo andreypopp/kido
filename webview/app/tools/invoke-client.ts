@@ -153,6 +153,18 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
       if (!admitted) return { type: "failure", kind: "failed", message: busy };
       let kind = "failed" as Failed;
       let started = false;
+      // A failed statement closes the transaction of the caller, and the broker interrupts the call with it:
+      // the error of the handler then has no entry, so the statement gets the one entry of this call.
+      let reported = false;
+      const failed = inherited === undefined ? undefined : (error: Error, stack?: string) => {
+        const { kind } = error as { kind?: string };
+        // These are not failures of the statement. An error without a kind did not come from the broker.
+        if (reported || !kind || kind === "cancelled" || kind === "expired" || kind === "unknown_outcome") return;
+        reported = true;
+        const { message } = thrown(error);
+        try { hook(event.name, message, { error: { message, stack: `Error: ${message}\n${stack?.slice(stack.indexOf("\n") + 1)}` } }); }
+        catch {}
+      };
       const releaseWork = () => {
         handlersInFlight--;
         argBytes -= bytes;
@@ -161,7 +173,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
       };
       try {
         scoped.throwIfAborted();
-        const frame = transactions.invocation(invocation, inherited, scoped, "read_only" in event);
+        const frame = transactions.invocation(invocation, inherited, scoped, "read_only" in event, failed);
         const context: CallContext = { ...invokeDiscovery(port, frame.context.signal),
           ...tableAccess({ signal: frame.context.signal, request: data }), ...frame.context,
           caller: Object.freeze({ ...event.caller }) };
@@ -180,7 +192,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
         // The log has no error of the caller, and none which an abort causes.
         const { message, logged } = thrown(error);
         let text = "Unknown error.";
-        try { text = hook(event.name, message, kind !== "invalid_arguments" && !scoped.aborted ? { error: logged } : undefined); }
+        try { text = hook(event.name, message, !reported && kind !== "invalid_arguments" && !scoped.aborted ? { error: logged } : undefined); }
         catch {}
         return { type: "failure", kind, message: Buffer.byteLength(text) > failureBytes
           ? `${cut(text, failureBytes - Buffer.byteLength("…"))}…` : text };

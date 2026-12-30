@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
-import { arr, bool, nullable, obj, opt, str, tool } from "./definitions.ts";
+import { type CallContext, arr, bool, nullable, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient, invokeCalls, type InvokePort } from "./invoke-client.ts";
 import { transactionClient } from "./transactions.ts";
 import { decodeJson, type InvokeEvent, type InvokeOperation, type InvokeOutcome } from "./invoke-wire.ts";
@@ -27,7 +27,7 @@ function invocation(n: number, name: string, args: object = {}): Extract<InvokeE
 }
 
 function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined,
-  hook?: Parameters<typeof invocationClient>[3]) {
+  hook?: Parameters<typeof invocationClient>[3], statement?: () => Promise<never>) {
   const controller = new AbortController();
   const requests: InvokeOperation[] = [];
   const port: InvokePort = { signal: controller.signal, async request(op, signal) {
@@ -46,7 +46,7 @@ function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promi
     signal: port.signal,
     async request() { throw new Error("Unexpected transaction request."); },
     operations(signal, current) {
-      return { ...invokeCalls(port, signal, current), async execute() { throw new Error("Unexpected data request."); } };
+      return { ...invokeCalls(port, signal, current), execute: statement ?? (async () => { throw new Error("Unexpected data request."); }) };
     },
   }), async () => { throw new Error("Unexpected data request."); }, hook);
   return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
@@ -506,4 +506,75 @@ test("a hook which throws leaves the connection, and the reply says nothing", as
   await setImmediate();
   assert.equal(f.returns().length, 2);
   await f.close();
+});
+
+/** A tool which runs one statement in the transaction of its caller, and the log entries of its client. */
+async function statementFixture(t: { after(fn: () => unknown): void }, statement: () => Promise<never>,
+  run: (ctx: CallContext) => Promise<string> = ctx => ctx.transact(async tx => { await tx.execute("x"); return "no"; })) {
+  const entries: string[] = [];
+  const stacks: string[] = [];
+  const f = fixture(undefined, (tool, text, failure) => {
+    if (failure) {
+      entries.push(`${tool}: ${text}`);
+      stacks.push((failure.error as Error).stack ?? "");
+    }
+    return text;
+  }, statement);
+  t.after(f.close);
+  await f.service.register({ bad: tool({ description: "", input: obj({}), output: str(), run: (_, ctx) => run(ctx) }) });
+  await f.ready(async () => {});
+  return { ...f, entries, stacks };
+}
+const statementError = (kind: string) => Object.assign(new Error("no such column: nope"), { kind });
+const interrupt = (n: number) => ({ type: "interrupt" as const, invocation: invocation(n, "bad").invocation });
+const inherited = "c".repeat(32);
+
+test("a failed statement in the transaction of the caller gives one log entry, in both orders", async t => {
+  const runs: ((ctx: CallContext) => Promise<string>)[] = [
+    ctx => ctx.transact(async tx => { await tx.execute("x"); return "no"; }),
+    async ctx => { await ctx.execute("x"); return "no"; },
+    async ctx => { try { await ctx.execute("x"); } catch {} return "caught"; },
+    async ctx => { try { await ctx.execute("x"); } catch { throw new Error("wrapped"); } return "no"; },
+  ];
+  for (const run of runs) {
+    for (const interruptFirst of [false, true]) {
+      const reply = Promise.withResolvers<never>(), sent = Promise.withResolvers<void>();
+      const f = await statementFixture(t, () => { sent.resolve(); return reply.promise; }, run);
+      f.receive(invocation(1, "bad"), inherited);
+      await sent.promise;
+      // The two arrive in one read of the socket.
+      if (interruptFirst) f.receive(interrupt(1));
+      reply.reject(statementError("invalid"));
+      if (!interruptFirst) {
+        queueMicrotask(() => f.receive(interrupt(1)));
+      }
+      await setImmediate();
+      assert.deepEqual(f.entries, ["bad: no such column: nope"], `${run} ${interruptFirst}`);
+      assert.match(f.stacks[0]!, /invoke-client\.test\.ts/);
+    }
+  }
+});
+
+test("an end of a statement which is not its own failure gives no log entry", async t => {
+  const ends = [statementError("cancelled"), statementError("expired"), statementError("unknown_outcome"),
+    new DOMException("aborted", "AbortError")];
+  for (const error of ends) {
+    const reply = Promise.withResolvers<never>(), sent = Promise.withResolvers<void>();
+    const f = await statementFixture(t, () => { sent.resolve(); return reply.promise; });
+    f.receive(invocation(1, "bad"), inherited);
+    await sent.promise;
+    f.receive(interrupt(1));
+    reply.reject(error);
+    await setImmediate();
+    assert.deepEqual(f.entries, [], error.message);
+  }
+});
+
+test("a statement which the tool catches in its own transaction gives no log entry", async t => {
+  const f = await statementFixture(t, async () => { throw statementError("invalid"); },
+    async ctx => { try { await ctx.execute("x"); } catch {} return "done"; });
+  f.receive(invocation(1, "bad"));
+  await setImmediate();
+  assert.deepEqual(f.returns().map(op => op.outcome.type), ["success"]);
+  assert.deepEqual(f.entries, []);
 });

@@ -257,7 +257,8 @@ export default service("todo", {
   kind `failed`. The stack is only in the Services view. Changes that the
   tool committed before stay saved. If the SQL of the tool fails in a
   transaction of the caller, the message is only `A statement in the
-  transaction failed.`
+  transaction failed.` The error of the SQL is in the log of the service of
+  the tool.
 - `opt()` accepts a missing key, not null. A tool drops a null under an
   `opt()` key from its arguments and its result, so a row of a table with
   an optional field is a valid result. In other code the row has null. For
