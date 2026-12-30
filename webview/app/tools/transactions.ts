@@ -1,6 +1,6 @@
-import { addAbortListener } from "node:events";
 import type { DataClient } from "./data-client.ts";
 import type { Operations, Options } from "./definitions.ts";
+import { interruptible } from "./interruptible.ts";
 import type { InvocationId } from "./invoke-wire.ts";
 import type { TxHandle, TxOperation, TxOutcome } from "./transaction-wire.ts";
 
@@ -12,6 +12,11 @@ export interface Transaction extends ScopedOperations {
 }
 type Work<T> = (tx: Transaction) => Promise<T>;
 
+export interface TransactionContext extends ScopedOperations {
+  readonly signal: AbortSignal;
+  transact<T>(work: Work<T>, options?: Options): Promise<T>;
+}
+
 export interface TransactionPort {
   readonly signal: AbortSignal;
   request(op: TxOperation, signal?: AbortSignal): Promise<TxOutcome>;
@@ -20,17 +25,6 @@ export interface TransactionPort {
 
 function combine(signal: AbortSignal, options?: Options) {
   return options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
-}
-
-async function interruptible<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted();
-  const abort = Promise.withResolvers<never>();
-  using listener = addAbortListener(signal, () => abort.reject(signal.reason));
-  const pending = Promise.resolve().then(() => {
-    signal.throwIfAborted();
-    return work();
-  });
-  return await Promise.race([pending, abort.promise]);
 }
 
 export function transactionClient(port: TransactionPort) {
@@ -94,7 +88,7 @@ export function transactionClient(port: TransactionPort) {
       if (tx === undefined && opening !== undefined) throw new Error("Wait for the transaction to begin.");
       return tx;
     });
-    const context = {
+    const context: TransactionContext = {
       execute, call, client,
       signal,
       transact<T>(work: Work<T>, options?: Options): Promise<T> {

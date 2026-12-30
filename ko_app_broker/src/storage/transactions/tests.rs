@@ -45,7 +45,7 @@ fn key(n: u64) -> Key {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + LIFETIME
+    crate::ipc::until(LIFETIME).unwrap()
 }
 
 fn text(value: &str) -> data::Cell {
@@ -228,7 +228,11 @@ fn begin_does_not_pin_a_snapshot_and_contended_writer_releases_slot() {
     .unwrap();
     assert_eq!(
         slots
-            .begin(&mut db, key(3), Instant::now() + Duration::from_millis(250))
+            .begin(
+                &mut db,
+                key(3),
+                crate::ipc::until(Duration::from_millis(250)).unwrap()
+            )
             .unwrap(),
         Ok(())
     );
@@ -271,7 +275,7 @@ fn capacity_expiry_and_shutdown() {
     let mut pool = Pool::open(&mut db).unwrap();
     {
         let mut slots = pool.slots();
-        let early = Instant::now() + Duration::from_secs(10);
+        let early = crate::ipc::until(Duration::from_secs(10)).unwrap();
         assert_eq!(slots.begin(&mut db, key(1), early).unwrap(), Ok(()));
         for n in 2..=8 {
             assert_eq!(slots.begin(&mut db, key(n), deadline()).unwrap(), Ok(()));

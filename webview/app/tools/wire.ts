@@ -1,5 +1,6 @@
 import { isDataOperation, isDataResult, type DataOperation } from "./data-wire.ts";
-import { isInvokeEvent, isInvokeOperation, isInvokeOutcome, type InvokeOperation } from "./invoke-wire.ts";
+import { isInvokeEvent, isInvokeOperation, isInvokeOutcome } from "./invoke-wire.ts";
+import { isTxHandle, isTxOperation, isTxOutcome, type TxHandle } from "./transaction-wire.ts";
 
 export const MAX_REQUEST_ID = 0xffff_ffff;
 export const PRE_AUTH_BYTES = 65_536;
@@ -19,7 +20,7 @@ type Checked<C> = C extends Check<infer T> ? T : never;
 type Fields<S extends Checks> = { [K in keyof S]: Checked<S[K]> };
 
 function record<R extends Checks, O extends Checks = Record<never, never>>(
-  required: R, optional?: O,
+  required: R, optional?: O, valid?: (value: Fields<R> & Partial<Fields<O>>) => boolean,
 ): Check<Fields<R> & Partial<Fields<O>>> {
   const requiredEntries = Object.entries(required);
   return (value): value is Fields<R> & Partial<Fields<O>> => {
@@ -27,7 +28,8 @@ function record<R extends Checks, O extends Checks = Record<never, never>>(
     const row = value as Record<string, unknown>;
     return requiredEntries.every(([key, check]) => Object.hasOwn(row, key) && check(row[key]))
       && Object.keys(row).every(key => Object.hasOwn(required, key)
-        || (optional !== undefined && Object.hasOwn(optional, key) && optional[key](row[key])));
+        || (optional !== undefined && Object.hasOwn(optional, key) && optional[key](row[key])))
+      && (valid === undefined || valid(row as Fields<R> & Partial<Fields<O>>));
   };
 }
 
@@ -110,8 +112,11 @@ const checks = {
     record({ type: literal("auth"), id, credential }, { title, description }),
     record({ type: literal("ready"), id }),
     record({ type: literal("list_services"), id }),
-    record({ type: literal("data"), id, op: isDataOperation }),
-    record({ type: literal("invoke"), id, op: isInvokeOperation }),
+    record({ type: literal("data"), id, op: isDataOperation }, { tx: isTxHandle },
+      row => row.tx === undefined || row.op.type === "execute"),
+    record({ type: literal("invoke"), id, op: isInvokeOperation }, { tx: isTxHandle },
+      row => row.tx === undefined || row.op.type === "call"),
+    record({ type: literal("transaction"), id, op: isTxOperation }),
     record({ type: literal("cancel"), id, target: id }),
   ),
   reply: oneOf(
@@ -121,7 +126,9 @@ const checks = {
     record({ type: literal("services"), id, rows: array(serviceRow) }),
     record({ type: literal("data"), id, outcome: isDataResult }),
     record({ type: literal("invoke"), id, outcome: isInvokeOutcome }),
-    record({ type: literal("event"), event: isInvokeEvent }),
+    record({ type: literal("event"), event: isInvokeEvent }, { tx: isTxHandle },
+      row => row.tx === undefined || row.event.type === "invoke"),
+    record({ type: literal("transaction"), id, outcome: isTxOutcome }),
     record({ type: literal("cancel_ack"), id }),
     record({ type: literal("error"), id, kind, message }),
   ),
@@ -174,7 +181,11 @@ export function decodeFrame<D extends Direction>(direction: D, line: Uint8Array,
   return parse(direction, body);
 }
 
-export function prepareOperationFrame(request: { type: "data"; op: DataOperation } | { type: "invoke"; op: InvokeOperation }) {
+type OperationRequest = Extract<Request, { type: "data" | "invoke" | "transaction" }>;
+
+type OperationBody = { [K in OperationRequest["type"]]: Omit<Extract<OperationRequest, { type: K }>, "id"> }[OperationRequest["type"]];
+
+export function prepareOperationFrame(request: OperationBody) {
   const prefix = (id: number) => `{"id":${id},`;
   const encoded = encodeFrame("request", { id: MAX_REQUEST_ID, ...request }, "established");
   const payload = encoded.subarray(prefix(MAX_REQUEST_ID).length);

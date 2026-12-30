@@ -10,7 +10,8 @@ use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
 use crate::harness::{
-    Dir, Server, ko, poll, poll_detailed, poll_for, quote, start, start_with, text_of, which,
+    Dir, Headers, Server, Ws, ko, poll, poll_detailed, poll_for, quote, start, start_with, text_of,
+    which,
 };
 
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
@@ -1246,15 +1247,97 @@ fn dashboard_restore_opens_a_shell_and_refuses_page_admission_in_fallback_cwd() 
     );
 }
 
-#[test]
-fn dashboard_hosted_tool_calls_across_connections_and_reload() {
+fn hosted_dashboard_server() -> Server {
     let node = which("node").expect("dashboard needs Node 24 or later");
     let path = format!(
         "{}:{}:/usr/bin:/bin",
         ko().canonicalize().unwrap().parent().unwrap().display(),
         node.canonicalize().unwrap().parent().unwrap().display()
     );
-    let s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
+    start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[])
+}
+
+#[derive(Debug)]
+struct HostedDashboard<'a> {
+    server: &'a Server,
+    _client: Ws,
+    owner: String,
+    lock: PathBuf,
+    base: String,
+    headers: Headers,
+}
+
+impl<'a> HostedDashboard<'a> {
+    fn start(server: &'a Server, project: &Path) -> Self {
+        let made = dashboard_pane(server, project, None, dashboard_args());
+        let owner = made["pane"].as_str().unwrap();
+        let lock = session_lock(&instance(server), &made["session"]);
+        let mut client = server.ws("/client");
+        client.send(&json!({
+            "type":"hello","program":"ko","device":"dashboard-hosted-tools","remote":false,
+            "webview":"inspect","focused":false,"sizing":{"type":"disabled"}
+        }));
+        let welcome = client.welcome();
+        let mut headers = server.client_headers(welcome["client"].as_str().unwrap());
+        server.screen_has(owner, "[o] Once");
+        server.text(owner, "o\n");
+        server.wait_row(owner, "dashboard document and serve stream", |row| {
+            let view = &row["surface"]["webview"];
+            view["page"]["path"] == "/" && view["serving"] == true
+        });
+        let base = format!("/panes/{owner}/webview/");
+        let (status, body) = server.exchange("GET", &base, &headers, b"");
+        assert_eq!(status, 200);
+        let html = String::from_utf8(body).unwrap();
+        let build = html
+            .split_once("const __APP_BUILD__ = \"")
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0;
+        headers.push(("X-App-Build".into(), build.into()));
+        headers.push(("Content-Type".into(), "application/json".into()));
+        Self {
+            server,
+            _client: client,
+            owner: owner.into(),
+            lock,
+            base,
+            headers,
+        }
+    }
+
+    fn services(&self) -> Vec<Value> {
+        live_feed(self.server.exchange(
+            "POST",
+            &format!("{}@rpc/dashboard/services", self.base),
+            &self.headers,
+            b"[]",
+        ))
+    }
+
+    fn stop(self) {
+        let mut stop = self.server.send_request(
+            "POST",
+            &format!("{}@rpc/@stop-build", self.base),
+            &self.headers,
+            b"",
+        );
+        assert_eq!(
+            self.server.read_head(&mut stop, &mut Vec::new()).status,
+            204
+        );
+        self.server.screen_has(&self.owner, "DASHBOARD-DONE-1=0");
+        assert!(!self.lock.with_extension("sock").exists());
+        fs::remove_file(self.lock).unwrap();
+        self.server.delete(&format!("/panes/{}", self.owner)).ok();
+    }
+}
+
+#[test]
+fn dashboard_hosted_tool_calls_across_connections_and_reload() {
+    let s = hosted_dashboard_server();
     let project = s.scratch.join("project");
     let services = project.join(".koapp/services");
     fs::create_dir_all(&services).unwrap();
@@ -1272,37 +1355,7 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
     let provider = services.join("provider.ts");
     fs::write(&provider, source).unwrap();
 
-    let made = dashboard_pane(&s, &project, None, dashboard_args());
-    let owner = made["pane"].as_str().unwrap();
-    let lock = session_lock(&instance(&s), &made["session"]);
-    let mut client = s.ws("/client");
-    client.send(&json!({
-        "type":"hello","program":"ko","device":"dashboard-hosted-tools","remote":false,
-        "webview":"inspect","focused":false,"sizing":{"type":"disabled"}
-    }));
-    let welcome = client.welcome();
-    let mut headers = s.client_headers(welcome["client"].as_str().unwrap());
-    s.screen_has(owner, "[o] Once");
-    s.text(owner, "o\n");
-    s.wait_row(owner, "dashboard document and serve stream", |row| {
-        let view = &row["surface"]["webview"];
-        view["page"]["path"] == "/" && view["serving"] == true
-    });
-    let base = format!("/panes/{owner}/webview/");
-    let (status, body) = s.exchange("GET", &base, &headers, b"");
-    assert_eq!(status, 200);
-    let html = String::from_utf8(body).unwrap();
-    let build = html
-        .split_once("const __APP_BUILD__ = \"")
-        .unwrap()
-        .1
-        .split_once('"')
-        .unwrap()
-        .0;
-    headers.push(("X-App-Build".into(), build.into()));
-    headers.push(("Content-Type".into(), "application/json".into()));
-    let rpc =
-        |name: &str, args: &[u8]| s.exchange("POST", &format!("{base}@rpc/{name}"), &headers, args);
+    let dashboard = HostedDashboard::start(&s, &project);
 
     let marker = |name| s.scratch.join(format!("j-{name}"));
     let release = |name| fs::write(marker(name), "").unwrap();
@@ -1326,7 +1379,7 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
             (Duration::from_secs(5), Duration::from_millis(50)),
             || {
                 check_errors();
-                let feed = live_feed(rpc("dashboard/services", b"[]"));
+                let feed = dashboard.services();
                 assert!(!feed.iter().any(|row| row["kind"] == "failed"), "{feed:?}");
                 providers = [
                     (
@@ -1397,10 +1450,117 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
     release("exercise-reloaded");
     wait("done");
 
-    let mut stop = s.send_request("POST", &format!("{base}@rpc/@stop-build"), &headers, b"");
-    assert_eq!(s.read_head(&mut stop, &mut Vec::new()).status, 204);
-    s.screen_has(owner, "DASHBOARD-DONE-1=0");
-    assert!(!lock.with_extension("sock").exists());
-    fs::remove_file(lock).unwrap();
-    s.delete(&format!("/panes/{owner}")).ok();
+    dashboard.stop();
+}
+
+#[test]
+fn dashboard_hosted_nested_transactions_match_kodb() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    for (name, source) in [
+        (
+            "calendar.ts",
+            include_str!("dashboard_fixtures/calendar.ts"),
+        ),
+        ("todo.ts", include_str!("dashboard_fixtures/todo.ts")),
+    ] {
+        fs::write(services.join(name), source).unwrap();
+    }
+    let marker = project.join("dashboard-parity.json");
+    assert!(!marker.exists());
+    let dashboard = HostedDashboard::start(&s, &project);
+
+    let wait_for_catalog = |expected: &[(&str, Value)]| {
+        let mut catalog = Vec::new();
+        poll_detailed(
+            "ready services with the expected registered tools",
+            (Duration::from_secs(5), Duration::from_millis(50)),
+            || {
+                catalog = dashboard.services();
+                assert!(
+                    !catalog.iter().any(|row| row["kind"] == "failed"),
+                    "{catalog:?}"
+                );
+                if catalog.len() == expected.len()
+                    && expected.iter().all(|(name, tools)| {
+                        catalog.iter().any(|row| {
+                            row["name"] == *name && row["kind"] == "ready" && row["tools"] == *tools
+                        })
+                    })
+                {
+                    Ok(())
+                } else {
+                    Err(format!(": {catalog:?}"))
+                }
+            },
+        );
+        catalog
+    };
+    let mut expected = vec![
+        ("calendar", json!(["calendar.list", "calendar.schedule"])),
+        ("todo", json!(["todo.add", "todo.complete", "todo.list"])),
+    ];
+    let initial = wait_for_catalog(&expected);
+
+    let temporary = project.join("planner.ts");
+    fs::write(&temporary, include_str!("dashboard_fixtures/planner.ts")).unwrap();
+    fs::rename(temporary, services.join("planner.ts")).unwrap();
+
+    poll_for(
+        "dashboard transaction parity report",
+        (Duration::from_secs(25), Duration::from_millis(50)),
+        || marker.is_file(),
+    );
+    let report: Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+    assert_eq!(report["ok"], true, "planner stage: {}", report["stage"]);
+
+    expected.push(("planner", json!([])));
+    let live = wait_for_catalog(&expected);
+    let id = |rows: &[Value], name: &str| {
+        let value = &rows.iter().find(|row| row["name"] == name).unwrap()["id"];
+        assert!(value.as_str().is_some_and(|id| !id.is_empty()));
+        value.clone()
+    };
+    let planner_id = id(&live, "planner");
+    let todo_service_id = id(&live, "todo");
+    let calendar_id = id(&live, "calendar");
+    assert_eq!(todo_service_id, id(&initial, "todo"));
+    assert_eq!(calendar_id, id(&initial, "calendar"));
+    assert_ne!(planner_id, todo_service_id);
+    assert_ne!(planner_id, calendar_id);
+    assert_ne!(todo_service_id, calendar_id);
+
+    let explicit = &report["explicitRollback"];
+    let committed = &report["committed"];
+    let sql = &report["sqlRollback"];
+    let mut ids = [
+        &explicit["nestedTodoId"],
+        &explicit["nestedEventId"],
+        &committed["todoId"],
+        &committed["eventId"],
+        &sql["scheduledEventId"],
+    ]
+    .map(|value| value.as_str().filter(|id| !id.is_empty()).unwrap());
+    ids.sort_unstable();
+    assert!(ids.windows(2).all(|pair| pair[0] != pair[1]), "{ids:?}");
+    assert_eq!(
+        *explicit,
+        json!({"nestedTodoId":explicit["nestedTodoId"],"nestedEventId":explicit["nestedEventId"],"todos":0,"events":0})
+    );
+    assert_eq!(
+        *committed,
+        json!({
+            "todoId":committed["todoId"],"eventId":committed["eventId"],"title":"Dated todo",
+            "dueTo":"2031-06-07T08:09:10.000000Z","startsAt":"2031-06-07T08:09:10.000000Z",
+            "todoCreatedBy":planner_id,"eventCreatedBy":todo_service_id,
+            "plannerId":planner_id,"todoServiceId":todo_service_id,"done":true,"undatedEventId":null
+        })
+    );
+    assert_eq!(
+        *sql,
+        json!({"scheduledEventId":sql["scheduledEventId"],"todos":2,"events":1,"kind":"invalid"})
+    );
+    dashboard.stop();
 }

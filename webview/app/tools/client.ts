@@ -1,11 +1,12 @@
 import { addAbortListener } from "node:events";
 import { isAbsolute } from "node:path";
 import { credential } from "./credentials.ts";
-import { dataClient, type DataClient } from "./data-client.ts";
+import { dataClient, dataExecute, type DataClient } from "./data-client.ts";
 import { arr, bool, int, lit, nullable, num, obj, opt, str, tool } from "./definitions.ts";
-import { invocationClient } from "./invoke-client.ts";
+import { invocationClient, invokeCalls } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
-import { isServiceName, type Service as Identity, type ServiceRow } from "./wire.ts";
+import { transactionClient } from "./transactions.ts";
+import { isServiceName, type Reply, type Service as Identity, type ServiceRow } from "./wire.ts";
 
 type Binding = {
   socket: string;
@@ -20,6 +21,7 @@ type Options = { signal?: AbortSignal };
 type ConnectOptions = Options & { title?: string; description?: string };
 export type ConnectedService = Omit<ServiceRow, "connected_at"> & { connectedAt: string };
 export type Service = DataClient & ReturnType<typeof invocationClient>["service"] & {
+  transact: ReturnType<typeof transactionClient>["transact"];
   readonly identity: Readonly<Identity>;
   readonly signal: AbortSignal;
   ready(options?: Options): Promise<void>;
@@ -50,10 +52,19 @@ export async function connectService(link: ToolsSocket, { stateHome, database, n
   return authenticatedService(link, service);
 }
 
-function authenticatedService(link: ToolsSocket, service: Identity): Service {
+export function authenticatedService(link: Pick<ToolsSocket,
+  "signal" | "closed" | "close" | "bindEvents" | "data" | "invoke" | "transaction"> & {
+    request(op: { type: "ready" | "list_services" }, signal?: AbortSignal): Promise<Reply>;
+  }, service: Identity): Service {
   link.signal.throwIfAborted();
-  const invokes = invocationClient({ signal: link.signal, returnSlots: RETURN_SLOTS,
-    request: (op, signal) => link.invoke(op, signal) });
+  const data = link.data.bind(link);
+  const invoke = { signal: link.signal, returnSlots: RETURN_SLOTS, request: link.invoke.bind(link) };
+  const transactions = transactionClient({ signal: link.signal, request: link.transaction.bind(link),
+    operations(signal, current) {
+      return { execute: dataExecute({ signal, request: data }, current), ...invokeCalls(invoke, signal, current) };
+    },
+  });
+  const invokes = invocationClient(invoke, transactions);
   const retire = () => { if (!link.signal.aborted) void link.close(); };
   if (invokes.signal.aborted) retire();
   else {
@@ -68,15 +79,20 @@ function authenticatedService(link: ToolsSocket, service: Identity): Service {
   return {
     identity: Object.freeze(service),
     signal: link.signal,
-    ...dataClient({ signal: link.signal, request: (op, signal) => link.data(op, signal) }),
+    ...dataClient({ signal: link.signal, request: data }),
     ...invokes.service,
+    transact: transactions.transact,
     async ready(options: Options = {}) {
       checkSignal(options.signal);
-      await invokes.ready(async options => { await link.request({ type: "ready" }, options?.signal); }, options);
+      await invokes.ready(async options => {
+        const reply = await link.request({ type: "ready" }, options?.signal);
+        if (reply.type !== "ready") throw new Error("Invalid service readiness reply.");
+      }, options);
     },
     async listServices({ signal }: Options = {}) {
-      const { rows } = await link.request({ type: "list_services" }, signal);
-      return rows.map(({ connected_at, ...row }) => ({ ...row, connectedAt: connected_at }));
+      const reply = await link.request({ type: "list_services" }, signal);
+      if (reply.type !== "services") throw new Error("Invalid service list reply.");
+      return reply.rows.map(({ connected_at, ...row }) => ({ ...row, connectedAt: connected_at }));
     },
     close: () => link.close(),
   };

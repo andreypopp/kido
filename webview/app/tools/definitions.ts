@@ -1,6 +1,7 @@
 import { compile, type JsonSchema, type Schema, type Static } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
 import { decodeJson, encodeJson } from "./invoke-wire.ts";
+import type { TransactionContext } from "./transactions.ts";
 
 export { obj, str, int, num, bool, arr, opt, lit, nullable, type Static } from "@earendil-works/pi-schema";
 
@@ -30,9 +31,8 @@ export interface Operations {
   client<T extends TypedClient>(service: string): T;
 }
 
-export interface CallContext extends Operations {
+export interface CallContext extends Operations, TransactionContext {
   readonly caller: { readonly id: string; readonly name: string };
-  readonly signal: AbortSignal;
 }
 
 type Result<S> = Static<S> extends readonly unknown[] ? Readonly<Static<S>> : Static<S>;

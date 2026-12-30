@@ -12,7 +12,7 @@ pub(super) use super::worker::data::Failure;
 use super::worker::data::job::{self, Rejection, Work};
 use super::{
     BUSY, Database, DirectoryLock, finish_transaction, invalid, read_id, sql, sql_error,
-    with_budget, with_deadline,
+    with_deadline,
 };
 
 const CAPACITY: usize = 8;
@@ -44,7 +44,7 @@ impl Pool {
         let mut connections = Vec::with_capacity(CAPACITY);
         for _ in 0..CAPACITY {
             let conn = files.connect(File::open("/dev/urandom")?)?;
-            let check = with_budget(&conn, OPERATION, || {
+            let check = with_deadline(&conn, crate::ipc::until(OPERATION)?, || {
                 let mode: String = conn
                     .pragma_query_value(None, "journal_mode", |row| row.get(0))
                     .map_err(sql_error)?;
@@ -137,9 +137,9 @@ impl Slots<'_> {
         let Some(slot) = self.slots.iter_mut().find(|slot| slot.active.is_none()) else {
             return Ok(Err(Failure::Busy));
         };
-        let deadline = deadline.min(now + LIFETIME);
+        let deadline = deadline.min(now.checked_add(LIFETIME).unwrap_or(deadline));
         let connection = slot.connection;
-        let result = bounded(connection, deadline.min(now + OPERATION), |budget| {
+        let result = bounded(connection, now, deadline, |budget| {
             if !connection.is_autocommit() {
                 return Err(invalid("transaction remains active"));
             }
@@ -176,19 +176,15 @@ impl Slots<'_> {
         let Some(active) = &slot.active else {
             return Err(invalid("missing transaction"));
         };
-        let result = bounded(
-            slot.connection,
-            active.deadline.min(now + OPERATION),
-            |budget| {
-                convert(execute(
-                    &active.tx,
-                    self.database_id,
-                    actor,
-                    statement,
-                    budget,
-                ))
-            },
-        );
+        let result = bounded(slot.connection, now, active.deadline, |budget| {
+            convert(execute(
+                &active.tx,
+                self.database_id,
+                actor,
+                statement,
+                budget,
+            ))
+        });
         complete(database, slot, self.poisoned, result, false)
     }
 
@@ -206,26 +202,22 @@ impl Slots<'_> {
             return Err(invalid("missing transaction"));
         };
         let result = if commit {
-            bounded(
-                slot.connection,
-                active.deadline.min(now + OPERATION),
-                |budget| {
-                    let wrote = active
-                        .tx
-                        .transaction_state(Some("main"))
-                        .map_err(sql_error)?
-                        == TransactionState::Write;
-                    database.store.files.verify()?;
-                    if !budget.arm(slot.connection)? {
-                        return Ok(Err(Failure::Refused));
-                    }
-                    match active.tx.execute_batch("COMMIT") {
-                        Ok(()) if slot.connection.is_autocommit() => Ok(Ok(wrote)),
-                        Ok(()) => Err(invalid("transaction remains active after commit")),
-                        Err(_) => Ok(Err(Failure::UnknownOutcome)),
-                    }
-                },
-            )
+            bounded(slot.connection, now, active.deadline, |budget| {
+                let wrote = active
+                    .tx
+                    .transaction_state(Some("main"))
+                    .map_err(sql_error)?
+                    == TransactionState::Write;
+                database.store.files.verify()?;
+                if !budget.arm(slot.connection)? {
+                    return Ok(Err(Failure::Refused));
+                }
+                match active.tx.execute_batch("COMMIT") {
+                    Ok(()) if slot.connection.is_autocommit() => Ok(Ok(wrote)),
+                    Ok(()) => Err(invalid("transaction remains active after commit")),
+                    Err(_) => Ok(Err(Failure::UnknownOutcome)),
+                }
+            })
         } else {
             Ok(Ok(false))
         };
@@ -345,9 +337,11 @@ impl Budget {
 
 fn bounded<T>(
     connection: &Connection,
+    now: Instant,
     deadline: Instant,
     work: impl FnOnce(&Budget) -> Job<T>,
 ) -> Job<T> {
+    let deadline = deadline.min(now.checked_add(OPERATION).unwrap_or(deadline));
     let budget = Budget(deadline);
     if !budget.arm(connection)? {
         return Ok(Err(Failure::Refused));

@@ -3,7 +3,8 @@ import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import { arr, bool, nullable, obj, opt, str, tool, type ClientOf } from "./definitions.ts";
-import { invocationClient } from "./invoke-client.ts";
+import { invocationClient, invokeCalls, type InvokePort } from "./invoke-client.ts";
+import { transactionClient } from "./transactions.ts";
 import { decodeJson, type InvokeEvent, type InvokeOperation, type InvokeOutcome } from "./invoke-wire.ts";
 
 const caller = { id: "00000000-0000-4000-8000-000000000001", name: "caller" };
@@ -28,7 +29,7 @@ function invocation(n: number, name: string, args: object = {}): Extract<InvokeE
 function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined) {
   const controller = new AbortController();
   const requests: InvokeOperation[] = [];
-  const client = invocationClient({ signal: controller.signal, async request(op, signal) {
+  const port: InvokePort = { signal: controller.signal, async request(op, signal) {
     requests.push(op);
     const reply = override?.(op, signal);
     if (reply) return reply;
@@ -39,7 +40,14 @@ function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promi
       case "describe": return { type: "described", contract: { name: op.name, description: "List events.", input: "{}", output: "true" } };
       case "call": return { type: "called", result: op.name.endsWith(".list") ? "[]" : JSON.stringify({ ...JSON.parse(op.args), id: caller.id }) };
     }
-  } });
+  } };
+  const client = invocationClient(port, transactionClient({
+    signal: port.signal,
+    async request() { throw new Error("Unexpected transaction request."); },
+    operations(signal, current) {
+      return { ...invokeCalls(port, signal, current), async execute() { throw new Error("Unexpected data request."); } };
+    },
+  }));
   return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
 }
 
