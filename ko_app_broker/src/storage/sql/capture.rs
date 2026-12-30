@@ -1,0 +1,147 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Transaction, types::ValueRef};
+
+use super::super::{catalog::bounded_text, function_error};
+use super::{
+    check_transaction,
+    schema::{Table, tables},
+};
+
+const MAX_MUTATIONS: i64 = 10_000;
+pub(super) const HEAP: &str = "koapp_capture";
+const HEAP_DDL: &str = "CREATE TABLE koapp_capture (source TEXT, old_id TEXT, new_id TEXT)";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changes {
+    Keys(BTreeMap<String, BTreeSet<String>>),
+    Reset,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Mutation {
+    Insert,
+    Update,
+    Delete,
+}
+
+fn triggers(tables: &BTreeMap<String, Table>) -> BTreeMap<String, (&str, String)> {
+    let mut triggers = BTreeMap::new();
+    for source in tables.keys() {
+        for action in [Mutation::Insert, Mutation::Update, Mutation::Delete] {
+            let (action, old, new) = match action {
+                Mutation::Insert => ("INSERT", "NULL", "NEW.id"),
+                Mutation::Update => ("UPDATE", "OLD.id", "NEW.id"),
+                Mutation::Delete => ("DELETE", "OLD.id", "NULL"),
+            };
+            let name = format!("{HEAP}:{source}:{}", action.to_ascii_lowercase());
+            let body = format!(
+                "\"{name}\" AFTER {action} ON main.\"{source}\" BEGIN \
+                 INSERT INTO {HEAP} SELECT '{source}', {old}, {new} \
+                 WHERE NOT EXISTS (SELECT 1 FROM {HEAP} WHERE rowid > {MAX_MUTATIONS}); END"
+            );
+            triggers.insert(name, (source.as_str(), body));
+        }
+    }
+    triggers
+}
+
+pub(super) fn verified(
+    tx: &Transaction<'_>,
+    tables: &BTreeMap<String, Table>,
+) -> rusqlite::Result<Option<BTreeMap<String, String>>> {
+    let mut statement = tx.prepare("SELECT type, name, tbl_name, sql FROM temp.sqlite_schema")?;
+    let mut rows = statement.query([])?;
+    let mut heap = false;
+    let mut accessors = BTreeMap::new();
+    let mut expected = None;
+    let invalid = || function_error("invalid SQL capture schema");
+    while let Some(row) = rows.next()? {
+        let expected = expected.get_or_insert_with(|| triggers(tables));
+        let kind = bounded_text(row, 0, 7)?;
+        let name = bounded_text(row, 1, 400)?;
+        let table = bounded_text(row, 2, 320)?;
+        let ddl = bounded_text(row, 3, 4096)?;
+        if kind == "table" && name == HEAP && table == HEAP && ddl == HEAP_DDL && !heap {
+            heap = true;
+            continue;
+        }
+        if kind == "trigger"
+            && let Some((source, body)) = expected.get(&name)
+            && table == *source
+            && ddl == format!("CREATE TRIGGER {body}")
+            && accessors.insert(name, table).is_none()
+        {
+            continue;
+        }
+        return Err(invalid());
+    }
+    match expected {
+        Some(expected) if heap && accessors.len() == expected.len() => Ok(Some(accessors)),
+        None => Ok(None),
+        _ => Err(invalid()),
+    }
+}
+
+pub fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    check_transaction(tx)?;
+    let tables = tables(tx)?;
+    if verified(tx, &tables)?.is_some() {
+        return Err(function_error("capture already active"));
+    }
+    tx.execute(
+        &HEAP_DDL.replacen("CREATE TABLE", "CREATE TEMP TABLE", 1),
+        [],
+    )?;
+    for (_, body) in triggers(&tables).into_values() {
+        tx.execute(&format!("CREATE TEMP TRIGGER {body}"), [])?;
+    }
+    Ok(())
+}
+
+pub fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
+    check_transaction(tx)?;
+    let tables = tables(tx)?;
+    let triggers = verified(tx, &tables)?.ok_or_else(|| function_error("capture not active"))?;
+    let mut changes = BTreeMap::<String, BTreeSet<String>>::new();
+    let overflow: bool = tx.query_one(
+        "SELECT EXISTS (SELECT 1 FROM temp.koapp_capture WHERE rowid > ?1)",
+        [MAX_MUTATIONS],
+        |row| row.get(0),
+    )?;
+    if !overflow {
+        let mut statement = tx.prepare("SELECT source, old_id, new_id FROM temp.koapp_capture")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let source = bounded_text(row, 0, 320)?;
+            if !tables.contains_key(&source) {
+                return Err(function_error("invalid captured source"));
+            }
+            let keys = changes.entry(source).or_default();
+            for i in [1, 2] {
+                if row.get_ref(i)? != ValueRef::Null {
+                    keys.insert(bounded_text(row, i, 45)?);
+                }
+            }
+        }
+    }
+    for trigger in triggers.keys() {
+        tx.execute(&format!("DROP TRIGGER temp.\"{trigger}\""), [])?;
+    }
+    tx.execute("DROP TABLE temp.koapp_capture", [])?;
+    Ok(if overflow {
+        Changes::Reset
+    } else {
+        Changes::Keys(changes)
+    })
+}
+
+pub(super) fn heap_read(table: &str, column: &str, database: Option<&str>) -> bool {
+    table == HEAP
+        && ((database == Some("temp") && column == "ROWID")
+            || (database.is_none() && column.is_empty()))
+}
+
+pub(super) fn heap_insert(table: &str, database: Option<&str>) -> bool {
+    table == HEAP && database == Some("temp")
+}
