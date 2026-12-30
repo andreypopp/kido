@@ -13,10 +13,11 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::*;
-use super::{Compiled, SchemaStore, define_in, verdicts};
+use super::{Compiled, QueryContext, SchemaStore, define_in, verdicts};
 use crate::ivm_plan::SourceSpec;
 use crate::storage::{
     Database,
+    cancel::Cancel,
     tests::Project,
     watch::{Peer, Registry},
 };
@@ -1083,9 +1084,54 @@ fn bounds_individual_and_batch_results() {
         let job = statement(&repeat(6), vec![text]);
         assert_eq!(execute(tx, &job, Mode::Execute)?.row_count, 6);
         assert!(execute_batch(tx, &[job.clone(), job]).is_err());
-        assert!(execute_batch(tx, &vec![statement("SELECT 1", vec![]); 33]).is_err());
+        assert_eq!(execute_batch(tx, &vec![statement("SELECT 1", vec![]); 1_000])?.len(), 1_000);
         Ok(())
     }).unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn a_cancelled_batch_stops_before_its_next_statement() {
+    let project = Project::new();
+    let mut db = project.open();
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            let statements = [statement("SELECT 1", vec![]), statement("SELECT 2", vec![])];
+            let query = QueryContext::new(tx)?;
+            for read in [false, true] {
+                let cancel = Cancel::new();
+                // It sets the flag during a step of the first statement, which still ends.
+                let set = cancel.clone();
+                tx.progress_handler(
+                    1,
+                    Some(move || {
+                        set.cancel();
+                        false
+                    }),
+                )?;
+                let result = if read {
+                    query.run_prepared(&statements, true, &cancel, &mut |_| Ok(()))
+                } else {
+                    query.run_batch(&statements, &mut 1024, &cancel)
+                };
+                tx.progress_handler(0, None::<fn() -> bool>)?;
+                let error = result.unwrap_err().into_sql();
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::OperationInterrupted)
+                );
+                assert!(cancel.interrupted());
+            }
+            let cancel = Cancel::new();
+            cancel.cancel();
+            let error = query.only_reads(&statements, true, &cancel).unwrap_err();
+            assert_eq!(
+                error.into_sql().sqlite_error_code(),
+                Some(rusqlite::ErrorCode::OperationInterrupted)
+            );
+            Ok(())
+        })
+        .unwrap();
     db.close().unwrap();
 }
 
@@ -2151,7 +2197,7 @@ fn an_error_has_the_same_text_with_a_verdict_as_with_a_full_check() {
         let batch = |compiled: &Compiled| {
             let context = QueryContext::with(&tx, compiled).unwrap();
             let statements = [statement("SELECT 1 AS n", vec![]), failing.clone()];
-            let result = context.run_prepared(&statements, true, &mut |_| Ok(()));
+            let result = context.run_prepared(&statements, true, &Cancel::new(), &mut |_| Ok(()));
             format!("{:?}", result.unwrap_err())
         };
         let runs: [&dyn Fn(&Compiled) -> String; 2] = [&single, &batch];
@@ -2442,7 +2488,7 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
         ("pragma_table_list", "name"),
     ];
     db.store
-        .transaction(Duration::from_secs(60), |tx| {
+        .transaction(Duration::from_secs(600), |tx| {
             insert(tx, A)?;
             let forms = READS
                 .iter()

@@ -28,7 +28,6 @@ const BATCH_INPUT_BYTES = 8 * MIB;
 const MAX_COLUMNS = 128;
 const MAX_ROWS = 10000;
 const MAX_CELLS = 250000;
-export const MAX_BATCH = 32;
 export const MAX_PARAMS = 256;
 export const MAX_WATCHES = 16;
 const text = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
@@ -111,11 +110,11 @@ function statementCharge(value: unknown): number | undefined {
   if (!record(value) || !shape(value, ["sql", "params"]) || !text(value.sql)) return;
   const sql = bytes(value.sql);
   if (sql > 64 * KIB || !array(value.params, MAX_PARAMS, cell)) return;
-  const params = value.params.reduce((total, cell) => total + 16 + textBytes(cell), 0);
-  if (params <= MIB) return 32 + sql + params;
+  const total = charge(sql, value.params);
+  if (total - 32 - sql <= MIB) return total;
 }
 function batchFits(value: unknown, budget: number, charge: (entry: unknown) => number | undefined): boolean {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_BATCH) return false;
+  if (!Array.isArray(value) || value.length === 0) return false;
   for (const entry of value) {
     const cost = charge(entry);
     if (cost === undefined || cost > budget) return false;
@@ -124,6 +123,15 @@ function batchFits(value: unknown, budget: number, charge: (entry: unknown) => n
   return true;
 }
 const textBytes = (cell: Cell): number => cell.type === "text" ? bytes(cell.value) : 0;
+const charge = (sql: number, params: Cell[]) => params.reduce((total, cell) => total + 16 + textBytes(cell), 32 + sql);
+const mib = (size: number) => (Math.ceil(size / MIB * 10) / 10).toFixed(1);
+/** Why the batch is too large to send, if it is. */
+export function batchExcess(statements: Statement[]): string | undefined {
+  const total = statements.reduce((sum, { sql, params }) => sum + charge(bytes(sql), params), 0);
+  if (total > BATCH_INPUT_BYTES) return `the batch has ${mib(total)} MiB; the limit is 8 MiB. Split it.`;
+  const size = compact({ type: "execute_batch", statements });
+  if (size > DATA_BYTES) return `the batch has ${mib(size)} MiB as a message; the limit is 15.9 MiB. Split it.`;
+}
 function columnCharge(value: unknown): { width: number; charge: number } | undefined {
   if (!array(value, MAX_COLUMNS, text) || !unique(value)) return;
   let charge = 0;
