@@ -9,12 +9,16 @@ use ko_wire::protocol::tools::{
 use rusqlite::{ErrorCode, Transaction};
 use uuid::Uuid;
 
-use crate::ivm_plan::execute::{Edits, Value};
+use crate::ivm_plan::{
+    SourceSpec,
+    execute::{Edits, Value},
+};
 
 use super::sql::{Changes, QueryContext, QueryError, QueryResult, Scalar, Statement};
 
 mod dirty;
 mod incremental;
+mod projected;
 mod sqlite;
 mod wire;
 
@@ -28,6 +32,15 @@ use sqlite::{Sample, same_result, same_values};
 const MAX_PEER_SUBSCRIPTIONS: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 128;
 const MAX_RETAINED: usize = 256 * 1024 * 1024;
+const MAX_STAGE_WORK: usize = 8 * 1024 * 1024;
+
+pub type ProjectedRows = BTreeMap<String, ProjectedSource>;
+
+#[derive(Debug)]
+pub struct ProjectedSource {
+    pub spec: SourceSpec,
+    pub rows: BTreeMap<String, Option<Vec<Scalar>>>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Peer(NonZeroU64);
@@ -101,6 +114,7 @@ pub struct WatchStats {
     pub seeds: u64,
     pub refreshes: u64,
     pub key_probes: u64,
+    pub direct_rows: u64,
     pub sqlite_queries: u64,
     pub reseeds: u64,
     pub resets: u64,
@@ -208,7 +222,18 @@ impl Registry {
         }
     }
 
+    pub fn capture_projection(&self) -> Vec<SourceSpec> {
+        projected::union(self.views.values().flat_map(|view| match &view.state {
+            State::Incremental { plan, .. } => plan.sources.as_slice(),
+            _ => &[],
+        }))
+    }
+
     pub fn commit(&mut self, changes: Changes) {
+        self.commit_projected(changes, ProjectedRows::new());
+    }
+
+    pub fn commit_projected(&mut self, changes: Changes, projected: ProjectedRows) {
         let Changes::Keys(changes) = changes else {
             self.invalidate();
             return;
@@ -217,6 +242,7 @@ impl Registry {
             return;
         }
         let mut available = MAX_RETAINED.saturating_sub(self.stats().retained_bytes);
+        let mut work = MAX_STAGE_WORK;
         for view in self.views.values_mut() {
             let old = view.state_bytes;
             match &mut view.state {
@@ -224,9 +250,35 @@ impl Registry {
                 State::Sqlite { result, dirty } => {
                     *dirty |= changes.keys().any(|source| result.sources.contains(source));
                 }
-                State::Incremental { sources, dirty, .. } => {
-                    if let Some(added) = dirty.stage(sources, &changes, available) {
-                        view.state_bytes = old.saturating_add(added);
+                State::Incremental {
+                    plan,
+                    sources,
+                    dirty,
+                    ..
+                } => {
+                    let previous = dirty.images.bytes;
+                    let before = dirty.bytes();
+                    let mut room = available;
+                    let mut staged = dirty.stage(sources, &changes, room).is_some();
+                    if !staged && previous != 0 {
+                        dirty.images = projected::Images::default();
+                        room = room.saturating_add(previous);
+                        let remaining = room.saturating_sub(dirty.bytes().saturating_sub(before));
+                        staged = dirty.stage(sources, &changes, remaining).is_some();
+                    }
+                    if staged {
+                        let added = dirty.bytes().saturating_sub(before);
+                        dirty.images.stage(
+                            &plan.sources,
+                            &changes,
+                            &projected,
+                            room.saturating_sub(added),
+                            &mut work,
+                        );
+                        view.state_bytes = old
+                            .saturating_add(added)
+                            .saturating_sub(previous)
+                            .saturating_add(dirty.images.bytes);
                     } else {
                         view.state = State::Recover;
                         view.state_bytes = 0;
@@ -410,14 +462,20 @@ impl Registry {
         let available = MAX_RETAINED
             .saturating_sub(self.stats().retained_bytes)
             .saturating_add(view.state_bytes);
+        let context = if matches!(&view.state, State::Incremental { plan, dirty, .. } if plan.fully_projected(dirty))
+        {
+            None
+        } else {
+            Some(QueryContext::new(tx).map_err(WatchError::Storage)?)
+        };
         let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
-        let context = QueryContext::new(tx).map_err(WatchError::Storage)?;
         let old_bytes = std::mem::take(&mut view.state_bytes);
         let old = std::mem::replace(&mut view.state, State::Recover);
         self.stats.refreshes = self.stats.refreshes.saturating_add(1);
         let ((state, bytes), changed) = match old {
             State::Sqlite { result, .. } => {
-                let updated = query(&context, &view.statement, &mut self.stats)?;
+                let context = context.as_ref().ok_or(WatchError::Rejected)?;
+                let updated = query(context, &view.statement, &mut self.stats)?;
                 if same_result(&result, &updated) {
                     (
                         (
@@ -448,7 +506,7 @@ impl Registry {
                 latest,
             } => {
                 let applied = if let Some((plan, edits)) =
-                    plan.step(&context, &dirty, &mut self.stats.key_probes)?
+                    plan.step(context.as_ref(), &dirty, &mut self.stats)?
                 {
                     let changed = !edits.remove.is_empty() || !edits.put.is_empty();
                     let latest = if changed { Some(edits) } else { latest };
@@ -468,17 +526,23 @@ impl Registry {
                 };
                 match applied {
                     Some(state) => state,
-                    None => (
-                        rebuild(&context, &view.statement, true, available, &mut self.stats)?,
-                        true,
-                    ),
+                    None => {
+                        let context = match context {
+                            Some(context) => context,
+                            None => QueryContext::new(tx).map_err(WatchError::Storage)?,
+                        };
+                        (
+                            rebuild(&context, &view.statement, true, available, &mut self.stats)?,
+                            true,
+                        )
+                    }
                 }
             }
             State::Recover => {
                 self.stats.reseeds = self.stats.reseeds.saturating_add(1);
                 (
                     rebuild(
-                        &context,
+                        context.as_ref().ok_or(WatchError::Rejected)?,
                         &view.statement,
                         self.sqlite_only,
                         available,
@@ -583,7 +647,8 @@ impl State {
                 let bytes = plan
                     .retained_bytes()
                     .saturating_add(labels(columns, sources))
-                    .saturating_add(dirty.bytes());
+                    .saturating_add(dirty.bytes())
+                    .saturating_add(dirty.images.bytes);
                 if let Some(edits) = latest {
                     edits.put.iter().fold(
                         bytes.saturating_add(edits.remove.capacity().saturating_mul(16)),
