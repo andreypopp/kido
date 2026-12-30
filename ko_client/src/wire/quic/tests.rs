@@ -64,10 +64,12 @@ impl Peer {
             else {
                 continue;
             };
-            let fresh = self
-                .connection
-                .as_ref()
-                .is_none_or(|connection| connection.is_closed() || connection.is_established());
+            // A client that dialed again leaves its earlier handshake unfinished.
+            let fresh = self.connection.as_ref().is_none_or(|connection| {
+                connection.is_closed()
+                    || connection.is_established()
+                    || connection.source_id() != header.dcid
+            });
             if fresh && header.ty == quiche::Type::Initial {
                 self.connection = Some(
                     quiche::accept(

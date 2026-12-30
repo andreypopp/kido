@@ -344,17 +344,30 @@ fn connect(fixture: &Fixture, endpoint: Endpoint) -> ClientGuard {
     ClientGuard(handle)
 }
 fn seen(fixture: &Fixture, predicate: impl Fn(&Seen) -> bool) -> Seen {
+    await_event(fixture, predicate, false)
+}
+// Waits as seen does while the client reconnects: a failed attempt does not end the wait.
+fn seen_after_loss(fixture: &Fixture, predicate: impl Fn(&Seen) -> bool) -> Seen {
+    await_event(fixture, predicate, true)
+}
+fn await_event(fixture: &Fixture, predicate: impl Fn(&Seen) -> bool, outage: bool) -> Seen {
     let deadline = Instant::now() + DEADLINE;
+    let mut skipped = Vec::new();
     loop {
-        let event = fixture
+        let Ok(Delivered { seen: event, .. }) = fixture
             .events
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap()
-            .seen;
+        else {
+            panic!("missing event; skipped: {skipped:?}");
+        };
         if predicate(&event) {
             return event;
         }
-        assert!(Instant::now() < deadline, "missing event; last: {event:?}");
+        assert!(
+            outage || !matches!(event, Seen::Failed(..)),
+            "unexpected {event:?}; skipped: {skipped:?}"
+        );
+        skipped.push(event);
     }
 }
 fn access(guard: &ClientGuard) -> Arc<crate::endpoint::Resolved> {
@@ -600,6 +613,7 @@ struct Scripted {
     views: usize,
     reset: Option<PaneId>,
     pending: Vec<(u64, &'static [u8])>,
+    written: Vec<(u64, &'static [u8])>,
     trace: Option<String>,
     timeout: ko_sys::event::Timer,
 }
@@ -624,6 +638,7 @@ impl Scripted {
             views: 0,
             reset: None,
             pending: Vec::new(),
+            written: Vec::new(),
             trace: None,
             timeout: poll.timer(),
         }
@@ -674,6 +689,14 @@ impl Scripted {
         let Some(http) = &mut self.http else {
             return;
         };
+        for (offset, data) in std::mem::take(&mut self.pending) {
+            for stream in &mut self.served {
+                if matches!(stream.side, Side::View) {
+                    stream.send(Message::Binary(output_record(offset, data).into()));
+                }
+            }
+            self.written.push((offset, data));
+        }
         while let Ok((id, event)) = http.poll(transport) {
             let quiche::h3::Event::Headers { list, .. } = event else {
                 continue;
@@ -698,6 +721,7 @@ impl Scripted {
                     .value(),
             )
             .unwrap();
+            let mut resume = 0;
             let (side, data) = match Route::of_request("GET", path).unwrap() {
                 Route::Client {} => (Side::Client, None),
                 Route::View {
@@ -711,6 +735,7 @@ impl Scripted {
                         b"client_7"
                     );
                     self.views += 1;
+                    resume = offset.map_or(0, ko_wire::api::Offset::get);
                     if self.reset == Some(pane) {
                         self.reset = None;
                         transport
@@ -753,20 +778,14 @@ impl Scripted {
                 ));
                 stream.send(Message::Binary(output_record(10, data).into()));
             }
-            self.served.push(stream);
-        }
-        if self
-            .served
-            .iter()
-            .any(|stream| matches!(stream.side, Side::View))
-        {
-            for (offset, data) in std::mem::take(&mut self.pending) {
-                for stream in &mut self.served {
-                    if matches!(stream.side, Side::View) {
-                        stream.send(Message::Binary(output_record(offset, data).into()));
+            if matches!(stream.side, Side::View) {
+                for (offset, data) in &self.written {
+                    if *offset >= resume {
+                        stream.send(Message::Binary(output_record(*offset, data).into()));
                     }
                 }
             }
+            self.served.push(stream);
         }
         for stream in &mut self.served {
             let mut bytes = [0; 65536];
@@ -938,7 +957,7 @@ fn quic_address_selection_view_reset_and_cached_tcp_reconnect() {
     ] {
         socket.send(Message::text(text)).unwrap();
     }
-    seen(&fixture, |event| matches!(event, Seen::Welcome(..)));
+    seen_after_loss(&fixture, |event| matches!(event, Seen::Welcome(..)));
     assert_eq!(remote.choice(), crate::endpoint::Choice::Tcp);
     let count = dropped.load(Ordering::SeqCst);
     assert!(count > 0);
@@ -964,7 +983,7 @@ fn quic_address_selection_view_reset_and_cached_tcp_reconnect() {
     ] {
         socket.send(Message::text(text)).unwrap();
     }
-    seen(&fixture, |event| matches!(event, Seen::Welcome(..)));
+    seen_after_loss(&fixture, |event| matches!(event, Seen::Welcome(..)));
     assert_eq!(remote.choice(), crate::endpoint::Choice::Tcp);
     assert_eq!(dropped.load(Ordering::SeqCst), count);
     drop(main);
@@ -1723,10 +1742,10 @@ fn caddy_http3_authentication_refusals_and_exact_view_resume() {
         "{events:?}"
     );
     container.control("restart", "caddy");
-    seen(&fixture, |event| {
+    seen_after_loss(&fixture, |event| {
         matches!(event, Seen::Failed(Code::Closed, ..))
     });
-    let resumed = seen(&fixture, |event| matches!(event, Seen::Welcome(..)));
+    let resumed = seen_after_loss(&fixture, |event| matches!(event, Seen::Welcome(..)));
     assert!(matches!(resumed,Seen::Welcome(_,ref current,false) if current==&instance));
     input(b"two\n");
     assert_eq!(bytes(decoder, b"two"), offset);
