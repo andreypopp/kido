@@ -24,7 +24,7 @@ pub use worker::run as storage_child;
 
 const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
 const JOURNAL: &str = "db-journal";
-const FORMAT: i64 = 3;
+const FORMAT: i64 = 4;
 const BUSY: Duration = Duration::from_secs(1);
 const DATABASE_DDL: &str = "CREATE TABLE koapp_database (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -122,6 +122,7 @@ impl Database {
             store.transaction(Duration::from_secs(8), |tx| {
                 tx.execute(DATABASE_DDL, [])?;
                 tx.execute(catalog::SERVICES_DDL, [])?;
+                tx.execute(catalog::TOOLS_DDL, [])?;
                 tx.execute(sql::DEFINITIONS_DDL, [])?;
                 tx.execute(
                     "INSERT INTO koapp_database VALUES (1, ?1)",

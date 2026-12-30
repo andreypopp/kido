@@ -13,8 +13,10 @@ use ko_wire::protocol::tools::{
     invoke, transaction,
 };
 
-use super::{Call, DataCall, PeerKey, Proof, Ticket, message};
+use super::{Call, DataCall, PeerKey, Proof, Ticket, data::DataOp, message};
+use crate::invocations::RegistrationBatch;
 use crate::lease::{Lease, Membership};
+use crate::storage::data::ToolResult;
 
 pub(super) const PRE_AUTH_BYTES: usize = FrameLimit::PreAuth.bytes();
 pub(super) const FRAME_BYTES: usize = FrameLimit::Established.bytes();
@@ -118,7 +120,13 @@ struct Taken {
     cancel: Cancel,
     deadline: Instant,
     admission: Instant,
-    watch: bool,
+    kind: TakenKind,
+}
+
+#[derive(Debug)]
+enum TakenKind {
+    Data { watch: bool },
+    Tool(Option<RegistrationBatch<PeerKey>>),
 }
 
 #[derive(Debug)]
@@ -166,7 +174,7 @@ pub(super) enum LiveOp {
     Ready,
     List,
     Data {
-        op: Box<Operation>,
+        op: Box<DataOp>,
         bytes: usize,
     },
     Invoke {
@@ -315,6 +323,11 @@ impl Peer {
             && !self.buffered()
             && self.output.iter().all(|out| out.kind.reserved())
             && !self.pending.is_empty()
+            && self.data.as_ref().is_none_or(|data| {
+                data.taken
+                    .iter()
+                    .all(|job| !matches!(job.kind, TakenKind::Tool(Some(_))))
+            })
     }
 
     pub(super) fn ordinary(&self) -> usize {
@@ -380,7 +393,7 @@ impl Peer {
         };
         let now = Instant::now();
         let admission = now.checked_add(Duration::from_secs(5))?;
-        let settlement = if matches!(op.as_ref(), Operation::Next { .. }) {
+        let settlement = if matches!(op.as_ref(), DataOp::Data(Operation::Next { .. })) {
             40
         } else {
             25
@@ -403,7 +416,12 @@ impl Peer {
             admission,
             deadline,
             cancel: Cancel::None,
-            watch: matches!(op.as_ref(), Operation::Watch { .. }),
+            kind: match op.as_ref() {
+                DataOp::Data(op) => TakenKind::Data {
+                    watch: matches!(op, Operation::Watch { .. }),
+                },
+                DataOp::Tool(_) => TakenKind::Tool(None),
+            },
         });
         Some(DataCall {
             ticket,
@@ -457,19 +475,94 @@ impl Peer {
         Some(job.ticket)
     }
 
+    pub(super) fn hold_registration(
+        &mut self,
+        ticket: Ticket,
+        batch: RegistrationBatch<PeerKey>,
+    ) -> io::Result<()> {
+        let job = self
+            .data
+            .as_mut()
+            .and_then(|data| data.taken.iter_mut().find(|job| job.ticket == ticket))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if !matches!(job.kind, TakenKind::Tool(None)) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        job.kind = TakenKind::Tool(Some(batch));
+        Ok(())
+    }
+
+    fn take_completed(&mut self, ticket: Ticket) -> io::Result<Taken> {
+        let taken = &mut self.data.as_mut().ok_or(io::ErrorKind::InvalidData)?.taken;
+        let index = taken
+            .iter()
+            .position(|job| job.ticket == ticket)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(taken.swap_remove(index))
+    }
+
+    pub(super) fn complete_tool(
+        &mut self,
+        ticket: Ticket,
+        result: Result<ToolResult, ErrorKind>,
+        room: usize,
+    ) -> io::Result<Option<RegistrationBatch<PeerKey>>> {
+        let job = self.take_completed(ticket)?;
+        let TakenKind::Tool(reservation) = job.kind else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let mut batch = None;
+        let outcome = match result {
+            Ok(ToolResult::Registered {}) if job.cancel != Cancel::None => {
+                Err(ErrorKind::Cancelled)
+            }
+            Ok(ToolResult::Registered {}) => {
+                batch = Some(reservation.ok_or(io::ErrorKind::InvalidData)?);
+                Ok(invoke::Outcome::Registered {})
+            }
+            Ok(ToolResult::Found { tools }) => Ok(invoke::Outcome::Found { tools }),
+            Ok(ToolResult::Described { contract }) => Ok(invoke::Outcome::Described { contract }),
+            Err(kind) => Err(kind),
+        };
+        let reply = match outcome {
+            Ok(outcome) => Reply::Invoke {
+                id: job.id.clone(),
+                outcome,
+            },
+            Err(kind) => Reply::Error {
+                id: job.id.clone(),
+                kind,
+                message: message(kind)?,
+            },
+        };
+        match self.data_reply(&reply, room) {
+            Err(error) if batch.is_none() && error.kind() == io::ErrorKind::WouldBlock => {
+                let kind = ErrorKind::Busy;
+                self.data_reply(
+                    &Reply::Error {
+                        id: job.id,
+                        kind,
+                        message: message(kind)?,
+                    },
+                    room,
+                )?;
+            }
+            result => result?,
+        }
+        Ok(batch)
+    }
+
     pub(super) fn complete_data(
         &mut self,
         ticket: Ticket,
         result: Result<Outcome, ErrorKind>,
         room: usize,
     ) -> io::Result<bool> {
-        let taken = &mut self.data.as_mut().ok_or(io::ErrorKind::InvalidData)?.taken;
-        let index = taken
-            .iter()
-            .position(|job| job.ticket == ticket)
-            .ok_or(io::ErrorKind::InvalidData)?;
-        let job = taken.swap_remove(index);
-        let reclaim = job.watch && job.cancel != Cancel::None && result.is_ok();
+        let job = self.take_completed(ticket)?;
+        let TakenKind::Data { watch } = job.kind else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let reclaim = watch && job.cancel != Cancel::None && result.is_ok();
         let result = if reclaim {
             Err(ErrorKind::Cancelled)
         } else {

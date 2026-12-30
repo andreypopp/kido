@@ -4,10 +4,12 @@ use std::time::Instant;
 use ko_wire::protocol::tools::{
     ErrorKind, Service,
     data::{Operation, Outcome},
+    invoke::Definitions,
 };
 
 use crate::admission::Grant;
 use crate::lease::Lease;
+use crate::storage::data::{ToolOp, ToolResult};
 
 use super::{TURN_FRAMES, Ticket, Tools, peer::Peer};
 
@@ -15,16 +17,22 @@ use super::{TURN_FRAMES, Ticket, Tools, peer::Peer};
 pub struct PeerKey(pub(super) Ticket);
 
 #[derive(Debug)]
-pub struct DataCall {
+pub(crate) enum DataOp {
+    Data(Operation),
+    Tool(ToolOp),
+}
+
+#[derive(Debug)]
+pub(crate) struct DataCall {
     pub ticket: Ticket,
     pub peer: PeerKey,
     pub actor: Service,
-    pub op: Operation,
+    pub op: DataOp,
     pub deadline: Instant,
 }
 
 impl Tools {
-    pub fn take_data(&mut self, lease: &Lease) -> Option<DataCall> {
+    pub(crate) fn take_data(&mut self, lease: &Lease) -> Option<DataCall> {
         self.expire_and_sweep(lease);
         if !self.data_retired.is_empty() || self.rollback_waiting() {
             return None;
@@ -86,6 +94,59 @@ impl Tools {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn reserve_tool(
+        &mut self,
+        key: PeerKey,
+        ticket: Ticket,
+        tools: &Definitions,
+    ) -> io::Result<Result<(), ErrorKind>> {
+        let batch = match self.invocations.router.reserve_registration(key, tools) {
+            Ok(batch) => batch,
+            Err(error) => return Ok(Err(super::invoke::error_kind(error))),
+        };
+        let peer = self
+            .peers
+            .iter_mut()
+            .find(|peer| peer.has_data(ticket))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        peer.hold_registration(ticket, batch)?;
+        Ok(Ok(()))
+    }
+
+    pub(crate) fn complete_tool(
+        &mut self,
+        ticket: Ticket,
+        result: Result<ToolResult, ErrorKind>,
+        lease: &Lease,
+    ) -> io::Result<()> {
+        self.sweep(lease);
+        let Some(index) = self.peers.iter().position(|peer| peer.has_data(ticket)) else {
+            return Ok(());
+        };
+        let mut peer = self.peers.remove(index);
+        let room = self.output_budget(&peer);
+        let result = peer.complete_tool(ticket, result, room).and_then(|batch| {
+            if let Some(batch) = batch {
+                let key = peer.key.ok_or(io::ErrorKind::InvalidData)?;
+                let super::peer::Phase::Live(row) = &mut peer.phase else {
+                    return Err(io::ErrorKind::InvalidData.into());
+                };
+                self.invocations.router.confirm_registration(batch);
+                row.tools = self
+                    .invocations
+                    .router
+                    .names(key)
+                    .map_err(|error| io::Error::other(error.to_string()))?;
+            }
+            Ok(())
+        });
+        self.finish(peer, result.is_ok());
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            result => result,
+        }
     }
 
     pub fn complete_data(

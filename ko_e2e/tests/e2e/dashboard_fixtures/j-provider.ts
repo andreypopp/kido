@@ -56,6 +56,10 @@ function toolsFor(service: Awaited<ReturnType<typeof enrollAndConnect>>, replica
 export type Provider = ClientOf<ReturnType<typeof toolsFor>>;
 
 export async function main() {
+  if (generation !== 'first') {
+    mark('provider-offline');
+    await gate('provider-reconnect', AbortSignal.timeout(5000));
+  }
   const primary = await enrollAndConnect('provider', { title: generation });
   const replica = await enrollAndConnect('provider');
   deepStrictEqual(primary.identity, replica.identity);

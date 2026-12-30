@@ -2,8 +2,9 @@ use std::io;
 use std::num::NonZeroU64;
 
 use ko_wire::protocol::tools::{
-    Service,
+    Service, ToolName,
     data::{Operation, Outcome, Query, Statement},
+    invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
 };
 use serde::{Deserialize, Deserializer, Serialize, de};
 
@@ -21,6 +22,7 @@ pub enum Failure {
     Invalid,
     Busy,
     Conflict,
+    Unavailable,
     Refused,
     Cancelled,
     UnknownOutcome,
@@ -34,6 +36,12 @@ enum Request {
         peer: NonZeroU64,
         actor: Service,
         op: Operation,
+    },
+    PrepareTool {
+        sequence: NonZeroU64,
+        peer: NonZeroU64,
+        actor: Service,
+        op: ToolOp,
     },
     PrepareTx {
         sequence: NonZeroU64,
@@ -58,6 +66,10 @@ enum Reply {
         sequence: NonZeroU64,
         outcome: Outcome,
     },
+    ToolResult {
+        sequence: NonZeroU64,
+        outcome: ToolResult,
+    },
     TxResult {
         sequence: NonZeroU64,
         outcome: TxResult,
@@ -66,6 +78,22 @@ enum Reply {
         sequence: NonZeroU64,
         kind: Failure,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ToolOp {
+    Register { tools: Definitions },
+    Search { query: ToolQuery },
+    Describe { name: ToolName },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ToolResult {
+    Registered {},
+    Found { tools: Summaries },
+    Described { contract: Contract },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

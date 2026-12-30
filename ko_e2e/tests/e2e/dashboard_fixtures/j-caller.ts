@@ -20,20 +20,21 @@ export async function main() {
   const caller = service.identity.id;
   const wait = (name: string) => gate(name, service.signal);
   const provider = service.client<Provider>('provider');
-  void (async () => {
-    await wait('probe');
-    strictEqual((await service.search('provider')).length, 0);
-    await rejects(service.describe('provider.route'), { kind: 'unavailable' });
-    await rejects(service.call('provider.route', { caller }), { kind: 'unavailable' });
-    mark('probe-done');
-
-    await wait('exercise');
-    const found = (await service.search('provider')).map(tool => tool.name).sort();
+  const probe = async () => {
+    const found = (await service.search('PROVIDER')).map(tool => tool.name);
     strictEqual(found.join(','), 'provider.bad,provider.hold,provider.route');
     const contract = await service.describe('provider.route');
     strictEqual(contract.name, 'provider.route');
     strictEqual(contract.input.properties?.caller?.type, 'string');
     strictEqual(contract.output.properties?.rows?.type, 'integer');
+    await rejects(service.call('provider.route', { caller }), { kind: 'unavailable' });
+  };
+  void (async () => {
+    await wait('probe');
+    await probe();
+    mark('probe-done');
+
+    await wait('exercise');
     const first = await service.call('provider.route', { caller }) as { provider: string; caller: string; rows: number };
     strictEqual(first.provider, 'first-primary');
     strictEqual(first.caller, caller);
@@ -59,6 +60,9 @@ export async function main() {
 
     await rejects(provider.hold({ phase: 'reload' }), { kind: 'unknown_outcome' });
     mark('reload-done');
+    await wait('probe-reloaded');
+    await probe();
+    mark('probe-reloaded-done');
     await wait('exercise-reloaded');
     const after = await provider.route({ caller });
     strictEqual(after.provider, 'second-replica');

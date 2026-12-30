@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::frame::{Input, Output};
 use super::job::{self, Next};
-use super::{Failure, Reply, Request, TxOp, TxResult, invalid};
+use super::{Failure, Reply, Request, ToolOp, TxOp, TxResult, invalid};
 use crate::storage::{
     Database,
     transactions::{Key, LIFETIME, Slots},
@@ -42,6 +42,11 @@ enum Work {
         actor: Service,
         op: Operation,
     },
+    Tool {
+        peer: NonZeroU64,
+        actor: Service,
+        op: ToolOp,
+    },
     Tx {
         key: Key,
         op: TxOp,
@@ -50,7 +55,7 @@ enum Work {
 
 impl Work {
     fn belongs_to(&self, wanted: NonZeroU64) -> bool {
-        matches!(self, Self::Job { peer, .. } if *peer == wanted)
+        matches!(self, Self::Job { peer, .. } | Self::Tool { peer, .. } if *peer == wanted)
     }
 }
 
@@ -239,6 +244,14 @@ impl<'pool> Child<'pool> {
                 actor,
                 op,
             }) => self.prepare(sequence, Work::Job { peer, actor, op })?,
+            Some(Request::PrepareTool {
+                sequence,
+                peer,
+                actor,
+                op,
+            }) => {
+                self.prepare(sequence, Work::Tool { peer, actor, op })?;
+            }
             Some(Request::PrepareTx { sequence, key, op }) => {
                 self.prepare(
                     sequence,
@@ -261,11 +274,9 @@ impl<'pool> Child<'pool> {
             Some(Request::Retire { peer }) => {
                 self.registry.retire_peer(Peer::new(peer));
                 self.cancel_waiters(peer, None)?;
-                if self
-                    .staged
-                    .as_ref()
-                    .is_some_and(|job| job.work.belongs_to(peer))
-                {
+                if self.staged.as_ref().is_some_and(
+                    |job| matches!(&job.work, Work::Job { peer: owner, .. } if *owner == peer),
+                ) {
                     let job = self.staged.take().ok_or_else(invalid)?;
                     self.cancelled(job.sequence)?;
                 }
@@ -311,6 +322,10 @@ impl<'pool> Child<'pool> {
         let sequence = job.sequence;
         let (peer, actor, op) = match job.work {
             Work::Job { peer, actor, op } => (peer, actor, op),
+            Work::Tool { actor, op, .. } => {
+                let output = job::tool(database, &mut self.registry, sequence, &actor, op)?;
+                return self.queue(output, timeout);
+            }
             Work::Tx { key, op } => return self.transaction(database, sequence, key, op, timeout),
         };
         match op {

@@ -21,6 +21,9 @@ pub(super) const SERVICES_DDL: &str = "CREATE TABLE koapp_services (
     description TEXT NOT NULL
 ) STRICT";
 
+mod tools;
+pub(super) use tools::{TOOLS_DDL, tool_operation};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ServiceMetadata {
     pub(super) service: Service,
@@ -210,14 +213,19 @@ pub(super) fn validate_schema(db: &Connection) -> rusqlite::Result<()> {
                  instr(name, char(0)) != 0 OR instr(tbl_name, char(0)) != 0
          ) AND
              (SELECT count(*) FROM main.sqlite_schema WHERE
-                 lower(name) IN ('koapp_database', 'koapp_services', 'koapp_definitions') OR
-                 lower(tbl_name) IN ('koapp_database', 'koapp_services', 'koapp_definitions')) = 6
+                 lower(name) IN ('koapp_database', 'koapp_services', 'koapp_definitions', 'koapp_tools') OR
+                 lower(tbl_name) IN ('koapp_database', 'koapp_services', 'koapp_definitions', 'koapp_tools')) = 8
          AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
              name = 'koapp_database' AND tbl_name = name AND type = 'table' AND sql = ?1)
          AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
              name = 'koapp_services' AND tbl_name = name AND type = 'table' AND sql = ?2)
          AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
              name = 'koapp_definitions' AND tbl_name = name AND type = 'table' AND sql = ?3)
+         AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
+             name = 'koapp_tools' AND tbl_name = name AND type = 'table' AND sql = ?4)
+         AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
+             name = 'sqlite_autoindex_koapp_tools_1' AND type = 'index'
+             AND tbl_name = 'koapp_tools' AND sql IS NULL)
          AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
              name = 'sqlite_autoindex_koapp_definitions_1' AND type = 'index'
              AND tbl_name = 'koapp_definitions' AND sql IS NULL)
@@ -231,10 +239,10 @@ pub(super) fn validate_schema(db: &Connection) -> rusqlite::Result<()> {
          AND NOT EXISTS (
              SELECT 1 FROM main.sqlite_schema AS entry,
                  pragma_foreign_key_list(entry.name, 'main') AS fk
-             WHERE entry.type = 'table' AND lower(fk.\"table\") IN
-                 ('koapp_database', 'koapp_services', 'koapp_definitions')
+             WHERE entry.type = 'table' AND entry.name != 'koapp_tools' AND lower(fk.\"table\") IN
+                 ('koapp_database', 'koapp_services', 'koapp_definitions', 'koapp_tools')
          )",
-        [DATABASE_DDL, SERVICES_DDL, super::sql::DEFINITIONS_DDL],
+        [DATABASE_DDL, SERVICES_DDL, super::sql::DEFINITIONS_DDL, TOOLS_DDL],
         |_| Ok(()),
     )
 }
@@ -247,7 +255,7 @@ pub(super) fn validate_contents(db: &Connection) -> rusqlite::Result<()> {
     while let Some(row) = rows.next()? {
         read_service(row)?;
     }
-    Ok(())
+    tools::validate_contents(db)
 }
 
 fn read_service(row: &Row<'_>) -> rusqlite::Result<(ServiceMetadata, [u8; 32])> {
@@ -427,6 +435,44 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(error.to_string(), message);
         assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn refuses_corrupt_tool_catalog_and_previous_format() {
+        for (sql, error) in [
+            ("DROP TABLE koapp_tools", "invalid database data"),
+            (
+                "CREATE INDEX rogue ON koapp_tools(description)",
+                "invalid database data",
+            ),
+            (
+                "UPDATE koapp_tools SET input = '[]'",
+                "invalid database data",
+            ),
+            (
+                "UPDATE koapp_tools SET name = 'other.Run'",
+                "invalid database data",
+            ),
+            ("PRAGMA user_version=3", "unknown database format"),
+        ] {
+            let project = Project::new();
+            let mut db = project.open();
+            let credential = enroll(&mut db);
+            db.store
+                .connection
+                .execute(
+                    "INSERT INTO main.koapp_tools VALUES (?1, ?2, '', 'true', 'true')",
+                    params![
+                        format!("{}.Run", credential.service.name.as_ref()),
+                        credential.service.id.as_ref()
+                    ],
+                )
+                .unwrap();
+            db.store.connection.execute_batch(sql).unwrap();
+            db.close().unwrap();
+            let actual = Database::open(&project.target()).unwrap_err().to_string();
+            assert!(actual.contains(error), "{sql}: {actual}");
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ko_wire::protocol::tools::{
     Description, ServiceId, ServiceName,
-    invoke::{Definition, Definitions, Query, ResultText, SchemaText},
+    invoke::{Definition, Definitions, ResultText, SchemaText},
 };
 
 use super::*;
@@ -74,86 +74,39 @@ fn setup() -> Router<u8, u16> {
 }
 
 #[test]
-fn registration_is_atomic_and_discovery_is_live() {
+fn registration_reserves_without_publishing_and_rejects_live_conflicts() {
     let mut router = Router::<u8, u8>::new();
     let service = actor("tools:one.two", 1);
-    router.connect(2, service.clone()).unwrap();
     router.connect(1, service.clone()).unwrap();
+    router.connect(2, service).unwrap();
     router.connect(3, actor("tools:one.two", 2)).unwrap();
-    assert_eq!(router.connect(1, actor("other", 3)), Err(Error::Refused));
     let run = tool("tools:one.two.Run");
     let add = tool("tools:one.two.Add");
-    router
-        .register(2, one("Array", "", r#"{"enum":[1,2]}"#))
+    let batch = router
+        .reserve_registration(1, &one("Run", "", "true"))
         .unwrap();
-    assert_eq!(
-        router.register(1, one("Array", "", r#"{"enum":[2,1]}"#)),
-        Err(Error::Conflict)
-    );
-    router
-        .register(2, one("Run", "Ångström", r#"{"b":2,"a":1}"#))
-        .unwrap();
-    let batch = Definitions::try_from(vec![
+    assert_eq!(router.names(1), Ok(vec![]));
+    router.confirm_registration(batch);
+    assert_eq!(router.names(1), Ok(vec![run.clone()]));
+    let duplicate = Definitions::try_from(vec![
         definition("Add", "", "true"),
-        definition("Run", "", "false"),
+        definition("Run", "", "true"),
     ])
     .unwrap();
-    assert_eq!(router.register(1, batch), Err(Error::Conflict));
-    assert_eq!(router.names(1), Ok(vec![]));
+    assert_eq!(router.register(1, duplicate), Err(Error::Conflict));
+    assert_eq!(router.names(1), Ok(vec![run.clone()]));
     assert_eq!(
-        router.register(3, one("Run", "", r#"{"a":1,"b":2}"#)),
+        router.register(3, one("Run", "", "true")),
         Err(Error::Conflict)
     );
-    router
-        .register(1, one("Run", "ÉDITION", r#"{"a":1,"b":2}"#))
-        .unwrap();
+    router.register(2, one("Run", "", "true")).unwrap();
     router.register(1, one("Add", "", "true")).unwrap();
-    assert_eq!(
-        router.register(1, one("Add", "", "true")),
-        Err(Error::Conflict)
-    );
-    assert_eq!(router.names(1), Ok(vec![add.clone(), run.clone()]));
-    let search = |router: &Router<u8, u8>, query: &str| {
-        router
-            .search(&Query::try_from(query.to_owned()).unwrap())
-            .unwrap()
-            .as_ref()
-            .iter()
-            .map(|summary| summary.name.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(search(&router, ""), vec![]);
-    assert_eq!(router.describe(&run), Err(Error::Unavailable));
-    router.ready(2).unwrap();
-    assert_eq!(search(&router, "ångSTRÖM"), vec![run.clone()]);
+    assert_eq!(router.names(1), Ok(vec![add, run]));
     router.ready(1).unwrap();
-    router.ready(3).unwrap();
-    assert_eq!(router.ready(1), Err(Error::Refused));
     assert_eq!(
         router.register(1, one("New", "", "true")),
         Err(Error::Refused)
     );
-    assert_eq!(search(&router, "ångström"), vec![]);
-    assert_eq!(search(&router, "édition"), vec![run.clone()]);
-    assert_eq!(
-        search(&router, "ONE.TWO"),
-        vec![add, tool("tools:one.two.Array"), run.clone()]
-    );
-    assert_eq!(
-        router.describe(&run).unwrap().input.as_ref(),
-        r#"{"a":1,"b":2}"#
-    );
-    assert_eq!(router.retire(1), vec![]);
-    assert_eq!(
-        router.describe(&run).unwrap().description.as_ref(),
-        "Ångström"
-    );
-    assert_eq!(router.retire(2), vec![]);
-    assert_eq!(router.describe(&run), Err(Error::Unavailable));
-    router.connect(4, actor("tools:one.two", 2)).unwrap();
-    router.register(4, one("Run", "", "false")).unwrap();
-    router.ready(4).unwrap();
-    assert_eq!(router.describe(&run).unwrap().input.as_ref(), "false");
 }
 
 #[test]
@@ -347,7 +300,7 @@ fn peer_and_registration_budgets_are_atomic() {
 }
 
 #[test]
-fn aggregate_contract_budget_and_search_outcome_budget_are_separate() {
+fn aggregate_live_contract_budget_is_released_on_retirement() {
     let mut router = Router::<u8, u8>::new();
     let description = "\0".repeat(4096);
     let batch = Definitions::try_from(
@@ -369,13 +322,11 @@ fn aggregate_contract_budget_and_search_outcome_budget_are_separate() {
         Err(Error::Busy)
     );
     assert_eq!(router.names(17), Ok(vec![]));
-    let query = Query::try_from(String::new()).unwrap();
-    assert_eq!(router.search(&query), Err(Error::Busy));
     router.retire(0);
     router
         .register(17, one("Tool_00", &description, "true"))
         .unwrap();
-    assert_eq!(router.search(&query).unwrap().as_ref().len(), 640);
+    assert_eq!(router.names(17), Ok(vec![tool("test_17.Tool_00")]));
 }
 
 #[test]

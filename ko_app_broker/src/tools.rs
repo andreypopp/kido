@@ -23,7 +23,8 @@ mod transaction;
 
 pub(crate) use transaction::TransactionResult;
 
-pub use data::{DataCall, PeerKey};
+pub use data::PeerKey;
+pub(crate) use data::{DataCall, DataOp};
 
 use peer::{Access, FRAME_BYTES, IO_BYTES, Input, LiveOp, PRE_AUTH_BYTES, Peer, Phase, Work};
 use socket::Socket;
@@ -865,7 +866,7 @@ impl Tools {
                     bytes,
                 },
                 Request::Data { op, .. } => LiveOp::Data {
-                    op: Box::new(op),
+                    op: Box::new(DataOp::Data(op)),
                     bytes,
                 },
                 Request::Invoke {
@@ -879,6 +880,31 @@ impl Tools {
                     self.return_invocation(peer, id, &invocation, outcome)?;
                     continue;
                 }
+                Request::Invoke {
+                    op: InvokeOp::Register { tools },
+                    ..
+                } => LiveOp::Data {
+                    op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::Register {
+                        tools,
+                    })),
+                    bytes,
+                },
+                Request::Invoke {
+                    op: InvokeOp::Search { query },
+                    ..
+                } => LiveOp::Data {
+                    op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::Search { query })),
+                    bytes,
+                },
+                Request::Invoke {
+                    op: InvokeOp::Describe { name },
+                    ..
+                } => LiveOp::Data {
+                    op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::Describe {
+                        name,
+                    })),
+                    bytes,
+                },
                 Request::Invoke { op, tx, .. } => LiveOp::Invoke {
                     op: Box::new(op),
                     tx,

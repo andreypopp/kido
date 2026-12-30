@@ -11,13 +11,16 @@ use ko_wire::protocol::tools::{
 
 use crate::admission::Grant;
 use crate::ipc::until;
-use crate::storage::data::{DataLink, Dispatch, Failure, PeerHandle, Receipt, TxOp, TxResult};
-use crate::tools::{PeerKey, Ticket, Tools, TransactionResult};
+use crate::storage::data::{
+    DataLink, Dispatch, Failure, PeerHandle, Receipt, ToolOp, TxOp, TxResult,
+};
+use crate::tools::{DataOp, PeerKey, Ticket, Tools, TransactionResult};
 use crate::transactions::{Job as TxJob, Operation as TxOperation};
 
 #[derive(Debug, Clone, Copy)]
 enum Work {
     Client { ticket: Ticket, initial_watch: bool },
+    Tool { ticket: Ticket },
     Reclaim,
 }
 
@@ -102,7 +105,7 @@ impl Data {
         }
         while let Some(ticket) = tools.take_data_cancel() {
             if let Some((receipt, _)) = self.jobs.iter().find(|(_, job)| {
-                matches!(job.work, Work::Client { ticket: client, .. } if client == ticket)
+                matches!(job.work, Work::Client { ticket: client, .. } | Work::Tool { ticket: client } if client == ticket)
             }) {
                 self.link.cancel(*receipt)?;
                 changed = true;
@@ -140,7 +143,9 @@ impl Data {
             } else {
                 let job = self.jobs.get(&receipt).ok_or(io::ErrorKind::InvalidData)?;
                 match job.work {
-                    Work::Client { ticket, .. } => tools.data_current(ticket, lease),
+                    Work::Client { ticket, .. } | Work::Tool { ticket } => {
+                        tools.data_current(ticket, lease)
+                    }
                     Work::Reclaim => tools.data_peer_current(job.peer, lease),
                 }
             };
@@ -179,6 +184,36 @@ impl Data {
                 }
                 changed = true;
                 continue;
+            }
+            if self.link.tool_completion_ready() {
+                let lease = match grant.refresh() {
+                    Ok(None) if !self.failed() => break,
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        if !self.failed() {
+                            self.loss = Some(Loss::Control(error));
+                        }
+                        None
+                    }
+                };
+                if let Some(completion) = self.link.take_tool_completion() {
+                    let job = self
+                        .jobs
+                        .remove(&completion.receipt)
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    let Work::Tool { ticket } = job.work else {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    };
+                    if let Some(lease) = lease {
+                        tools.complete_tool(
+                            ticket,
+                            completion.result.map_err(error_kind),
+                            lease,
+                        )?;
+                    }
+                    changed = true;
+                    continue;
+                }
             }
             let Some(completion) = self.link.take_completion() else {
                 break;
@@ -220,6 +255,7 @@ impl Data {
                     self.retire(job.peer)?;
                 }
                 Work::Reclaim => {}
+                Work::Tool { .. } => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
         Ok(changed)
@@ -428,6 +464,12 @@ impl Data {
             );
         };
         self.prefer_transaction = true;
+        if let DataOp::Tool(ToolOp::Register { tools: definitions }) = &call.op
+            && let Err(kind) = tools.reserve_tool(call.peer, call.ticket, definitions)?
+        {
+            tools.complete_tool(call.ticket, Err(kind), lease)?;
+            return Ok(true);
+        }
         let peer = if let Some(peer) = self.peers.get(&call.peer) {
             *peer
         } else {
@@ -437,17 +479,37 @@ impl Data {
                     peer
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    tools.complete_data(call.ticket, Err(ErrorKind::Busy), lease)?;
+                    match call.op {
+                        DataOp::Data(_) => {
+                            tools.complete_data(call.ticket, Err(ErrorKind::Busy), lease)?;
+                        }
+                        DataOp::Tool(_) => {
+                            tools.complete_tool(call.ticket, Err(ErrorKind::Busy), lease)?
+                        }
+                    }
                     return Ok(true);
                 }
                 Err(error) => return Err(error),
             }
         };
-        let work = Work::Client {
-            ticket: call.ticket,
-            initial_watch: matches!(call.op, Operation::Watch { .. }),
+        let (receipt, work) = match call.op {
+            DataOp::Data(op) => {
+                let initial_watch = matches!(&op, Operation::Watch { .. });
+                (
+                    self.link.submit(peer, op, call.deadline)?,
+                    Work::Client {
+                        ticket: call.ticket,
+                        initial_watch,
+                    },
+                )
+            }
+            DataOp::Tool(op) => (
+                self.link.submit_tool(peer, op, call.deadline)?,
+                Work::Tool {
+                    ticket: call.ticket,
+                },
+            ),
         };
-        let receipt = self.link.submit(peer, call.op, call.deadline)?;
         self.jobs.insert(
             receipt,
             Job {
@@ -490,6 +552,7 @@ fn error_kind(failure: Failure) -> ErrorKind {
         Failure::Invalid => ErrorKind::Invalid,
         Failure::Busy => ErrorKind::Busy,
         Failure::Conflict => ErrorKind::Conflict,
+        Failure::Unavailable => ErrorKind::Unavailable,
         Failure::Refused => ErrorKind::Refused,
         Failure::Cancelled => ErrorKind::Cancelled,
         Failure::UnknownOutcome => ErrorKind::UnknownOutcome,
@@ -547,6 +610,12 @@ mod tests {
         },
         Retire {
             peer: u64,
+        },
+        PrepareTool {
+            sequence: u64,
+            peer: u64,
+            actor: Service,
+            op: ToolOp,
         },
         PrepareTx {
             sequence: u64,
@@ -782,6 +851,56 @@ mod tests {
             fs::remove_file(self.lock).unwrap();
             fs::remove_dir_all(self.root).unwrap();
         }
+    }
+
+    #[test]
+    fn durable_registration_waits_for_current_lease_before_live_confirmation() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.connect();
+        send(
+            peer.get_ref(),
+            r#"{"type":"invoke","id":2,"op":{"type":"register","tools":[{"name":"Run","description":"","input":"true","output":"true"}]}}"#,
+        );
+        h.peer_turn();
+        assert!(h.data.admit(&mut h.grant, &mut h.tools).unwrap());
+        h.pending();
+        h.data.advance(&mut h.grant, &mut h.tools).unwrap();
+        let WorkerRequest::PrepareTool {
+            sequence,
+            actor,
+            op,
+            ..
+        } = read(&mut h.worker)
+        else {
+            panic!("expected a tool registration");
+        };
+        assert_eq!(actor, protocol::decode(SERVICE.as_bytes()).unwrap());
+        assert!(matches!(op, ToolOp::Register { .. }));
+        assert!(h.worker.buffer().is_empty());
+        h.live();
+        h.data.advance(&mut h.grant, &mut h.tools).unwrap();
+        h.decision(b'+');
+        send(peer.get_ref(), r#"{"type":"ready","id":3}"#);
+        h.pending();
+        send(
+            h.worker.get_ref(),
+            &format!(
+                r#"{{"type":"tool_result","sequence":{sequence},"outcome":{{"type":"registered"}}}}"#
+            ),
+        );
+        h.turn().unwrap();
+        assert_eq!(h.data.jobs.len(), 1);
+        assert!(h.data.link.tool_completion_ready());
+        h.live();
+        h.turn().unwrap();
+        assert!(h.data.jobs.is_empty());
+        assert!(
+            matches!(read::<Reply>(&mut peer), Reply::Invoke { id: reply, outcome: ko_wire::protocol::tools::invoke::Outcome::Registered {} } if reply == id(2))
+        );
+        h.turn().unwrap();
+        assert_eq!(read::<Reply>(&mut peer), Reply::Ready { id: id(3) });
+        h.stop();
     }
 
     #[test]
