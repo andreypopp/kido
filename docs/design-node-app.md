@@ -1257,6 +1257,68 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+## Live service tool routing
+
+`ko_app_broker/src/invocations.rs` defines the in-memory router for
+one session. This stage does not store contracts on disk. A call does
+not participate in a database transaction. A successful return does
+not imply a commit. The router does not open SQLite or own a listener.
+
+The transport supplies a different internal key for each authenticated
+connection and a different ticket for each request. Do not use a file
+descriptor, a service ID or an ID from a client as a key. Bind the
+verified service to the connection once. A caller need not be ready to
+provide tools.
+
+A provider can add batches before it signals readiness. Check the
+entire batch before changing the registry. A tool cannot replace an
+earlier definition on the same connection. Replicas must have the same
+service identity and equivalent input and output schemas, even before
+they become ready. Descriptions can differ. The dashboard can list
+names before readiness. Only ready providers participate in search,
+description and calls. Use the description from the ready replica
+with the lowest connection key. Apply Rust's Unicode lowercase
+conversion to the query, full name and description. Search for the
+literal query substring in either field. An empty query matches all
+tools. When the last provider of a tool leaves, the router forgets its
+contract.
+
+Reserve one ready provider per call. Rotate among replicas and skip a
+full provider only during reservation. If none are ready, the tool is
+unavailable. If all ready providers are full, the router reports busy.
+Never switch providers or retry a call after reservation. The provider
+gets the immediate caller's verified service identity, not a caller
+identity from the arguments. A provider can call itself or another
+service. Cancellation does not propagate to separate nested calls.
+
+Reservation identifies the chosen connection but does not authorize a
+return. The broker draws a random 128-bit invocation ID from the OS.
+It refuses a collision with an active call. Uniqueness is probabilistic:
+the broker does not keep old IDs. Bind each invocation to the provider
+connection and the caller's ticket.
+
+The transport must check membership again and reserve space for
+the invocation, reply and interrupt before it takes the invocation.
+This transfer is the dispatch boundary. Before dispatch, cancellation
+or expiry prevents execution. After dispatch, if the call expires, the
+caller cancels, delivery fails or the provider leaves, the effects can
+be unknown. Send an interrupt when possible. Do not retry.
+
+The transport must arm the earliest deadline and expire due calls
+before processing returns. Only the chosen connection can return a
+result, and only once. The router returns actions to the transport
+directly. It does not keep a queue for slow peers or a history of
+completed calls. The transport must release each reservation once,
+including after a failed dispatch or a connection loss. Do not wait
+for an action addressed to a connection that has left.
+
+This stage limits a session to 128 connections and 16 MiB of registered
+definitions. Each connection can hold up to 64 definitions in 1 MiB.
+Its encoded list of full tool names must fit in 4096 bytes. Count
+reserved and dispatched calls together. A connection can make eight
+calls and serve eight calls at a time. A session can have 64 calls at
+once and hold 16 MiB of arguments.
+
 ## Local tools transport
 
 `ko_app_broker/src/tools.rs` owns the local listener and the live
