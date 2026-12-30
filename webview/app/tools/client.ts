@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import { isAbsolute } from "node:path";
 import { credential } from "./credentials.ts";
+import { tableAccess } from "./data-access.ts";
 import { dataClient, dataExecute } from "./data-client.ts";
 import { refuseInside } from "./guard.ts";
 import { nodeGuard as guard } from "./node-guard.ts";
@@ -11,6 +12,7 @@ import { outerOperations, transactionClient } from "./transactions.ts";
 import { isServiceName, type Reply, type Service as Identity } from "./wire.ts";
 import type { Service } from "./service-types.ts";
 
+export type { TableContract, TableSummary } from "./data-access.ts";
 export type { ConnectedService, Service } from "./service-types.ts";
 
 type Binding = {
@@ -62,7 +64,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
       return { execute: dataExecute({ signal, request: data }, current), ...invokeCalls(invoke, signal, current) };
     },
   });
-  const invokes = invocationClient(invoke, transactions);
+  const invokes = invocationClient(invoke, transactions, data);
   const retire = () => { if (!link.signal.aborted) void link.close(); };
   if (invokes.signal.aborted) retire();
   else {
@@ -80,6 +82,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
     identity: Object.freeze(service),
     signal: link.signal,
     ...invokes.service,
+    ...tableAccess({ signal: link.signal, request: data }),
     ...outerOperations(guard, { execute, call: invokes.service.call }),
     async define(...args) {
       before();

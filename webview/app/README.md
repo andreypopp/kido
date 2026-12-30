@@ -228,8 +228,10 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
 - Use `search`, `describe` and `call` for tools whose names you get at
   run time. `client<T>` uses the same calls with your declared types.
 - Use `execute` or `executeBatch` to read or change data. Pass SQL
-  parameters separately from the statement. A result has `rows` and
-  `rowCount`.
+  parameters separately from the statement. A result has `columns`, `rows`
+  and `rowCount`.
+- Use `tables(query)` to find the tables of all services by name, title or
+  description, and `describeTable(name)` for the schema of one table.
 - Use `watch` to read snapshots of a query with `for await`. Close the
   watch when you no longer need it.
 - Use `transact(async tx => { ... })` to commit SQL and tool calls

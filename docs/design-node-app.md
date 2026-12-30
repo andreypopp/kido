@@ -590,6 +590,9 @@ ready provider. A handler can use these methods on its context to call
 another service. The new call uses the handler's service identity.
 See “Service tool definitions and calls” below.
 
+Use `service.tables(query)` and `service.describeTable(name)` to find the
+tables of all services ([The table catalog](design-ivm-data.md#the-table-catalog)).
+
 `webview/app/tools/socket.ts` keeps the handshake, enrollment and
 authentication in sequence. The handshake deadline includes the time
 to connect. After authentication the calls can overlap.
@@ -605,8 +608,8 @@ wait for different things:
   the order of the calls. A larger window needs flow control for the
   results: a client that does not read for a short time could otherwise
   overflow the broker's output.
-- **`listServices`, `search` and `describe`** have a window of their own. A
-  transaction callback can use them while the writes in the common window
+- **`listServices`, `search`, `describe`, `tables` and `describeTable`** have
+  a window of their own. A transaction callback can use them while the writes in the common window
   wait for that same transaction.
 - **Statements and tool calls of a transaction, and its commit,** wait
   only for the earlier requests of the same handle. One is open at a time,
@@ -654,8 +657,8 @@ keeps the operation's slot until it receives both the original reply
 and `cancel_ack`, in either order. The acknowledgement does not mean
 that the operation had no effect.
 
-For `listServices()` and a pending `next` on an existing watch,
-cancellation rejects the request immediately. The client still checks
+For `listServices()`, `search`, `describe`, `tables`, `describeTable` and a
+pending `next` on an existing watch, cancellation rejects the request immediately. The client still checks
 the late reply. For `ready()`, tool calls, `define`, `execute` and `executeBatch`,
 the original reply decides the result. A successful write stays
 successful after cancellation. If the connection ends before the
@@ -836,7 +839,9 @@ fails, the caller closes the connection.
 The first accepted welcome fixes the database. Later
 attempts name that database in the handshake. Each attempt can accept
 one welcome. Concurrent attempts must agree. A database mismatch
-rejects only that attempt. A failed operation does not trigger a retry
+rejects only that attempt. A missing socket, or a stale one that refuses
+the connection, gives `NoBrokerError`: no dashboard runs in the session.
+A failed operation does not trigger a retry
 or permit another binding. The broker still checks the pane token and
 live membership ("Local tools transport").
 

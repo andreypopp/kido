@@ -1,3 +1,4 @@
+import { tableAccess, type DataPort } from "./data-access.ts";
 import { toolHandler, type CallContext, type CheckedTools, type Operations, type Options, type Tools } from "./definitions.ts";
 import { invokeCalls, invokeDiscovery, requestInvoke, type InvokePort } from "./invoke-calls.ts";
 import { interruptible } from "./interruptible.ts";
@@ -8,7 +9,8 @@ import type { transactionClient } from "./transactions.ts";
 
 export { invokeCalls, type InvokePort } from "./invoke-calls.ts";
 
-export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation" | "outside">) {
+export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation" | "outside">,
+  data: DataPort["request"]) {
   const lifetime = new AbortController();
   const signal: AbortSignal = AbortSignal.any([port.signal, lifetime.signal]);
   const handlers = new Map<string, NonNullable<ReturnType<typeof toolHandler>>>();
@@ -135,7 +137,8 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
       try {
         scoped.throwIfAborted();
         const frame = transactions.invocation(invocation, inherited, scoped, "read_only" in event);
-        const context: CallContext = { ...invokeDiscovery(port, frame.context.signal), ...frame.context,
+        const context: CallContext = { ...invokeDiscovery(port, frame.context.signal),
+          ...tableAccess({ signal: frame.context.signal, request: data }), ...frame.context,
           caller: Object.freeze({ ...event.caller }) };
         return await frame.finish(() => {
           started = true;

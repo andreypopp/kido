@@ -1,4 +1,4 @@
-import { dataAccess, dataExecute, type DataPort } from "./data-access.ts";
+import { dataAccess, dataExecute, tableAccess, type DataPort } from "./data-access.ts";
 import type { Operations } from "./definitions.ts";
 import { isDataResult } from "./data-wire.ts";
 import { invokeCalls, invokeDiscovery, type InvokePort } from "./invoke-calls.ts";
@@ -8,7 +8,7 @@ import { authoritative, isPageErrorKind, isPageMessage, pageBodyLimit, pageCallL
 import { isTxOutcome } from "./transaction-wire.ts";
 import { transactionClient, type TransactionContext } from "./transactions.ts";
 
-export { DataWatchError, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
+export { DataWatchError, type TableContract, type TableSummary, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
 export type { ClientOf, Contract, Json, JsonObject, Options, ToolName, ToolSummary } from "./definitions.ts";
 export type { TransactOptions, Transaction } from "./transactions.ts";
 export { newId } from "../row-id.ts";
@@ -106,6 +106,7 @@ const calls = invokeCalls(invokes, signal);
 export const call: Operations["call"] = calls.call;
 export const client: Operations["client"] = calls.client;
 export const { search, describe } = invokeDiscovery(invokes, signal);
+export const { tables, describeTable } = tableAccess(data);
 const transactions = transactionClient({ signal,
   request: (op, caller) => post({ lane: "transaction", op }, caller).then(reply => {
     if (!isTxOutcome(reply)) throw pageError("invalid");

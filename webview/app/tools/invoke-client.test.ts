@@ -47,7 +47,7 @@ function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promi
     operations(signal, current) {
       return { ...invokeCalls(port, signal, current), async execute() { throw new Error("Unexpected data request."); } };
     },
-  }));
+  }), async () => { throw new Error("Unexpected data request."); });
   return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
 }
 

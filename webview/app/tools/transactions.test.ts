@@ -17,7 +17,7 @@ const newPort = (request: TransactionPort["request"], operations?: TransactionPo
     return request(op, signal);
   },
   operations: operations ?? ((signal, current) => ({
-    async execute() { signal.throwIfAborted(); current(); return { rows: [], rowCount: 0 }; },
+    async execute() { signal.throwIfAborted(); current(); return { columns: [], rows: [], rowCount: 0 }; },
     async call() { signal.throwIfAborted(); current(); return null; },
     client<T>(): T { signal.throwIfAborted(); throw new Error("Unexpected client."); },
   })),
@@ -88,7 +88,7 @@ test("Planner, todo and calendar use one transaction with distinct frames", asyn
             signal.throwIfAborted();
             current(service, tx());
             writes.push([tx(), sql]);
-            return { rows: [], rowCount: 1 };
+            return { columns: [], rows: [], rowCount: 1 };
           },
           call,
           define() { assert.fail("Unexpected define."); },
@@ -128,7 +128,7 @@ test("A local tool transaction starts once, routes context operations, and commi
       }
       throw new Error("Rollback failed.");
     }, (_signal, tx) => ({
-      async execute() { events.push(["execute", tx()]); return { rows: [], rowCount: 0 }; },
+      async execute() { events.push(["execute", tx()]); return { columns: [], rows: [], rowCount: 0 }; },
       async call() { events.push(["call", tx()]); return null; },
       watch() { assert.fail("Unexpected watch."); },
       client<T>(): T {

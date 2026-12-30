@@ -6,25 +6,31 @@ import { createServer, Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
-import type { Query } from '../webview/app/tools/data-wire.ts';
+import type { Query, TableDescription } from '../webview/app/tools/data-wire.ts';
 import { decodeFrame, encodeFrame, type ClientHello, type Credential, type Request } from '../webview/app/tools/wire.ts';
 import { agentFixture, text } from './koa-agent-fixture.ts';
 import { hostFacts, type TreeOptions } from './koa-agents.ts';
-import { dashboardTools, MAX_QUERY_ROWS, NO_DASHBOARD, queryText, SERVICE } from './koa-dashboard-tools.ts';
+import { dashboardTools, MAX_QUERY_ROWS, NO_DASHBOARD, queryText, SERVICE, tablesText, UNSAFE_RESULT } from './koa-dashboard-tools.ts';
 import { openSession } from './koa-session.ts';
 import { eventually, open, treeFixture } from './koa-tree-fixture.ts';
 
 const instance = 'a'.repeat(32), token = 'b'.repeat(32), session = 'session_1', pane = 'pane_1';
 const database = '00000000-0000-4000-8000-000000000001';
 const SEARCH = `${SERVICE}_search`, DESCRIBE = `${SERVICE}_describe`, CALL = `${SERVICE}_call`;
-const MODES = [[SEARCH, 'safe'], [DESCRIBE, 'safe'], [CALL, 'unsafe'], ['data_query', 'unsafe']];
+const MODES = [[SEARCH, 'safe'], [DESCRIBE, 'safe'], [CALL, 'unsafe'],
+  ['data_search', 'safe'], ['data_describe', 'safe'], ['data_query', 'unsafe']];
 const NAMES = MODES.map(([name]) => name);
 const QUERIES: Record<string, Query> = {
   'select a, b': { columns: ['a', 'b'], rows: [[{ type: 'integer', value: '1' }, { type: 'null' }]], row_count: '1' },
+  'update t returning big': { columns: ['big'], rows: [[{ type: 'integer', value: '9007199254740993' }]], row_count: '1' },
   'delete from t': { columns: [], rows: [], row_count: '2' },
   'delete from t returning id': { columns: ['id'], rows: [[{ type: 'integer', value: '7' }]], row_count: '1' },
 };
 
+const owner = { id: '00000000-0000-4000-8000-000000000002', name: 'sales' };
+const ORDER: TableDescription = { name: 'sales.Order', owner, definition: { name: 'Order', schema: {
+  type: 'object', title: 'Orders', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } } };
+const summary = { name: ORDER.name, owner, title: 'Orders', fields: [{ name: 'id', type: 'string' }] };
 const installKoapp = (root: string) => fs.writeFile(join(root, 'koapp'), '#!/bin/sh\n', { mode: 0o700 });
 
 async function broker(t: TestContext) {
@@ -87,6 +93,8 @@ switch (process.argv[3]) {
       frames.push(frame);
       const { id } = frame;
       if (frame.type === 'data') {
+        if (frame.op.type === 'tables') return void socket.write(encodeFrame('reply', { type: 'data', id, outcome: { type: 'tables', tables: [summary] } }, phase));
+        if (frame.op.type === 'describe_table') return void socket.write(encodeFrame('reply', { type: 'data', id, outcome: { type: 'table', table: ORDER } }, phase));
         assert.ok(frame.op.type === 'execute');
         const { sql } = frame.op.statement, query = QUERIES[sql];
         if (query) socket.write(encodeFrame('reply', { type: 'data', id, outcome: { type: 'executed', result: query } }, phase));
@@ -167,6 +175,13 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.equal(text(await f.run(root, 'data_query', { sql: 'select a, b', params: [1, 'x', true, null] })), '{"columns":["a","b"],"rows":[[1,null]],"rowCount":1}');
   assert.equal(text(await f.run(root, 'data_query', { sql: 'delete from t' })), '{"columns":[],"rows":[],"rowCount":2}');
   assert.equal(text(await f.run(root, 'data_query', { sql: 'delete from t returning id' })), '{"columns":["id"],"rows":[[7]],"rowCount":1}');
+  assert.deepEqual(JSON.parse(text(await f.run(root, 'data_search', {}))), [summary]);
+  assert.deepEqual(JSON.parse(text(await f.run(root, 'data_describe', { table: 'sales.order' }))),
+    { name: 'sales.Order', owner, schema: ORDER.definition.schema });
+  assert.equal(text(await f.run(root, 'data_describe', { table: 'order' })), 'Expected a table name such as "sales.Order".');
+  const unsafe = await f.run(root, 'data_query', { sql: 'update t returning big' });
+  assert.equal(unsafe.isError, true);
+  assert.equal(text(unsafe), UNSAFE_RESULT);
   const refused = await f.run(root, 'data_query', { sql: 'oops' });
   assert.equal(refused.isError, true);
   assert.equal(text(refused), 'near "oops": syntax error');
@@ -180,7 +195,7 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.match(text(failed), /outcome is unknown/);
   await b.closed(2);
   assert.deepEqual(b.peers.map(({ frames }) => frames.map(frame => frame.type === 'invoke' || frame.type === 'data' ? frame.op.type : frame.type)), [
-    ['hello', 'enroll', 'auth', 'search', 'execute', 'execute', 'execute', 'execute', 'call', 'execute'], ['hello', 'enroll', 'auth', 'describe'], ['hello', 'auth', 'call'],
+    ['hello', 'enroll', 'auth', 'search', 'execute', 'execute', 'execute', 'tables', 'describe_table', 'execute', 'execute', 'call', 'execute'], ['hello', 'enroll', 'auth', 'describe'], ['hello', 'auth', 'call'],
   ]);
   const sent = b.peers[0]?.frames[4];
   assert.ok(sent?.type === 'data' && sent.op.type === 'execute');
@@ -220,7 +235,7 @@ test('dashboard tools are absent without koapp, in a browser, inside a runtime o
 });
 
 test('a query result keeps whole rows within the row and byte limits', () => {
-  const lines = (rows: Record<string, string | number>[]) => queryText({ rows, rowCount: rows.length }).split('\n');
+  const lines = (rows: Record<string, string | number>[]) => queryText({ columns: Object.keys(rows[0] ?? {}), rows, rowCount: rows.length }).split('\n');
   const many = lines(Array.from({ length: MAX_QUERY_ROWS + 3 }, (_, n) => ({ n })));
   assert.equal(JSON.parse(many[0] ?? '').rows.length, MAX_QUERY_ROWS);
   assert.equal(JSON.parse(many[0] ?? '').rowCount, MAX_QUERY_ROWS + 3);
@@ -231,6 +246,10 @@ test('a query result keeps whole rows within the row and byte limits', () => {
   const one = lines([{ text: 'x'.repeat(60_000) }]);
   assert.deepEqual(JSON.parse(one[0] ?? '').rows, []);
   assert.match(one[1] ?? '', /^0 of 1 rows shown, 1 left out/);
+  assert.match(queryText({ columns: ['x'.repeat(60_000)], rows: [{}], rowCount: 1 }).split('\n')[1] ?? '', /^0 of 1 rows shown/);
+  const [tables, note] = tablesText(Array.from({ length: 3 }, () => ({ ...summary, description: 'x'.repeat(20_000) }))).split('\n');
+  assert.equal(JSON.parse(tables ?? '').length, 2);
+  assert.equal(note, '2 of 3 tables shown, 1 left out. Use a narrower query.');
 });
 
 test('dashboard tools require the explicit host tree executable, state directory and pane identity', async t => {
