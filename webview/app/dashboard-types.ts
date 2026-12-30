@@ -9,6 +9,9 @@ export type DashboardService = {
 export type LogTarget = { file: string } | { name: string };
 export type LogEntry = { time: number; level: "debug" | "info" | "warn" | "error"; file: string; text: string };
 
+/** A new read of `.koapp/apps`. */
+export type AppList = Pick<DashboardSnapshot, "apps" | "issues"> | { error: string };
+
 export type DashboardSnapshot = {
   project: string;
   apps: readonly DashboardApp[];

@@ -37,6 +37,8 @@ const presets = {
   filterNeighbors: { services: { kind: 'live', rows: [live.rows[0], live.rows[1], { ...live.rows[3], description: 'Schedule tasks.' }] } },
   sameNames: { services: { kind: 'live', rows: [live.rows[0], live.rows[4], sameName, { ...live.rows[3], tools: Array.from({ length: 10000 }, (_, i) => `todo.task${i}`) }] } },
   movedFocus: { services: { kind: 'live', rows: [...Array.from({ length: 30 }, (_, i) => ({ ...live.rows[1], key: `client-${i}`, name: `client-${i}` })), ...live.rows] } },
+  appsAdded: { apps: [{ id: 'agenda', kind: 'directory', name: 'Agenda', description: '' }, ...initial.apps] },
+  appsUnread: { issues: [{ id: '.koapp/apps', message: 'Cannot list the apps directory.' }] },
   issues: { issues: [{ id: 'broken.ts', message: 'Cannot read entry: <example>' }] },
   emptyServices: { services: { kind: 'live', rows: [] } },
   stacked: { services: { kind: 'live', rows: [live.rows[0], { kind: 'failed', path: '/Users/user/Workspace/agenda/.koapp/services/todo.ts', error: 'start(): no such column: dueTO', stack: 'Error: start(): no such column: dueTO\n    at Object.start (.koapp/services/todo.ts:42:19)\n    at runDefinition (/usr/local/share/ko/webview/app/tools/service.ts:131:35)' }, { kind: 'starting', path: '/Users/user/Workspace/agenda/.koapp/services/mail.ts', step: 'Define table "Message" and its indexes' }] } },

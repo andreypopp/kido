@@ -85,6 +85,7 @@ function fixture(t: TestContext) {
     const disconnected = Promise.withResolvers<void>();
     const replaced = Promise.withResolvers<void>();
     const allReady = Promise.withResolvers<void>();
+    const returned = Promise.withResolvers<unknown>();
     const secrets = new Map<string, string>();
     let readies = 0;
     server.on("connection", socket => {
@@ -123,6 +124,11 @@ function fixture(t: TestContext) {
             authenticated = true;
             break;
           case "invoke":
+            if (frame.op.type === "return") {
+              returned.resolve(frame.op.outcome);
+              send({ type: "invoke", id: frame.id, outcome: { type: "returned" } });
+              break;
+            }
             assert.equal(frame.op.type, "register");
             send({ type: "invoke", id: frame.id, outcome: { type: "registered" } });
             break;
@@ -141,7 +147,7 @@ function fixture(t: TestContext) {
     });
     server.listen(binding.socket);
     await once(server, "listening", { signal: AbortSignal.timeout(2000) });
-    return { ready: ready.promise, disconnected: disconnected.promise, replaced: replaced.promise, allReady: allReady.promise };
+    return { ready: ready.promise, disconnected: disconnected.promise, replaced: replaced.promise, allReady: allReady.promise, returned: returned.promise };
   }
 
   return { scratch, root, services, init, child, broker, set: (name: string, source: string) => writeFileSync(join(services, name), source) };
@@ -355,6 +361,30 @@ export default service('example', { title: 'Example', description: '', tools: { 
   const log = readFileSync(join(f.root, ".koapp/logs/services.log"), "utf8");
   assert.match(log, /Z error main\.ts example  Uncaught error, all services stopped: boom \[redacted\]\n {4}/);
 });
+
+for (const [what, thrown, sent, logged] of [
+  ["a long error", `'é'.repeat(4092) + '${grant}'`, `${"é".repeat(4092)}[reda…`, /Z error main\.ts example  Tool "add": é+/],
+  ["a short error", `'No ${grant}'`, "No [redacted]",
+    /Z error main\.ts example  Tool "add": No \[redacted\]\n {4} {4}at .*\.koapp\/services\/main\.ts:4:\d+/],
+] as const) {
+  test(`${what} of a tool goes to its caller without secrets, and its stack only to the log`, { timeout: 7000 }, async t => {
+    const f = fixture(t);
+    const broker = await f.broker({ call: "add" });
+    f.set("main.ts", `import { service, tool, obj } from 'ko:app/data';
+export default service('example', { title: 'Example', description: '', tools: { add: tool({
+  description: '', input: obj({}), output: obj({}),
+  run() { throw new Error(${thrown}); },
+}) } });`);
+    const c = f.child();
+    c.control.write(line(f.init));
+    assert.deepEqual(await broker.returned, { type: "failure", kind: "failed", message: sent });
+    c.control.end();
+    assert.equal((await c.exited).code, 0);
+    const log = readFileSync(join(f.root, ".koapp/logs/services.log"), "utf8");
+    assert.match(log, logged);
+    assert.equal(log.includes(grant.slice(0, 8)), false);
+  });
+}
 
 test("external identity loss revokes the launch, even at the same target path", { timeout: 7000 }, async t => {
   const f = fixture(t);

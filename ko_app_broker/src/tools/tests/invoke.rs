@@ -1,4 +1,6 @@
-use ko_wire::protocol::tools::invoke::{Completion, Event, InvocationId, Operation, Outcome};
+use ko_wire::protocol::tools::invoke::{
+    Completion, Event, FailureKind, FailureText, InvocationId, Operation, Outcome,
+};
 
 use super::*;
 
@@ -414,6 +416,235 @@ fn transaction_invocation_checks_provider_and_restores_parent_after_child_return
     );
 }
 
+fn fail(peer: &UnixStream, n: u32, invocation: InvocationId, message: &FailureText) {
+    invoke(
+        peer,
+        n,
+        Operation::Return {
+            invocation,
+            outcome: Completion::Failure {
+                kind: FailureKind::Failed,
+                message: message.clone(),
+            },
+        },
+    );
+}
+
+#[test]
+fn the_text_of_a_failed_tool_reaches_its_caller() {
+    let mut h = Harness::new();
+    let (a, am) = connected(&mut h, "a", 1);
+    let (b, _) = connected(&mut h, "b", 2);
+    register(&mut h, &b);
+    ready(&mut h, &b, 3);
+    // JSON writes each of these bytes as six.
+    let message = FailureText::try_from("\u{1}".repeat(8192)).unwrap();
+    call(&a, 4, "b.run");
+    let job = invocation(h.reply(&b), &am.service);
+    b.set_nonblocking(true).unwrap();
+    let request = Request::Invoke {
+        tx: None,
+        id: id(4),
+        op: Operation::Return {
+            invocation: job,
+            outcome: Completion::Failure {
+                kind: FailureKind::Failed,
+                message: message.clone(),
+            },
+        },
+    };
+    a.set_nonblocking(true).unwrap();
+    assert_eq!(
+        exchange(&mut h, &b, request, 1),
+        [response(4, Outcome::Returned {})]
+    );
+    let kind = FailureKind::Failed;
+    let failed = response(4, Outcome::Failed { kind, message });
+    let none = Request::Invoke {
+        tx: None,
+        id: id(5),
+        op: Operation::Call {
+            name: "missing.run".to_owned().try_into().unwrap(),
+            args: "{}".to_owned().try_into().unwrap(),
+        },
+    };
+    assert_eq!(
+        exchange(&mut h, &a, none, 2),
+        [failed, error(5, ErrorKind::Unavailable)]
+    );
+}
+
+#[test]
+fn a_statement_which_closes_the_transaction_fails_the_call_which_ran_it() {
+    use ko_wire::protocol::tools::{Message, data};
+
+    for kind in [ErrorKind::Invalid, ErrorKind::Conflict] {
+        let mut h = Harness::new();
+        let (a, _) = connected(&mut h, "a", 1);
+        let (b, _) = connected(&mut h, "b", 2);
+        register(&mut h, &a);
+        ready(&mut h, &a, 3);
+        register(&mut h, &b);
+        ready(&mut h, &b, 3);
+        let tx = h.root(&b, 4);
+        send(
+            &b,
+            Request::Invoke {
+                id: id(5),
+                op: Operation::Call {
+                    name: "a.run".to_owned().try_into().unwrap(),
+                    args: "{}".to_owned().try_into().unwrap(),
+                },
+                tx: Some(tx),
+            },
+        );
+        let Reply::Event { tx: child, .. } = h.reply(&a) else {
+            panic!("expected child")
+        };
+        send(
+            &a,
+            Request::Data {
+                id: id(4),
+                op: data::Operation::Execute {
+                    statement: data::Statement {
+                        sql: "select nope".to_owned(),
+                        params: vec![],
+                    },
+                },
+                tx: child,
+            },
+        );
+        let execute = h.transaction(4).job;
+        h.tools.transaction_dispatched(execute).unwrap();
+        // The text of a statement of the called tool is not for its caller.
+        let text = Message::try_from("no such column: nope".to_owned()).unwrap();
+        h.tools
+            .complete_transaction(execute, TransactionResult::Rejected(kind, Some(text)))
+            .unwrap();
+        assert_eq!(
+            h.reply(&b),
+            response(
+                5,
+                Outcome::Failed {
+                    kind: FailureKind::Failed,
+                    message: "A statement in the transaction failed."
+                        .to_owned()
+                        .try_into()
+                        .unwrap(),
+                }
+            )
+        );
+    }
+}
+
+#[test]
+fn a_failed_call_rolls_back_the_transaction_which_it_inherited() {
+    use ko_wire::protocol::tools::transaction::Operation as TxOp;
+
+    let mut h = Harness::new();
+    let (a, _) = connected(&mut h, "a", 1);
+    let (b, bm) = connected(&mut h, "b", 2);
+    register(&mut h, &a);
+    ready(&mut h, &a, 3);
+    register(&mut h, &b);
+    ready(&mut h, &b, 3);
+    let tx = h.root(&b, 4);
+    send(
+        &b,
+        Request::Invoke {
+            id: id(5),
+            op: Operation::Call {
+                name: "a.run".to_owned().try_into().unwrap(),
+                args: "{}".to_owned().try_into().unwrap(),
+            },
+            tx: Some(tx.clone()),
+        },
+    );
+    let Reply::Event {
+        event: Event::Invoke {
+            invocation, caller, ..
+        },
+        ..
+    } = h.reply(&a)
+    else {
+        panic!("expected child")
+    };
+    assert_eq!(caller, bm.service);
+    let message = FailureText::try_from("no".to_owned()).unwrap();
+    fail(&a, 6, invocation, &message);
+    assert_eq!(h.reply(&a), response(6, Outcome::Returned {}));
+    assert_eq!(
+        h.reply(&b),
+        response(
+            5,
+            Outcome::Failed {
+                kind: FailureKind::Failed,
+                message
+            }
+        )
+    );
+    // The failure marks the transaction, so its commit only rolls back.
+    send(
+        &b,
+        Request::Transaction {
+            id: id(7),
+            op: TxOp::Commit { tx },
+        },
+    );
+    h.tick();
+    let rollback = h.tools.take_rollback().unwrap();
+    h.tools.transaction_dispatched(rollback).unwrap();
+    h.tools
+        .complete_transaction(rollback, TransactionResult::RolledBack)
+        .unwrap();
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    assert!(h.tools.take_transaction(lease).is_none());
+    assert_eq!(h.reply(&b), error(7, ErrorKind::Cancelled));
+}
+
+/// Sends a request which can be larger than the socket takes at once, and reads its replies.
+#[expect(clippy::arithmetic_side_effects, reason = "test counters")]
+fn exchange(
+    h: &mut Harness,
+    mut peer: &UnixStream,
+    request: Request,
+    replies: usize,
+) -> Vec<Reply> {
+    use std::io::Read;
+    let bytes = request.encode(FrameLimit::Established).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut written = 0;
+    let mut output = Vec::new();
+    let mut lines = 0;
+    while written < bytes.len() || lines < replies {
+        assert!(Instant::now() < deadline);
+        if written < bytes.len() {
+            match peer.write(&bytes[written..]) {
+                Ok(n) => written += n,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                Err(error) => panic!("{error}"),
+            }
+        }
+        h.tick();
+        let mut chunk = [0; 65536];
+        match peer.read(&mut chunk) {
+            Ok(0) => panic!("unexpected disconnect"),
+            Ok(n) => {
+                lines += chunk[..n].iter().filter(|&&byte| byte == b'\n').count();
+                output.extend_from_slice(&chunk[..n]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+            Err(error) => panic!("{error}"),
+        }
+    }
+    output
+        .split_inclusive(|&byte| byte == b'\n')
+        .map(|line| Reply::decode(line, FrameLimit::Established).unwrap())
+        .collect::<Vec<_>>()
+}
+
 #[test]
 fn escaped_maximum_call_and_return_fit_the_established_credits() {
     let mut h = Harness::new();
@@ -422,40 +653,9 @@ fn escaped_maximum_call_and_return_fit_the_established_credits() {
     ready(&mut h, &a, 3);
     let text = format!("{{{}}}", "\t".repeat(1024 * 1024 - 2));
     a.set_nonblocking(true).unwrap();
-    let mut exchange = |request: Request, replies: usize| {
-        use std::io::Read;
-        let bytes = request.encode(FrameLimit::Established).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut written = 0;
-        let mut output = Vec::new();
-        let mut lines = 0;
-        while written < bytes.len() || lines < replies {
-            assert!(Instant::now() < deadline);
-            if written < bytes.len() {
-                match (&a).write(&bytes[written..]) {
-                    Ok(n) => written += n,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
-                    Err(error) => panic!("{error}"),
-                }
-            }
-            h.tick();
-            let mut chunk = [0; 65536];
-            match (&a).read(&mut chunk) {
-                Ok(0) => panic!("unexpected disconnect"),
-                Ok(n) => {
-                    lines += chunk[..n].iter().filter(|&&byte| byte == b'\n').count();
-                    output.extend_from_slice(&chunk[..n]);
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
-                Err(error) => panic!("{error}"),
-            }
-        }
-        output
-            .split_inclusive(|&byte| byte == b'\n')
-            .map(|line| Reply::decode(line, FrameLimit::Established).unwrap())
-            .collect::<Vec<_>>()
-    };
     let mut frames = exchange(
+        &mut h,
+        &a,
         Request::Invoke {
             tx: None,
             id: id(4),
@@ -483,6 +683,8 @@ fn escaped_maximum_call_and_return_fit_the_established_credits() {
     assert_eq!(args.as_ref(), &text);
     let result: ko_wire::protocol::tools::invoke::ResultText = text.try_into().unwrap();
     let frames = exchange(
+        &mut h,
+        &a,
         Request::Invoke {
             tx: None,
             id: id(5),

@@ -220,8 +220,11 @@ function summaries(value: unknown): value is InvokeSummary[] {
   return boundedRows(value, NESTED_BYTES - '{"type":"found","tools":[]}'.length, summary,
     ({ name, description }) => ({ __proto__: null, name, description }));
 }
+export const failureBytes = 8192;
+const failureText: Check<string> = (value): value is string => text(value, failureBytes) && value.length > 0;
+const failureKind = literal("invalid_arguments", "invalid_result", "failed");
 const success = record({ type: literal("success"), result });
-const failure = record({ type: literal("failure"), kind: literal("invalid_arguments", "invalid_result", "failed", "cancelled") });
+const failure = record({ type: literal("failure"), kind: failureKind, message: failureText });
 const completion = (value: unknown): value is Checked<typeof success | typeof failure> => success(value) || failure(value);
 
 export const isInvokeOperation = choice(
@@ -237,6 +240,7 @@ export const isInvokeOutcome = choice(
   record({ type: literal("described"), contract }),
   record({ type: literal("called"), result }),
   record({ type: literal("returned") }),
+  record({ type: literal("failed"), kind: failureKind, message: failureText }),
 );
 export const isInvokeEvent = choice(
   record({ type: literal("invoke"), invocation: invokeId, caller, name: isLocalName, args }),
@@ -253,5 +257,5 @@ const outcomes = {
 } satisfies Record<InvokeOperation["type"], InvokeOutcome["type"]>;
 
 export function matchesInvoke(operationType: InvokeOperation["type"], outcome: InvokeOutcome): boolean {
-  return outcomes[operationType] === outcome.type;
+  return outcomes[operationType] === outcome.type || operationType === "call" && outcome.type === "failed";
 }

@@ -2,6 +2,7 @@ import { compile, type JsonSchema, type Schema, type Static } from "@earendil-wo
 import { formats } from "@earendil-works/pi-schema/formats";
 import { decodeJson, encodeJson } from "./invoke-wire.ts";
 import type { TransactionContext } from "./transactions.ts";
+import type { ErrorKind as BrokerErrorKind } from "./wire.ts";
 
 export { obj, str, int, num, bool, arr, opt, lit, nullable, union, oneOf, type Static } from "@earendil-works/pi-schema";
 export { id, newId } from "../row-id.ts";
@@ -9,7 +10,15 @@ export { id, newId } from "../row-id.ts";
 export type Json = null | boolean | number | string | readonly Json[] | JsonObject;
 export type JsonObject = { readonly [key: string]: Json };
 export type ToolName = `${string}.${string}`;
-export type { JsonSchema };
+export type { JsonSchema, Schema };
+
+/**
+ * The kind of an error which a caller sees. For a tool call, `invalid` says that the handler did not run.
+ * `failed` says that the tool can have run and saved changes: do not repeat a write only because of it.
+ * `unknown_outcome` says that the connection or the reply was lost.
+ */
+export type ErrorKind = BrokerErrorKind | "failed";
+export type ServiceError = Error & { readonly kind: ErrorKind };
 
 export interface Options {
   readonly signal?: AbortSignal;
@@ -27,8 +36,8 @@ export interface Contract extends ToolSummary {
 
 export interface Operations {
   search(query?: string, options?: Options): Promise<readonly ToolSummary[]>;
-  describe(name: ToolName, options?: Options): Promise<Contract>;
-  call(name: ToolName, args: JsonObject, options?: Options): Promise<Json>;
+  describe(name: string, options?: Options): Promise<Contract>;
+  call(name: string, args: JsonObject, options?: Options): Promise<Json>;
   client<S extends ServiceDefinition | Tools>(name: NameOf<S>): ClientOf<S>;
 }
 
@@ -95,14 +104,46 @@ function freezeJson(value: unknown): JsonSchema {
   return value as JsonSchema;
 }
 
+type Node = {
+  type?: unknown; const?: unknown; enum?: unknown; anyOf?: unknown;
+  properties?: Record<string, unknown>; required?: unknown; items?: unknown; prefixItems?: unknown;
+};
+
+/** A schema which this does not understand allows null. */
+function allowsNull(schema: unknown): boolean {
+  const { type, const: only, enum: values, anyOf } = (schema || {}) as Node;
+  return (type === undefined || [type].flat().includes("null")) && (only === undefined || only === null)
+    && (!Array.isArray(values) || values.includes(null)) && (!Array.isArray(anyOf) || anyOf.some(allowsNull));
+}
+
+/** An optional column of a table reads as null: drop such a null where the schema has only "not there". */
+function dropNulls(schema: unknown, value: unknown): unknown {
+  const { anyOf, properties, required, items, prefixItems } = (schema || {}) as Node;
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(anyOf) && anyOf.length === 2) {
+    const other = anyOf.filter(entry => (entry as Node | null)?.type !== "null");
+    if (other.length === 1) return dropNulls(other[0], value);
+  }
+  if (Array.isArray(value)) return items && !prefixItems ? value.map(item => dropNulls(items, item)) : value;
+  if (!properties) return value;
+  return Object.fromEntries(Object.entries(value).flatMap(([key, item]) => {
+    if (!Object.hasOwn(properties, key)) return [[key, item]];
+    if (item === null && !(Array.isArray(required) && required.includes(key)) && !allowsNull(properties[key])) return [];
+    return [[key, dropNulls(properties[key], item)]];
+  }));
+}
+
+/** Returns the value which passes the schema. It does not change the given one. */
 function validator(schema: JsonSchema, label: string) {
   const compiled = compile(schema, { formats });
-  return (value: unknown) => {
+  return (given: unknown) => {
+    const value = dropNulls(schema, given);
     const parsed = compiled.validate(value);
     if (!parsed.ok) {
       const first = parsed.errors[0];
       throw new Error(`Invalid ${label} at ${first?.path || "/"}: ${first?.message ?? "schema mismatch"}`);
     }
+    return value;
   };
 }
 
@@ -121,14 +162,11 @@ export const tool = ((definition: Tool<Schema<JsonObject>, Schema<Json>>) => {
       if (typeof args !== "object" || args === null || Array.isArray(args)) {
         throw new Error("Invalid tool arguments: expected an object.");
       }
-      checkInput(args);
-      return args as JsonObject;
+      return checkInput(args) as JsonObject;
     },
     encodeResult(value) {
-      const text = encodeJson(value);
-      const decoded = decodeJson(text);
-      checkOutput(decoded);
-      return { text, decoded };
+      const decoded = checkOutput(decodeJson(encodeJson(value)));
+      return { text: encodeJson(decoded), decoded };
     },
   };
   const checked = Object.freeze({

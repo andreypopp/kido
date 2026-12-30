@@ -30,10 +30,17 @@ export async function appView(project: Approved, edge: {
     throw new Error("Invalid app launch binding.");
   }
   const postIfCurrent = edge.postIfCurrent.bind(edge);
+  const kindsOf = (apps: Awaited<ReturnType<typeof listApps>>["apps"]) => new Map(apps.map(({ id, kind }) => [id, kind]));
   const inventory = await listApps(project);
-  const kinds = new Map(inventory.apps.map(({ id, kind }) => [id, kind]));
+  // `open` takes the apps of the last list which the view got.
+  let kinds = kindsOf(inventory.apps);
   return {
     ...inventory,
+    async list() {
+      const next = await listApps(project);
+      kinds = kindsOf(next.apps);
+      return next;
+    },
     async open(id: string, signal?: AbortSignal): Promise<Placement> {
       signal?.throwIfAborted();
       if (typeof id !== "string" || !id || id === "." || id === ".." || id.includes("/") || id.includes("\0")) {

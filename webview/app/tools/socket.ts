@@ -162,7 +162,7 @@ function cancellation(operation: Context): "early" | "authoritative" | "drain" {
 }
 
 function cancelled() {
-  return new Error("Service operation cancelled.");
+  return Object.assign(new Error("Service operation cancelled."), { kind: "cancelled" as const });
 }
 
 function unknownOutcome() {

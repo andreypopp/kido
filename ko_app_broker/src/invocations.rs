@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use ko_wire::protocol::tools::{
     Service, ToolName,
-    invoke::{Args, Completion, Event, FailureKind, InvocationId, LocalName, Outcome},
+    invoke::{Args, Completion, Event, FailureKind, FailureText, InvocationId, LocalName, Outcome},
 };
 
 mod catalog;
@@ -14,7 +14,7 @@ const MAX_CALLS: usize = 64;
 const MAX_CALLS_PER_PEER: usize = 8;
 const MAX_ARGS_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Error {
     Invalid,
     Conflict,
@@ -23,7 +23,7 @@ pub(super) enum Error {
     Refused,
     Cancelled,
     UnknownOutcome,
-    Provider(FailureKind),
+    Provider(FailureKind, FailureText),
 }
 
 impl fmt::Display for Error {
@@ -36,7 +36,7 @@ impl fmt::Display for Error {
             Self::Refused => "invocation operation refused",
             Self::Cancelled => "invocation cancelled before dispatch",
             Self::UnknownOutcome => "invocation effects unknown",
-            Self::Provider(_) => "tool provider reported a failure",
+            Self::Provider(..) => "tool provider reported a failure",
         })
     }
 }
@@ -223,7 +223,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
         self.jobs.remove(&ticket);
         let outcome = match completion {
             Completion::Success { result } => Ok(Outcome::Called { result }),
-            Completion::Failure { kind } => Err(Error::Provider(kind)),
+            Completion::Failure { kind, message } => Err(Error::Provider(kind, message)),
         };
         Ok((Outcome::Returned {}, Effect::Caller { ticket, outcome }))
     }

@@ -190,8 +190,13 @@ form. Such a write would wait for the lock that its own caller holds.
 `webview/app/tools/node-guard.ts` keeps this state in one
 `AsyncLocalStorage` for all services of the process. The state closes
 before the commit or rollback, so later work of the same code is accepted.
-A tool handler starts outside of each callback. A page has no such guard;
-there a silent transaction ends with `expired`.
+A tool handler starts outside of each callback.
+
+A page has no `AsyncLocalStorage`. Its guard covers only the part of the
+callback before its first `await`. An outer write after that waits until
+the broker ends the silent transaction with `expired`. If an outer call
+waited for as long as this limit, the text of the error says so. An
+unrelated call that took this long gives the same text.
 
 The invocation adapter gives the handler only `context`. It keeps
 `finish` private and calls it once. A participant cannot commit the

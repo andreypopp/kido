@@ -441,6 +441,25 @@ try {
   }));
   await page.keyboard.press('Control+d');
   await verify(page.locator('body')).toHaveAttribute('data-control-d', 'false');
+  // A new apps list, and a failed read, leave the search, the focus and the scroll position.
+  await update('initial');
+  await appFilter.fill('a');
+  const kept = page.getByTitle('Open .koapp/apps/standup/page.ts in a new tab');
+  await kept.focus();
+  await page.setViewportSize({ width: 520, height: 240 });
+  await inViewport(kept);
+  const scrolled = await page.evaluate(() => window.scrollY);
+  await update('appsUnread');
+  await verify(page.locator('.issues')).toContainText('Cannot list the apps directory.');
+  await verify(kept).toBeFocused();
+  await verify(appFilter).toHaveValue('a');
+  assert.equal(await page.evaluate(() => window.scrollY), scrolled);
+  await update('appsAdded');
+  await verify(page.getByTitle('Open .koapp/apps/agenda/page.ts in a new tab')).toBeVisible();
+  await verify(page.locator('.issues')).toHaveCount(0);
+  await verify(kept).toBeFocused();
+  await verify(appFilter).toHaveValue('a');
+  await inViewport(kept);
   assert.deepEqual(errors, []);
   console.log(output);
 } finally {
