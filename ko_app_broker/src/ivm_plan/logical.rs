@@ -7,6 +7,8 @@ use super::{Atom, Extreme, JoinKind, Operand, Predicate, Source, Window};
 pub(super) enum Metric {
     Count(usize),
     Sum(usize),
+    Average(usize),
+    Total(usize),
     Extreme(Extreme, usize),
 }
 

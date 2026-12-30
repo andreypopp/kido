@@ -5,7 +5,7 @@ mod lex;
 pub(super) use lex::Span;
 use lex::{Token, lex};
 
-use super::{Atom, Comparison, Extreme, JoinKind, Predicate, Test};
+use super::{Atom, Comparison, Extreme, JoinKind, Predicate, Test, execute::Real};
 
 const RESERVED: [&str; 32] = [
     "SELECT",
@@ -54,6 +54,8 @@ pub(super) enum Expr<'a> {
     /// `None` is `COUNT(*)`.
     Count(Option<Name<'a>>),
     Sum(Name<'a>),
+    Average(Name<'a>),
+    Total(Name<'a>),
     Extreme(Extreme, Name<'a>),
 }
 
@@ -79,6 +81,7 @@ pub(super) enum Literal<'a> {
     Null,
     Bool(bool),
     Integer(i64),
+    Real(Real),
     Text(&'a str),
 }
 
@@ -217,6 +220,7 @@ impl<'a> Parser<'a> {
         Some(match self.next()? {
             Token::Marker(number) => Literal::Marker(number),
             Token::Integer(value) => Literal::Integer(value),
+            Token::Real(value) => Literal::Real(value),
             Token::Text(value) => Literal::Text(value),
             _ => return None,
         })
@@ -244,13 +248,23 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let count = extreme.is_none() && self.keyword("COUNT");
-        if extreme.is_none() && !count && !self.keyword("SUM") {
+        let folded: Option<fn(Name<'a>) -> Expr<'a>> = if self.keyword("AVG") {
+            Some(Expr::Average)
+        } else if self.keyword("TOTAL") {
+            Some(Expr::Total)
+        } else {
+            None
+        };
+        let other = extreme.is_none() && folded.is_none();
+        let count = other && self.keyword("COUNT");
+        if other && !count && !self.keyword("SUM") {
             return None;
         }
         self.take(Token::Open);
         let expr = if let Some(end) = extreme {
             Expr::Extreme(end, self.name()?)
+        } else if let Some(folded) = folded {
+            folded(self.name()?)
         } else if !count {
             Expr::Sum(self.name()?)
         } else if self.take(Token::Star) {
@@ -443,7 +457,161 @@ pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+
+    use super::lex::{Token, lex};
     use super::parse;
+
+    fn lexed(text: &str) -> Option<f64> {
+        match lex(text)?.as_slice() {
+            [(Token::Real(value), _)] => Some(value.get()),
+            _ => None,
+        }
+    }
+
+    /// Integers of up to 15 digits for which `digits / 10^scale` lies next to a
+    /// midpoint of two f64. There the quotient `digits * 2^(shift - scale) / 5^scale`
+    /// has 54 bits and almost no remainder, or one that almost completes it.
+    fn near_midpoints(scale: u32) -> Vec<u64> {
+        let (five, ten) = (5_u128.pow(scale), 10_u128.pow(scale));
+        let half = five.div_ceil(2);
+        let mut found = Vec::new();
+        let mut inverse = 1_u128;
+        for up in 0..90_u32 {
+            let shift = scale.checked_add(up).unwrap();
+            let low = ten.checked_shl(53).unwrap().checked_shr(shift).unwrap();
+            let high = ten.checked_shl(54).unwrap().checked_shr(shift).unwrap();
+            for rest in 1..five.min(5) {
+                for above in [true, false] {
+                    let remainder = if above {
+                        rest
+                    } else {
+                        five.checked_sub(rest).unwrap()
+                    };
+                    let first = remainder
+                        .checked_mul(inverse)
+                        .and_then(|product| product.checked_rem(five))
+                        .unwrap();
+                    let steps = low.saturating_sub(first).div_ceil(five);
+                    for step in 0..4 {
+                        let digits = steps
+                            .checked_add(step)
+                            .and_then(|steps| steps.checked_mul(five))
+                            .and_then(|digits| digits.checked_add(first))
+                            .unwrap();
+                        if digits == 0 || digits >= high.min(1_000_000_000_000_000) {
+                            break;
+                        }
+                        let quotient = digits
+                            .checked_shl(up)
+                            .and_then(|scaled| scaled.checked_div(five))
+                            .unwrap();
+                        // An odd quotient is a midpoint.
+                        if (quotient & 1 == 1) == above {
+                            found.push(u64::try_from(digits).unwrap());
+                        }
+                    }
+                }
+            }
+            inverse = inverse
+                .checked_mul(half)
+                .and_then(|product| product.checked_rem(five))
+                .unwrap();
+        }
+        found
+    }
+
+    #[test]
+    fn accepted_decimal_literals_have_the_bits_that_sqlite_reads() {
+        let db = Connection::open_in_memory().unwrap();
+        let check = |text: &str| {
+            let Some(value) = lexed(text) else {
+                return false;
+            };
+            let sqlite: f64 = db
+                .query_row(&format!("SELECT {text}"), [], |row| row.get(0))
+                .unwrap();
+            // A negative zero falls back later, so only its value counts.
+            assert!(
+                value.to_bits() == sqlite.to_bits() || value == 0.0 && sqlite == 0.0,
+                "{text}: {value:e} {sqlite:e}"
+            );
+            true
+        };
+        for text in [
+            "999999999999999e19",
+            "999999999999999e-10",
+            "-0.0000000001",
+            "+123456.789012345",
+            "0.1",
+            "1E+19",
+        ] {
+            assert!(check(text), "{text}");
+        }
+        for text in [
+            "1234567890123456.0",
+            "1e20",
+            "287701301379793e20",
+            "73373227715933e21",
+            "12915426938745e22",
+            "752047999e-11",
+            "1e-11",
+            "0.00000000001",
+            "4965486971e-15",
+            "0.000004965486971",
+            "2336745981e-13",
+            "0.0002336745981",
+            "1.",
+            "1.e2",
+            "1e",
+            "1e+",
+            "1.5x",
+            "1.5.5",
+            "-.5",
+        ] {
+            assert_eq!(lexed(text), None, "{text}");
+        }
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.checked_rem(bound).unwrap()
+        };
+        let mut accepted = 0;
+        for _ in 0..50_000 {
+            let mut text = String::from(["", "-", "+"][usize::try_from(below(3)).unwrap()]);
+            for _ in 0..=below(9) {
+                text.push(char::from(b'0' + u8::try_from(below(10)).unwrap()));
+            }
+            if below(4) != 0 {
+                text.push('.');
+                for _ in 0..=below(9) {
+                    text.push(char::from(b'0' + u8::try_from(below(10)).unwrap()));
+                }
+            }
+            if below(2) == 0 {
+                let exponent = i64::try_from(below(61)).unwrap() - 30;
+                text.push_str(&format!("e{exponent}"));
+            }
+            accepted += u32::from(check(&text));
+        }
+        assert!(accepted > 20_000, "{accepted}");
+        // Random texts rarely lie near the midpoint of two f64, where one bit of
+        // error changes the result.
+        for scale in 1..=10 {
+            let unit = 10_u64.pow(scale);
+            let width = usize::try_from(scale).unwrap();
+            let near = near_midpoints(scale);
+            assert!(!near.is_empty(), "{scale}");
+            for digits in near {
+                let whole = digits.checked_div(unit).unwrap();
+                let fraction = digits.checked_rem(unit).unwrap();
+                assert!(check(&format!("{digits}e-{scale}")));
+                assert!(check(&format!("{whole}.{fraction:0width$}")));
+            }
+        }
+    }
 
     #[test]
     fn join_keyword_is_required_after_inner() {

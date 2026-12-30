@@ -1,3 +1,5 @@
+use super::execute::Real;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Predicate<A> {
     Atom(A),
@@ -34,6 +36,7 @@ pub enum Operand {
     Null,
     Bool(bool),
     Integer(i64),
+    Real(Real),
     Text(String),
 }
 
