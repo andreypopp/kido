@@ -2679,6 +2679,7 @@ mod tests {
     struct Server {
         dir: PathBuf,
         stop: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
         accept: Option<JoinHandle<()>>,
         requests: Arc<Mutex<Vec<Request>>>,
     }
@@ -2715,6 +2716,8 @@ mod tests {
 
     impl Drop for Server {
         fn drop(&mut self) {
+            self.failed
+                .store(std::thread::panicking(), Ordering::SeqCst);
             self.stop.store(true, Ordering::SeqCst);
             if let Some(accept) = self.accept.take() {
                 let _ = UnixStream::connect(self.dir.join("socket"));
@@ -2865,6 +2868,16 @@ mod tests {
         }
     }
 
+    // Closes the server's second descriptor of a connection when its handler ends, so that
+    // the client sees the end of the connection at once.
+    struct Served(Arc<Mutex<Option<UnixStream>>>);
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            locked(&self.0).take();
+        }
+    }
+
     fn serve(name: &str, routes: Routes) -> Server {
         let dir = PathBuf::from(format!("/tmp/ko-ffi-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2872,7 +2885,12 @@ mod tests {
         let listener = UnixListener::bind(dir.join("socket")).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let (halted, seen) = (Arc::clone(&stop), Arc::clone(&requests));
+        let failed = Arc::new(AtomicBool::new(false));
+        let (halted, seen, panicked) = (
+            Arc::clone(&stop),
+            Arc::clone(&requests),
+            Arc::clone(&failed),
+        );
         let accept = std::thread::spawn(move || {
             let queued: Queued = Arc::new(Mutex::new((
                 VecDeque::from(routes.clients),
@@ -2892,17 +2910,30 @@ mod tests {
                     Arc::clone(&seen),
                     Arc::clone(&halted),
                 );
-                connections.push(std::thread::spawn(move || {
+                let open = Arc::new(Mutex::new(stream.try_clone().ok()));
+                let served = Served(Arc::clone(&open));
+                let connection = std::thread::spawn(move || {
+                    let _served = served;
                     handle(stream, &queued, (&plain, &raw, &stall, &halted), &seen);
-                }));
+                });
+                connections.push((connection, open));
             }
-            for connection in connections {
+            // A failed test did not close its client, so its connections do not end themselves.
+            if panicked.load(Ordering::SeqCst) {
+                for (_, open) in &connections {
+                    if let Some(stream) = &*locked(open) {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    }
+                }
+            }
+            for (connection, _) in connections {
                 let _ = connection.join();
             }
         });
         Server {
             dir,
             stop,
+            failed,
             accept: Some(accept),
             requests,
         }
@@ -3851,6 +3882,7 @@ mod tests {
         let nowhere = Server {
             dir: PathBuf::from("/tmp/ko-ffi-nowhere"),
             stop: Arc::default(),
+            failed: Arc::default(),
             accept: None,
             requests: Arc::default(),
         };
@@ -7345,7 +7377,7 @@ mod tests {
         });
         let server = serve("live-pause", routes);
         let fixture = Fixture::new();
-        let client = fixture.connect_as(&server, None, Duration::from_millis(100));
+        let client = fixture.connect(&server);
         assert!(matches!(fixture.next(), Seen::Welcome(..)));
         assert!(matches!(fixture.next(), Seen::Layout(0, ..)));
         let decoder = Decoder::new(|snapshot| {
@@ -7377,6 +7409,30 @@ mod tests {
         }
         close_view(view);
         close(client);
+    }
+
+    #[test]
+    fn a_paused_view_does_not_go_silent() {
+        let (_server, _fixture, client) = ready_session("paused-silence");
+        let shared = Arc::clone(&client_handle(client).unwrap().shared);
+        let decoder: &'static Decoder = Decoder::new(|_| Restored::Ok);
+        let view = View::start(
+            &shared,
+            1,
+            "pane_1".parse().unwrap(),
+            History::None,
+            (restore, feed),
+            User(std::ptr::from_ref(decoder).cast_mut().cast()),
+            Slot::acquire(&shared.view_slots).unwrap(),
+        )
+        .unwrap();
+        view.hold_reads();
+        let paused = engine::goes_silent(&shared, &view);
+        view.abandon();
+        let reading = engine::goes_silent(&shared, &view);
+        view.shut();
+        close(client);
+        assert_eq!((paused, reading), (false, true));
     }
 
     #[test]
@@ -7521,6 +7577,7 @@ mod tests {
         let relay = Server {
             dir,
             stop,
+            failed: Arc::default(),
             accept: Some(accept),
             requests: Arc::clone(&server.requests),
         };

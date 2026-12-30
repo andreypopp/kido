@@ -1324,13 +1324,14 @@ mod tests {
             Self::start(project)
         }
 
-        fn close(mut self) {
+        fn close(mut self) -> Project {
             write(&self.control, &worker::Request::Close {});
             assert_eq!(
                 read::<worker::Reply>(&mut self.control),
                 worker::Reply::Closed {}
             );
             self.thread.take().unwrap().join().unwrap().unwrap();
+            self.project
         }
     }
 
@@ -2961,6 +2962,40 @@ mod tests {
         worker.run(1, statement("SELECT 1"));
         let error = worker.thread.take().unwrap().join().unwrap().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_damaged_page_opens_and_ends_the_worker_at_the_read() {
+        let mut worker = Worker::open();
+        worker.run(1, insert(1));
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Result { .. }
+        ));
+        let project = worker.close();
+        let path = project.state().join("db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let (page, size): (usize, usize) = db
+            .query_row(
+                "SELECT rootpage, page_size FROM sqlite_schema, pragma_page_size
+                 WHERE name = 'example.item'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        drop(db);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[(page - 1) * size..page * size].fill(0xff);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let mut worker = Worker::start(project);
+        worker.run(1, statement(r#"SELECT * FROM "example.item""#));
+        let error = worker.thread.take().unwrap().join().unwrap().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "database operation failed: DatabaseCorrupt"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

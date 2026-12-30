@@ -20,6 +20,7 @@ use super::sql::{
 
 mod dirty;
 mod incremental;
+mod near_tie;
 mod projected;
 mod sqlite;
 mod wire;
@@ -106,6 +107,7 @@ pub enum WatchPlan {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WatchStats {
     pub seeds: u64,
+    pub near_ties: u64,
     pub refreshes: u64,
     pub key_probes: u64,
     pub direct_rows: u64,
@@ -814,7 +816,9 @@ fn rebuild(
     stats: &mut WatchStats,
 ) -> Result<(State, usize), WatchError> {
     let oracle = query(context, statement, stats)?;
-    if !sqlite_only && let Some(plan) = Incremental::seed(context, statement, &oracle, available)? {
+    if !sqlite_only
+        && let Some(plan) = Incremental::seed(context, statement, &oracle, available, stats)?
+    {
         let state = State::Incremental {
             plan: Box::new(plan),
             columns: oracle.columns.clone(),

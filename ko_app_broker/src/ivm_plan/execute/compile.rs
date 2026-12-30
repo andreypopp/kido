@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::multi_group::{self, Finish, Groups};
 use super::sort::Sort;
 use super::{
-    Aggregation, Aggregator, Change, Executable, Field, Filters, Form, Input, Limits, Live, Node,
-    Operator, Projection, Stream, Value, bind_test, chain, label_charge, prefix,
+    Aggregation, Aggregator, Change, Consumer, Executable, Field, Filters, Form, Input, Limits,
+    Live, Node, Operator, Projection, Stream, Value, bind_test, chain, label_charge, prefix,
 };
-use crate::ivm::{self, BatchMode, Distinct, Group, Join, Ordered};
+use crate::ivm::{self, BatchMode, Distinct, Group, JoinIndex, Ordered};
 use crate::ivm_plan::logical::{self, Metric};
 use crate::ivm_plan::{
     Atom, Column, JoinKind, Kind, ParameterKind, Predicate, SourceSpec, WindowValue, resolve,
@@ -371,25 +371,22 @@ impl Executable {
             })
             .collect();
         let mut top = 0;
-        if !parts.joins.is_empty() {
-            let operator = if pair.is_some() {
-                Operator::PairJoin { index: Join::new() }
-            } else {
-                Operator::ChainJoin {
-                    stages: parts
-                        .joins
-                        .iter()
-                        .map(|join| chain::Stage::new(join.kind, join.prior, join.new))
-                        .collect(),
-                }
-            };
+        if !parts.joins.is_empty() && pair.is_none() {
+            let stages = parts
+                .joins
+                .iter()
+                .map(|join| chain::Stage::new(join.kind, join.prior, join.new))
+                .collect();
             top = sources;
-            nodes.push(Node { input: 0, operator });
+            nodes.push(Node {
+                input: 0,
+                operator: Operator::ChainJoin { stages },
+            });
         }
         let order = &plan.sink.order;
         let visible = last.get(..plan.sink.names.len())?;
         let width;
-        let operator = if let Some(Grouping { keys, metrics }) = grouping {
+        let consumer = if let Some(Grouping { keys, metrics }) = grouping {
             if parts.distinct {
                 return None;
             }
@@ -431,7 +428,7 @@ impl Executable {
                     metrics,
                 },
             };
-            Operator::Aggregate(Box::new(Aggregation {
+            let aggregation = Box::new(Aggregation {
                 filters,
                 keys,
                 aggregator,
@@ -443,10 +440,11 @@ impl Executable {
                 sort: sorts(order, &last, Reads::field)?,
                 input_cost,
                 state_cost,
-            }))
+            });
+            Consumer::Aggregate(aggregation)
         } else {
             width = visible.len().checked_add(order.len())?;
-            Operator::Project(Projection {
+            Consumer::Project(Projection {
                 filters,
                 outputs: visible
                     .iter()
@@ -454,6 +452,15 @@ impl Executable {
                     .collect::<Option<_>>()?,
                 sort: sorts(order, &last, Reads::column)?,
             })
+        };
+        let operator = match (pair, consumer) {
+            (Some(_), consumer) => Operator::PairJoin {
+                left: JoinIndex::new(),
+                right: JoinIndex::new(),
+                consumer,
+            },
+            (None, Consumer::Aggregate(aggregation)) => Operator::Aggregate(aggregation),
+            (None, Consumer::Project(projection)) => Operator::Project(projection),
         };
         nodes.push(Node {
             input: top,

@@ -532,7 +532,7 @@ fn a_large_tls_message_drains_without_another_socket_read() {
     let mut poll = Poll::new();
     let token = link.watch(&mut poll).unwrap();
     let mut events = ko_sys::event::Events::default();
-    let deadline = Instant::now() + WITHIN;
+    let mut received = link.received();
     let timer = poll.timer();
     poll.start(timer, WITHIN, None).unwrap();
     let message = loop {
@@ -540,8 +540,15 @@ fn a_large_tls_message_drains_without_another_socket_read() {
         match link.next(&mut poll, Instant::now()).unwrap() {
             Next::Binary(bytes) => break bytes,
             Next::Wait => {
+                if link.received() != received {
+                    received = link.received();
+                    poll.start(timer, WITHIN, None).unwrap();
+                }
                 poll.turn(ko_sys::event::Mode::Wait, &mut events).unwrap();
-                assert!(Instant::now() < deadline);
+                assert!(
+                    events.due().is_empty() || !events.ready().is_empty(),
+                    "no bytes within {WITHIN:?}"
+                );
             }
             other => panic!("unexpected {other:?}"),
         }

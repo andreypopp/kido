@@ -66,6 +66,7 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
     let server = Server {
         dir,
         stop,
+        failed: Arc::default(),
         accept: Some(accept),
         requests: Arc::new(Mutex::new(Vec::new())),
     };
