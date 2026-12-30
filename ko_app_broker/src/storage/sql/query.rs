@@ -12,10 +12,13 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 
 use super::super::{catalog::bounded_text, function_error};
+#[cfg(test)]
+use super::verdicts;
 use super::{
     capture,
     schema::without_annotations,
     store::{Compiled, Schema},
+    verdicts::{Tables, Verdicts},
 };
 
 const MAX_SQL: usize = 64 * 1024;
@@ -130,6 +133,7 @@ pub(super) fn schema(
         tables,
         non_ctes,
         roots: roots(tx)?,
+        verdicts: Verdicts::default(),
     }))
 }
 
@@ -907,7 +911,7 @@ fn run_statement(
     mode: Mode,
     bytes: &mut usize,
     prepared: impl FnOnce(bool) -> rusqlite::Result<()>,
-    check: impl FnOnce() -> rusqlite::Result<BTreeSet<String>>,
+    check: impl FnOnce() -> rusqlite::Result<()>,
 ) -> rusqlite::Result<QueryResult> {
     let mut batch = Batch::new(tx, &statement.sql);
     let mut stmt = batch
@@ -933,7 +937,7 @@ fn run_statement(
         charge(bytes, 32_usize.saturating_add(name.len().saturating_mul(6)))?;
         columns.push((name.to_owned(), column.decl_type() == Some("INT")));
     }
-    let sources = check()?;
+    check()?;
     let mut rows = Vec::new();
     let row_count = if columns.is_empty() {
         if mode == Mode::Watch {
@@ -978,7 +982,7 @@ fn run_statement(
         columns: columns.into_iter().map(|(name, _)| name).collect(),
         rows,
         row_count,
-        sources,
+        sources: BTreeSet::new(),
     })
 }
 
@@ -1005,7 +1009,11 @@ pub(in crate::storage) struct QueryContext<'tx, 'conn> {
 impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     /// The defined tables that the program of `sql` opens, its triggers included.
     /// SQLite does not promise a READ for each of them. Call it under the authorizer.
-    fn opened(&self, sql: &str, params: Option<&[Scalar]>) -> rusqlite::Result<BTreeSet<String>> {
+    pub(super) fn opened(
+        &self,
+        sql: &str,
+        params: Option<&[Scalar]>,
+    ) -> rusqlite::Result<BTreeSet<String>> {
         let mut tables = BTreeSet::new();
         #[cfg(test)]
         if PROGRAM_GUARD_OFF.get() {
@@ -1051,6 +1059,42 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             }
         }
         Ok(tables)
+    }
+
+    /// [`Self::opened`], which reads the program of a text once for each compiled
+    /// schema.
+    fn verdict(&self, sql: &str, params: &[Scalar]) -> rusqlite::Result<Tables> {
+        let stored = !self.policy.capture.has_temp_tables();
+        #[cfg(test)]
+        let stored = stored && !PROGRAM_GUARD_OFF.get();
+        if !stored {
+            return self.opened(sql, Some(params)).map(Arc::new);
+        };
+        let verdicts = &self.policy.schema.verdicts;
+        if let Some(tables) = verdicts.get(sql) {
+            #[cfg(test)]
+            self.check_hit(sql, params, &tables);
+            return Ok(tables);
+        }
+        #[cfg(test)]
+        verdicts::MISSES.set(verdicts::MISSES.get().saturating_add(1));
+        let tables = Arc::new(self.opened(sql, Some(params))?);
+        verdicts.insert(sql, &tables);
+        Ok(tables)
+    }
+
+    /// Each hit of a test reads the program again, so that all tests check the store.
+    #[cfg(test)]
+    fn check_hit(&self, sql: &str, params: &[Scalar], stored: &Tables) {
+        verdicts::HITS.set(verdicts::HITS.get().saturating_add(1));
+        match self.opened(sql, Some(params)) {
+            Ok(tables) => assert_eq!(&tables, stored.as_ref(), "{sql}"),
+            Err(error) => assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::OperationInterrupted),
+                "{sql}: {error}"
+            ),
+        }
     }
 
     /// `VOpen` does not name its module, so the names of the statement must.
@@ -1310,8 +1354,10 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             Arc::clone(&refused),
         )
         .map_err(QueryError::Storage)?;
+        let mut opened = None;
         let result = run_statement(self.tx, statement, mode, bytes, prepared, || {
-            self.opened(&statement.sql, Some(&statement.params))
+            opened = Some(self.verdict(&statement.sql, &statement.params)?);
+            Ok(())
         });
         drop(guard);
         let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
@@ -1319,7 +1365,11 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         let mut result = result
             .map_err(|error| explained(error, &refused))
             .map_err(QueryError::Statement)?;
-        sources.append(&mut result.sources);
+        for table in opened.iter().flat_map(|tables| tables.iter()) {
+            if !sources.contains(table) {
+                sources.insert(table.clone());
+            }
+        }
         for source in &sources {
             charge(
                 bytes,
