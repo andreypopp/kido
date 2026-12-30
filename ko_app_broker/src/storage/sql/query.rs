@@ -72,6 +72,10 @@ fn recorded(reads: Arc<Mutex<Reads>>) -> Result<Reads, QueryError> {
 struct Policy {
     tables: BTreeMap<String, super::schema::Table>,
     non_ctes: BTreeSet<String>,
+    /// The table of each b-tree of `main`, by root page.
+    roots: BTreeMap<i64, String>,
+    /// The same for `temp`, where only a capture has tables.
+    temp_roots: BTreeMap<i64, String>,
     capture: capture::Access,
 }
 
@@ -80,6 +84,27 @@ fn policy(tx: &Transaction<'_>) -> rusqlite::Result<Arc<Policy>> {
     let tables = tables(tx)?;
     let capture = capture::access(tx, &tables)?;
     build_policy(tx, tables, capture)
+}
+
+/// The table of each b-tree of `main`, by root page, with the name in lower case.
+fn roots(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<i64, String>> {
+    schema_roots(tx, "main")
+}
+
+fn schema_roots(tx: &Transaction<'_>, schema: &str) -> rusqlite::Result<BTreeMap<i64, String>> {
+    // A view and a trigger have page 0.
+    let mut statement = tx.prepare(&format!(
+        "SELECT rootpage, tbl_name FROM {schema}.sqlite_schema WHERE rootpage > 0"
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut roots = BTreeMap::new();
+    let mut remaining = MAX_SCHEMA_NAME_BYTES;
+    while let Some(row) = rows.next()? {
+        let table = bounded_text(row, 1, MAX_SQL)?;
+        charge(&mut remaining, 32_usize.saturating_add(table.len()))?;
+        roots.insert(row.get(0)?, table.to_ascii_lowercase());
+    }
+    Ok(roots)
 }
 
 fn build_policy(
@@ -100,9 +125,17 @@ fn build_policy(
         charge(&mut remaining, 32_usize.saturating_add(name.len()))?;
         non_ctes.insert(name.to_ascii_lowercase());
     }
+    let temp_roots = if capture.allows_write() {
+        schema_roots(tx, "temp")?
+    } else {
+        BTreeMap::new()
+    };
+    let roots = roots(tx)?;
     Ok(Arc::new(Policy {
         tables,
         non_ctes,
+        roots,
+        temp_roots,
         capture,
     }))
 }
@@ -179,7 +212,7 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("fts5", Refused),
         ("fts5_get_locale", Refused),
         ("fts5_insttoken", Scalar),
-        ("fts5_locale", Scalar),
+        ("fts5_locale", Refused),
         ("fts5_source_id", Scalar),
         ("gen_random_uuid", Volatile),
         ("glob", Scalar),
@@ -430,16 +463,196 @@ fn input(statement: &Statement) -> rusqlite::Result<usize> {
         .saturating_add(MAX_PARAM_BYTES.saturating_sub(left)))
 }
 
-fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<()> {
-    if capture.contains_tag(sql) {
-        return Err(function_error("reserved SQL capture name"));
-    }
+enum Lexeme<'sql> {
+    /// A `?` with a number.
+    Numbered,
+    /// A keyword, a name or a number outside quotes and comments.
+    Word(&'sql str),
+    Quoted {
+        body: &'sql str,
+        quote: char,
+    },
+}
+
+/// The opcodes of the bundled SQLite that a statement can run without a check: none of
+/// them opens a b-tree by its root page or a virtual table. An opcode that is not here
+/// and not in `opened` refuses the statement, so a new one of a later version does too.
+pub(super) const OPCODES: &[&str] = &[
+    "Add",
+    "AddImm",
+    "Affinity",
+    "AggFinal",
+    "AggInverse",
+    "AggStep",
+    "AggStep1",
+    "AggValue",
+    "And",
+    "BeginSubrtn",
+    "BitAnd",
+    "BitNot",
+    "BitOr",
+    "Blob",
+    "Cast",
+    "Close",
+    "ClrSubtype",
+    "CollSeq",
+    "Column",
+    "ColumnsUsed",
+    "Compare",
+    "Concat",
+    "Copy",
+    "Count",
+    "CursorHint",
+    "CursorLock",
+    "CursorUnlock",
+    "DecrJumpZero",
+    "DeferredSeek",
+    "Delete",
+    "Divide",
+    "ElseEq",
+    "EndCoroutine",
+    "Eq",
+    "Explain",
+    "Filter",
+    "FilterAdd",
+    "FinishSeek",
+    "FkCheck",
+    "FkCounter",
+    "FkIfZero",
+    "Found",
+    "Function",
+    "Ge",
+    "GetSubtype",
+    "Gosub",
+    "Goto",
+    "Gt",
+    "Halt",
+    "HaltIfNull",
+    "IFindKey",
+    "IdxDelete",
+    "IdxGE",
+    "IdxGT",
+    "IdxInsert",
+    "IdxLE",
+    "IdxLT",
+    "IdxRowid",
+    "If",
+    "IfEmpty",
+    "IfNoHope",
+    "IfNot",
+    "IfNotOpen",
+    "IfNotZero",
+    "IfNullRow",
+    "IfPos",
+    "IfSizeBetween",
+    "Init",
+    "InitCoroutine",
+    "Insert",
+    "Int64",
+    "IntCopy",
+    "Integer",
+    "IsNull",
+    "IsTrue",
+    "IsType",
+    "Jump",
+    "Last",
+    "Le",
+    "Lt",
+    "MakeRecord",
+    "MemMax",
+    "Move",
+    "Multiply",
+    "MustBeInt",
+    "Ne",
+    "NewRowid",
+    "Next",
+    "NoConflict",
+    "Noop",
+    "Not",
+    "NotExists",
+    "NotFound",
+    "NotNull",
+    "Null",
+    "NullRow",
+    "Offset",
+    "OffsetLimit",
+    "Once",
+    "OpenAutoindex",
+    "OpenDup",
+    "OpenEphemeral",
+    "OpenPseudo",
+    "Or",
+    "Param",
+    "Permutation",
+    "Prev",
+    "Program",
+    "PureFunc",
+    "Real",
+    "RealAffinity",
+    "Remainder",
+    "ResetCount",
+    "ResetSorter",
+    "ResultRow",
+    "Return",
+    "Rewind",
+    "RowCell",
+    "RowData",
+    "RowSetAdd",
+    "RowSetRead",
+    "RowSetTest",
+    "Rowid",
+    "SCopy",
+    "SeekEnd",
+    "SeekGE",
+    "SeekGT",
+    "SeekHit",
+    "SeekLE",
+    "SeekLT",
+    "SeekRowid",
+    "SeekScan",
+    "Sequence",
+    "SequenceTest",
+    "SetSubtype",
+    "ShiftLeft",
+    "ShiftRight",
+    "SoftNull",
+    "Sort",
+    "SorterCompare",
+    "SorterData",
+    "SorterInsert",
+    "SorterNext",
+    "SorterOpen",
+    "SorterSort",
+    "String",
+    "String8",
+    "Subtract",
+    "Trace",
+    "Transaction",
+    "TypeCheck",
+    "VColumn",
+    "VFilter",
+    "VInitIn",
+    "VNext",
+    "Variable",
+    "Yield",
+    "ZeroOrNull",
+];
+
+fn lex<'sql>(
+    sql: &'sql str,
+    mut each: impl FnMut(Lexeme<'sql>) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
+    // SQLite reads a byte order mark as space.
+    let word = |ch: char| {
+        ch.is_ascii_alphanumeric()
+            || matches!(ch, '_' | '$')
+            || (!ch.is_ascii() && ch != '\u{feff}')
+    };
     let mut chars = sql.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
         match ch {
             '?' if chars.peek().is_some_and(|(_, next)| next.is_ascii_digit()) => {
-                // A numbered question mark can alias a named parameter without changing its SQLite name.
-                return Err(function_error("invalid SQL parameters"));
+                each(Lexeme::Numbered)?;
             }
             '-' if chars.next_if(|(_, next)| *next == '-').is_some() => {
                 chars.by_ref().find(|(_, ch)| *ch == '\n');
@@ -453,29 +666,144 @@ fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<()> {
             }
             '\'' | '"' | '`' | '[' => {
                 let close = if ch == '[' { ']' } else { ch };
-                let mut escaped = false;
                 while let Some((end, _)) = chars.by_ref().find(|(_, ch)| *ch == close) {
                     if ch != '[' && chars.next_if(|(_, next)| *next == close).is_some() {
-                        escaped = true;
                         continue;
                     }
-                    // SQLite reports a CTE name in the same authorizer field as a trigger name.
-                    if !escaped
-                        && let Some(token) = sql.get(start.saturating_add(1)..end)
-                        && token
-                            .get(..capture::HEAP.len())
-                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(capture::HEAP))
-                        && capture.baseline_name(token)
-                    {
-                        return Err(function_error("reserved SQL capture name"));
+                    if let Some(body) = sql.get(start.saturating_add(1)..end) {
+                        each(Lexeme::Quoted { body, quote: close })?;
                     }
                     break;
+                }
+            }
+            ch if word(ch) => {
+                let mut end = start.saturating_add(ch.len_utf8());
+                while let Some((at, next)) = chars.next_if(|(_, next)| word(*next)) {
+                    end = at.saturating_add(next.len_utf8());
+                }
+                if let Some(text) = sql.get(start..end) {
+                    each(Lexeme::Word(text))?;
                 }
             }
             _ => (),
         }
     }
     Ok(())
+}
+
+/// Checks the text. SQLite sends no READ for the merged column of a join with USING
+/// or NATURAL, so for such a statement this returns each name in it, in lower case.
+fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<BTreeSet<String>>> {
+    if capture.contains_tag(sql) {
+        return Err(function_error("reserved SQL capture name"));
+    }
+    let mut joins = false;
+    lex(sql, |lexeme| {
+        match lexeme {
+            // A numbered question mark can alias a named parameter without changing its SQLite name.
+            Lexeme::Numbered => return Err(function_error("invalid SQL parameters")),
+            Lexeme::Word(word) => {
+                joins |= word.eq_ignore_ascii_case("using") || word.eq_ignore_ascii_case("natural");
+            }
+            // SQLite reports a CTE name in the same authorizer field as a trigger name.
+            Lexeme::Quoted { body, quote } => {
+                if !body.contains(quote)
+                    && body
+                        .get(..capture::HEAP.len())
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(capture::HEAP))
+                    && capture.baseline_name(body)
+                {
+                    return Err(function_error("reserved SQL capture name"));
+                }
+            }
+        }
+        Ok(())
+    })?;
+    if !joins {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    if NAME_GUARD_OFF.get() {
+        return Ok(None);
+    }
+    names(sql).map(Some)
+}
+
+/// Each name in the text, in lower case.
+fn names(sql: &str) -> rusqlite::Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    lex(sql, |lexeme| {
+        match lexeme {
+            Lexeme::Numbered => (),
+            Lexeme::Word(word) => {
+                names.insert(word.to_ascii_lowercase());
+            }
+            Lexeme::Quoted { body, quote } => {
+                let doubled = [quote, quote].iter().collect::<String>();
+                let name = body.replace(&doubled, quote.encode_utf8(&mut [0; 4]));
+                names.insert(name.to_ascii_lowercase());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(names)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The switches with which a test shows that each guard refuses alone.
+    pub(super) static NAME_GUARD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static PROGRAM_GUARD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `sql` without the empty statements in front, which `Batch` skips but which cannot
+/// come after `EXPLAIN`.
+fn first_statement(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start_matches(|ch: char| {
+            ch.is_ascii_whitespace() || matches!(ch, ';' | '\u{b}' | '\u{feff}')
+        });
+        sql = if let Some(rest) = sql.strip_prefix("--") {
+            rest.split_once('\n').map_or("", |(_, rest)| rest)
+        } else if let Some(rest) = sql.strip_prefix("/*") {
+            rest.split_once("*/").map_or("", |(_, rest)| rest)
+        } else {
+            return sql;
+        };
+    }
+}
+
+fn denied() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_AUTH),
+        Some("not authorized".to_owned()),
+    )
+}
+
+impl Policy {
+    fn private(&self, name: &str) -> bool {
+        !self.tables.contains_key(name)
+            && !TABLE_FUNCTIONS.contains(&name)
+            && (self.non_ctes.contains(name)
+                || ["sqlite_", "pragma_", "koapp_"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+                || self.capture.baseline_name(name))
+    }
+
+    /// The defined tables that a join can read without a READ. A name of a private
+    /// object refuses the statement, as its READ would.
+    fn joined(&self, names: BTreeSet<String>) -> rusqlite::Result<Vec<String>> {
+        let mut tables = Vec::new();
+        for name in names {
+            if self.tables.contains_key(&name) {
+                tables.push(name);
+            } else if self.private(&name) {
+                return Err(denied());
+            }
+        }
+        Ok(tables)
+    }
 }
 
 fn bind(stmt: &mut rusqlite::Statement<'_>, params: &[Scalar]) -> rusqlite::Result<()> {
@@ -514,6 +842,7 @@ fn run_statement(
     statement: &Statement,
     mode: Mode,
     bytes: &mut usize,
+    check: impl FnOnce() -> rusqlite::Result<BTreeSet<String>>,
 ) -> rusqlite::Result<QueryResult> {
     let mut batch = Batch::new(tx, &statement.sql);
     let mut stmt = batch
@@ -538,6 +867,7 @@ fn run_statement(
         charge(bytes, 32_usize.saturating_add(name.len().saturating_mul(6)))?;
         columns.push((name.to_owned(), column.decl_type() == Some("INT")));
     }
+    let sources = check()?;
     let mut rows = Vec::new();
     let row_count = if columns.is_empty() {
         if mode == Mode::Watch {
@@ -582,7 +912,7 @@ fn run_statement(
         columns: columns.into_iter().map(|(name, _)| name).collect(),
         rows,
         row_count,
-        sources: BTreeSet::new(),
+        sources,
     })
 }
 
@@ -607,6 +937,63 @@ pub(in crate::storage) struct QueryContext<'tx, 'conn> {
 }
 
 impl<'tx, 'conn> QueryContext<'tx, 'conn> {
+    /// The defined tables that the program of `sql` opens, its triggers included.
+    /// SQLite does not promise a READ for each of them. Call it under the authorizer.
+    fn opened(&self, sql: &str, params: Option<&[Scalar]>) -> rusqlite::Result<BTreeSet<String>> {
+        let mut tables = BTreeSet::new();
+        #[cfg(test)]
+        if PROGRAM_GUARD_OFF.get() {
+            return Ok(tables);
+        }
+        let explain = format!("EXPLAIN {}", first_statement(sql));
+        let mut batch = Batch::new(self.tx, &explain);
+        let mut program = batch.next()?.ok_or_else(denied)?;
+        if let Some(params) = params {
+            bind(&mut program, params)?;
+        }
+        let mut rows = program.raw_query();
+        let (mut first, mut trigger) = (true, false);
+        while let Some(row) = rows.next()? {
+            // Each program starts at address 0, and the main one is first.
+            trigger |= !first && row.get::<_, i64>(0)? == 0;
+            first = false;
+            let opcode = row.get_ref(1)?.as_str()?;
+            let p = |column| row.get::<_, i64>(column);
+            let (database, root) = match opcode {
+                // P5 0x10 is OPFLAG_P2ISREG: the page is not in the program.
+                "OpenRead" | "ReopenIdx" | "OpenWrite" if p(6)? & 0x10 == 0 => (p(4)?, p(3)?),
+                "Clear" => (p(3)?, p(2)?),
+                "TableLock" => (p(2)?, p(3)?),
+                "VOpen" if self.only_json_tables(sql)? => continue,
+                _ if OPCODES.binary_search(&opcode).is_ok() => continue,
+                _ => return Err(denied()),
+            };
+            let roots = match database {
+                0 => &self.policy.roots,
+                1 => &self.policy.temp_roots,
+                _ => return Err(denied()),
+            };
+            let table = roots.get(&root).ok_or_else(denied)?;
+            if database == 0 && self.policy.tables.contains_key(table) {
+                tables.insert(table.clone());
+            } else if !(database == 1
+                && trigger
+                && self.policy.capture.allows_write()
+                && table.starts_with("koapp_"))
+            {
+                return Err(denied());
+            }
+        }
+        Ok(tables)
+    }
+
+    /// `VOpen` does not name its module, so the names of the statement must.
+    fn only_json_tables(&self, sql: &str) -> rusqlite::Result<bool> {
+        let names = names(sql)?;
+        Ok(TABLE_FUNCTIONS.iter().any(|name| names.contains(*name))
+            && !names.iter().any(|name| self.policy.private(name)))
+    }
+
     pub(in crate::storage) fn new(tx: &'tx Transaction<'conn>) -> rusqlite::Result<Self> {
         Ok(Self {
             tx,
@@ -660,9 +1047,15 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     }
 
     /// What a watch query reads. It prepares the statement and does not run it.
-    pub(in crate::storage) fn reads(&self, statement: &Statement) -> Result<Reads, QueryError> {
+    /// `None`: SQLite does not report each column, as in a join with USING or NATURAL.
+    pub(in crate::storage) fn reads(
+        &self,
+        statement: &Statement,
+    ) -> Result<Option<Reads>, QueryError> {
         input(statement).map_err(QueryError::Statement)?;
-        preflight(&statement.sql, &self.policy.capture).map_err(QueryError::Statement)?;
+        let joined = preflight(&statement.sql, &self.policy.capture)
+            .and_then(|names| names.map(|names| self.policy.joined(names)).transpose())
+            .map_err(QueryError::Statement)?;
         let reads = Arc::default();
         let guard = authorize(
             self.tx,
@@ -671,10 +1064,17 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             Arc::clone(&reads),
         )
         .map_err(QueryError::Storage)?;
-        let prepared = self.tx.prepare(&statement.sql).map(drop);
+        let opened = self
+            .tx
+            .prepare(&statement.sql)
+            .map(drop)
+            .and_then(|()| self.opened(&statement.sql, Some(&statement.params)));
         drop(guard);
-        prepared.map_err(QueryError::Statement)?;
-        recorded(reads)
+        let opened = opened.map_err(QueryError::Statement)?;
+        let reads = recorded(reads)?;
+        // A join with USING reads columns, and a program can open tables, without a READ.
+        let complete = joined.is_none() && opened.iter().all(|table| reads.contains_key(table));
+        Ok(complete.then_some(reads))
     }
 
     pub(super) fn run(
@@ -683,14 +1083,20 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         mode: Mode,
         bytes: &mut usize,
     ) -> Result<QueryResult, QueryError> {
-        preflight(&statement.sql, &self.policy.capture).map_err(QueryError::Statement)?;
+        let joined = preflight(&statement.sql, &self.policy.capture)
+            .and_then(|names| names.map_or(Ok(Vec::new()), |names| self.policy.joined(names)))
+            .map_err(QueryError::Statement)?;
         let sources = Arc::default();
         let guard = authorize(self.tx, mode, self.policy.clone(), Arc::clone(&sources))
             .map_err(QueryError::Storage)?;
-        let result = run_statement(self.tx, statement, mode, bytes);
+        let result = run_statement(self.tx, statement, mode, bytes, || {
+            self.opened(&statement.sql, Some(&statement.params))
+        });
         drop(guard);
-        let sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
+        let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
+        sources.extend(joined);
         let mut result = result.map_err(QueryError::Statement)?;
+        sources.append(&mut result.sources);
         for source in &sources {
             charge(
                 bytes,
@@ -765,7 +1171,9 @@ impl QueryContext<'_, '_> {
                 "SELECT {columns} FROM main.{} {suffix}",
                 quote(&source.name)
             );
-            statements.push(Some(self.tx.prepare(&sql)?));
+            let prepared = self.tx.prepare(&sql)?;
+            self.opened(&sql, None)?;
+            statements.push(Some(prepared));
         }
         read(&mut statements)
     }

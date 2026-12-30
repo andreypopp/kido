@@ -1287,7 +1287,6 @@ mod tests {
             ("concat_ws", r#"concat_ws(',', "t"."label", "t"."amount")"#),
             ("format", r#"format('%05d', "t"."amount")"#),
             ("fts5_insttoken", r#"fts5_insttoken("t"."label")"#),
-            ("fts5_locale", r#"fts5_locale('en', "t"."label")"#),
             ("fts5_source_id", "fts5_source_id()"),
             ("glob", r#"glob('a*', "t"."label")"#),
             ("hex", r#"hex("t"."label")"#),

@@ -2141,6 +2141,17 @@ a result conversion error or a limit violation. SQLite can keep the
 first changes of a statement that fails. The transaction, not the
 statement or the batch, is the unit of rollback.
 
+The authorizer is not sufficient to protect the private tables.
+SQLite sends no `READ` callback for the merged column of a join with
+`USING` or `NATURAL`. Thus `query.rs` has two more checks, and each
+one refuses on its own. For a statement with one of these words, it
+finds each name in the text and refuses a private name. For every
+statement, it reads the `EXPLAIN` program before the first step,
+triggers included, and finds each table that the program opens. This
+check fails closed: an unknown opcode, root page or database refuses
+the statement. Its `OPCODES` list in `query.rs` must be examined at
+each SQLite upgrade.
+
 ### Change capture
 
 `ko_app_broker/src/storage/sql/capture.rs` records changes between the

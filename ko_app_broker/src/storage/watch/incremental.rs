@@ -92,7 +92,7 @@ impl Incremental {
             return Ok(None);
         }
         let reads = context.reads(statement).map_err(QueryError::into_sql)?;
-        if !covers(&sources, &reads) {
+        if !reads.is_some_and(|reads| covers(&sources, &reads)) {
             return Ok(None);
         }
         let approximate = executable.approximate().to_vec();

@@ -2685,3 +2685,65 @@ fn zeros_with_a_sign_match_sqlite_after_each_commit() {
             .unwrap();
     }
 }
+
+/// SQLite sends no READ for the merged column, so the name scan must find the tables.
+#[test]
+fn a_join_with_using_refreshes_after_each_change() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    // The merged column is the only one that the last forms use.
+    let queries = [
+        r#"SELECT count(*) AS c FROM "sales.customer" AS a JOIN "sales.customer" AS b USING (id)"#,
+        r#"SELECT count(*) AS c FROM "sales.customer" JOIN "sales.order" USING (id)"#,
+        r#"SELECT count(*) AS c FROM "sales.customer" NATURAL JOIN "sales.order""#,
+        r#"SELECT id FROM "sales.customer" JOIN "sales.order" USING (id)"#,
+        r#"SELECT id FROM "sales.customer" LEFT JOIN "sales.order" USING (id) ORDER BY id"#,
+        r#"SELECT id FROM "sales.customer" RIGHT JOIN "sales.order" USING (id) ORDER BY id"#,
+        r#"SELECT id FROM "sales.customer" FULL JOIN "sales.order" USING (id) ORDER BY id"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let mut clients = queries
+        .clone()
+        .map(|query| Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query)));
+    for (query, client) in queries.iter().zip(&clients) {
+        for mode in [sql::Mode::Execute, sql::Mode::Watch] {
+            let sources = db
+                .store
+                .transaction(WAIT, |tx| Ok(sql::execute(tx, query, mode)?.sources))
+                .unwrap();
+            let both = query.sql.contains("sales.order");
+            assert_eq!(sources.contains("sales.order"), both, "{}", query.sql);
+            assert!(sources.contains("sales.customer"), "{}", query.sql);
+        }
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Sqlite
+        );
+    }
+    let id = "00000000-0000-4000-8000-000000000001";
+    // Each commit after the first two changes only one of the tables.
+    for commit in [
+        format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{id}','n','a')"#),
+        format!(
+            r#"INSERT INTO "sales.order" (id,customerId,amountCents,status) VALUES ('{id}','{id}',1,'open')"#
+        ),
+        r#"DELETE FROM "sales.customer""#.to_owned(),
+        format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{id}','n','a')"#),
+        r#"DELETE FROM "sales.order""#.to_owned(),
+    ] {
+        publish(&mut db, &mut registry, &[statement(&commit, vec![])], true);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in queries.iter().zip(&mut clients) {
+                    client.apply(
+                        registry
+                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .unwrap(),
+                    );
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}

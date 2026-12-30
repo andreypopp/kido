@@ -1068,7 +1068,8 @@ fn reports_the_columns_that_a_query_reads() {
             for (sql, columns) in cases {
                 let reads = QueryContext::new(tx)?
                     .reads(&statement(sql, vec![]))
-                    .map_err(QueryError::into_sql)?;
+                    .map_err(QueryError::into_sql)?
+                    .unwrap();
                 let columns = columns.iter().map(|c| (*c).to_owned()).collect();
                 assert_eq!(
                     reads,
@@ -1178,7 +1179,7 @@ fn reads_json_table_functions_and_no_private_table() {
                     );
                 }
                 let reads = context.reads(&query).map_err(QueryError::into_sql)?;
-                assert!(reads.keys().eq(&sources), "{sql}: {reads:?}");
+                assert!(reads.unwrap().keys().eq(&sources), "{sql}");
             }
             for sql in [
                 "SELECT * FROM pragma_table_info('sales.item')",
@@ -1375,5 +1376,259 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
         );
         registry.commit(changes);
     }
+    db.close().unwrap();
+}
+
+/// The defined and private tables that the program of `sql` opens, without any guard.
+fn opened_tables(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<BTreeSet<String>> {
+    let mut roots = BTreeMap::new();
+    let mut statement = tx.prepare("SELECT rootpage, tbl_name FROM main.sqlite_schema")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        roots.insert(row.get::<_, i64>(0)?, row.get::<_, String>(1)?);
+    }
+    roots.insert(1, "sqlite_schema".to_owned());
+    let mut program = tx.prepare(&format!("EXPLAIN {sql}"))?;
+    let mut rows = program.raw_query();
+    let mut opened = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        let (opcode, database): (String, i64) = (row.get(1)?, row.get(4)?);
+        if matches!(opcode.as_str(), "OpenRead" | "ReopenIdx" | "OpenWrite") && database == 0 {
+            opened.insert(roots[&row.get::<_, i64>(3)?].to_ascii_lowercase());
+        }
+    }
+    Ok(opened)
+}
+
+/// `@` is the table as it is spelled and `#` the column that the join shares.
+const READS: &[&str] = &[
+    "SELECT # FROM @",
+    "SELECT * FROM @",
+    "SELECT count(*) FROM @",
+    "SELECT rowid FROM @",
+    "SELECT 1 WHERE 'n' IN (SELECT # FROM @)",
+    "SELECT (SELECT count(*) FROM @) AS c",
+    "WITH h AS (SELECT * FROM @) SELECT count(*) FROM h",
+    "SELECT 'n' AS c UNION SELECT # FROM @",
+    "SELECT count(*) OVER () AS c FROM @",
+    "WITH g(#) AS (SELECT 'n') SELECT hex(#) AS d FROM g FULL JOIN @ USING (#)",
+    "SELECT * FROM (SELECT 'n' AS #) AS g RIGHT JOIN @ USING (#)",
+    "SELECT g.# FROM (SELECT 'n' AS #) AS g LEFT JOIN @ USING (#)",
+    "SELECT * FROM (SELECT 'n' AS #) AS g JOIN @ AS b USING (#)",
+    "SELECT * FROM (SELECT 'n' AS #) NATURAL JOIN @",
+    "SELECT * FROM (SELECT 'n' AS #) NATURAL FULL JOIN @",
+    "SELECT * FROM (SELECT 'n' AS #) natural/* a */left/* b */JOIN/* c */@",
+    "SELECT * FROM (SELECT 'n' AS #) FULL-- a\nJOIN @ uSiNg/**/(#)",
+    "SELECT * FROM (SELECT * FROM (SELECT 'n' AS #) FULL JOIN @ USING (#))",
+    "SELECT 1 WHERE EXISTS (SELECT 1 FROM (SELECT 'n' AS #) JOIN @ USING (#))",
+    "WITH h AS (SELECT * FROM (SELECT 'n' AS #) RIGHT JOIN @ USING (#)) SELECT count(*) FROM h",
+    "SELECT 1 AS c UNION ALL SELECT count(*) FROM (SELECT 'n' AS #) JOIN @ USING (#)",
+];
+
+const WRITES: &[&str] = &[
+    r#"INSERT INTO "sales.item" (id, done, amount) SELECT '00000000-0000-4000-8000-000000000002', 0, 1
+       FROM (SELECT 'n' AS #) NATURAL FULL JOIN @ WHERE hex(#) = '6E'"#,
+    r#"INSERT INTO "sales.item" (id, done, amount) SELECT '00000000-0000-4000-8000-000000000003', 0, count(*)
+       FROM (SELECT 'n' AS #) FULL JOIN @ USING (#) RETURNING id"#,
+    r#"UPDATE "sales.item" SET amount = 2 FROM (SELECT # AS v FROM (SELECT 'n' AS #)
+       FULL JOIN @ USING (#)) AS s RETURNING id"#,
+    r#"UPDATE "sales.item" SET amount = (SELECT count(*) FROM @)"#,
+    r#"DELETE FROM "sales.item" WHERE id IN (SELECT # FROM (SELECT 'n' AS #) FULL JOIN @ USING (#))"#,
+];
+
+fn spellings(name: &str) -> Vec<String> {
+    let upper = name.to_ascii_uppercase();
+    let mut spellings = vec![
+        format!("\"{name}\""),
+        format!("[{name}]"),
+        format!("`{name}`"),
+        format!("'{name}'"),
+        format!("\"{upper}\""),
+        format!("main.\"{name}\""),
+        format!("main . /* c */ '{name}'"),
+    ];
+    if !name.contains('.') {
+        spellings.extend([name.to_owned(), upper, format!("main.{name}")]);
+    }
+    spellings
+}
+
+#[test]
+fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
+    use super::query::{NAME_GUARD_OFF, PROGRAM_GUARD_OFF};
+
+    let project = Project::new();
+    let (mut db, _, definition) = item(&project);
+    let other = owner(&mut db, "crm");
+    db.store
+        .transaction(Duration::from_secs(8), |tx| define(tx, &other, &definition))
+        .unwrap();
+    let defined = ["sales.item", "crm.item"];
+    let private = [
+        ("koapp_services", "name"),
+        ("koapp_services", "digest"),
+        ("koapp_definitions", "source"),
+        ("koapp_tools", "name"),
+        ("koapp_database", "id"),
+        ("sqlite_schema", "sql"),
+        ("sqlite_master", "name"),
+        ("pragma_table_list", "name"),
+    ];
+    db.store
+        .transaction(Duration::from_secs(60), |tx| {
+            insert(tx, A)?;
+            let forms = READS
+                .iter()
+                .map(|form| (form, false))
+                .chain(WRITES.iter().map(|form| (form, true)));
+            for (form, write) in forms {
+                let modes: &[Mode] = if write {
+                    &[Mode::Execute]
+                } else {
+                    &[Mode::Execute, Mode::Watch]
+                };
+                let text =
+                    |table: &str, column: &str| form.replace('@', table).replace('#', column);
+                for name in defined {
+                    for table in spellings(name) {
+                        let sql = text(&table, "id");
+                        for &mode in modes {
+                            tx.execute_batch("SAVEPOINT form")?;
+                            let opened = opened_tables(tx, &sql)?;
+                            let result = execute(tx, &statement(&sql, vec![]), mode);
+                            tx.execute_batch("ROLLBACK TO form; RELEASE form")?;
+                            assert!(result.is_ok(), "{sql} {mode:?}: {result:?}");
+                            let result = result?;
+                            assert!(opened.is_subset(&result.sources), "{sql}: {opened:?}");
+                            assert!(
+                                result
+                                    .sources
+                                    .iter()
+                                    .all(|source| defined.contains(&source.as_str())),
+                                "{sql}"
+                            );
+                        }
+                    }
+                }
+                for (name, column) in private {
+                    for table in spellings(name) {
+                        let sql = text(&table, column);
+                        for &mode in modes {
+                            let run = || execute(tx, &statement(&sql, vec![]), mode);
+                            assert!(run().is_err(), "{sql}");
+                            PROGRAM_GUARD_OFF.set(true);
+                            let by_name = run();
+                            PROGRAM_GUARD_OFF.set(false);
+                            assert!(by_name.is_err(), "name guard: {sql}");
+                            NAME_GUARD_OFF.set(true);
+                            let by_program = run();
+                            NAME_GUARD_OFF.set(false);
+                            // SQLite can omit a join that nothing needs, and then reads nothing.
+                            if by_program.is_ok() {
+                                let opened = opened_tables(tx, &sql)?;
+                                assert!(
+                                    opened.iter().all(|table| defined.contains(&table.as_str())),
+                                    "program guard: {sql}: {opened:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            let quoted = r#"SELECT id AS "using", 'koapp_services' AS "natural" FROM "sales.item""#;
+            for mode in [Mode::Execute, Mode::Watch] {
+                execute(tx, &statement(quoted, vec![]), mode)?;
+            }
+            let context = QueryContext::new(tx)?;
+            for sql in [
+                r#"SELECT count(*) FROM "sales.item" AS a JOIN "sales.item" AS b USING (id)"#,
+                r#"SELECT * FROM "sales.item" NATURAL JOIN "crm.item""#,
+            ] {
+                let query = statement(sql, vec![]);
+                assert!(
+                    context
+                        .reads(&query)
+                        .map_err(QueryError::into_sql)?
+                        .is_none()
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+/// The list is searched by halves, and these are its only names that look like an open.
+#[test]
+fn the_opcode_list_allows_no_opening_of_a_table() {
+    use super::query::OPCODES;
+
+    assert!(OPCODES.is_sorted_by(|a, b| a < b));
+    let openers = OPCODES
+        .iter()
+        .filter(|name| name.starts_with("Open") || name.starts_with('V'))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        openers,
+        [
+            &"OpenAutoindex",
+            &"OpenDup",
+            &"OpenEphemeral",
+            &"OpenPseudo",
+            &"VColumn",
+            &"VFilter",
+            &"VInitIn",
+            &"VNext",
+            &"Variable"
+        ]
+    );
+}
+
+#[test]
+fn the_program_check_accepts_the_text_that_runs_without_it() {
+    use super::query::PROGRAM_GUARD_OFF;
+
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            for sql in [
+                "; SELECT 1",
+                " ;; SELECT 1",
+                "-- a\n; SELECT 1",
+                "/* a */;SELECT 1",
+                "\u{feff}SELECT 1",
+                ";\u{feff}; SELECT 1",
+                "SELECT 1;",
+                "SELECT 1; -- a",
+                "; SELECT id FROM \"sales.item\"",
+                "SELECT 1; SELECT 2",
+                "EXPLAIN SELECT 1",
+                "; EXPLAIN SELECT 1",
+            ] {
+                let query = statement(sql, vec![]);
+                let refused = sql.contains("SELECT 2") || sql.contains("EXPLAIN");
+                for mode in [Mode::Execute, Mode::Watch] {
+                    let checked = execute(tx, &query, mode);
+                    PROGRAM_GUARD_OFF.set(true);
+                    let unchecked = execute(tx, &query, mode);
+                    PROGRAM_GUARD_OFF.set(false);
+                    assert_eq!(checked.is_ok(), unchecked.is_ok(), "{sql:?}: {checked:?}");
+                    assert_eq!(checked.is_err(), refused, "{sql:?}: {checked:?}");
+                }
+                // `reads` only prepares, and a watch calls it after the statement ran.
+                if refused {
+                    continue;
+                }
+                let reads = || QueryContext::new(tx).map(|context| context.reads(&query).is_ok());
+                let checked = reads()?;
+                PROGRAM_GUARD_OFF.set(true);
+                let unchecked = reads()?;
+                PROGRAM_GUARD_OFF.set(false);
+                assert_eq!(checked, unchecked, "reads {sql:?}");
+            }
+            Ok(())
+        })
+        .unwrap();
     db.close().unwrap();
 }
