@@ -97,6 +97,9 @@ impl Incremental {
                             || match (value, expected) {
                                 (Value::Bool(a), Scalar::Boolean(b)) => a == b,
                                 (Value::Integer(a), Scalar::Integer(b)) => a == b,
+                                (Value::Real(a), Scalar::Real(b)) => {
+                                    a.get().to_bits() == b.to_bits()
+                                }
                                 (Value::Text(a), Scalar::Text(b)) => a.as_ref() == b,
                                 _ => false,
                             }

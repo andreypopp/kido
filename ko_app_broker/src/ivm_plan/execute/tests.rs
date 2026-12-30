@@ -80,6 +80,86 @@ fn rejected_row_charges_filter_and_seen_work_together() {
 }
 
 #[test]
+fn real_values_are_identified_by_bits_and_must_be_finite() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(Real::new(value), None);
+    }
+    let real = |n| Value::Real(Real::new(n).unwrap());
+    assert_eq!(
+        Real::new(-0.0).unwrap().get().to_bits(),
+        (-0.0f64).to_bits()
+    );
+    let ordered = [
+        Value::Null,
+        Value::Bool(true),
+        Value::Integer(1),
+        real(-0.0),
+        real(0.0),
+        real(1.0),
+        text(""),
+    ];
+    assert!(ordered.windows(2).all(|pair| pair[0] < pair[1]));
+    let delta = Batch::consolidate([(Value::Integer(1), 1), (real(1.0), -1)]).unwrap();
+    assert_eq!(delta.iter().count(), 2);
+    let delta = Batch::consolidate([(real(0.0), 1), (real(-0.0), -1)]).unwrap();
+    assert_eq!(delta.iter().count(), 2);
+}
+
+#[test]
+fn a_real_source_value_or_parameter_is_refused_at_every_position() {
+    let spec = [source(
+        "t",
+        &[
+            ("id", Kind::Text, false),
+            ("n", Kind::NonNegativeInteger, true),
+        ],
+        0,
+    )];
+    let real = Value::Real(Real::new(1.0).unwrap());
+    let row = [text("a"), real.clone()];
+    for query in [
+        "SELECT id FROM t WHERE n > 0 ORDER BY id",
+        "SELECT n, count(*) FROM t GROUP BY n HAVING n > 0 ORDER BY n",
+        "SELECT id FROM t ORDER BY n, id",
+        "SELECT n, count(*) FROM t GROUP BY n ORDER BY n",
+        "SELECT a.id AS x, b.id AS y FROM t AS a JOIN t AS b ON b.n=a.n ORDER BY a.id, b.id",
+        "SELECT DISTINCT n FROM t ORDER BY n",
+        "SELECT sum(n) FROM t",
+        "SELECT min(n), max(n) FROM t",
+    ] {
+        let compile = || {
+            Executable::compile(query, &[], &spec, Limits::default())
+                .unwrap_or_else(|| panic!("{query}"))
+        };
+        let sources = compile().sources.len();
+        let finite = [text("a"), Value::Integer(1)];
+        for slot in 0..sources {
+            assert!(compile().seed([change(slot, "a", Some(&finite))]).is_ok());
+        }
+        let changes = |source| [change(source, "a", Some(&row))];
+        for slot in 0..sources {
+            assert!(
+                matches!(compile().seed(changes(slot)), Err(Error::InvalidValue)),
+                "{query}"
+            );
+            let live = compile().seed([]).unwrap();
+            assert!(
+                matches!(live.step(changes(slot)), Err(Error::InvalidValue)),
+                "{query}"
+            );
+        }
+    }
+    for query in [
+        "SELECT id FROM t WHERE n > ? ORDER BY id",
+        "SELECT count(*) FROM t HAVING sum(n) > ?",
+        "SELECT id FROM t ORDER BY id LIMIT ?",
+    ] {
+        let params = std::slice::from_ref(&real);
+        assert!(Executable::compile(query, params, &spec, Limits::default()).is_none());
+    }
+}
+
+#[test]
 fn groups_hidden_by_having_stay_charged() {
     let query = "SELECT status, max(dueAt) FROM \"sales.order\" GROUP BY status HAVING count(*) > 100 ORDER BY status";
     let compile = |retained_bytes| {

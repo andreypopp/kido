@@ -2,6 +2,7 @@
 
 pub mod execute;
 mod predicate;
+pub mod scalar;
 mod sql;
 pub use predicate::{Atom, Comparison, Operand, Predicate, Test};
 

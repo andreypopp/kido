@@ -1,4 +1,4 @@
-use super::{Atom, Comparison, Extreme, Predicate, Test};
+use super::{Atom, Comparison, Extreme, Predicate, Test, scalar};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token<'a> {
@@ -120,6 +120,13 @@ fn lex(mut sql: &str) -> Option<Vec<(Token<'_>, &str)>> {
             }
             _ => return None,
         };
+        if let Token::Word(name) | Token::Quoted(name) = token
+            && name
+                .get(..scalar::ALIAS.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(scalar::ALIAS))
+        {
+            return None;
+        }
         tokens.push((token, sql));
         sql = tail;
     }

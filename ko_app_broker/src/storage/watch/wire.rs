@@ -40,6 +40,9 @@ fn engine_row(row: &[Value]) -> Result<Row, WatchError> {
                 Value::Null => Cell::Null {},
                 Value::Bool(value) => Cell::Bool { value: *value },
                 Value::Integer(value) => integer(*value).map_err(|_| WatchError::Rejected)?,
+                Value::Real(value) => {
+                    Cell::try_from(&Scalar::Real(value.get())).map_err(|_| WatchError::Rejected)?
+                }
                 Value::Text(value) => Cell::Text {
                     value: value.to_string(),
                 },
@@ -103,4 +106,40 @@ pub(super) fn patch(
         remove,
         put,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use crate::ivm_plan::execute::Real as Number;
+
+    use super::*;
+
+    #[test]
+    fn real_output_keeps_its_bits() {
+        for value in [1.0, 0.0, -0.0, 1.5, f64::MAX] {
+            let real = Value::Real(Number::new(value).unwrap());
+            let cell = Cell::Real {
+                value: Real::try_from(format!("{:016x}", value.to_bits())).unwrap(),
+            };
+            assert_eq!(engine_row(&[real]).unwrap(), Row(vec![cell]));
+        }
+    }
+
+    #[test]
+    fn sqlite_keeps_negative_zero_in_results_but_not_in_storage() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t (x REAL) STRICT").unwrap();
+        db.execute("INSERT INTO t VALUES (?1)", [-0.0]).unwrap();
+        let bits = |sql, params: &[f64]| {
+            db.query_row(sql, rusqlite::params_from_iter(params), |row| {
+                row.get::<_, f64>(0)
+            })
+            .unwrap()
+            .to_bits()
+        };
+        assert_eq!(bits("SELECT ?1", &[-0.0]), (-0.0f64).to_bits());
+        assert_eq!(bits("SELECT x FROM t", &[]), 0.0f64.to_bits());
+    }
 }

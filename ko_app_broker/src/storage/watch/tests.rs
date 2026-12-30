@@ -1072,6 +1072,19 @@ fn check_sql_extensions<const N: usize>(queries: [(Statement, WatchPlan); N], up
 }
 
 #[test]
+fn names_of_scalar_spans_select_sqlite() {
+    use WatchPlan::Sqlite;
+    check_sql_extensions(
+        [
+            r#"SELECT name AS koapp_ivm FROM "sales.customer" ORDER BY id"#,
+            r#"SELECT "KOAPP_IVM_x".name FROM "sales.customer" AS "KOAPP_IVM_x" ORDER BY "KOAPP_IVM_x".id"#,
+        ]
+        .map(|sql| (statement(sql, vec![]), Sqlite)),
+        &[],
+    );
+}
+
+#[test]
 fn having_reentry_takes_a_fresh_key_and_survivors_keep_theirs() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);

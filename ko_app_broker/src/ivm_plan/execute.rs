@@ -14,13 +14,50 @@ mod multi_group;
 mod prefix;
 use layout::{Layout, Rows, SortKey};
 
+/// `Eq` and `Ord` are the identity of rows in batches, not SQL comparison,
+/// which needs a separate function that does not exist yet.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
     Null,
     Bool(bool),
     Integer(i64),
+    Real(Real),
     Text(Rc<str>),
 }
+
+/// A finite number. Identity and order are by bits, so `-0.0` is not `0.0`.
+#[derive(Clone, Copy, Debug)]
+pub struct Real(f64);
+
+impl Real {
+    pub fn new(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self(value))
+    }
+
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl Ord for Real {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Real {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Real {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Real {}
 
 pub type Row = Rc<[Value]>;
 pub type Key = NonZeroU64;
@@ -175,15 +212,16 @@ impl Executable {
         if params.len() > 256 {
             return None;
         }
-        let kinds: Vec<_> = params
+        let kinds = params
             .iter()
             .map(|value| match value {
-                Value::Null => ParameterKind::Null,
-                Value::Bool(_) => ParameterKind::Bool,
-                Value::Integer(_) => ParameterKind::Integer,
-                Value::Text(_) => ParameterKind::Text,
+                Value::Null => Some(ParameterKind::Null),
+                Value::Bool(_) => Some(ParameterKind::Bool),
+                Value::Integer(_) => Some(ParameterKind::Integer),
+                Value::Text(_) => Some(ParameterKind::Text),
+                Value::Real(_) => None,
             })
-            .collect();
+            .collect::<Option<Vec<_>>>()?;
         let plan = super::compile(sql, &kinds, specs)?;
         let slot = |column: super::Column| {
             plan.sources
