@@ -1,14 +1,56 @@
 // Each function must accept exactly what pi-schema does (checks.js, formats/typebox/*.js).
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+};
 
 use ko_wire::protocol::{
     decode, json,
-    tools::data::{FieldType, Format, Pattern},
+    tools::data::{FieldType, Format},
 };
-use rusqlite::{Connection, functions::FunctionFlags, types::ValueRef};
+use rusqlite::{Connection, Error, functions::FunctionFlags, types::ValueRef};
 
-/// NULL passes: NOT NULL is the column's matter.
+use super::pattern::{self, Pattern};
+
+/// A field type and its compiled pattern.
+struct Rule {
+    kind: FieldType,
+    pattern: Option<Arc<Pattern>>,
+}
+
+impl Rule {
+    fn new(kind: FieldType) -> Result<Self, &'static str> {
+        let pattern = match &kind {
+            FieldType::String {
+                pattern: Some(source),
+                ..
+            } => Some(pattern::compiled(source)?),
+            _ => None,
+        };
+        Ok(Self { kind, pattern })
+    }
+
+    /// The error is a value that the rule cannot decide.
+    fn accepts(&self, value: ValueRef<'_>) -> Result<bool, &'static str> {
+        if !accepts(&self.kind, value) {
+            return Ok(false);
+        }
+        match (&self.pattern, value) {
+            (Some(pattern), ValueRef::Text(bytes)) => {
+                if pattern.too_long(bytes) {
+                    return Err(
+                        "a text for a pattern with a repeated group is longer than 256 KiB",
+                    );
+                }
+                Ok(std::str::from_utf8(bytes).is_ok_and(|value| pattern.matches(value)))
+            }
+            _ => Ok(true),
+        }
+    }
+}
+
+/// All but the pattern, which costs the most. NULL passes: NOT NULL is the column's matter.
 fn accepts(kind: &FieldType, value: ValueRef<'_>) -> bool {
     match (kind, value) {
         (_, ValueRef::Null) => true,
@@ -26,7 +68,6 @@ fn accepts(kind: &FieldType, value: ValueRef<'_>) -> bool {
                 values,
                 min_length,
                 max_length,
-                pattern,
                 format,
                 ..
             },
@@ -36,7 +77,6 @@ fn accepts(kind: &FieldType, value: ValueRef<'_>) -> bool {
             values.as_ref().is_none_or(|v| v.iter().any(|v| v == value))
                 && min_length.is_none_or(|n| length >= n as usize)
                 && max_length.is_none_or(|n| length <= n as usize)
-                && pattern.is_none_or(|Pattern::NonSpace| has_non_space(value))
                 && format.is_none_or(|format| match format {
                     Format::Uuid => uuid(value),
                     Format::DateTime => date_time(value),
@@ -114,35 +154,17 @@ pub(in crate::storage) fn register(db: &Connection) -> rusqlite::Result<()> {
     db.create_scalar_function("koapp_valid", 2, flags, |ctx| {
         let schema = ctx.get_or_create_aux(
             0,
-            |text| -> Result<FieldType, Box<dyn std::error::Error + Send + Sync>> {
-                let schema: FieldType = decode(text.as_str()?.as_bytes())?;
-                if !schema.valid() {
+            |text| -> Result<Rule, Box<dyn std::error::Error + Send + Sync>> {
+                let kind: FieldType = decode(text.as_str()?.as_bytes())?;
+                if !kind.valid() {
                     return Err("invalid field type".into());
                 }
-                Ok(schema)
+                Ok(Rule::new(kind)?)
             },
         )?;
-        Ok(accepts(&schema, ctx.get_raw(1)))
-    })
-}
-
-/// JavaScript `/\S/u`. Rust's `char::is_whitespace` differs at U+0085 and U+FEFF.
-fn has_non_space(value: &str) -> bool {
-    value.chars().any(|c| {
-        !matches!(
-            c,
-            '\t'..='\r'
-                | ' '
-                | '\u{a0}'
-                | '\u{1680}'
-                | '\u{2000}'..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-        )
+        schema
+            .accepts(ctx.get_raw(1))
+            .map_err(|reason| Error::UserFunctionError(reason.into()))
     })
 }
 
@@ -437,20 +459,6 @@ mod tests {
         for (value, expected) in cases {
             assert_eq!(check(value), *expected, "{value:?}");
         }
-    }
-
-    #[test]
-    fn strings() {
-        table(
-            has_non_space,
-            &[
-                ("", false),
-                (" \t\r\n\u{b}\u{c}\u{a0}\u{feff}\u{3000}", false),
-                ("\u{85}", true),
-                ("\u{200b}", true),
-                ("\0", true),
-            ],
-        );
     }
 
     #[test]

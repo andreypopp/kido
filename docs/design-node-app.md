@@ -2206,6 +2206,44 @@ accepts `'name'` as a table name. Thus a statement that has `USING`,
 `NATURAL`, `json_each` or `json_tree` and also a literal such as
 `'rtree'` or `'koapp_x'` is refused. Pass such a value as a parameter.
 
+### Patterns
+
+A `pattern` gives the verdict of pi-schema: `new RegExp(source, "u")`,
+and if this throws, `new RegExp(source)`, searched without an anchor.
+The broker uses the crate `regress`. The SDK checks only that JavaScript
+compiles the pattern. The broker refuses these at `define`
+(`ko_app_broker/src/storage/sql/pattern.rs`), because `regress` would
+give another verdict or could exhaust the memory:
+
+- more than 8 KiB of source;
+- without the `u` rules: `\u{`, an escaped surrogate, and a group that
+  sets the `i` flag;
+- a `\u` escape of a high surrogate, then `\u` without four hex digits;
+- too many repeats of a part that can match nothing. Each such group
+  counts its lower bound, nested groups multiply, and the sum is at most
+  16. A pattern with a backreference also counts its capture groups.
+
+A pattern without a backreference is compiled without its captures.
+
+A match keeps state for each character only when a quantifier applies to
+a group, a backreference or `\b`. A field with such a pattern takes a
+text of at most 256 KiB, and a longer text is an error of the write. At
+up to 4 KiB of state for each byte, a match takes less than 1 GiB.
+
+Backtracking has no time limit. A pattern such as `(.*)*x`, `(a|a)*b`,
+`a.*b` on a long text without `b`, or a huge repeat that V8 ends at once
+blocks the thread that runs the write. The job budget cannot interrupt a
+function.
+
+A release build compiles each accepted pattern on 2 MiB of stack. A
+debug build needs up to 32 MiB for the deepest ones.
+
+The verdicts differ from V8 in two places where V8 leaves the
+specification: `/[^x]$/u` and similar classes at the end of a text with a
+character outside the BMP, and `\B` inside a surrogate pair. `regress`
+has the Unicode tables of version 17.0; a newer Node differs on newly
+assigned code points.
+
 ### Change capture
 
 `ko_app_broker/src/storage/sql/capture.rs` records changes between the

@@ -124,6 +124,7 @@ ref-cast-impl
 regex
 regex-automata
 regex-syntax
+regress
 rusqlite
 rustc-hash
 rustix

@@ -5,11 +5,23 @@ const NUMBER_KEYWORDS = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMax
 const STRING_KEYWORDS = ["minLength", "maxLength", "pattern", "format"] as const;
 const MAX_LENGTH = 2147483647;
 
+/** Whether pi-schema can compile the pattern. The broker refuses some more at define. */
+export function compiles(pattern: string): boolean {
+  return ["u", ""].some(flags => {
+    try {
+      new RegExp(pattern, flags);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 type Annotations = { title?: string; description?: string };
 export type FieldType = Annotations & (
   | { type: "boolean"; enum?: boolean[] }
   | ({ type: "integer" | "number"; enum?: number[] } & { [K in typeof NUMBER_KEYWORDS[number]]?: number })
-  | { type: "string"; enum?: string[]; minLength?: number; maxLength?: number; pattern?: "\\S";
+  | { type: "string"; enum?: string[]; minLength?: number; maxLength?: number; pattern?: string;
     format?: typeof FORMATS[number] }
 );
 export type Field = FieldType | { anyOf: [FieldType, { type: "null" }] };
@@ -127,7 +139,7 @@ function parse(node: unknown, fail: (message: string) => never): Parsed {
     if (!applies.includes(key)) fail(`keyword "${key}" does not apply to type "${type ?? "null"}".`);
     const value = node[key];
     if (key === "pattern") {
-      if (value !== "\\S") fail(`keyword "pattern" supports only "\\S".`);
+      if (typeof value !== "string" || !compiles(value)) fail(`keyword "pattern" must be a regular expression.`);
     } else if (key === "format") {
       if (!FORMATS.some(format => format === value)) fail(`keyword "format" has an unsupported value.`);
     } else if (key === "minLength" || key === "maxLength") {

@@ -106,10 +106,12 @@ boolean, an integer, a number or a string, alone or nullable. All types
 support `enum`, `const`, `title` and `description`. Integers and numbers
 also support `minimum`, `maximum`, `exclusiveMinimum`,
 `exclusiveMaximum` and `multipleOf`. Strings also support `minLength`,
-`maxLength`, the `pattern` `\S` and the `format` `uuid`, `date-time`,
-`date`, `time`, `email` or `uri`. An `anyOf` can contain only literal
-values and null, or one schema and null. `define` refuses all other
-keywords and forms. The error names the field and the keyword.
+`maxLength`, `pattern` and the `format` `uuid`, `date-time`, `date`,
+`time`, `email` or `uri`. An `anyOf` can contain only literal values and
+null, or one schema and null. `define` refuses all other keywords and
+forms. The error names the field and the keyword. The broker also refuses
+some patterns ([design-node-app.md](design-node-app.md), "Patterns"),
+and then the app gets only `invalid`.
 
 An optional or nullable field is a column that can be NULL. SQLite
 converts a value to the column type before the check. For example, the

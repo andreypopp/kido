@@ -8,6 +8,7 @@ use super::{function_error, read_id};
 mod capture;
 mod check;
 mod codec;
+mod pattern;
 mod query;
 #[cfg_attr(
     not(test),

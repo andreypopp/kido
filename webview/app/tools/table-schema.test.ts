@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { arr, bool, compile, int, lit, nullable, num, obj, opt, str, union, oneOf } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
 import { generate, type Entry } from "./table-schema-cases.ts";
-import { tableSchema } from "./table-schema.ts";
+import { compiles, tableSchema } from "./table-schema.ts";
 
 const NULL = { type: "null" };
 const field = (source: unknown) => tableSchema(obj({ v: source as ReturnType<typeof str> })).properties.v;
@@ -62,7 +62,7 @@ test("refused schemas", () => {
     [{ ...int(), const: 1.5 }, `keyword "const" has a value that is not of type "integer".`],
     [{ ...str(), minimum: 1 }, `keyword "minimum" does not apply to type "string".`],
     [{ ...bool(), format: "date" }, `keyword "format" does not apply to type "boolean".`],
-    [str({ pattern: "a" }), `keyword "pattern" supports only "\\S".`],
+    [str({ pattern: "a{2,1}" }), `keyword "pattern" must be a regular expression.`],
     [str({ format: "ipv4" }), `keyword "format" has an unsupported value.`],
     [str({ minLength: -1 }), `keyword "minLength" must be an integer from 0 to 2147483647.`],
     [str({ maxLength: 2147483648 }), `keyword "maxLength" must be an integer from 0 to 2147483647.`],
@@ -112,4 +112,14 @@ test("the canonical form accepts what the source accepts", () => {
   const names = ["enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
     "maxLength", "pattern", ...["uuid", "date-time", "date", "time", "email", "uri"].map(format => `format ${format}`)];
   for (const name of names) assert.equal(seen.get(name)?.size, 2, name);
+});
+
+test("the shared pattern cases", () => {
+  const cases: { pattern: string; sdk?: "refused"; values?: [string, boolean][] }[] =
+    JSON.parse(readFileSync(new URL("./pattern-cases.json", import.meta.url), "utf8"));
+  for (const { pattern, sdk, values } of cases) {
+    assert.equal(compiles(pattern), sdk === undefined, pattern);
+    const regex = values && compile(str({ pattern }), { formats });
+    for (const [value, verdict] of values ?? []) assert.equal(regex!.check(value), verdict, `${pattern} ${value}`);
+  }
 });

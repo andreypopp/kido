@@ -114,6 +114,13 @@ const NUMBER_BOUNDS = [0, 1, -1, 10, 100, 0.1, -2.5, 1e300, 9007199254740991, 1e
 const DIVISORS = [1, 2, 3, 10, 0.1, 0.01, 0.0001, 0.3, 1.5, 2.5, 1e-7, 1e-300, 1e300, 123456789, 9007199254740991,
   0.30000000000000004, 5e-324, 5.960464477539063e-8];
 
+// Each is one that the broker accepts.
+const PATTERNS = ["^[A-Z]{2}\\d{2}$", "^[^@\\s]+@[^@\\s]+$", "^([0-9a-f]{2}:){2}", "^(?:\\d{3}){2}$", "\\p{L}+",
+  "\\_?[\\w-.]{2}", "(?i:ab)", "^(.)\\1", "(?<=a)b|c(?!d)", "^.$", "[^x]😀", "a'b|\"|\n|\u0000"];
+
+const MATCHING = ["AB12", "a@b", "x@example.com", "0a:1b:", "123456", "ſéß", "_a.", "_-x", "AB", "aa", "ab", "cd",
+  "x😀", "a'b", "a\nb", "ſ", "2024-01-31", "a:b"];
+
 function sources(): [FieldType, JsonSchema][] {
   const out: [FieldType, JsonSchema][] = [];
   const add = (source: JsonSchema, schema: unknown = source) => out.push([schema as FieldType, source]);
@@ -137,6 +144,15 @@ function sources(): [FieldType, JsonSchema][] {
   add(str({ pattern: "\\S" }));
   add(str({ pattern: "\\S" }));
   add(str({ pattern: "\\S", minLength: 2, maxLength: 3 }));
+  for (const pattern of PATTERNS) {
+    add(str({ pattern }));
+    add(str({ pattern, minLength: 2 }));
+    add(str({ pattern, maxLength: 5 }));
+  }
+  add(str({ pattern: "^a", format: "uri" }));
+  add(str({ pattern: "@example\\.com$", format: "email" }));
+  add(str({ pattern: "^20", format: "date" }));
+  add({ type: "string", enum: ["a", "b", "ba"], pattern: "a" });
   for (const length of [0, 1, 2, 3, 5, 20]) {
     add(str({ minLength: length }));
     add(str({ maxLength: length }));
@@ -164,7 +180,7 @@ export function generate(): string {
     if (schema.type === "string") {
       const format = schema.format;
       if (format === undefined) {
-        values = [...TEXTS, ...sample(stringsNear(fields), 12)];
+        values = [...TEXTS, ...sample(stringsNear(fields), 12), ...schema.pattern === undefined ? [] : MATCHING];
       } else {
         const known = STRINGS[format]!;
         const valid = known.filter(formats[format as keyof typeof formats]);

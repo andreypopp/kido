@@ -12,7 +12,7 @@ use super::check_transaction;
 #[cfg(test)]
 use super::store::SchemaStore;
 use super::store::{Compiled, SchemaTx};
-use super::{Rejection, capture, check};
+use super::{Rejection, capture, check, pattern};
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
     source TEXT PRIMARY KEY NOT NULL,
@@ -341,6 +341,12 @@ fn difference(
         });
     }
     if tables.len() >= MAX_DEFINITIONS {
+        return Err(Rejection::Invalid.into());
+    }
+    let refused = definition.schema.properties.values().any(|field| {
+        matches!(field.kind(), FieldType::String { pattern: Some(source), .. } if pattern::compiled(source).is_err())
+    });
+    if refused {
         return Err(Rejection::Invalid.into());
     }
     Ok(Difference::Table {
