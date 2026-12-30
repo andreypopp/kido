@@ -16,7 +16,6 @@ try {
   const verify = expect.configure({ timeout: 4500 });
   const requests = [], reads = [], launches = [], errors = [];
   let starts = 0;
-  let staged = true;
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
     const until = String(Date.now() + 10000);
@@ -41,7 +40,7 @@ try {
         { id: 'todo.ts', kind: 'file', name: 'Todo', description: '' },
         { id: 'todo', kind: 'directory', name: 'Todo', description: 'Track shared tasks.' },
       ],
-      issues: [], services: staged ? { kind: 'connecting' } : { kind: 'unavailable', reason: 'This build does not run services.' },
+      issues: [], services: { kind: 'connecting' },
     } });
     if (path === '/@rpc/dashboard/services') { reads.push(route); return; }
     if (path === '/@rpc/dashboard/open') { launches.push(route); return; }
@@ -175,12 +174,6 @@ try {
   await pending.fulfill({ json: { kind: 'live', rows: [todo] } }).catch(() => {});
   await verify(page.locator('.service')).toHaveCount(0);
 
-  staged = false;
-  await page.reload();
-  await services.press('Enter');
-  await verify(status).toHaveText('Unavailable');
-  await verify(page.getByText('This build does not run services.')).toBeVisible();
-  assert.equal(reads.length, 8);
   assert.deepEqual(errors, []);
   console.log(output);
 } finally { await browser.close(); }

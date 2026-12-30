@@ -140,6 +140,10 @@ impl Tools {
         self.unwatch(grant.poll())
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.socket.path
+    }
+
     pub fn set_host(&mut self, host: Option<HostGrant>) {
         self.host = host;
         for peer in &mut self.peers {

@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { dashboardCalls, supervisor } from "./dashboard-host.ts";
 
-const init = { type: "init", project: { type: "approved", root: "/project", device: "1", inode: "2" }, owner: "pane_1", session: "session_1" };
+const init = { type: "init", project: { type: "approved", root: "/project", device: "1", inode: "2" }, owner: "pane_1", session: "session_1", services: true };
 const body = { parent: init.owner, session: init.session, name: "Todo" };
 const placement = { pane: "pane_2", window: "window_2", session: init.session };
 const line = (value: unknown) => JSON.stringify(value) + "\n";
@@ -76,6 +76,14 @@ test("the checkout launcher refuses a missing or stale Node pin without using PA
   await assert.rejects(readFile(join(dir, "executed")), { code: "ENOENT" });
 });
 
+test("dashboard requires the service feed", async t => {
+  for (const services of [undefined, false]) {
+    const { peer, edge } = await pair(t);
+    peer.write(line({ ...init, services }));
+    await assert.rejects(edge.ready, /authorization ended/);
+  }
+});
+
 test("dashboard rejects an incomplete init at EOF", async t => {
   const { peer, edge } = await pair(t);
   peer.end(line(init).slice(0, -1));
@@ -105,7 +113,7 @@ const feed = { type: "services", rows: [serviceRow], failures: [failure] };
 
 async function live(t: TestContext, deadlines?: Parameters<typeof supervisor>[2]) {
   const { peer, edge } = await pair(t, deadlines);
-  peer.write(line({ ...init, services: true }));
+  peer.write(line(init));
   await edge.ready;
   return { peer, edge };
 }
@@ -129,11 +137,11 @@ test("service snapshots use the larger bound and preserve producer order and dup
     failure, { ...failure, error: "Service failed." },
   ] });
   const oversize = edge.services();
-  const unavailable = JSON.stringify({ type: "services_unavailable" });
-  peer.write(unavailable.padEnd(4194303) + "\n");
+  peer.write(line({ type: "services_unavailable" }));
   assert.deepEqual(await oversize, { kind: "unavailable", reason: "The service snapshot is too large." });
   const empty = edge.services();
-  peer.write(line({ ...feed, rows: [], failures: [] }));
+  const emptyFeed = JSON.stringify({ ...feed, rows: [], failures: [] });
+  peer.write(emptyFeed.padEnd(4194303) + "\n");
   assert.deepEqual(await empty, { kind: "live", rows: [] });
 });
 
@@ -176,6 +184,7 @@ test("private pane, session, and window IDs fit in u64", async t => {
 test("invalid service replies end authorization", async t => {
   for (const [name, reply] of Object.entries({
     oversized: JSON.stringify(feed).padEnd(4194304) + "\n",
+    oversizedRefusal: JSON.stringify({ type: "services_unavailable" }).padEnd(65536) + "\n",
     malformed: "{\n",
     extra: line({ ...feed, token: "token" }),
     mixed: line(feed) + line({ type: "services_unavailable" }),

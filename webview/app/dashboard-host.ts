@@ -15,13 +15,12 @@ import { isServiceRow } from "./tools/wire.ts";
 
 type NewWindow = components["schemas"]["NewWindow"];
 type Placement = components["schemas"]["Placement"];
-type Init = { type: "init"; project: Approved; owner: string; session: string; services?: true };
+type Init = { type: "init"; project: Approved; owner: string; session: string; services: true };
 type Services = DashboardSnapshot["services"];
 type Pending = { kind: "open"; reply: ReturnType<typeof Promise.withResolvers<Placement>> }
   | { kind: "services"; reply: ReturnType<typeof Promise.withResolvers<Services>> };
 const limit = 65536;
 const servicesLimit = 4194304;
-const disabled = { kind: "unavailable", reason: "This build does not run services." } satisfies Services;
 
 function fields(value: Record<string, unknown>, ...keys: string[]): boolean {
   return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -43,8 +42,7 @@ function directory(value: unknown): value is Omit<Approved, "type" | "external">
 function init(value: unknown): value is Init {
   if (!record(value) || value.type !== "init" || !wireId(value.owner, "pane_")
       || !wireId(value.session, "session_") || !record(value.project)
-      || (value.services !== undefined && value.services !== true)
-      || !fields(value, "type", "owner", "session", "project", ...(value.services ? ["services"] : []))) return false;
+      || value.services !== true || !fields(value, "type", "owner", "session", "project", "services")) return false;
   const { project } = value;
   const { external } = project;
   return project.type === "approved" && fields(project, "type", "root", "device", "inode", ...(external === undefined ? [] : ["external"]))
@@ -125,7 +123,7 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
         grant = value;
         resolve(value);
       } else if (pending?.kind === "services" && grant && record(value)) {
-        const snapshot = serviceSnapshot(value);
+        const snapshot = bytes.length < limit || value.type === "services" ? serviceSnapshot(value) : undefined;
         if (!snapshot) { fail(); return; }
         pending.reply.resolve(snapshot);
       } else if (pending?.kind === "open" && grant && record(value)) {
@@ -158,7 +156,7 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
     async services(signal?: AbortSignal): Promise<Services> {
       life.signal.throwIfAborted();
       signal?.throwIfAborted();
-      if (!grant?.services || pending) throw unavailable;
+      if (!grant || pending) throw unavailable;
       const reply = Promise.withResolvers<Services>();
       if (line.length !== servicesLimit) line = Buffer.alloc(servicesLimit);
       pending = { kind: "services", reply };
@@ -175,7 +173,6 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
   return {
     snapshot: { values: 0, uploads: false, async run() { return snapshot; } },
     services: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<Services> {
-      if (snapshot.services.kind === "unavailable") return snapshot.services;
       signal.throwIfAborted();
       if (!reading) {
         let subscribers: Map<AbortSignal, () => void> | undefined = new Map();
@@ -222,7 +219,7 @@ async function host() {
   let view: Webview | null = null;
   let showing: Promise<void> | undefined;
   try {
-    const { project, owner, session, services } = await edge.ready;
+    const { project, owner, session } = await edge.ready;
     edge.signal.throwIfAborted();
     const build = randomUUID();
     const asset = join(import.meta.dirname, "../../build/koapp/share/koapp-dashboard/index.html");
@@ -232,7 +229,7 @@ async function host() {
     const inventory = await appView(project, { owner, session, postIfCurrent: edge.open });
     const snapshot = {
       project: project.root, apps: inventory.apps, issues: inventory.issues,
-      services: services ? { kind: "connecting" } : disabled,
+      services: { kind: "connecting" },
     } satisfies DashboardSnapshot;
     edge.signal.throwIfAborted();
     const admission = rpcAdmission();

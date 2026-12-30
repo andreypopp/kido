@@ -930,10 +930,9 @@ launch at a time. It does not queue a second launch or retry a launch
 after a lost reply. The supervisor owns the observer and sends the
 request to ko.
 
-When the supervisor offers Services at startup, the page starts with
-Connecting and requests a complete list. It waits one second after
-one request ends before it makes the next. The host shares a read in
-progress between callers. If a launch is in progress, one shared read
+The page starts with Connecting and requests a complete service list.
+It waits one second after one request ends before it makes the next.
+The host shares a read in progress between callers. If a launch is in progress, one shared read
 can wait for it. If a read is in progress, one launch can wait for it.
 The host checks the launch only when it can send it. Neither operation
 can pass one that is already waiting.
@@ -941,8 +940,8 @@ can pass one that is already waiting.
 The host checks the connection rows with the same codec as the tools
 client. It keeps the order of the connections and
 puts load failures after them. The dashboard is not a tools client, so
-it does not add a connection to the list. A supervisor without Services
-leaves the view unavailable. In this case the page makes no list requests.
+it does not add a connection to the list. An empty list means that the
+broker has no live connections or load failures to report.
 
 After three seconds without an answer, the page hides the old list but
 keeps the request open. The deadline allows for a launch and a read.
@@ -1078,21 +1077,25 @@ read terminal input or change terminal settings.
 The host uses a new private socket on descriptor 3. Each message is
 one JSON line. The limits in `webview/app/dashboard-host.ts` include
 the line feed. Only a Services reply can use the larger limit.
-The supervisor sends `init` with the
-approved `project`, `owner` and `session`. The host can then send
-`open` with the `NewWindow` body. It must wait for `opened` with a
-placement or `error` before it sends another request. There is no
-general API proxy. The supervisor checks the launch and the lease
-before it sends the request ("Open a dashboard app"). A broken exchange ends the connection. An idle view
-has no time limit. A request has ten seconds from its first byte, even
+The supervisor sends `init` with the approved `project`, `owner`,
+`session` and `services: true`. The host rejects a missing or disabled
+feed. It can then send `open` with the `NewWindow` body. It must
+wait for `opened` with a placement or `error` before it sends another
+request. There is no general API proxy. The supervisor checks the
+launch and the lease before it sends the request ("Open a dashboard
+app"). A broken exchange ends the connection. An idle view has no
+time limit. A request has ten seconds from its first byte, even
 if the host sends only part of the record.
 
-Only if the supervisor offers Services in `init` can the host request
-a list on the same socket. The host limits both the wait for the full
-reply and the time from the first byte to the last. A list that does not fit
-has its own refusal. A refusal removes the old list from the view but
-does not end the grant. An invalid reply or a timeout on the private
-socket ends the grant. No launch or list request can interrupt a
+The host requests `services` on the same socket. The supervisor
+returns the current connection rows and the latest load failures.
+The reply can use up to 4 MiB including the line feed. Other messages
+can use up to 65,536 bytes including the line feed. The host allows
+five seconds for the reply and three seconds from its first byte to
+its last. A list that does not fit gets `services_unavailable`.
+A refusal removes the old list from the view but does not end the
+grant. An invalid reply or a timeout on the private socket ends the
+grant. No launch or list request can interrupt a
 request that is on the socket.
 
 The supervisor closes the socket on lease loss, before it waits for
@@ -1107,30 +1110,42 @@ It does not stop pages that the server has already created.
 ### Supervision of the service host
 
 `ko_app_broker/src/services.rs` manages a separate Node process for
-all service modules of one approved project. The supervisor must start
-it only after it has the database and the tools listener. The process
-starts in the approved directory, in its own OS session, with an empty
-environment and no terminal. It gets neither the dashboard connection
+all service modules of one approved project. The supervisor starts
+it after storage is ready and the tools listener is bound, before it
+starts the dashboard host. The service host runs in the approved
+directory, in its own OS session, with an empty environment and no
+terminal. It gets neither the dashboard connection
 nor the pane credentials. Only the private socket on descriptor 3
 carries the approval and the binding to the tools listener. The
-supervisor must register a fresh host grant with the listener before
-it lets the service host read that binding.
+supervisor registers a new 256-bit grant with the tools listener before
+it sends the binding. The binding includes the socket path, the server
+instance, the session, the database identity and the state directory.
+The state directory is `XDG_STATE_HOME` or, if that is empty or not
+set, `$HOME/.local/state`. The supervisor gives the gate and the
+service host the same absolute UTF-8 path. It removes extra separators
+and `.` components, rejects `..` and does not resolve symbolic links.
 
-The supervisor must continue to serve the dashboard and tools while
-modules start. The startup reply shows that the host can process
-messages, not that any service is ready. A heartbeat lets the broker
-detect a blocked JavaScript thread even during the first scan. A scan
-has no separate deadline. Each report replaces all load failures,
-including when there are none. Only the tools listener can report
+The supervisor does not wait for service modules before it starts the
+dashboard. The service host has five seconds to report `started`.
+This means it can process messages, not that a service is ready.
+The broker allows ten seconds between heartbeats. It can detect a
+blocked JavaScript thread even during the first scan. A scan has no
+separate deadline. Each report replaces all load failures, including
+when there are none. The supervisor accepts only relative service paths
+and the fixed messages in `webview/app/dashboard-services/control.ts`.
+It does not send exception text to the page. Only the tools listener can report
 which services have authenticated and which accept calls.
 
-If the host fails, the supervisor must revoke the host grant and its
-connections and discard the reports. It must not restart the host or
-stop the dashboard for this failure alone. To stop the host, close the
+If the host fails, the supervisor revokes its grant, closes its
+connections and replaces its reports with one failure for
+`.koapp/services`: “Service host stopped.” The supervisor does not
+restart it. Other panes can still use the broker. The dashboard can
+still open apps while the service host stops. To stop the host, close the
 write side of the private socket. Keep the read side open during
 cleanup so that a report in progress does not get a broken pipe.
-Stop the process group before reaping its leader. Complete this step
-before closing storage or releasing the project grant.
+Allow five seconds for cleanup. Stop the process group before reaping
+its leader. Complete this step before closing storage or releasing the
+project grant.
 
 ## Dashboard storage
 
@@ -1185,9 +1200,10 @@ After a complete write it must read the result, even if the peer left.
 The worker has ten seconds to complete the exchange. A missing or
 incorrect reply stops the dashboard, not only the peer.
 
-On shutdown the supervisor closes the tools listener and connections,
-stops the proof commands and the dashboard host, and finishes storage
-cleanup before it stops the grant. It must not send a close request
+On shutdown the supervisor revokes the service host grant and stops
+the service host. It closes the tools listener and connections, stops
+the proof commands and the dashboard host, and finishes storage cleanup
+before it stops the project grant. It must not send a close request
 while it still expects a catalog reply. The child closes the database
 before it confirms the close. A normal stop requires this confirmation, the
 end of the stream and a successful child exit. Loss of the supervisor

@@ -16,17 +16,24 @@ use ko_sys::sock;
 use ko_sys::spawn::{self, Env};
 use ko_wire::ids::{Instance, PaneId, SessionId};
 use ko_wire::protocol::{
-    self, Close, CloseConfirm, Command, CreatePane, Cwd, NewWindow, Placement, SessionRef, Variable,
+    self, Close, CloseConfirm, Command, CreatePane, Cwd, NewWindow, Placement, SessionRef,
+    Variable, tools::ServiceRow,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::admission::{self, Grant, Programs, Target};
-use crate::ipc::{RECORD_LIMIT, append_record, record, until};
+use crate::ipc::{RECORD_LIMIT, append_record, limited_record, record, until};
 use crate::lease::Lease;
+use crate::services::Failure;
 use crate::storage::worker::{self, Dispatch, Link, Progress, Stopped};
 use crate::tools::{Ticket, Tools};
 
 mod proof;
+mod service_host;
+
+use service_host::Host;
+
+const SERVICES_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -46,7 +53,13 @@ enum Reply<'a> {
         project: Project<'a>,
         owner: PaneId,
         session: SessionId,
+        services: bool,
     },
+    Services {
+        rows: Vec<ServiceRow>,
+        failures: &'a [Failure],
+    },
+    ServicesUnavailable {},
     Opened {
         placement: Placement,
     },
@@ -56,7 +69,8 @@ enum Reply<'a> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Open { body: NewWindow },
+    Open { body: Box<NewWindow> },
+    Services {},
 }
 
 #[derive(Debug)]
@@ -75,6 +89,13 @@ impl std::fmt::Display for HostEof {
 }
 
 impl std::error::Error for HostEof {}
+
+fn service_record(rows: Vec<ServiceRow>, failures: &[Failure]) -> io::Result<Queue> {
+    match limited_record(&Reply::Services { rows, failures }, SERVICES_LIMIT)? {
+        Some(record) => Ok(record),
+        None => record(&Reply::ServicesUnavailable {}),
+    }
+}
 
 fn append(bytes: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
     if bytes.len().saturating_add(chunk.len()) > RECORD_LIMIT {
@@ -131,6 +152,7 @@ struct Supervisor<'a> {
     resume: bool,
     storage: Option<(Link, Token)>,
     tools: Option<Tools>,
+    services: Host,
     proofs: Vec<(Ticket, proof::Pending)>,
     proved: Vec<(Ticket, Option<Instance>)>,
 }
@@ -151,6 +173,7 @@ impl Supervisor<'_> {
             .then_some(now)
             .into_iter()
             .chain(deadline)
+            .chain(self.services.wake(now))
             .chain(self.proofs.iter().map(|(_, proof)| proof.deadline()))
             .chain(
                 self.storage
@@ -180,6 +203,7 @@ impl Supervisor<'_> {
     }
 
     fn pump(&mut self) -> io::Result<bool> {
+        self.turn_services()?;
         let Some(tools) = &mut self.tools else {
             return Ok(false);
         };
@@ -682,13 +706,16 @@ impl Supervisor<'_> {
             deadline,
         );
         self.grant.poll().unwatch(watch);
+        let stopping = Instant::now();
+        let services = self.stop_services();
         let tools = self.stop_tools();
-        let status = self.teardown(child, None, self.cleanup);
+        let status = self.teardown(child, None, self.cleanup.saturating_sub(stopping.elapsed()));
         if let Err(error) = result
             && !error.get_ref().is_some_and(|cause| cause.is::<HostEof>())
         {
             return Err(error);
         }
+        services?;
         tools?;
         let status = status?;
         if status != Exit::Exited(0) {
@@ -712,18 +739,44 @@ impl Supervisor<'_> {
             },
             owner,
             session,
+            services: true,
         })?;
         self.send(peer, init, deadline)?;
-        while let Some((Request::Open { body }, deadline)) = self.receive(peer)? {
-            let placement = match self.validate(body, owner, session) {
-                Ok(open) => self.post(peer, open, deadline)?,
-                Err(_) => None,
-            };
-            let reply = match placement {
-                Some(placement) => Reply::Opened { placement },
-                None => Reply::Error {},
-            };
-            self.send(peer, record(&reply)?, until(self.timeout)?)?;
+        while let Some((request, deadline)) = self.receive(peer)? {
+            match request {
+                Request::Open { body } => {
+                    let placement = match self.validate(*body, owner, session) {
+                        Ok(open) => self.post(peer, open, deadline)?,
+                        Err(_) => None,
+                    };
+                    let reply = match placement {
+                        Some(placement) => Reply::Opened { placement },
+                        None => Reply::Error {},
+                    };
+                    self.send(peer, record(&reply)?, until(self.timeout)?)?;
+                }
+                Request::Services {} => {
+                    let deadline = deadline.min(until(Duration::from_secs(3))?);
+                    self.grant.poll().turn(Mode::Peek, &mut self.events)?;
+                    self.resume = self.pump()?;
+                    let rows = loop {
+                        if let Some(lease) = self.grant.refresh()? {
+                            break self
+                                .tools
+                                .as_mut()
+                                .ok_or(io::ErrorKind::NotConnected)?
+                                .rows(lease);
+                        }
+                        peer.quiet()?;
+                        self.wait(Some(deadline), &[peer.child])?;
+                    };
+                    self.send(
+                        peer,
+                        service_record(rows, self.service_failures())?,
+                        deadline,
+                    )?;
+                }
+            }
         }
         Ok(())
     }
@@ -785,12 +838,11 @@ pub fn run(
     if ko_dir.as_os_str().as_bytes().contains(&b':') {
         return Err(invalid.into());
     }
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or(invalid)?);
+    let state = admission::state_home()?;
     let mut host_env = Vec::new();
     for (name, value) in [
-        (
-            b"HOME=".as_slice(),
-            PathBuf::from(std::env::var_os("HOME").ok_or(invalid)?),
-        ),
+        (b"HOME=".as_slice(), home),
         (b"PATH=".as_slice(), ko_dir.to_owned()),
         (b"KO_DASHBOARD_KO=".as_slice(), ko.to_owned()),
     ] {
@@ -813,6 +865,7 @@ pub fn run(
         resume: false,
         storage: None,
         tools: None,
+        services: Host::Off,
         proofs: Vec::new(),
         proved: Vec::new(),
     };
@@ -840,6 +893,9 @@ pub fn run(
             }
             supervisor.wait(Some(deadline), &[])?;
         }
+        while !supervisor.start_services(&host, &database, &state)? {
+            supervisor.wait(Some(deadline), &[])?;
+        }
         let child = spawn::grouped(
             &supervisor.node,
             &[script],
@@ -854,10 +910,11 @@ pub fn run(
         drop(private);
         supervisor.supervise(stream, child, deadline)
     })();
+    let services = supervisor.stop_services();
     let tools = supervisor.stop_tools();
     let storage = supervisor.stop_storage();
     let grant = supervisor.grant.stop();
-    result.and(tools).and(storage).and(grant)
+    result.and(services).and(tools).and(storage).and(grant)
 }
 
 #[cfg(test)]
@@ -904,6 +961,7 @@ mod tests {
             resume: false,
             storage: None,
             tools: Some(tools),
+            services: Host::Off,
             proofs: Vec::new(),
             proved: Vec::new(),
         };
@@ -1101,6 +1159,7 @@ mod tests {
                 events: Events::default(),
                 storage: None,
                 tools: None,
+                services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
                 resume: false,
@@ -1163,6 +1222,7 @@ mod tests {
                 events: Events::default(),
                 storage: None,
                 tools: None,
+                services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
                 resume: false,
@@ -1249,6 +1309,7 @@ mod tests {
                 events: Events::default(),
                 storage: None,
                 tools: None,
+                services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
                 resume: false,
@@ -1349,6 +1410,47 @@ printf 'closed' > '{}'
     }
 
     #[test]
+    fn service_reply_uses_escaped_wire_size_and_refuses_oversize() {
+        let row = ServiceRow::try_from(protocol::tools::ServiceRowFields {
+            connection: "1".repeat(32).try_into().unwrap(),
+            id: "ba81fb1a-7fff-4bd0-8f25-f2796f002c23"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            name: "tasks".to_owned().try_into().unwrap(),
+            title: "Tasks".to_owned().try_into().unwrap(),
+            description: "\u{001f}".repeat(4096).try_into().unwrap(),
+            connected_at: "2025-03-19T13:15:00.000Z".to_owned().try_into().unwrap(),
+            ready: true,
+            tools: Vec::new(),
+        })
+        .unwrap();
+        let encode = |rows| {
+            let mut result = Vec::new();
+            service_record(rows, &[])
+                .unwrap()
+                .flush_with(|bytes| {
+                    result.extend_from_slice(bytes);
+                    Ok(bytes.len())
+                })
+                .unwrap();
+            String::from_utf8(result).unwrap()
+        };
+        let large = encode(vec![row.clone(); 3]);
+        assert!(large.len() > RECORD_LIMIT);
+        assert!(large.starts_with("{\"type\":\"services\","));
+        assert!(large.ends_with('\n'));
+        assert_eq!(
+            encode(vec![row; 180]),
+            "{\"type\":\"services_unavailable\"}\n"
+        );
+        assert_eq!(
+            encode(vec![]),
+            "{\"type\":\"services\",\"rows\":[],\"failures\":[]}\n"
+        );
+    }
+
+    #[test]
     fn private_host_open_errors_timeout_and_revocation() {
         let _signals = SIGNAL_TEST.lock().unwrap();
         let root = Path::new("/tmp")
@@ -1377,7 +1479,9 @@ printf 'closed' > '{}'
         let owner_dead =
             r#"{"type":"dead","pane":"pane_1","dead":{"at":1,"cause":{"type":"exited","code":0}}}"#;
         let exchange = r#"exchange() { printf '%s\n' "$1" >&3; IFS= read -r reply <&3 && test "$reply" = "$2" || exit 4; }"#;
-        let launch = format!("exchange '{bad}' '{failure}'; exchange '{valid}' '{success}'");
+        let launch = format!(
+            r#"exchange '{{"type":"services"}}' '{{"type":"services","rows":[],"failures":[]}}'; exchange '{bad}' '{failure}'; exchange '{valid}' '{success}'"#
+        );
         let wait_for_ko = format!(
             r#"/usr/bin/perl -e '$d=time+5; until (-e $ARGV[0]) {{ exit 1 if time >= $d; select undef, undef, undef, 0.01 }}' '{}' || exit 5"#,
             once.display()
@@ -1435,7 +1539,12 @@ printf 'closed' > '{}'
                 1,
             ),
         ] {
-            let (grant, _keep, observer_output) = grant_fixture(&root);
+            let (mut grant, _keep, observer_output, lock) = tools_fixture(&root);
+            let database = "12345678-1234-4234-8234-123456789abc"
+                .to_owned()
+                .try_into()
+                .unwrap();
+            let tools = Tools::start(&mut grant, database).unwrap();
             let timeout = Duration::from_secs(1);
             fs::write(
                 &ko,
@@ -1457,7 +1566,7 @@ case "$request" in *'"session":"session_1"'*'"parent":"pane_1"'*) ;; *) exit 3;;
             stream.set_nonblocking(true).unwrap();
             let script = format!(
                 r#"IFS= read -r init <&3 || exit 1
-case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_1","session":"session_1"}}') ;; *) exit 2;; esac
+case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_1","session":"session_1","services":true}}') ;; *) exit 2;; esac
 {exchange}
 {host}
 : > '{}'
@@ -1483,7 +1592,8 @@ case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_
                 cleanup: Duration::from_secs(5),
                 events: Events::default(),
                 storage: None,
-                tools: None,
+                tools,
+                services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
                 resume: false,
@@ -1497,6 +1607,7 @@ case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_
                 "{host}"
             );
             supervisor.grant.stop().unwrap();
+            fs::remove_file(lock).unwrap();
             assert_eq!(pid.try_wait().unwrap(), Waited::NoChild);
             assert!(closed.exists(), "{host}");
             assert!(!dispatched.exists(), "{host}");

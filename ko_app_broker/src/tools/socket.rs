@@ -9,7 +9,7 @@ pub(super) struct Socket {
     pub(super) listener: UnixListener,
     directory: PathBuf,
     parent: Identity,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     node: Option<Identity>,
 }
 

@@ -435,6 +435,23 @@ fn require_foreground(input: bool, output: bool) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn state_home() -> io::Result<PathBuf> {
+    let invalid = io::ErrorKind::InvalidInput;
+    let path = match std::env::var_os("XDG_STATE_HOME").filter(|path| !path.is_empty()) {
+        Some(state) => PathBuf::from(state),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or(invalid)?).join(".local/state"),
+    };
+    if !path.is_absolute()
+        || path.to_str().is_none()
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(invalid.into());
+    }
+    Ok(path.components().collect())
+}
+
 pub fn admit(
     programs: Programs<'_>,
     connect_timeout: Duration,
@@ -508,7 +525,7 @@ pub fn admit(
             }
         };
         let (result, writer) = UnixStream::pair()?;
-        let mut env = ["HOME", "XDG_STATE_HOME", "TERM"]
+        let mut env = ["HOME", "TERM"]
             .into_iter()
             .filter_map(|key| {
                 std::env::var(key)
@@ -516,6 +533,13 @@ pub fn admit(
                     .map(|value| format!("{key}={value}").into_bytes())
             })
             .collect::<Vec<_>>();
+        env.push(
+            [
+                b"XDG_STATE_HOME=".as_slice(),
+                state_home()?.as_os_str().as_encoded_bytes(),
+            ]
+            .concat(),
+        );
         if let Some(birth) = cwd
             .metadata()?
             .created()
@@ -888,7 +912,6 @@ pub(crate) mod tests {
         );
         grant.stop().unwrap();
         fs::remove_dir_all(&root).unwrap();
-
     }
 
     fn fixture() -> (Observer, PipeWriter, PipeWriter) {
