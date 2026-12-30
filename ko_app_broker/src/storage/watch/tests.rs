@@ -3138,7 +3138,7 @@ fn rows_in_bulk(db: &mut Database, count: usize) {
             tx.execute_batch(&format!(
                 r#"WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < {count} - 1)
                    INSERT INTO "sales.order" (id, customerId, amountCents, status)
-                   SELECT printf('00000000-0000-4000-8000-%012d', n), '00000000-0000-4000-8000-000000000000', n % 100, 'open' FROM c"#
+                   SELECT 'order_' || printf('%020d', n), 'customer_00000000000000000000', n % 100, 'open' FROM c"#
             ))
         })
         .unwrap();
@@ -3291,7 +3291,7 @@ fn images_that_do_not_fit_probe_their_keys() {
             tx.execute_batch(
                 r#"WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < 19)
                    INSERT INTO "sales.customer" (id, region, name)
-                   SELECT printf('00000000-0000-4000-9000-%012d', n), 'north', hex(zeroblob(51200)) FROM c"#,
+                   SELECT 'customer_' || printf('%020d', n), 'north', hex(zeroblob(51200)) FROM c"#,
             )
         })
         .unwrap();
@@ -3375,7 +3375,7 @@ fn a_view_returns_from_sqlite_after_a_value_error() {
             &mut db,
             &mut registry,
             statement(
-                r#"INSERT INTO "sales.reading" (id, tag, n) VALUES (gen_random_uuid(), 't', 1)"#,
+                r#"INSERT INTO "sales.reading" (tag, n) VALUES ('t', 1)"#,
                 vec![],
             ),
         );
@@ -3529,14 +3529,14 @@ fn a_table_of_128_columns_is_incremental() {
         .collect();
     let definition = format!(
         r#"{{"name":"wide","schema":{{"type":"object","additionalProperties":false,
-            "properties":{{"id":{{"type":"string","format":"uuid"}},{}}},"required":["id"]}}}}"#,
+            "properties":{{"id":{{"type":"string","pattern":"^wide_[0-9a-hjkmnp-tv-z]{{20}}$"}},{}}},"required":["id"]}}}}"#,
         properties.join(",")
     );
     db.store
         .transaction(WAIT, |tx| {
             sql::define(tx, &service, &decode(definition.as_bytes()).unwrap())?;
             tx.execute(
-                r#"INSERT INTO "sales.wide" (id, c126) VALUES ('00000000-0000-4000-8000-000000000001', 'x')"#,
+                r#"INSERT INTO "sales.wide" (id, c126) VALUES ('wide_00000000000000000001', 'x')"#,
                 [],
             )
         })
@@ -3673,8 +3673,8 @@ fn a_step_past_the_result_limits_does_not_seed_again() {
     let query = statement(r#"SELECT id FROM "sales.order" ORDER BY id"#, vec![]);
     let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
     let insert = statement(
-        r#"INSERT INTO "sales.order" (id, customerId, amountCents, status)
-           VALUES (gen_random_uuid(), '00000000-0000-4000-8000-000000000000', 1, 'open')"#,
+        r#"INSERT INTO "sales.order" (customerId, amountCents, status)
+           VALUES ('customer_00000000000000000000', 1, 'open')"#,
         vec![],
     );
     let (_, changes) = db
@@ -3718,7 +3718,7 @@ impl Hot {
             .transaction(WAIT, |tx| {
                 tx.execute(
                     r#"INSERT INTO "sales.customer" (id, region, name)
-                       VALUES ('00000000-0000-4000-8000-000000000000', 'North', ?)"#,
+                       VALUES ('customer_00000000000000000000', 'North', ?)"#,
                     ["a".repeat(name)],
                 )
             })
@@ -3806,7 +3806,7 @@ fn a_step_that_needs_more_work_long_after_the_last_seeds_again() {
     hot.rename("b", 5_000);
     for n in 0..64 {
         hot.commit(statement(
-            r#"UPDATE "sales.order" SET status = ? WHERE id = '00000000-0000-4000-8000-000000000007'"#,
+            r#"UPDATE "sales.order" SET status = ? WHERE id = 'order_00000000000000000007'"#,
             vec![Scalar::Text(format!("s{n}"))],
         ));
     }
@@ -3836,7 +3836,7 @@ fn the_staged_keys_of_one_view_do_not_cost_another_its_plan() {
     let round = |db: &mut Database, registry: &mut Registry, clients: &mut Vec<Client>| {
         let write = statement(
             r#"UPDATE "sales.order" SET amountCents = amountCents + 1
-               WHERE id = '00000000-0000-4000-8000-000000000007'"#,
+               WHERE id = 'order_00000000000000000007'"#,
             vec![],
         );
         let (_, changes) = db

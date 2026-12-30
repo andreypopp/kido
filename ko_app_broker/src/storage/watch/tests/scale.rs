@@ -103,11 +103,11 @@ fn fill(db: &mut Database, orders: usize, customers: usize, name: usize) {
             tx.execute_batch(&format!(
                 r#"WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < {customers} - 1)
                    INSERT INTO "sales.customer" (id, region, name)
-                   SELECT printf('00000000-0000-4000-9000-%012d', n), 'region ' || (n % 8), printf('%-{name}s', 'customer ' || n) FROM c;
+                   SELECT 'customer_' || printf('%020d', n), 'region ' || (n % 8), printf('%-{name}s', 'customer ' || n) FROM c;
                    WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < {orders} - 1)
                    INSERT INTO "sales.order" (id, customerId, amountCents, status)
-                   SELECT printf('00000000-0000-4000-8000-%012d', n),
-                          printf('00000000-0000-4000-9000-%012d', n % {customers}),
+                   SELECT 'order_' || printf('%020d', n),
+                          'customer_' || printf('%020d', n % {customers}),
                           n % 1000, 'status ' || (n % 4) FROM c"#
             ))
         })
