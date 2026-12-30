@@ -732,9 +732,9 @@ impl Peer {
             .unwrap();
     }
 
-    pub(super) fn write(&mut self) -> io::Result<()> {
+    pub(super) fn write(&mut self) -> io::Result<bool> {
         let Some(output) = self.output.front_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         let end = output
             .written
@@ -753,7 +753,7 @@ impl Peer {
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                 ) =>
             {
-                return Ok(());
+                return Ok(false);
             }
             Err(error) => return Err(error),
         }
@@ -772,7 +772,7 @@ impl Peer {
                 self.phase = Phase::Live(row);
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 

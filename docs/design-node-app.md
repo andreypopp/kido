@@ -562,13 +562,27 @@ a socket can cancel a caller's wait while credential publication is
 still in progress. Cleanup waits for both the socket and the pending
 credential work before the host can start a replacement.
 
+Each authenticated service gets one data client. Call `define`,
+`execute`, `executeBatch` and `watch` directly on the service. They
+use the same connection as `ready()` and `listServices()`. The
+service cannot supply a different connection or a watch token.
+See [Service data](design-ivm-data.md) for the value types, query
+results and watch iterator. A service module has its own JavaScript
+realm. Before validation the host copies the schema for `define`
+from plain records and arrays. It does not call schema accessors.
+
 `webview/app/tools/socket.ts` keeps the handshake, enrollment and
 authentication in sequence. The handshake deadline includes the time
-to connect. After authentication, calls to `ready()` and
-`listServices()` can overlap on one connection. The client accepts
-at most 32 operations, including calls that wait for space to write.
-It reserves space for one cancellation per operation. A full client
-refuses another operation without closing the connection.
+to connect. After authentication the calls can overlap. While a
+watch opens or stays active, one of the 32 operation slots stays
+available for cleanup. Up to 16 watches can wait for cleanup. The
+client keeps separate space for one cancellation per operation.
+The limit for outgoing data is 32 MiB per connection. It includes
+queued requests, sent requests that still need a reply and bytes
+that Node has not yet written. Of that amount 64 KiB stays available
+for control messages and cleanup.
+A full client refuses another ordinary operation without closing the
+connection.
 
 The writer assigns increasing request IDs in transmission order.
 The reader matches each reply by ID and expected type. It can receive
@@ -585,23 +599,35 @@ keeps the operation's slot until it receives both the original reply
 and `cancel_ack`, in either order. The acknowledgement does not mean
 that the operation had no effect.
 
-For `listServices()`, cancellation rejects the call immediately. The
-client still checks the late reply and discards the rows. For
-`ready()`, the original reply decides the result. If the broker has
-made the service ready, the call succeeds even after cancellation.
-Only a `cancelled` reply confirms cancellation after dispatch. If the
-connection ends before the result is known, `ready()` rejects with
-an error whose `kind` is `unknown_outcome`. A missing acknowledgement
-cannot change a known result.
+For `listServices()` and a pending `next` on an existing watch,
+cancellation rejects the request immediately. The client still checks
+the late reply. For `ready()`, `define`, `execute` and `executeBatch`,
+the original reply decides the result. A successful write stays
+successful after cancellation. If the connection ends before the
+result is known, the call rejects with an error whose `kind` is
+`unknown_outcome`. A missing acknowledgement cannot change a known
+result.
 
-The welcome has five seconds. Each operation has ten seconds,
-including the wait to write and the time to read its reply. A
-cancellation has its own deadline and does not extend the original
-one. Expiry before dispatch removes only that call. Before each
-write, the client checks the deadlines of all dispatched calls.
-Expiry after dispatch, a malformed frame or an unexpected reply ends
-that connection. An idle authenticated connection has no deadline. The
-client does not retry a request or reconnect.
+The [data client](design-ivm-data.md#data-client) owns watch cleanup.
+The transport sends `unwatch` without waiting for a pending `next`.
+Only an `unwatched` reply for the same ID confirms cleanup. If the
+client cannot confirm cleanup, it ends that connection before it
+releases the slot. The watch reports a cleanup error through `close()`.
+
+The welcome has five seconds. Enrollment, authentication, `ready()`
+and `listServices()` each have ten seconds. A data request has 50
+seconds, or 65 seconds for `next`. These deadlines include the wait
+to write and the time to read the reply. A pending `next` can wait
+20 seconds at the worker before it returns an idle result. A cancel
+has a separate deadline. The client allows ten seconds for the write
+and then 15 seconds for the acknowledgement. It does not extend the
+original request's deadline.
+
+Before each write, the client checks the deadlines of all dispatched
+calls. Expiry before dispatch removes only that call, except when
+cleanup is necessary. Expiry after dispatch, a malformed frame or an
+unexpected reply ends that connection. An idle authenticated connection
+has no deadline. The client does not retry a request or reconnect.
 
 ## Local service credentials
 
@@ -646,6 +672,44 @@ system errors from the store in a diagnostic. The caller must select a
 state location where access control lists do not grant other users
 access to the store. The Node checks cover Unix ownership and mode
 bits, not access control lists.
+
+## Pane tools discovery
+
+`webview/app/tools/pane.ts` finds the broker for a host pane. The
+caller supplies the trusted absolute path of ko and the pane's socket,
+ID and token for this tree. Discovery copies these values. It does not
+search `PATH`, read the current directory or use another tree's
+identity. It refuses incomplete input before it runs ko. A missing
+pane identity can otherwise turn a request into a user request. It
+passes the socket path unchanged and requires the same spelling check
+as dashboard admission. The server directory can contain `..`.
+
+Each explicit attempt reads the server instance before and after the
+layout. The pane must have one live host row and belong to one open
+session, as a tile or a float. The first verified ko identity fixes the
+instance and session before the socket check. The scope ends if ko
+refuses the pane request or discovery sees a different server instance
+or session, a dead pane or a pane in a runtime. This also invalidates
+handshakes in progress. A return to the original session does not
+restore the scope.
+
+Discovery derives the tools socket from the instance, session and user
+ID. Before it gives the caller the handshake, it checks that the socket
+and its private directory belong to the user. Neither can be a symbolic
+link. These checks do not protect against another process of the same
+user. Discovery does not start a server or a dashboard, connect to the
+broker or read service credentials.
+
+The caller sets the handshake deadline. It passes the welcome from that
+connection to the same attempt before it uses credentials. If acceptance
+fails, the caller closes the connection.
+
+The first accepted welcome fixes the database. Later
+attempts name that database in the handshake. Each attempt can accept
+one welcome. Concurrent attempts must agree. A database mismatch
+rejects only that attempt. A failed operation does not trigger a retry
+or permit another binding. The broker still checks the pane token and
+live membership ("Local tools transport").
 
 ## Dashboard service modules
 
@@ -1135,6 +1199,38 @@ already accepted. The supervisor gives the host five seconds to
 exit. It stops the host's process group so that an SDK command cannot
 survive a host failure. It reaps its children before it releases the grant.
 It does not stop pages that the server has already created.
+
+### Service data in the supervisor
+
+`ko_app_broker/src/supervisor/data.rs` connects the tools transport to
+service storage. The supervisor uses the same poll for the data socket
+and the catalog socket. Each has its own interests and deadline. A
+request for the next watch result can wait while another request
+changes the data, the catalog authenticates a peer or the dashboard
+opens an app. A change to the lease or the local queues can also make
+work possible. Do not wait for a new socket event in that case.
+
+If the observer has an incomplete record, defer authorization and
+result delivery. Check the grant again before dispatch. If the storage
+link fails, drain its completions and stop the broker. Keep a known
+result. Do not repeat a write whose result is unknown. Before closing
+the connections, give each writable peer a chance to receive its
+queued replies. Limit this work and do not wait for a blocked peer.
+A disconnect can still prevent delivery.
+
+The supervisor records which requests create watches. A reset from
+`next` does not create one. If the transport cannot accept the first
+reset of a new watch, the supervisor must release that watch. It sends
+`unwatch` on the same storage handle before it takes ordinary work.
+This request needs neither a client slot nor the cancelled ticket.
+If removal fails, retire that connection and its handle. If the
+connection has already closed, retirement releases all its watches.
+Do not retire another connection that uses the same service.
+
+On shutdown, stop taking work and retire the handles before stopping
+the transport. Keep the data socket open through storage shutdown.
+The close request on the catalog socket stops the worker without a
+wait for an idle watch or for the data socket to drain.
 
 ### Supervision of the service host
 

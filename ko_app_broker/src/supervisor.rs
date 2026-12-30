@@ -28,6 +28,7 @@ use crate::services::Failure;
 use crate::storage::worker::{self, Dispatch, Link, Progress, Stopped};
 use crate::tools::{Ticket, Tools};
 
+mod data;
 mod proof;
 mod service_host;
 
@@ -151,6 +152,7 @@ struct Supervisor<'a> {
     events: Events,
     resume: bool,
     storage: Option<(Link, Token)>,
+    data: Option<data::Data>,
     tools: Option<Tools>,
     services: Host,
     proofs: Vec<(Ticket, proof::Pending)>,
@@ -178,8 +180,10 @@ impl Supervisor<'_> {
             .chain(
                 self.storage
                     .as_ref()
+                    .filter(|_| !self.data.as_ref().is_some_and(data::Data::failed))
                     .and_then(|(link, _)| link.catalog_deadline()),
             )
+            .chain(self.data.as_ref().and_then(data::Data::deadline))
             .min();
         for (_, proof) in &self.proofs {
             if proof.exited_since_turn()? {
@@ -240,29 +244,58 @@ impl Supervisor<'_> {
                 }
             }
         }
-        let progress = if let Some((link, watch)) = &mut self.storage {
-            let progress = catalog(&mut self.grant, tools, link).map_err(io::Error::other)?;
-            self.grant
-                .poll()
-                .interest(*watch, Interest::of(true, progress == Progress::Write));
-            progress
+        let data_failed = self.data.as_ref().is_some_and(data::Data::failed);
+        let catalog = if let Some((link, watch)) = &mut self.storage
+            && !data_failed
+        {
+            let result = catalog(&mut self.grant, tools, link).map_err(io::Error::other);
+            let interest = result.as_ref().map_or(Interest::Idle, |progress| {
+                Interest::of(true, *progress == Progress::Write)
+            });
+            self.grant.poll().interest(*watch, interest);
+            result
         } else {
-            Progress::Idle
+            Ok(Progress::Idle)
         };
         tools.turn(&mut self.grant, &Events::default())?;
-        if let Some((link, _)) = &self.storage {
-            link.child_alive()?;
+        let cancelled = matches!(catalog, Ok(Progress::Cancelled));
+        let control = catalog.map(drop).and_then(|()| {
+            self.storage
+                .as_ref()
+                .filter(|_| !data_failed)
+                .map_or(Ok(()), |(link, _)| link.child_alive())
+        });
+        let resume = self.turn_data(control)?;
+        Ok(cancelled || resume)
+    }
+
+    fn turn_data(&mut self, control: io::Result<()>) -> io::Result<bool> {
+        let (Some(data), Some(tools)) = (&mut self.data, &mut self.tools) else {
+            return control.map(|()| false);
+        };
+        let result = data.turn(&mut self.grant, tools, control.err());
+        if data.failed()
+            && let Some((_, watch)) = &self.storage
+        {
+            self.grant.poll().interest(*watch, Interest::Idle);
         }
-        Ok(progress == Progress::Cancelled)
+        if result.is_err() {
+            let _ = tools.drain_data_replies(&mut self.grant);
+        }
+        result
     }
 
     fn stop_tools(&mut self) -> io::Result<()> {
+        let data = self
+            .data
+            .as_mut()
+            .map_or(Ok(()), |data| data.stop(&mut self.grant));
         let result = self
             .tools
             .take()
             .map_or(Ok(()), |tools| tools.stop(&mut self.grant));
         self.proved.clear();
-        result.and(proof::stop(
+        data.and(result).and(proof::stop(
             std::mem::take(&mut self.proofs)
                 .into_iter()
                 .map(|(_, proof)| proof)
@@ -273,15 +306,20 @@ impl Supervisor<'_> {
     }
 
     fn refresh(&mut self) -> io::Result<Option<&Lease>> {
-        let lease = self.grant.refresh()?;
+        if self.data.as_ref().is_some_and(data::Data::failed) {
+            return Ok(None);
+        }
         if let Some((storage, _)) = &mut self.storage {
             if self.tools.is_some() {
-                storage.child_alive()?;
+                if let Err(error) = storage.child_alive() {
+                    self.resume |= self.turn_data(Err(error))?;
+                    return Ok(None);
+                }
             } else {
                 storage.receive_catalog()?;
             }
         }
-        Ok(lease)
+        self.grant.refresh()
     }
 
     fn verified(&mut self) -> io::Result<bool> {
@@ -314,6 +352,9 @@ impl Supervisor<'_> {
                 self.wait(Some(deadline), &[])?;
             }
         })();
+        if let Some(data) = link.take_data() {
+            self.data = Some(data::Data::new(data, &mut self.grant));
+        }
         self.storage = Some((link, watch));
         result
     }
@@ -323,6 +364,7 @@ impl Supervisor<'_> {
             return Ok(());
         };
         self.grant.poll().unwatch(watch);
+        let _data = self.data.take();
         match link.stop(self.grant.signals(), self.cleanup) {
             Stopped::Reaped(result) => result.map(drop),
             Stopped::Reap {
@@ -864,6 +906,7 @@ pub fn run(
         events: Events::default(),
         resume: false,
         storage: None,
+        data: None,
         tools: None,
         services: Host::Off,
         proofs: Vec::new(),
@@ -960,6 +1003,7 @@ mod tests {
             events: Events::default(),
             resume: false,
             storage: None,
+            data: None,
             tools: Some(tools),
             services: Host::Off,
             proofs: Vec::new(),
@@ -1163,6 +1207,7 @@ mod tests {
                 proofs: Vec::new(),
                 proved: Vec::new(),
                 resume: false,
+                data: None,
             };
             if stale {
                 observer.write_all(b"{").unwrap();
@@ -1226,6 +1271,7 @@ mod tests {
                 proofs: Vec::new(),
                 proved: Vec::new(),
                 resume: false,
+                data: None,
             };
             let (release, trigger) = io::pipe().unwrap();
             let (storage, private) = UnixStream::pair().unwrap();
@@ -1313,6 +1359,7 @@ mod tests {
                 proofs: Vec::new(),
                 proved: Vec::new(),
                 resume: false,
+                data: None,
             };
             let (storage, private) = UnixStream::pair().unwrap();
             storage.set_nonblocking(true).unwrap();
@@ -1592,6 +1639,7 @@ case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_
                 cleanup: Duration::from_secs(5),
                 events: Events::default(),
                 storage: None,
+                data: None,
                 tools,
                 services: Host::Off,
                 proofs: Vec::new(),

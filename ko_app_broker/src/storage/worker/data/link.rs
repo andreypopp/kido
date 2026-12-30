@@ -117,6 +117,11 @@ impl DataLink {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture(stream: UnixStream) -> io::Result<Self> {
+        Self::new(stream)
+    }
+
     pub fn open_peer(&mut self, actor: Service) -> io::Result<PeerHandle> {
         if self.failed || self.peers.len() >= PEERS {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -259,6 +264,25 @@ impl DataLink {
         })
     }
 
+    pub(crate) fn fail(&mut self) {
+        self.failed = true;
+    }
+
+    pub(crate) fn receive_available(&mut self) -> io::Result<bool> {
+        if self.failed {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if self.completion.is_some() {
+            return Ok(false);
+        }
+        let pending = self.input.pending_bytes();
+        if let Some(reply) = self.input.record(&self.stream, FRAME_TIME)? {
+            self.receive(reply)?;
+            return Ok(true);
+        }
+        Ok(self.input.pending_bytes() != pending)
+    }
+
     /// Also call this after local changes, including when a pending lease
     /// becomes live. That transition does not produce socket readiness.
     pub fn turn(
@@ -268,7 +292,7 @@ impl DataLink {
     ) -> io::Result<()> {
         let result = self.advance(now, &mut verify);
         if result.is_err() {
-            self.failed = true;
+            self.fail();
         }
         result
     }
@@ -278,14 +302,7 @@ impl DataLink {
         now: Instant,
         verify: &mut impl FnMut(Receipt) -> io::Result<Dispatch>,
     ) -> io::Result<()> {
-        if self.failed {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        }
-        if self.completion.is_none()
-            && let Some(reply) = self.input.record(&self.stream, FRAME_TIME)?
-        {
-            self.receive(reply)?;
-        }
+        self.receive_available()?;
         if self.active.as_ref().is_some_and(|job| {
             matches!(job.state, State::Sent | State::Discarded) && job.deadline <= now
         }) || self.parked.values().any(|job| job.deadline <= now)
