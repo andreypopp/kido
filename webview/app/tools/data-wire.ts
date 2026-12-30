@@ -1,6 +1,6 @@
 export type Cell = { type: "null" } | { type: "bool"; value: boolean }
   | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string };
-export type FieldType = { type: "boolean" } | { type: "integer" } | {
+export type FieldType = { type: "boolean" } | { type: "integer" } | { type: "number" } | {
   type: "string"; format?: "uuid" | "date-time"; minLength?: number; pattern?: string;
 };
 type NullType = { type: "null" };
@@ -72,7 +72,7 @@ function cell(value: unknown): value is Cell {
 
 function fieldType(value: unknown): value is FieldType {
   if (!record(value)) return false;
-  if (value.type === "boolean" || value.type === "integer") return shape(value, ["type"]);
+  if (value.type === "boolean" || value.type === "integer" || value.type === "number") return shape(value, ["type"]);
   return value.type === "string" && shape(value, ["type"], ["format", "minLength", "pattern"])
     && (!Object.hasOwn(value, "format") || value.format === "uuid" || value.format === "date-time")
     && (!Object.hasOwn(value, "minLength") || typeof value.minLength === "number"

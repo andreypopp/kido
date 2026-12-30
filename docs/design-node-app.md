@@ -2114,10 +2114,13 @@ grants access. Column constraints check UTF-8, UUIDs and timestamps
 without replacing the text. SQLite applies these constraints on writes
 and checks the stored rows during the integrity check at open. The
 exact stored text identifies a row. A declared `INT`
-column is a boolean. A declared `INTEGER` column holds a nonnegative
-integer in the exact range of a JavaScript number. This distinction
-keeps the SQLite row ID and numeric expressions such as a sum numeric,
-even when the result is zero or one.
+column is a boolean. A declared `INTEGER` column holds a signed
+integer from -9007199254740991 to 9007199254740991, the exact range of
+a JavaScript number. This distinction keeps the SQLite row ID and
+numeric expressions such as a sum numeric, even when the result is zero
+or one. A `number` field declares a `REAL` column with finite values
+only. SQLite stores an integer such as 1 in this column as a real. The
+bundled SQLite returns a stored negative zero as zero.
 
 `ko_app_broker/src/storage/sql/query.rs` keeps the SQLite authorizer
 in effect from preparation through execution. Service SQL can read and

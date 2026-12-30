@@ -89,6 +89,17 @@ safe in JavaScript. Reject an unsafe integer result or count instead of
 rounding it. A tagged real is already binary64. Preserve its bits, even
 for negative zero or an integer-valued real such as `1e20`.
 
+In a definition, `int()` makes a column of signed safe integers and
+`num()` makes a column of finite reals. Both can be required, optional
+or nullable. The SDK sends 1 as an integer, and a `num()` column stores
+it as a real. A read returns a JavaScript number in both cases. The
+rule for integer inputs applies to every parameter. The SDK thus
+rejects an integer-valued number outside the safe range, such as 1e20,
+also for a `num()` column. An SQL expression can store such a value, and
+a read returns it. The bundled SQLite does not keep the sign of zero in
+a stored column, so -0 comes back as 0. A parameter or an expression
+can still carry negative zero.
+
 `watch` returns a handle synchronously. Its one iterator starts the
 query at the first `next()`, not when the caller creates the handle.
 Closing before that call sends nothing. At most 16 watches can start or

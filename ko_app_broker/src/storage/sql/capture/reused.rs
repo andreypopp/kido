@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{Changes, HEAP, HEAP_DDL, MAX_MUTATIONS, Mutation, log_body, read_log};
 use crate::{
-    ivm_plan::{Kind, SourceSpec},
+    ivm_plan::{INTEGERS, Kind, SourceSpec},
     storage::{
         function_error,
         sql::Scalar,
@@ -411,10 +411,10 @@ impl Images {
                 let value = match (ctx.get_raw(index.saturating_add(HEADER_ARGS)), column.kind) {
                     (ValueRef::Null, _) if column.nullable => Scalar::Null,
                     (ValueRef::Integer(value @ (0 | 1)), Kind::Bool) => Scalar::Boolean(value == 1),
-                    (
-                        ValueRef::Integer(value @ 0..=9_007_199_254_740_991),
-                        Kind::NonNegativeInteger,
-                    ) => Scalar::Integer(value),
+                    (ValueRef::Integer(value), Kind::Integer) if INTEGERS.contains(&value) => {
+                        Scalar::Integer(value)
+                    }
+                    (ValueRef::Real(value), Kind::Real) if value.is_finite() => Scalar::Real(value),
                     (ValueRef::Text(bytes), Kind::Text) => {
                         left = left.checked_sub(bytes.len())?;
                         let text = std::str::from_utf8(bytes).ok()?;

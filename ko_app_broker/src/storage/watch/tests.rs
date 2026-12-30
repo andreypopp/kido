@@ -288,11 +288,11 @@ fn oracle(tx: &Transaction<'_>, query: &Statement, client: &Client) -> rusqlite:
 #[test]
 fn sales_workloads_reconstruct_every_commit() {
     for direct in [false, true] {
-        check_sales_workloads(direct);
+        check_sales_workloads(direct, &[]);
     }
 }
 
-fn check_sales_workloads(direct: bool) {
+fn check_sales_workloads(direct: bool, extra: &[&str]) {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
     let trace = sales::trace::small();
@@ -324,8 +324,18 @@ fn check_sales_workloads(direct: bool) {
         }
     }
     let mut patches = 0;
-    for step in trace.changes {
-        publish_sales(&mut db, &mut registry, &step.batch, direct);
+    let steps = trace
+        .changes
+        .into_iter()
+        .map(|step| Ok(step.batch))
+        .chain(extra.iter().map(|sql| Err(statement(sql, vec![]))));
+    for step in steps {
+        match step {
+            Ok(batch) => publish_sales(&mut db, &mut registry, &batch, direct),
+            Err(write) => {
+                publish_images(&mut db, &mut registry, &[write], true, direct, |_| {});
+            }
+        }
         db.store
             .transaction(WAIT, |tx| {
                 for (query, client) in &mut watchers {
@@ -336,6 +346,12 @@ fn check_sales_workloads(direct: bool) {
                         patches = usize::saturating_add(patches, 1);
                     }
                     client.apply(next);
+                    assert_eq!(
+                        registry.plan(peer(1), client.watch).unwrap(),
+                        WatchPlan::Incremental,
+                        "{}",
+                        query.sql
+                    );
                     oracle(tx, query, client)?;
                 }
                 Ok(())
@@ -1954,6 +1970,332 @@ fn table_and_new_functions_use_the_sqlite_plan() {
             registry.plan(peer(1), client.watch).unwrap(),
             WatchPlan::Sqlite,
             "{sql}"
+        );
+    }
+}
+
+const READING: &[u8] =
+    br#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
+    "properties":{"id":{"type":"string","format":"uuid"},"tag":{"type":"string"},
+    "n":{"type":"integer"},"x":{"type":"number"}},"required":["id","tag"]}}"#;
+const MAX: i64 = 9_007_199_254_740_991;
+
+fn readings() -> (Project, Database, Service, Registry) {
+    let project = Project::new();
+    let (mut db, service, registry) = setup(&project);
+    db.store
+        .transaction(WAIT, |tx| {
+            sql::define(tx, &service, &decode(READING).unwrap())
+        })
+        .unwrap();
+    (project, db, service, registry)
+}
+
+fn reading(n: u32, tag: &str, value: &str, x: &str) -> String {
+    format!(
+        r#"INSERT INTO "sales.reading" (id,tag,n,x) VALUES ('00000000-0000-4000-8000-{n:012}','{tag}',{value},{x})"#
+    )
+}
+
+// Runs with the trigger's direct capture and with key probes.
+fn check_readings(queries: &[(Statement, WatchPlan)], updates: &[Vec<String>]) {
+    for direct in [true, false] {
+        let (_project, mut db, service, mut registry) = readings();
+        // One peer can hold 16 watches.
+        let mut clients = queries
+            .iter()
+            .zip(0u64..)
+            .map(|((query, _), index)| {
+                let owner = peer(index.checked_div(16).unwrap().checked_add(1).unwrap());
+                let outcome = open_watch(&mut db, &mut registry, owner, &service, query.clone());
+                (owner, Client::new(outcome))
+            })
+            .collect::<Vec<_>>();
+        for commands in std::iter::once(None).chain(updates.iter().map(Some)) {
+            if let Some(commands) = commands {
+                let statements = commands
+                    .iter()
+                    .map(|sql| statement(sql, vec![]))
+                    .collect::<Vec<_>>();
+                if direct {
+                    let (_, changes, images) = db
+                        .capture_write_projected(&service, &mut registry, &statements)
+                        .unwrap();
+                    registry.commit_projected(changes, images);
+                } else {
+                    publish(&mut db, &mut registry, &statements, true);
+                }
+            }
+            db.store
+                .transaction(WAIT, |tx| {
+                    for ((query, expected), (owner, client)) in queries.iter().zip(&mut clients) {
+                        let owner = *owner;
+                        client.apply(
+                            registry
+                                .next(tx, owner, client.watch, Some(client.version))
+                                .unwrap(),
+                        );
+                        assert_eq!(
+                            registry.plan(owner, client.watch).unwrap(),
+                            *expected,
+                            "direct={direct} {} after {commands:?}",
+                            query.sql
+                        );
+                        oracle(tx, query, client)?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(registry.stats().reseeds, 0);
+    }
+}
+
+fn incremental<const N: usize>(queries: [&str; N]) -> Vec<(Statement, WatchPlan)> {
+    queries
+        .map(|sql| (statement(sql, vec![]), WatchPlan::Incremental))
+        .into()
+}
+
+fn signed_sum_updates() -> [Vec<String>; 5] {
+    [
+        vec![
+            reading(1, "a", "5", "NULL"),
+            reading(2, "a", "-5", "NULL"),
+            reading(3, "b", "-7", "NULL"),
+            reading(4, "b", "-8", "NULL"),
+            reading(5, "c", "NULL", "NULL"),
+        ],
+        vec![
+            reading(6, "c", "-1", "NULL"),
+            reading(7, "a", "NULL", "NULL"),
+        ],
+        vec![r#"UPDATE "sales.reading" SET n=-n WHERE tag='b'"#.into()],
+        vec![r#"UPDATE "sales.reading" SET n=NULL WHERE tag='c'"#.into()],
+        vec![r#"DELETE FROM "sales.reading" WHERE n IS NOT NULL"#.into()],
+    ]
+}
+
+#[test]
+fn single_sum_of_signed_integers_matches_sqlite() {
+    check_readings(
+        &incremental([
+            r#"SELECT tag, sum(n) AS s FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+            r#"SELECT sum(n) AS s FROM "sales.reading""#,
+        ]),
+        &signed_sum_updates(),
+    );
+}
+
+#[test]
+fn signed_sums_with_other_aggregates_match_sqlite() {
+    check_readings(
+        &incremental([
+            r#"SELECT tag, sum(n) AS s, count(n) AS c FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+            r#"SELECT sum(n) AS s, count(*) AS c, min(n) AS low FROM "sales.reading""#,
+        ]),
+        &signed_sum_updates(),
+    );
+}
+
+#[test]
+fn sums_above_the_safe_range_keep_their_sign() {
+    check_readings(
+        &incremental([
+            r#"SELECT tag, sum(n) AS s, count(*) AS c FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+        ]),
+        &[vec![
+            reading(1, "up", &MAX.to_string(), "NULL"),
+            reading(2, "up", &MAX.to_string(), "NULL"),
+            reading(3, "down", &(-MAX).to_string(), "NULL"),
+            reading(4, "down", &(-MAX).to_string(), "NULL"),
+        ]],
+    );
+}
+
+#[test]
+fn signed_extremes_order_having_and_filters_match_sqlite() {
+    let mut queries = vec![
+        (
+            statement(
+                r#"SELECT tag, min(n) AS low, max(n) AS high FROM "sales.reading" GROUP BY tag HAVING min(n) < ? ORDER BY max(n) DESC, tag"#,
+                vec![Scalar::Integer(-1)],
+            ),
+            WatchPlan::Incremental,
+        ),
+        (
+            statement(
+                r#"SELECT id, n FROM "sales.reading" WHERE n >= ? AND n <= ? ORDER BY n, id"#,
+                vec![Scalar::Integer(-MAX), Scalar::Integer(MAX)],
+            ),
+            WatchPlan::Incremental,
+        ),
+        (
+            statement(
+                r#"SELECT id FROM "sales.reading" WHERE n < ? ORDER BY n DESC, id"#,
+                vec![Scalar::Integer(-1)],
+            ),
+            WatchPlan::Incremental,
+        ),
+    ];
+    queries.extend(incremental([
+        r#"SELECT min(n) AS low, max(n) AS high FROM "sales.reading""#,
+    ]));
+    check_readings(
+        &queries,
+        &[
+            vec![
+                reading(1, "a", &(-MAX).to_string(), "NULL"),
+                reading(2, "a", &MAX.to_string(), "NULL"),
+                reading(3, "b", "-3", "NULL"),
+                reading(4, "b", "0", "NULL"),
+                reading(5, "c", "4", "NULL"),
+            ],
+            vec![r#"UPDATE "sales.reading" SET n=-n"#.into()],
+            vec![r#"DELETE FROM "sales.reading" WHERE n IN (9007199254740991, 3)"#.into()],
+        ],
+    );
+}
+
+#[test]
+fn number_columns_stay_incremental_only_as_bare_outputs_and_counts() {
+    let mut queries = incremental([
+        r#"SELECT id, x FROM "sales.reading" ORDER BY id"#,
+        r#"SELECT * FROM "sales.reading" ORDER BY id"#,
+        r#"SELECT tag, count(x) AS c FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+        r#"SELECT count(x) AS c FROM "sales.reading""#,
+        r#"SELECT a.id, b.x FROM "sales.reading" AS a LEFT JOIN "sales.reading" AS b ON a.tag=b.id ORDER BY a.id, b.id"#,
+    ]);
+    let refused = [
+        r#"SELECT id FROM "sales.reading" WHERE x > 0 ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE x IS NULL ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE x IN (1, 2) ORDER BY id"#,
+        r#"SELECT count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY c"#,
+        r#"SELECT x, count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY x"#,
+        r#"SELECT id FROM "sales.reading" ORDER BY x, id"#,
+        r#"SELECT x AS v, id FROM "sales.reading" ORDER BY v, id"#,
+        r#"SELECT DISTINCT x FROM "sales.reading" ORDER BY x"#,
+        r#"SELECT DISTINCT * FROM "sales.reading" ORDER BY id, tag, n, x"#,
+        r#"SELECT id FROM "sales.reading" WHERE x = NULL ORDER BY id"#,
+        r#"SELECT sum(x) AS v FROM "sales.reading""#,
+        r#"SELECT min(x) AS v FROM "sales.reading""#,
+        r#"SELECT max(x) AS v FROM "sales.reading""#,
+        r#"SELECT tag, count(*) AS c FROM "sales.reading" GROUP BY tag HAVING max(x) > 1 ORDER BY tag"#,
+        r#"SELECT a.id AS l, b.id AS r FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.x=b.x ORDER BY a.id, b.id"#,
+    ];
+    queries.extend(refused.map(|sql| (statement(sql, vec![]), WatchPlan::Sqlite)));
+    queries.push((
+        statement(
+            r#"SELECT id FROM "sales.reading" WHERE tag = ? OR x = ? ORDER BY id"#,
+            vec![Scalar::Text("a".into()), Scalar::Integer(1)],
+        ),
+        WatchPlan::Sqlite,
+    ));
+    queries.push((
+        statement(
+            r#"SELECT id FROM "sales.reading" WHERE n = ? ORDER BY id"#,
+            vec![Scalar::Real(1.0)],
+        ),
+        WatchPlan::Sqlite,
+    ));
+    check_readings(
+        &queries,
+        &[
+            vec![
+                reading(1, "a", "1", "1"),
+                reading(2, "a", "2", "2.0"),
+                reading(3, "b", "NULL", "1.5"),
+                reading(4, "b", "-1", "-0.0"),
+                reading(5, "c", "0", "NULL"),
+            ],
+            vec![r#"UPDATE "sales.reading" SET x=-3.25 WHERE tag='a'"#.into()],
+            // Row 5 finds row 3, then loses it.
+            vec![r#"UPDATE "sales.reading" SET tag='00000000-0000-4000-8000-000000000003' WHERE tag='c'"#.into()],
+            vec![r#"DELETE FROM "sales.reading" WHERE id='00000000-0000-4000-8000-000000000003'"#.into()],
+            vec![r#"UPDATE "sales.reading" SET tag='c' WHERE id='00000000-0000-4000-8000-000000000005'"#.into()],
+            vec![r#"UPDATE "sales.reading" SET x=-0.0, n=NULL WHERE tag='b'"#.into()],
+            vec![r#"DELETE FROM "sales.reading" WHERE tag!='c'"#.into()],
+        ],
+    );
+}
+
+fn overflow_inserts(positive: u32, negative: u32) -> Statement {
+    statement(
+        &format!(
+            r#"WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM c WHERE i<{total})
+            INSERT INTO "sales.reading" (id,tag,n) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 't', CASE WHEN i<={positive} THEN {MAX} ELSE -{MAX} END FROM c"#,
+            total = positive.checked_add(negative).unwrap()
+        ),
+        vec![],
+    )
+}
+
+#[test]
+fn a_sum_whose_magnitude_does_not_fit_goes_to_sqlite() {
+    let query = statement(
+        r#"SELECT sum(n) AS s, count(*) AS c FROM "sales.reading""#,
+        vec![],
+    );
+    let (_project, mut db, service, mut registry) = readings();
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let (_, changes, images) = db
+        .capture_write_projected(&service, &mut registry, &[overflow_inserts(513, 513)])
+        .unwrap();
+    registry.commit_projected(changes, images);
+    db.store
+        .transaction(WAIT, |tx| {
+            client.apply(
+                registry
+                    .next(tx, peer(1), client.watch, Some(client.version))
+                    .unwrap(),
+            );
+            assert_eq!(
+                registry.plan(peer(1), client.watch).unwrap(),
+                WatchPlan::Sqlite
+            );
+            oracle(tx, &query, &client)
+        })
+        .unwrap();
+
+    let (_project, mut db, service, mut registry) = readings();
+    let client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let (_, changes, images) = db
+        .capture_write_projected(&service, &mut registry, &[overflow_inserts(1025, 1025)])
+        .unwrap();
+    registry.commit_projected(changes, images);
+    db.store
+        .transaction(WAIT, |tx| {
+            let oracle = sql::execute(tx, &query, sql::Mode::Watch).unwrap_err();
+            assert!(oracle.to_string().contains("integer overflow"), "{oracle}");
+            let next = registry.next(tx, peer(1), client.watch, Some(client.version));
+            assert!(matches!(next, Err(WatchError::Rejected)), "{next:?}");
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn sales_workloads_stay_incremental_with_negative_amounts() {
+    for direct in [false, true] {
+        check_sales_workloads(
+            direct,
+            &[
+                r#"UPDATE "sales.order" SET amountCents=-amountCents-1 WHERE status='open'"#,
+                r#"INSERT INTO "sales.order" (id,customerId,amountCents,status) SELECT '00000000-0000-4000-9000-000000000001', id, -9007199254740991, 'open' FROM "sales.customer" LIMIT 1"#,
+                r#"DELETE FROM "sales.order" WHERE amountCents < -1000"#,
+            ],
         );
     }
 }

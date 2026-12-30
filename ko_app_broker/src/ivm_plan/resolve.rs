@@ -8,7 +8,7 @@ use super::{
     Source, SourceSpec, Window, WindowValue,
 };
 
-const INTEGER: Kind = Kind::NonNegativeInteger;
+const INTEGER: Kind = Kind::Integer;
 
 #[derive(Debug)]
 struct Scope<'a> {
@@ -112,7 +112,7 @@ impl<'a> Scopes<'a> {
             }
             syntax::Expr::Extreme(end, name) => {
                 let column = self.column(name)?;
-                if self.spec(column)?.kind == Kind::Bool {
+                if matches!(self.spec(column)?.kind, Kind::Bool | Kind::Real) {
                     return None;
                 }
                 Expr::Extreme(end, column)
@@ -347,6 +347,26 @@ impl Block<'_> {
                 .any(|expr| !matches!(expr, Expr::Column(_)))
     }
 
+    /// Whether a join, a filter, a group, an order or a DISTINCT compares a
+    /// number column, which the engine only outputs and counts.
+    fn compares_real(&self) -> bool {
+        let real = |column| {
+            self.scopes
+                .spec(column)
+                .is_some_and(|spec| spec.kind == Kind::Real)
+        };
+        let real_expr = |expr: &Expr| matches!(*expr, Expr::Column(column) if real(column));
+        self.joins.iter().any(|join| real(join.new))
+            || self.filters.iter().any(|term| {
+                term.clone()
+                    .map(&mut |atom| (!real(atom.column)).then_some(atom))
+                    .is_none()
+            })
+            || self.group.iter().any(|&column| real(column))
+            || self.order.iter().any(|(expr, ..)| real_expr(expr))
+            || self.distinct && self.outputs.exprs.iter().any(real_expr)
+    }
+
     /// Whether the order decides the place of every row.
     fn total(&self) -> Option<bool> {
         let ordered = |column| {
@@ -490,7 +510,10 @@ fn block<'a>(
         order,
         window,
     };
-    (block.total()? && (block.window.is_none() || !block.order.is_empty())).then_some(block)
+    (!block.compares_real()
+        && block.total()?
+        && (block.window.is_none() || !block.order.is_empty()))
+    .then_some(block)
 }
 
 /// Where each column of the sources is in a row of the joins.

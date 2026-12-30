@@ -768,13 +768,16 @@ fn checks_types_constraints_and_returning() {
     let (mut db, _, _) = item(&project);
     db.store.transaction(Duration::from_secs(8), |tx| {
         for (id, done, amount, label) in [
-            ("bad", "1", "10", "'ok'"), (A, "2", "10", "'ok'"), (A, "1", "-1", "'ok'"),
+            ("bad", "1", "10", "'ok'"), (A, "2", "10", "'ok'"), (A, "1", "-9007199254740992", "'ok'"),
             (A, "1", "9007199254740992", "'ok'"), (A, "1", "1.5", "'ok'"),
             (A, "1", "0", "'a'"), (A, "1", "0", "char(32,133)"),
             (A, "1", "0", "CAST(x'ff61' AS TEXT)"),
         ] {
             assert!(exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount,label) VALUES ('{id}',{done},{amount},{label})"#)).is_err());
         }
+        exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{B}',1,-9007199254740991)"#))?;
+        assert_eq!(exec(tx, r#"SELECT amount FROM "sales.item""#)?.rows, [vec![Scalar::Integer(-9_007_199_254_740_991)]]);
+        exec(tx, r#"DELETE FROM "sales.item""#)?;
         let result = exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{A}',1,9007199254740991) RETURNING rowid AS r, done AS d, +done AS e, amount AS a, label AS l"#))?;
         assert_eq!(result.row_count, 1);
         assert_eq!(result.rows, [vec![Scalar::Integer(1), Scalar::Boolean(true), Scalar::Integer(1), Scalar::Integer(9_007_199_254_740_991), Scalar::Null]]);
@@ -1172,5 +1175,171 @@ fn reads_json_table_functions_and_no_private_table() {
             Ok(())
         })
         .unwrap();
+    db.close().unwrap();
+}
+
+const READING: &str = r#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
+    "properties":{"id":{"type":"string","format":"uuid"},"x":{"type":"number"},
+    "y":{"anyOf":[{"type":"number"},{"type":"null"}]}},"required":["id","x"]}}"#;
+
+fn reading(tx: &Transaction<'_>, x: &str, y: &str) -> rusqlite::Result<QueryResult> {
+    exec(
+        tx,
+        &format!(r#"INSERT OR REPLACE INTO "sales.reading" (id,x,y) VALUES ('{A}',{x},{y})"#),
+    )
+}
+
+#[test]
+fn number_columns_store_finite_reals_only() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            define(tx, &service, &decode(READING.as_bytes()).unwrap())?;
+            for (input, stored) in [
+                ("1", 1.0),
+                ("1.7976931348623157e308", f64::MAX),
+                ("-1.7976931348623157e308", f64::MIN),
+            ] {
+                reading(tx, input, "NULL")?;
+                assert_eq!(
+                    exec(tx, r#"SELECT x,y FROM "sales.reading""#)?.rows,
+                    [vec![Scalar::Real(stored), Scalar::Null]]
+                );
+            }
+            for bad in ["9e999", "-9e999", "'abc'"] {
+                assert!(reading(tx, bad, "NULL").is_err(), "{bad}");
+                assert!(reading(tx, "1", bad).is_err(), "{bad}");
+            }
+            assert!(reading(tx, "NULL", "NULL").is_err());
+            execute(
+                tx,
+                &statement(
+                    r#"UPDATE "sales.reading" SET x=?"#,
+                    vec![Scalar::Real(-0.0)],
+                ),
+                Mode::Execute,
+            )?;
+            let rows = exec(tx, r#"SELECT x FROM "sales.reading""#)?.rows;
+            assert!(
+                matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [Scalar::Real(x)] if x.to_bits() == 0.0_f64.to_bits())),
+                "{rows:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+    let mut db = project.open();
+    let mut registry = Registry::new(db.id());
+    let definition = decode(br#"{"name":"both","schema":{"type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","format":"uuid"},"n":{"type":"integer"},"x":{"type":"number"}},
+        "required":["id","n","x"]}}"#).unwrap();
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            assert_eq!(
+                exec(tx, r#"SELECT x,y FROM "sales.reading""#)?.rows,
+                [vec![Scalar::Real(0.0), Scalar::Null]]
+            );
+            exec(
+                tx,
+                &format!(r#"INSERT INTO "sales.reading" (id,x) VALUES ('{B}',2)"#),
+            )?;
+            registry
+                .watch(
+                    tx,
+                    Peer::new(std::num::NonZeroU64::MIN),
+                    &service,
+                    statement(r#"SELECT id, x FROM "sales.reading" ORDER BY id"#, vec![]),
+                )
+                .map_err(|_| crate::storage::function_error("watch failed"))?;
+            define(tx, &service, &definition)?;
+            exec(
+                tx,
+                &format!(r#"INSERT INTO "sales.both" VALUES ('{A}',-1,-1)"#),
+            )?;
+            assert_eq!(
+                exec(tx, r#"SELECT n,x FROM "sales.both""#)?.rows,
+                [vec![Scalar::Integer(-1), Scalar::Real(-1.0)]]
+            );
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn projected_images_equal_the_stored_values_bit_for_bit() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let definition = decode(br#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","format":"uuid"},"n":{"type":"integer"},"x":{"type":"number"}},
+        "required":["id","n","x"]}}"#).unwrap();
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            define(tx, &service, &definition)
+        })
+        .unwrap();
+    let mut registry = Registry::new(db.id());
+    let peer = Peer::new(std::num::NonZeroU64::MIN);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            registry
+                .watch(
+                    tx,
+                    peer,
+                    &service,
+                    statement(
+                        r#"SELECT id, n, x FROM "sales.reading" ORDER BY id"#,
+                        vec![],
+                    ),
+                )
+                .map_err(|_| crate::storage::function_error("watch failed"))?;
+            Ok(())
+        })
+        .unwrap();
+    let insert = |n: i64, x: &str, params| {
+        statement(
+            &format!(r#"INSERT OR REPLACE INTO "sales.reading" (id,n,x) VALUES ('{A}',{n},{x})"#),
+            params,
+        )
+    };
+    for write in [
+        insert(-3, "?", vec![Scalar::Real(-0.0)]),
+        insert(4, "-0.0", vec![]),
+        insert(-9_007_199_254_740_991, "5", vec![]),
+        statement(
+            r#"UPDATE "sales.reading" SET x=?"#,
+            vec![Scalar::Real(-0.0)],
+        ),
+        insert(7, "1.5", vec![]),
+    ] {
+        let (_, changes, projected) = db
+            .capture_write_projected(&service, &mut registry, &[write])
+            .unwrap();
+        let images = &projected["sales.reading"];
+        let columns = images
+            .spec
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let stored = db
+            .store
+            .transaction(Duration::from_secs(8), |tx| {
+                exec(tx, &format!(r#"SELECT {columns} FROM "sales.reading""#))
+            })
+            .unwrap()
+            .rows;
+        // Debug text tells -0.0 from 0.0 and a real from an integer.
+        assert_eq!(
+            format!("{:?}", images.rows[A]),
+            format!("{:?}", stored.first()),
+            "{columns}"
+        );
+        registry.commit_projected(changes, projected);
+    }
     db.close().unwrap();
 }

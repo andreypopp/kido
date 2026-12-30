@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use super::{
-    Atom, Column, Comparison, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
+    Atom, Column, Comparison, INTEGERS, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
     SourceSpec, Test, WindowValue,
 };
 use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Ordered};
@@ -125,10 +125,10 @@ impl Input {
         for (value, &(kind, nullable)) in row.iter().zip(&self.columns) {
             let valid = match (value, kind) {
                 (Value::Null, _) => nullable,
-                (Value::Text(_), Kind::Text) | (Value::Bool(_), Kind::Bool) => true,
-                (Value::Integer(n), Kind::NonNegativeInteger) => {
-                    (0..=9_007_199_254_740_991).contains(n)
-                }
+                (Value::Text(_), Kind::Text)
+                | (Value::Bool(_), Kind::Bool)
+                | (Value::Real(_), Kind::Real) => true,
+                (Value::Integer(n), Kind::Integer) => INTEGERS.contains(n),
                 _ => false,
             };
             if !valid {

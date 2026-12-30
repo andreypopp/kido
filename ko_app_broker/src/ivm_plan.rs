@@ -27,8 +27,13 @@ pub struct ColumnSpec {
 pub enum Kind {
     Text,
     Bool,
-    NonNegativeInteger,
+    Integer,
+    Real,
 }
+
+/// The integers that every client of a watch can hold exactly.
+pub(crate) const INTEGERS: std::ops::RangeInclusive<i64> =
+    -9_007_199_254_740_991..=9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterKind {

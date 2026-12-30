@@ -32,7 +32,7 @@ fn sales() -> [SourceSpec; 2] {
             &[
                 ("id", Text, false),
                 ("customerId", Text, false),
-                ("amountCents", NonNegativeInteger, false),
+                ("amountCents", Integer, false),
                 ("status", Text, false),
                 ("dueAt", Text, true),
             ],
@@ -243,7 +243,7 @@ fn grouped_count_keeps_hidden_keys() {
     let mut measurements = source(
         "measurements",
         &[
-            ("amount", Kind::NonNegativeInteger, false),
+            ("amount", Kind::Integer, false),
             ("region", Kind::Text, true),
             ("id", Kind::Text, false),
             ("label", Kind::Text, true),
@@ -512,7 +512,7 @@ fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
         &[
             ("id", Kind::Text, false),
             ("ref", Kind::Text, true),
-            ("n", Kind::NonNegativeInteger, false),
+            ("n", Kind::Integer, false),
         ],
     )];
     let sql = "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.ref=b.id ORDER BY a.id";
@@ -600,7 +600,7 @@ fn shop() -> [SourceSpec; 2] {
             &[
                 ("id", Text, false),
                 ("customerId", Text, false),
-                ("amountCents", NonNegativeInteger, true),
+                ("amountCents", Integer, true),
                 ("status", Text, false),
                 ("done", Bool, false),
                 ("dueAt", Text, true),
@@ -626,9 +626,9 @@ fn database() -> Connection {
         CREATE TABLE "sales.customer" (id TEXT PRIMARY KEY, region TEXT, name TEXT) STRICT;
         INSERT INTO "sales.customer" VALUES
             ('c1','north','n1'), ('c2','south','n2'), ('c3','north','n3');
-        INSERT INTO "sales.order" VALUES ('o1','c1',5,'a',1,'d1'), ('o2','c1',NULL,'a',0,NULL),
-            ('o3','c2',7,'b',0,'d2'), ('o4','c9',1,'c',1,'d0'), ('o5','c3',9,'b',1,NULL),
-            ('c1','c2',2,'c',0,'d3');
+        INSERT INTO "sales.order" VALUES ('o1','c1',-5,'a',1,'d1'), ('o2','c1',NULL,'a',0,NULL),
+            ('o3','c2',7,'b',0,'d2'), ('o6','c2',-7,'b',1,'d5'), ('o4','c9',1,'c',1,'d0'), ('o5','c3',9,'b',1,NULL),
+            ('c1','c2',-2,'c',0,'d3');
         "#,
     )
     .unwrap();
@@ -782,11 +782,11 @@ fn every_accepted_combination_of_clauses_matches_sqlite_after_seed_and_step() {
     after
         .execute_batch(
             r#"
-            UPDATE "sales.order" SET status='a', amountCents=8 WHERE id='o3';
+            UPDATE "sales.order" SET status='a', amountCents=-8 WHERE id='o3';
             UPDATE "sales.customer" SET region='west' WHERE id='c1';
             DELETE FROM "sales.order" WHERE id='o1';
             DELETE FROM "sales.customer" WHERE id='c3';
-            INSERT INTO "sales.order" VALUES ('o0','c2',3,'b',0,'d4');
+            INSERT INTO "sales.order" VALUES ('o0','c2',-3,'b',0,'d4');
             "#,
         )
         .unwrap();

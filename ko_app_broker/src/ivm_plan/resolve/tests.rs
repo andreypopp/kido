@@ -1,7 +1,7 @@
 use super::*;
 use crate::ivm_plan::{Comparison, Test};
 
-fn specs() -> [SourceSpec; 2] {
+fn specs() -> [SourceSpec; 3] {
     let spec = |name: &str, columns: &[(&str, Kind, bool)]| SourceSpec {
         name: name.into(),
         primary_key: 0,
@@ -32,6 +32,14 @@ fn specs() -> [SourceSpec; 2] {
                 ("id", Kind::Text, false),
                 ("region", Kind::Text, false),
                 ("name", Kind::Text, false),
+            ],
+        ),
+        spec(
+            "sales.reading",
+            &[
+                ("id", Kind::Text, false),
+                ("tag", Kind::Text, false),
+                ("x", Kind::Real, true),
             ],
         ),
     ]
@@ -231,6 +239,21 @@ fn accepted() -> Vec<(&'static str, Vec<ParameterKind>, &'static str)> {
             vec![Null],
             r#"scan t0 [0, 3]; filter n0 c1 = null; map n1 [0]; sink id by c0 asc first"#,
         ),
+        (
+            r#"SELECT x, id FROM "sales.reading" ORDER BY id"#,
+            vec![],
+            r#"scan t2 [0, 2]; map n0 [1, 0]; sink x,id by c1 asc first"#,
+        ),
+        (
+            r#"SELECT * FROM "sales.reading" ORDER BY id"#,
+            vec![],
+            r#"scan t2 [0, 1, 2]; map n0 [0, 1, 2]; sink id,tag,x by c0 asc first"#,
+        ),
+        (
+            r#"SELECT tag, count(x) AS n FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+            vec![],
+            r#"scan t2 [0, 1, 2]; aggregate n0 [1] [Count(2)]; map n1 [0, 2]; sink tag,n by c0 asc first"#,
+        ),
     ]
 }
 
@@ -340,7 +363,69 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
             vec![Text],
         ),
     ]);
+    let reading = r#"SELECT id FROM "sales.reading" ORDER BY id"#;
+    let pair = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.tag=b.tag ORDER BY a.id,b.id"#;
+    let tagged = r#"SELECT id FROM "sales.reading" WHERE tag IS NULL ORDER BY id"#;
+    let counted = r#"SELECT tag, count(x) AS n FROM "sales.reading" GROUP BY tag HAVING count(x)>0 ORDER BY tag"#;
+    let distinct = r#"SELECT DISTINCT * FROM "sales.order" ORDER BY id,customerId,amountCents,status,done,dueAt"#;
+    cases.extend([
+        // A number column: the join key, then WHERE.
+        edit(pair, "a.tag=b.tag", "a.x=b.x"),
+        edit(tagged, "tag IS", "x IS"),
+        edit(&tagged.replace("IS NULL", "= NULL"), "tag =", "x ="),
+        edit(&tagged.replace("IS NULL", "IN (NULL)"), "tag IN", "x IN"),
+        // ORDER BY, also through an output name.
+        edit(reading, "BY id", "BY x, id"),
+        edit(
+            r#"SELECT tag AS v, id FROM "sales.reading" ORDER BY v, id"#,
+            "tag AS",
+            "x AS",
+        ),
+        // Aggregates, also in HAVING.
+        edit(counted, "count(x) AS", "sum(x) AS"),
+        edit(counted, "count(x) AS", "min(x) AS"),
+        edit(counted, "count(x) AS", "max(x) AS"),
+        edit(counted, "HAVING count(x)", "HAVING max(x)"),
+        // GROUP BY and DISTINCT, which the total order also refuses; see
+        // `compares_real_in_each_place`.
+        edit(counted, "BY tag HAVING", "BY x HAVING"),
+        edit(distinct, "\"sales.order\"", "\"sales.reading\""),
+    ]);
     cases
+}
+
+#[test]
+fn compares_real_in_each_place() {
+    let specs = specs();
+    let sql = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.tag=b.tag ORDER BY a.id,b.id"#;
+    const X: Column = Column {
+        source: 1,
+        index: 2,
+    };
+    type Edit = fn(&mut Block<'_>);
+    let edits: [(&str, Edit); 5] = [
+        ("join key", |block| block.joins.first_mut().unwrap().new = X),
+        ("WHERE", |block| {
+            block.filters.push(Predicate::Atom(Atom {
+                column: X,
+                test: Test::Null { negated: false },
+            }));
+        }),
+        ("GROUP BY", |block| block.group.push(X)),
+        ("ORDER BY", |block| {
+            block.order.push((Expr::Column(X), false, false));
+        }),
+        ("DISTINCT", |block| {
+            block.distinct = true;
+            block.outputs.exprs.push(Expr::Column(X));
+        }),
+    ];
+    for (place, edit) in edits {
+        let mut block = block(sql, syntax::parse(sql).unwrap(), &[], &specs).unwrap();
+        assert!(!block.compares_real(), "{place}");
+        edit(&mut block);
+        assert!(block.compares_real(), "{place}");
+    }
 }
 
 #[test]

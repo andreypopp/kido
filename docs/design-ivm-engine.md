@@ -84,11 +84,13 @@ the group operator. Keep the state of a hidden group, because a later
 change can make it visible. A group that crosses the boundary enters or
 leaves the ordered result as an ordinary insertion or retraction.
 
-Only nonnegative integer amounts are eligible for an incremental sum.
-If the total fits a signed SQLite integer, every partial sum of the
-current rows fits too, in any scan order. A check of the total alone
-would not establish this for mixed signs. The caller must also check
-the range of the result codec.
+An incremental sum accepts signed integers. For each group, keep the
+sum and the magnitude, which is the sum of the absolute values. If the
+magnitude fits a signed SQLite integer, every partial sum of the
+current rows fits too, in any scan order. Otherwise fail the step.
+With mixed signs a total can fit while SQLite reports an overflow for
+a partial sum, and that depends on the scan order. The caller must also
+check the range of the column type and of the result codec.
 
 An equality join indexes both inputs by join key. Join the left changes
 with the old right input and the right changes with the new left input.
@@ -218,9 +220,10 @@ instead. `DISTINCT` does not change `MIN` or `MAX`.
 For `AVG`, retain the exact integer sum and the count of values that are
 not null. `Totals::count` is that count only if the input has no nulls.
 Call `average` only for output. It divides as SQLite does when
-all inputs are integers and their sum fits a signed 64-bit integer. Do
-not store the quotient or compute a new average from an old one. If the
-sum does not fit, use SQLite, which continues with an approximation.
+all inputs are integers and the sum of their absolute values fits a
+signed 64-bit integer. Do not store the quotient or compute a new
+average from an old one. If that sum does not fit, use SQLite, which
+can continue with an approximation.
 
 ## Duplicates, ties and nested limits
 

@@ -114,10 +114,11 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
 - Select columns, `*`, `alias.*`, `COUNT(*)`, `COUNT(column)`,
   `SUM(column)`, `MIN(column)` or `MAX(column)`. Expand `*` in source
   order. Within each source, use the order of the columns in the
-  verified SQLite table. A sum needs a nonnegative integer column. A
-  minimum or maximum needs a text or nonnegative integer column. A
-  query can combine several aggregates. An aggregate with `DISTINCT`
-  uses SQLite. Use `AS` for aliases. With grouping, select only group
+  verified SQLite table. A sum needs an integer column. A minimum or
+  maximum needs a text or integer column. A `REAL` column can only be
+  an output column or the argument of `COUNT`. Any other use selects
+  SQLite. A query can combine several aggregates. An aggregate with
+  `DISTINCT` uses SQLite. Use `AS` for aliases. With grouping, select only group
   columns and aggregates. A global aggregate has at most one row.
   `DISTINCT` applies only to a projection without grouping or aggregates.
 - Combine `WHERE` terms with `AND`, `OR` and up to 16 levels of

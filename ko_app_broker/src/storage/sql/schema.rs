@@ -73,7 +73,8 @@ pub(in crate::storage) fn column_spec(
     };
     let kind = match ty {
         FieldType::Boolean {} => Kind::Bool,
-        FieldType::Integer {} => Kind::NonNegativeInteger,
+        FieldType::Integer {} => Kind::Integer,
+        FieldType::Number {} => Kind::Real,
         FieldType::String { .. } => Kind::Text,
     };
     ColumnSpec {
@@ -155,6 +156,7 @@ impl Table {
             let storage = match ty {
                 FieldType::Boolean {} => "INT",
                 FieldType::Integer {} => "INTEGER",
+                FieldType::Number {} => "REAL",
                 FieldType::String { .. } => "TEXT",
             };
             let col = format!("\"{name}\"");
@@ -167,8 +169,11 @@ impl Table {
             }
             match ty {
                 FieldType::Boolean {} => ddl.push_str(&format!(" CHECK ({col} IN (0, 1))")),
-                FieldType::Integer {} => {
-                    ddl.push_str(&format!(" CHECK ({col} BETWEEN 0 AND 9007199254740991)"))
+                FieldType::Integer {} => ddl.push_str(&format!(
+                    " CHECK ({col} BETWEEN -9007199254740991 AND 9007199254740991)"
+                )),
+                FieldType::Number {} => {
+                    ddl.push_str(&format!(" CHECK ({col} > -9e999 AND {col} < 9e999)"))
                 }
                 FieldType::String {
                     format: Some(format),
