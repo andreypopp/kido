@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 
+mod bag;
 mod builder;
 mod group;
 
@@ -9,14 +10,20 @@ pub(crate) use builder::with_sorted_batches;
 pub(crate) use builder::{BatchBuilder, BatchMode};
 mod join;
 mod ordered;
+mod ordered_bag;
+mod outer;
 mod semi;
 mod set;
+mod top_k;
 
 pub use group::{Group, Totals, average};
 pub use join::Join;
 pub use ordered::Ordered;
+pub use ordered_bag::OrderedBag;
+pub use outer::{OuterJoin, OuterKind};
 pub use semi::{SemiJoin, SemiKind};
 pub use set::{SetKind, SetOperation};
+pub use top_k::TopK;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {

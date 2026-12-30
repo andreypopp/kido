@@ -1,0 +1,438 @@
+use super::*;
+use crate::ivm_plan::{Comparison, Test};
+
+fn specs() -> [SourceSpec; 3] {
+    let spec = |name: &str, columns: &[(&str, Kind, bool)]| SourceSpec {
+        name: name.into(),
+        primary_key: 0,
+        columns: columns
+            .iter()
+            .map(|&(name, kind, nullable)| ColumnSpec {
+                name: name.into(),
+                kind,
+                nullable,
+            })
+            .collect(),
+    };
+    [
+        spec(
+            "sales.order",
+            &[
+                ("id", Kind::Text, false),
+                ("customerId", Kind::Text, false),
+                ("amountCents", INTEGER, true),
+                ("status", Kind::Text, false),
+                ("done", Kind::Bool, false),
+                ("dueAt", Kind::Text, true),
+            ],
+        ),
+        spec(
+            "sales.customer",
+            &[
+                ("id", Kind::Text, false),
+                ("region", Kind::Text, false),
+                ("name", Kind::Text, false),
+            ],
+        ),
+        spec(
+            "sales.reading",
+            &[
+                ("id", Kind::Text, false),
+                ("tag", Kind::Text, false),
+                ("x", Kind::Real, true),
+            ],
+        ),
+    ]
+}
+
+fn operand(value: &Operand) -> String {
+    match value {
+        Operand::Parameter(index) => format!("${index}"),
+        Operand::Null => "null".into(),
+        Operand::Bool(value) => value.to_string(),
+        Operand::Integer(value) => value.to_string(),
+        Operand::Text(value) => format!("'{value}'"),
+    }
+}
+
+fn predicate(term: &Predicate<Atom<usize, Operand>>) -> String {
+    let list = |terms: &[_], between| {
+        let terms: Vec<_> = terms.iter().map(predicate).collect();
+        format!("({})", terms.join(between))
+    };
+    match term {
+        Predicate::And(terms) => list(terms, " and "),
+        Predicate::Or(terms) => list(terms, " or "),
+        Predicate::Atom(Atom { column, test }) => match test {
+            Test::Null { negated: false } => format!("c{column} is null"),
+            Test::Null { negated: true } => format!("c{column} is not null"),
+            Test::In(values) => {
+                let values: Vec<_> = values.iter().map(operand).collect();
+                format!("c{column} in {}", values.join(","))
+            }
+            Test::Compare(comparison, value) => {
+                let comparison = match comparison {
+                    Comparison::Equal => "=",
+                    Comparison::NotEqual => "!=",
+                    Comparison::Less => "<",
+                    Comparison::LessOrEqual => "<=",
+                    Comparison::Greater => ">",
+                    Comparison::GreaterOrEqual => ">=",
+                };
+                format!("c{column} {comparison} {}", operand(value))
+            }
+        },
+    }
+}
+
+/// One node per part, `;` between them, then the sink.
+fn render(plan: &Plan) -> String {
+    let mut parts: Vec<String> = plan
+        .nodes
+        .iter()
+        .map(|node| match node {
+            &Node::Scan { source } => {
+                let source = plan.sources.get(source).unwrap();
+                format!("scan t{} {:?}", source.schema, source.required)
+            }
+            Node::Filter {
+                input,
+                predicate: term,
+            } => {
+                format!("filter n{input} {}", predicate(term))
+            }
+            Node::Join {
+                kind,
+                left,
+                right,
+                left_key,
+                right_key,
+            } => format!("{kind:?} join n{left} n{right} c{left_key}=c{right_key}"),
+            Node::Aggregate {
+                input,
+                keys,
+                metrics,
+            } => format!("aggregate n{input} {keys:?} {metrics:?}"),
+            Node::Map { input, columns } => format!("map n{input} {columns:?}"),
+            Node::Distinct { input } => format!("distinct n{input}"),
+        })
+        .collect();
+    let order: Vec<_> = plan
+        .sink
+        .order
+        .iter()
+        .map(|term| {
+            let direction = if term.descending { "desc" } else { "asc" };
+            let nulls = if term.nulls_first { "first" } else { "last" };
+            format!("c{} {direction} {nulls}", term.column)
+        })
+        .collect();
+    let value = |value| match value {
+        WindowValue::Constant(value) => value.to_string(),
+        WindowValue::Parameter(index) => format!("${index}"),
+    };
+    let window = plan.sink.window.map_or(String::new(), |window| {
+        format!(
+            " limit {} offset {}",
+            value(window.limit),
+            value(window.offset)
+        )
+    });
+    parts.push(format!(
+        "sink {} by {}{window}",
+        plan.sink.names.join(","),
+        order.join(",")
+    ));
+    parts.join("; ")
+}
+
+fn accepted() -> Vec<(&'static str, Vec<ParameterKind>, &'static str)> {
+    use ParameterKind::{Bool, Integer, Null, Text};
+    vec![
+        (
+            r#"SELECT id FROM "sales.order" ORDER BY id"#,
+            vec![],
+            r#"scan t0 [0]; map n0 [0]; sink id by c0 asc first"#,
+        ),
+        (
+            r#"select * from "sales.customer" order by ID desc"#,
+            vec![],
+            r#"scan t1 [0, 1, 2]; map n0 [0, 1, 2]; sink id,region,name by c0 desc last"#,
+        ),
+        (
+            r#"SELECT o.* FROM "sales.order" AS o WHERE o.status='it''s' AND amountCents>=2 ORDER BY dueAt NULLS LAST, id"#,
+            vec![],
+            r#"scan t0 [0, 1, 2, 3, 4, 5]; filter n0 c3 = 'it's'; filter n1 c2 >= 2; map n2 [0, 1, 2, 3, 4, 5]; sink id,customerId,amountCents,status,done,dueAt by c5 asc last,c0 asc first"#,
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE done=true OR status IN ('a',NULL) ORDER BY id"#,
+            vec![],
+            r#"scan t0 [0, 3, 4]; filter n0 (c2 = true or c1 in 'a',null); map n1 [0]; sink id by c0 asc first"#,
+        ),
+        (
+            r#"SELECT o.id, c.name FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id WHERE c.region IS NOT NULL AND o.status!='x' ORDER BY o.id"#,
+            vec![],
+            r#"scan t0 [0, 1, 3]; filter n0 c2 != 'x'; scan t1 [0, 1, 2]; filter n2 c1 is not null; Inner join n1 n3 c1=c0; map n4 [0, 5]; sink id,name by c0 asc first"#,
+        ),
+        (
+            r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON c.id=o.customerId WHERE c.region IS NULL AND o.status<'x' ORDER BY o.id"#,
+            vec![],
+            r#"scan t0 [0, 1, 3]; scan t1 [0, 1]; Left join n0 n1 c1=c0; filter n2 c4 is null; filter n3 c2 < 'x'; map n4 [0]; sink id by c0 asc first"#,
+        ),
+        (
+            r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id LEFT OUTER JOIN "sales.order" AS p ON p.id=o.id ORDER BY o.id, c.id, p.id"#,
+            vec![],
+            r#"scan t0 [0, 1]; scan t1 [0]; scan t0 [0]; Inner join n0 n1 c1=c0; Left join n3 n2 c0=c0; map n4 [0, 2, 3]; sink id by c0 asc first,c1 asc first,c2 asc first"#,
+        ),
+        (
+            r#"SELECT status, count(*), count(amountCents) AS n, sum(amountCents) AS total, min(dueAt), max(dueAt) AS last_due FROM "sales.order" GROUP BY status HAVING sum(amountCents)>1 AND min(amountCents)<=9 ORDER BY count(amountCents) DESC, status"#,
+            vec![],
+            r#"scan t0 [0, 2, 3, 5]; aggregate n0 [2] [Count(1), Sum(1), Extreme(Min, 3), Extreme(Max, 3), Extreme(Min, 1)]; filter n1 c3 > 1; filter n2 c6 <= 9; map n3 [0, 1, 2, 3, 4, 5]; sink status,count(*),n,total,min(dueAt),last_due by c2 desc last,c0 asc first"#,
+        ),
+        (
+            r#"SELECT count(*) AS n FROM "sales.order" HAVING n>0"#,
+            vec![],
+            r#"scan t0 [0]; aggregate n0 [] []; filter n1 c0 > 0; map n2 [0]; sink n by "#,
+        ),
+        (
+            r#"SELECT c.region, sum(o.amountCents) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+            vec![],
+            r#"scan t0 [0, 1, 2]; scan t1 [0, 1]; Inner join n0 n1 c1=c0; aggregate n2 [4] [Sum(2)]; map n3 [0, 2]; sink region,sum(o.amountCents) by c0 asc first"#,
+        ),
+        (
+            r#"SELECT DISTINCT status FROM "sales.order" ORDER BY status"#,
+            vec![],
+            r#"scan t0 [0, 3]; map n0 [1]; distinct n1; sink status by c0 asc first"#,
+        ),
+        (
+            r#"SELECT DISTINCT status FROM "sales.order" GROUP BY status ORDER BY status"#,
+            vec![],
+            r#"scan t0 [0, 3]; aggregate n0 [1] []; map n1 [0]; distinct n2; sink status by c0 asc first"#,
+        ),
+        (
+            r#"SELECT status FROM "sales.order" ORDER BY dueAt, id LIMIT 3"#,
+            vec![],
+            r#"scan t0 [0, 3, 5]; map n0 [1, 2, 0]; sink status by c1 asc first,c2 asc first limit 3 offset 0"#,
+        ),
+        (
+            r#"SELECT id FROM "sales.order" ORDER BY id LIMIT ? OFFSET ?"#,
+            vec![Integer, Integer],
+            r#"scan t0 [0]; map n0 [0]; sink id by c0 asc first limit $0 offset $1"#,
+        ),
+        (
+            r#"SELECT id FROM "sales.order" ORDER BY id LIMIT ?, ?"#,
+            vec![Integer, Integer],
+            r#"scan t0 [0]; map n0 [0]; sink id by c0 asc first limit $1 offset $0"#,
+        ),
+        (
+            r#"SELECT status, count(*) FROM "sales.order" WHERE done=? AND amountCents>? GROUP BY status HAVING count(*)>? OR status=? ORDER BY status LIMIT ?"#,
+            vec![Bool, Integer, Integer, Text, Integer],
+            r#"scan t0 [0, 2, 3, 4]; filter n0 c3 = $0; filter n1 c1 > $1; aggregate n2 [2] []; filter n3 (c1 > $2 or c0 = $3); map n4 [0, 1]; sink status,count(*) by c0 asc first limit $4 offset 0"#,
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE status=$2 AND amountCents>$1 AND dueAt<$2 ORDER BY id LIMIT $3 OFFSET $1"#,
+            vec![Integer, Text, Integer],
+            r#"scan t0 [0, 2, 3, 5]; filter n0 c2 = $1; filter n1 c1 > $0; filter n2 c3 < $1; map n3 [0]; sink id by c0 asc first limit $2 offset $0"#,
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE status=? ORDER BY id"#,
+            vec![Null],
+            r#"scan t0 [0, 3]; filter n0 c1 = null; map n1 [0]; sink id by c0 asc first"#,
+        ),
+        (
+            r#"SELECT x, id FROM "sales.reading" ORDER BY id"#,
+            vec![],
+            r#"scan t2 [0, 2]; map n0 [1, 0]; sink x,id by c1 asc first"#,
+        ),
+        (
+            r#"SELECT * FROM "sales.reading" ORDER BY id"#,
+            vec![],
+            r#"scan t2 [0, 1, 2]; map n0 [0, 1, 2]; sink id,tag,x by c0 asc first"#,
+        ),
+        (
+            r#"SELECT tag, count(x) AS n FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+            vec![],
+            r#"scan t2 [0, 1, 2]; aggregate n0 [1] [Count(2)]; map n1 [0, 2]; sink tag,n by c0 asc first"#,
+        ),
+    ]
+}
+
+#[test]
+fn accepted_statements_resolve_to_these_nodes() {
+    let specs = specs();
+    for (sql, params, expected) in accepted() {
+        let plan = resolve(sql, &params, &specs).unwrap();
+        assert_eq!(render(&plan), expected, "{sql}");
+    }
+}
+
+/// Each pair differs in one thing, so only that thing can refuse the second.
+fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
+    use ParameterKind::{Integer, Real, Text};
+    let one = r#"SELECT id FROM "sales.order" ORDER BY id"#;
+    let joined = r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id ORDER BY o.id"#;
+    let filtered = r#"SELECT id FROM "sales.order" WHERE status='a' ORDER BY id"#;
+    let grouped =
+        r#"SELECT status, count(*) AS n FROM "sales.order" GROUP BY status ORDER BY status"#;
+    let edit = |base: &str, from: &str, to: &str| {
+        assert!(base.contains(from), "{base} has no {from}");
+        (
+            base.to_owned(),
+            Vec::new(),
+            base.replacen(from, to, 1),
+            Vec::new(),
+        )
+    };
+    let listed = |values: usize| {
+        let values = vec!["'a'"; values].join(",");
+        format!(r#"SELECT id FROM "sales.order" WHERE status IN ({values}) ORDER BY id;"#)
+    };
+    let nested = |depth: usize| {
+        let (open, close) = ("(".repeat(depth), ")".repeat(depth));
+        filtered.replacen("status='a'", &format!("{open}status='a'{close}"), 1)
+    };
+    let padded = |bytes: usize| {
+        format!(
+            "{one} --{}",
+            "x".repeat(bytes.saturating_sub(one.len().saturating_add(3)))
+        )
+    };
+    let longer = |base: String, other: String| (base, Vec::new(), other, Vec::new());
+    let commented = format!("{one} /* c */");
+    let mut cases = vec![
+        // The limits: bytes, then 512 tokens, then depth.
+        longer(padded(8192), padded(8193)),
+        edit(&listed(250), "BY id", "BY id ASC"),
+        longer(nested(16), nested(17)),
+        // The lexer.
+        edit(&commented, " */", ""),
+        edit(filtered, "'a'", "'a"),
+        edit(one, "BY id", "BY id\0"),
+        // The parser.
+        edit(one, "BY id", "BY id; SELECT"),
+        edit(one, "SELECT id", "SELECT id AS last"),
+        edit(one, "SELECT id", "SELECT id AS koapp_ivm"),
+        edit(joined, " JOIN", " INNER"),
+        // Names.
+        edit(joined, "SELECT o.id", "SELECT id"),
+        edit(one, "SELECT id", "SELECT id AS rowid"),
+        edit(one, "SELECT id", "SELECT id, status AS id"),
+        edit(one, "SELECT id", "SELECT id, missing"),
+        edit(joined, "AS c ON", "AS o ON"),
+        edit(joined, "o.customerId=c.id", "customerId=c.id"),
+        edit(grouped, "BY status ORDER", "BY status, status ORDER"),
+        edit(grouped, "SELECT status,", "SELECT status, id,"),
+        // Kinds.
+        edit(joined, "o.customerId=c.id", "o.amountCents=c.id"),
+        edit(grouped, "count(*)", "sum(status)"),
+        edit(grouped, "count(*)", "max(done)"),
+        edit(filtered, "'a'", "1"),
+        edit(grouped, "GROUP BY status", "GROUP BY status HAVING n>'1'"),
+        edit(one, "ORDER", "HAVING id='a' ORDER"),
+        // The proof of a total order.
+        edit(one, "BY id", "BY status"),
+        edit(joined, "BY o.id", "BY o.status"),
+        edit(grouped, "ORDER BY status", "ORDER BY n"),
+        edit(one, "ORDER BY id", "LIMIT 1"),
+        edit(one, "BY id", "BY count(*)"),
+        edit(one, "SELECT id", "SELECT DISTINCT status"),
+        // Joins.
+        edit(
+            r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id JOIN "sales.customer" AS d ON o.customerId=d.id ORDER BY o.id,c.id,d.id"#,
+            " JOIN \"sales.customer\" AS d",
+            " LEFT JOIN \"sales.customer\" AS d",
+        ),
+    ];
+    let status = r#"SELECT id FROM "sales.order" WHERE status=? ORDER BY id"#.to_owned();
+    let mixed = r#"SELECT id FROM "sales.order" WHERE status=? AND id=? ORDER BY id"#;
+    cases.extend([
+        (status.clone(), vec![Text], status.clone(), vec![Real]),
+        (status.clone(), vec![Text], status.clone(), vec![Integer]),
+        (status.clone(), vec![Text], status.clone(), vec![]),
+        (status.clone(), vec![Text], status, vec![Text, Text]),
+        (
+            mixed.to_owned(),
+            vec![Text, Text],
+            mixed.replacen("id=?", "id=$2", 1),
+            vec![Text, Text],
+        ),
+        (
+            format!("{one} LIMIT ?"),
+            vec![Integer],
+            format!("{one} LIMIT ?"),
+            vec![Text],
+        ),
+    ]);
+    let reading = r#"SELECT id FROM "sales.reading" ORDER BY id"#;
+    let pair = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.tag=b.tag ORDER BY a.id,b.id"#;
+    let tagged = r#"SELECT id FROM "sales.reading" WHERE tag IS NULL ORDER BY id"#;
+    let counted = r#"SELECT tag, count(x) AS n FROM "sales.reading" GROUP BY tag HAVING count(x)>0 ORDER BY tag"#;
+    let distinct = r#"SELECT DISTINCT * FROM "sales.order" ORDER BY id,customerId,amountCents,status,done,dueAt"#;
+    cases.extend([
+        // A number column: the join key, then WHERE.
+        edit(pair, "a.tag=b.tag", "a.x=b.x"),
+        edit(tagged, "tag IS", "x IS"),
+        edit(&tagged.replace("IS NULL", "= NULL"), "tag =", "x ="),
+        edit(&tagged.replace("IS NULL", "IN (NULL)"), "tag IN", "x IN"),
+        // ORDER BY, also through an output name.
+        edit(reading, "BY id", "BY x, id"),
+        edit(
+            r#"SELECT tag AS v, id FROM "sales.reading" ORDER BY v, id"#,
+            "tag AS",
+            "x AS",
+        ),
+        // Aggregates, also in HAVING.
+        edit(counted, "count(x) AS", "sum(x) AS"),
+        edit(counted, "count(x) AS", "min(x) AS"),
+        edit(counted, "count(x) AS", "max(x) AS"),
+        edit(counted, "HAVING count(x)", "HAVING max(x)"),
+        // GROUP BY and DISTINCT, which the total order also refuses; see
+        // `compares_real_in_each_place`.
+        edit(counted, "BY tag HAVING", "BY x HAVING"),
+        edit(distinct, "\"sales.order\"", "\"sales.reading\""),
+    ]);
+    cases
+}
+
+#[test]
+fn compares_real_in_each_place() {
+    let specs = specs();
+    let sql = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.tag=b.tag ORDER BY a.id,b.id"#;
+    const X: Column = Column {
+        source: 1,
+        index: 2,
+    };
+    type Edit = fn(&mut Block<'_>);
+    let edits: [(&str, Edit); 5] = [
+        ("join key", |block| block.joins.first_mut().unwrap().new = X),
+        ("WHERE", |block| {
+            block.filters.push(Predicate::Atom(Atom {
+                column: X,
+                test: Test::Null { negated: false },
+            }));
+        }),
+        ("GROUP BY", |block| block.group.push(X)),
+        ("ORDER BY", |block| {
+            block.order.push((Expr::Column(X), false, false));
+        }),
+        ("DISTINCT", |block| {
+            block.distinct = true;
+            block.outputs.exprs.push(Expr::Column(X));
+        }),
+    ];
+    for (place, edit) in edits {
+        let mut block = block(sql, syntax::parse(sql).unwrap(), &[], &specs).unwrap();
+        assert!(!block.compares_real(), "{place}");
+        edit(&mut block);
+        assert!(block.compares_real(), "{place}");
+    }
+}
+
+#[test]
+fn one_change_to_an_accepted_statement_refuses_it() {
+    let specs = specs();
+    for (base, params, changed, other) in refused() {
+        assert!(resolve(&base, &params, &specs).is_some(), "{base}");
+        assert_eq!(resolve(&changed, &other, &specs), None, "{changed}");
+    }
+}

@@ -2102,6 +2102,7 @@ fn number_columns_stay_incremental_only_as_bare_outputs_and_counts() {
         r#"SELECT * FROM "sales.reading" ORDER BY id"#,
         r#"SELECT tag, count(x) AS c FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
         r#"SELECT count(x) AS c FROM "sales.reading""#,
+        r#"SELECT a.id, b.x FROM "sales.reading" AS a LEFT JOIN "sales.reading" AS b ON a.tag=b.id ORDER BY a.id, b.id"#,
     ]);
     let refused = [
         r#"SELECT id FROM "sales.reading" WHERE x > 0 ORDER BY id"#,
@@ -2112,6 +2113,8 @@ fn number_columns_stay_incremental_only_as_bare_outputs_and_counts() {
         r#"SELECT id FROM "sales.reading" ORDER BY x, id"#,
         r#"SELECT x AS v, id FROM "sales.reading" ORDER BY v, id"#,
         r#"SELECT DISTINCT x FROM "sales.reading" ORDER BY x"#,
+        r#"SELECT DISTINCT * FROM "sales.reading" ORDER BY id, tag, n, x"#,
+        r#"SELECT id FROM "sales.reading" WHERE x = NULL ORDER BY id"#,
         r#"SELECT sum(x) AS v FROM "sales.reading""#,
         r#"SELECT min(x) AS v FROM "sales.reading""#,
         r#"SELECT max(x) AS v FROM "sales.reading""#,
@@ -2144,6 +2147,10 @@ fn number_columns_stay_incremental_only_as_bare_outputs_and_counts() {
                 reading(5, "c", "0", "NULL"),
             ],
             vec![r#"UPDATE "sales.reading" SET x=-3.25 WHERE tag='a'"#.into()],
+            // Row 5 finds row 3, then loses it.
+            vec![r#"UPDATE "sales.reading" SET tag='00000000-0000-4000-8000-000000000003' WHERE tag='c'"#.into()],
+            vec![r#"DELETE FROM "sales.reading" WHERE id='00000000-0000-4000-8000-000000000003'"#.into()],
+            vec![r#"UPDATE "sales.reading" SET tag='c' WHERE id='00000000-0000-4000-8000-000000000005'"#.into()],
             vec![r#"UPDATE "sales.reading" SET x=-0.0, n=NULL WHERE tag='b'"#.into()],
             vec![r#"DELETE FROM "sales.reading" WHERE tag!='c'"#.into()],
         ],

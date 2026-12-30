@@ -8,7 +8,7 @@ pub struct Totals {
     pub sum: Option<i64>,
 }
 
-/// SQLite's `AVG` of integers whose sum fits `i64`.
+/// SQLite's `AVG` of integers whose absolute values have a sum that fits `i64`.
 pub fn average(sum: i64, values: i64) -> Option<f64> {
     (values > 0).then(|| sum as f64 / values as f64)
 }
@@ -327,6 +327,25 @@ mod tests {
                     }
                 )]
             ))
+        );
+    }
+
+    #[test]
+    fn a_net_sum_that_fits_can_still_overflow() {
+        let mut groups = Group::new();
+        assert_eq!(
+            groups.step(&batch([(((), Some(i64::MAX)), 1), (((), Some(-1)), 1)])),
+            Err(Error::Overflow)
+        );
+    }
+
+    #[test]
+    fn retracting_a_value_that_was_never_inserted_underflows() {
+        let mut groups = Group::new();
+        groups.step(&batch([(((), Some(5)), 2)])).unwrap();
+        assert_eq!(
+            groups.step(&batch([(((), Some(-5)), -1)])),
+            Err(Error::Underflow)
         );
     }
 
