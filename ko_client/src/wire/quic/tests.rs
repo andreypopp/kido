@@ -13,7 +13,7 @@ use crate::wire::tests::tls::{Fixtures, Key};
 
 pub(crate) struct Peer {
     pub(crate) socket: UdpSocket,
-    pub(crate) config: quiche::Config,
+    config: quiche::Config,
     pub(crate) connection: Option<quiche::Connection>,
     token: Token,
 }
@@ -64,12 +64,10 @@ impl Peer {
             else {
                 continue;
             };
-            // A client that dialed again leaves its earlier handshake unfinished.
-            let fresh = self.connection.as_ref().is_none_or(|connection| {
-                connection.is_closed()
-                    || connection.is_established()
-                    || connection.source_id() != header.dcid
-            });
+            let fresh = self
+                .connection
+                .as_ref()
+                .is_none_or(|connection| connection.is_closed() || connection.is_established());
             if fresh && header.ty == quiche::Type::Initial {
                 self.connection = Some(
                     quiche::accept(
