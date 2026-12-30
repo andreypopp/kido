@@ -67,4 +67,43 @@ The nested codecs check the shape of an operation and its possible
 reply kinds. The client must also check the watch ID, the version and
 the references to its current items. On a gap, request a reset by
 omitting the version from the next request. Never publish part of a
-patch. An idle reply carries no changes.
+patch. An idle reply carries no changes. A repair can return the same
+version or a later version, never an earlier one. A failed repair ends
+the watch. So does an unsafe integer: report `RangeError` instead of
+requesting a reset that could hide the unsupported value.
+
+## Data client
+
+`webview/app/tools/data-client.ts` adapts a `DataPort` to four methods:
+`define`, `execute`, `executeBatch` and `watch`. The port supplies the
+connection lifetime and sends one operation per request. It owns request
+IDs, deadlines and cancellation. The adapter does not retry writes. After
+dispatch, the result from the port takes precedence over a later abort.
+An abort does not prove that a write failed to commit.
+
+`execute` returns rows and a numeric `rowCount`. A batch returns one
+result per statement, in order. Each row has an own property for each
+column, even for a name such as `__proto__`. The SDK accepts only null,
+boolean, text and finite numbers as parameters. An integer input must be
+safe in JavaScript. Reject an unsafe integer result or count instead of
+rounding it. A tagged real is already binary64. Preserve its bits, even
+for negative zero or an integer-valued real such as `1e20`.
+
+`watch` returns a handle synchronously. Its one iterator starts the
+query at the first `next()`, not when the caller creates the handle.
+Closing before that call sends nothing. At most 16 watches can start or
+run at once per client. The first snapshot includes all rows, even when
+the array is empty. Later snapshots also contain all rows. The caller
+does not receive keys, patches or versions. A pending pull can renew an
+idle request or skip an unchanged snapshot. There is no background poll
+or queue of pending pulls.
+
+The adapter takes responsibility for a watch as soon as the port hands
+it the initial reset with a valid watch ID. It must release the watch
+even if it cannot convert a cell in that reset. An abort, `close()` and
+iterator `return()` share one cleanup operation. Cleanup must not use
+the cancelled pull signal. The port is responsible for a late success
+that it does not hand to the adapter. The port must reserve capacity
+for cleanup and bound its duration. It must confirm release or confirm
+that the watch is already absent. If the outcome is uncertain, retire
+that connection. Until then, a live client cannot reuse the slot.
