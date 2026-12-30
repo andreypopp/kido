@@ -86,10 +86,23 @@ The text before the generated part of these three pages is markdown:
 headings go into the list at the right. The files are not in
 `src/pages/`, because Astro makes a page of each markdown file there.
 
-`src/pages/docs/apps.astro` is the guide to `ko:app` and `koapp`. The
-build takes it from `webview/app/README.md` of this checkout, without
-that file's title and its list of sections, and points its links to
-other files of the repository at GitHub.
+The pages of the group koapp (`src/pages/docs/koapp-*.astro`) are the
+guide to `koapp` and `ko:app`. Each one shows its introduction,
+`src/prose/koapp-*.md`, and then sections of `webview/app/README.md` of
+this checkout, the guide that koapp installs. `src/lib/koapp.ts` names
+the sections of each page, points their links to other files of the
+repository at GitHub, and replaces a reference to
+`docs/design-webview.md` with a link to the site. The build fails when
+a named section is missing, and when the guide has a `##` section that
+has no page and is not in `omitted` there. So a new section of the
+guide needs one line in that file.
+
+`src/pages/docs/apps.md` is the page "Webview SDK" of the group
+Kido.app: `ko webview`, the Node SDK `webview/index.ts` and
+`window.ko`, without koapp. It is written by hand. When one of its
+sources changes (`webview/index.ts`, `ko/src/webview.rs`, the scripts
+of `app/App/WebviewPaneView.swift` and `app/App/WebviewTheme.swift`,
+the `CSP` of `ko_wire/src/http.rs`), update it.
 
 `brand/float/` holds the app icon with this mark, light and dark, in the
 macOS shape and full-bleed for iOS. The recordings in `public/media/`

@@ -1,0 +1,13 @@
+---
+import KoappSource from '../../components/KoappSource.astro';
+import Docs from '../../layouts/Docs.astro';
+import { guide } from '../../lib/koapp';
+import { Content, getHeadings } from '../../prose/koapp-commands.md';
+export const frontmatter = { title: 'Command reference', group: 'koapp', order: 4 } as const;
+const { html, headings } = guide('koapp-commands');
+---
+<Docs frontmatter={frontmatter} headings={[...getHeadings(), ...headings]}>
+  <Content />
+  <Fragment set:html={html} />
+  <KoappSource />
+</Docs>

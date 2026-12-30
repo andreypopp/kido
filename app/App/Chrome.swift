@@ -181,6 +181,14 @@ enum Chrome {
     static func runtimeStripeGap(_ stripe: NSColor) -> NSColor { stripe.withAlphaComponent(stripe.alphaComponent * 0.35) }
     static var runtimePillUnfocusedAlpha: CGFloat { 0.7 }
 
+    static func fillPaneDrop(_ accent: NSColor, draw: () -> Void) {
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current?.cgContext.setAlpha(0.08)
+        accent.setFill()
+        draw()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     static func strokeSelection(_ rect: NSRect, color: NSColor) {
         color.setStroke()
         let path = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))

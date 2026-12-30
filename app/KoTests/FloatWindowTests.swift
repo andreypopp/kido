@@ -1450,6 +1450,283 @@ import XCTest
         XCTAssertEqual(host.frame, moved)
     }
 
+    func testFloatMoveGripDropsIntoANewWindowWithoutMovingItsFrame() async throws {
+        let paneSpec = String(sleep.dropFirst(8).dropLast())
+        let (owner, client) = try await shownAsync(#""windows":[{"name":"a","tree":\#(split)},{"name":"b","tree":\#(sleep)}],"floats":[{"pane":\#(paneSpec),"x":12,"y":4,"cols":20,"rows":6}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let first = WindowID(number: 1), last = WindowID(number: 2), arrival = WindowID(number: 3)
+        let id = try XCTUnwrap(floats(client).first?.pane)
+        let pane = try XCTUnwrap(session.pane(id)), host = try XCTUnwrap(pane.window as? FloatWindow)
+        let layer = try XCTUnwrap(session.floatLayer(of: id))
+        let chrome = try XCTUnwrap(layer.visualChromes.first { $0.pane == id })
+        _ = try client.edit(.toggleZoom(.init(pane: PaneID(number: 1))))
+        await waitAsync("the tiled window is zoomed") { owner.testModel?.layout.layout.window(first)?.effectiveZoom != nil }
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let list = owner.sidebar.list
+        let tail = owner.window.convertToScreen(list.convert(list.visualTailFrame, to: nil))
+        let end = NSPoint(x: tail.midX, y: tail.midY)
+        let button = try grip(chrome)
+        let buttonFrame = try screen(button)
+        let start = NSPoint(x: buttonFrame.midX, y: buttonFrame.midY)
+        let before = try client.model()
+        let pid = try XCTUnwrap(before.pane(id)?.pid)
+        var edits: [KoSchema.Edit] = []
+        let edit = session.edit, submit = session.editSelecting
+        session.edit = { edits.append($0); edit($0, $1) }
+        session.editSelecting = { edits.append($0); submit($0) }
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        host.makeKeyAndOrderFront(nil)
+        await waitAsync("the float receives focus") { NSApp.isActive && host.isKeyWindow && owner.testModel?.selection.pane == id && owner.testNavigationIdle }
+        owner.window.orderFront(nil)
+        let home = host.frame
+        let history = owner.testHistory
+        let approach = NSPoint(x: end.x, y: tail.maxY + 2)
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseDragged, approach, in: host))
+        XCTAssertTrue(host.frame.intersects(tail))
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertNotEqual(list.paneDrag?.target, .newWindow)
+        let approached = host.frame
+        host.sendEvent(try mouse(.leftMouseDragged, end, in: host, flags: .option))
+        XCTAssertEqual(list.paneDrag?.target, .newWindow)
+        XCTAssertEqual(host.frame, approached)
+        XCTAssertEqual(host.alphaValue, 0)
+        XCTAssertFalse(layer.visualSpringScheduled)
+        NSApp.sendEvent(try mouse(.leftMouseDragged, approach, in: owner.window))
+        XCTAssertEqual(host.alphaValue, 1)
+        host.sendEvent(try mouse(.leftMouseDragged, end, in: host))
+        XCTAssertEqual(host.alphaValue, 0)
+        try escape(in: host)
+        XCTAssertEqual(host.frame, home)
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertNil(list.paneDrag)
+        XCTAssertNil(session.reorder.gesture)
+        XCTAssertTrue(edits.isEmpty)
+        XCTAssertEqual(owner.testHistory, history)
+        XCTAssertEqual(owner.shownWindow, first)
+        XCTAssertEqual(owner.testModel?.selection.pane, id)
+        host.sendEvent(try mouse(.leftMouseUp, end, in: host))
+
+        let edited = Latch()
+        let deliver = DispatchSemaphore(value: 0)
+        defer { deliver.signal() }
+        owner.testEditor { edit in
+            let reply = try client.edit(edit)
+            edited.set()
+            guard deliver.wait(timeout: .now() + 8) == .success else { throw CocoaError(.userCancelled) }
+            return reply
+        }
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseUp, end, in: host, flags: .option))
+        XCTAssertEqual(edits, [.breakPane(.init(pane: id, session: SessionID(number: 1)))])
+        await waitAsync("the layout arrives before the edit result") {
+            edited.isSet && owner.shownWindow == arrival && pane.window === owner.window && owner.testEditing
+        }
+        XCTAssertTrue(owner.testNavigationIdle)
+        let native = try XCTUnwrap(owner.window as? OwnerWindow)
+        XCTAssertTrue(native.makeFirstResponder(pane.inputResponder))
+        XCTAssertTrue(native.firstResponder === pane.inputResponder)
+        let focusChanged = native.focusChanged
+        var observedHandoff = false
+        var exposedSourceOnly = false
+        native.focusChanged = { old, new in
+            if old === pane.inputResponder, new !== pane.inputResponder {
+                observedHandoff = true
+                if owner.testHistory.current?.window == first, owner.testHistory.target(.back)?.window == arrival {
+                    exposedSourceOnly = true
+                }
+            }
+            focusChanged(old, new)
+        }
+        defer { native.focusChanged = focusChanged }
+        deliver.signal()
+        await waitAsync("the confirmed arrival receives keyboard focus") {
+            owner.shownWindow == arrival && owner.testModel?.selection.pane == id && owner.testNavigationIdle && !owner.testEditing
+                && owner.window.isKeyWindow && owner.window.firstResponder === pane.inputResponder
+        }
+        XCTAssertTrue(observedHandoff)
+        XCTAssertFalse(exposedSourceOnly, "focus must not observe a history that records only the departure")
+        let after = try client.model()
+        let windows = try XCTUnwrap(after.layout.layout.openSessions.first?.windows)
+        XCTAssertEqual(windows.map(\.id), [first, last, arrival])
+        XCTAssertEqual(windows.last?.panes, [id])
+        XCTAssertEqual(after.pane(id)?.pid, pid)
+        XCTAssertEqual(after.pane(id)?.command, before.pane(id)?.command)
+        XCTAssertTrue(floats(client).isEmpty)
+        XCTAssertTrue(session.pane(id) === pane)
+        XCTAssertFalse(host.isVisible)
+        XCTAssertFalse(session.hostWindows.contains { $0 === host })
+        XCTAssertEqual(owner.testHistory.current?.window, arrival)
+        XCTAssertEqual(owner.testHistory.target(.back)?.window, first)
+        owner.go(.back)
+        await waitAsync("Back selects the source tab") {
+            owner.testNavigationIdle && owner.shownWindow == first && owner.testHistory.current?.window == first
+        }
+        XCTAssertEqual(owner.testHistory.target(.forward)?.window, arrival)
+        owner.go(.forward)
+        await waitAsync("Forward returns to the moved pane") {
+            owner.testNavigationIdle && owner.shownWindow == arrival && owner.testHistory.current?.window == arrival
+                && owner.window.firstResponder === pane.inputResponder
+        }
+        XCTAssertNil(session.reorder.gesture)
+        XCTAssertNil(list.paneDrag)
+    }
+
+    func testFloatMoveGripScrollsToTheListTail() async throws {
+        let extra = (2...24).map { #",{"name":"w\#($0)","tree":\#(sleep)}"# }.joined()
+        let paneSpec = String(sleep.dropFirst(8).dropLast())
+        let (owner, client) = try await shownAsync(#""windows":[{"name":"first","tree":\#(sleep)}\#(extra)],"floats":[{"pane":\#(paneSpec),"x":12,"y":4,"cols":20,"rows":6}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let id = try XCTUnwrap(floats(client).first?.pane)
+        let host = try XCTUnwrap(session.pane(id)?.window as? FloatWindow)
+        let driver = try XCTUnwrap(session.floatLayer(of: id))
+        let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == id })
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        owner.sidebar.isCollapsed = false
+        owner.window.orderFront(nil)
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        host.makeKeyAndOrderFront(nil)
+        await waitAsync("the dragged float is key") { NSApp.isActive && host.isKeyWindow && owner.testModel?.selection.pane == id }
+        let button = try screen(grip(chrome))
+        let start = NSPoint(x: button.midX, y: button.midY)
+        let list = owner.sidebar.list, scroll = list.visualScroll, clip = scroll.contentView
+        let last = list.table.rect(ofRow: list.table.numberOfRows - 1)
+        clip.scroll(to: NSPoint(x: 0, y: max(0, last.maxY - clip.bounds.height - 65)))
+        scroll.reflectScrolledClipView(clip)
+        let original = clip.bounds
+        let edge = owner.window.convertPoint(toScreen: clip.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.maxY - 2), to: nil))
+        let home = host.frame
+        func begin() throws {
+            host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+            host.sendEvent(try mouse(.leftMouseDragged, edge, in: host))
+        }
+        try begin()
+        XCTAssertEqual(clip.bounds, original)
+        XCTAssertEqual(list.table.rect(ofRow: list.table.numberOfRows - 1), last)
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertTrue(driver.visualSidebarScrolling)
+        await waitAsync("the pointer reaches a partly visible tail without a drag event") {
+            let height = list.visualTailFrame.height
+            return height > 2 && height < list.metrics.filterHeight && host.alphaValue == 0
+        }
+        XCTAssertFalse(driver.visualSpringScheduled)
+        try escape(in: host)
+        XCTAssertFalse(driver.visualSidebarScrolling)
+        XCTAssertNil(list.paneDrag)
+        XCTAssertEqual(host.frame, home)
+        XCTAssertEqual(host.alphaValue, 1)
+        try begin()
+        await waitAsync("the complete tail is offered") { list.paneDrag?.target == .newWindow && !driver.visualSidebarScrolling }
+        XCTAssertEqual(list.visualTailFrame.height, list.metrics.filterHeight, accuracy: 1)
+        XCTAssertEqual(host.alphaValue, 0)
+        NSApp.sendEvent(try mouse(.leftMouseUp, edge, in: owner.window))
+        await waitAsync("the float moves to a new tiled window") {
+            owner.shownWindow == WindowID(number: 25) && owner.testModel?.selection.pane == id
+        }
+        XCTAssertNil(list.paneDrag)
+        XCTAssertFalse(driver.visualSidebarScrolling)
+    }
+
+    func testAnotherOwnerTakingKeyCancelsTheFloatListTailOffer() async throws {
+        let (owner, client) = try await shownAsync(twoFloats)
+        let (other, _) = try await shownAsync(#""windows":[{"name":"other","tree":\#(sleep)}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let id = try XCTUnwrap(floats(client).first?.pane)
+        let layer = try XCTUnwrap(session.floatLayer(of: id))
+        let host = try XCTUnwrap(session.pane(id)?.window as? FloatWindow)
+        let chrome = try XCTUnwrap(layer.visualChromes.first { $0.pane == id })
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        owner.sidebar.isCollapsed = false
+        owner.window.orderFront(nil)
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        host.makeKeyAndOrderFront(nil)
+        await waitAsync("the dragged float is key") { NSApp.isActive && host.isKeyWindow && owner.testModel?.selection.pane == id }
+        let button = try screen(grip(chrome))
+        let list = owner.sidebar.list
+        let tail = owner.window.convertToScreen(list.convert(list.visualTailFrame, to: nil))
+        let start = NSPoint(x: button.midX, y: button.midY), end = NSPoint(x: tail.midX, y: tail.midY)
+        let home = host.frame
+        let blocker = try XCTUnwrap(session.pane(PaneID(number: 3))?.window as? FloatWindow)
+        let blocked = blocker.convertToScreen(blocker.content.convert(blocker.content.chrome, to: nil))
+        let blockerHome = blocker.frame.origin
+        blocker.setFrameOrigin(NSPoint(x: blockerHome.x + end.x - blocked.midX, y: blockerHome.y + end.y - blocked.midY))
+        blocker.order(.above, relativeTo: owner.window.windowNumber)
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseDragged, end, in: host))
+        XCTAssertNotEqual(owner.sidebar.list.paneDrag?.target, .newWindow)
+        XCTAssertEqual(host.alphaValue, 1)
+        blocker.setFrameOrigin(blockerHome)
+        host.sendEvent(try mouse(.leftMouseDragged, end, in: host))
+        XCTAssertEqual(owner.sidebar.list.paneDrag?.target, .newWindow)
+        XCTAssertEqual(host.alphaValue, 0)
+        other.window.makeKeyAndOrderFront(nil)
+        host.sendEvent(try mouse(.leftMouseUp, end, in: host))
+        XCTAssertFalse(layer.visualPaneDragging)
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertTrue(other.window.isKeyWindow)
+        XCTAssertEqual(host.frame, home)
+        XCTAssertNil(owner.sidebar.list.paneDrag)
+        XCTAssertNil(session.reorder.gesture)
+        XCTAssertEqual(try client.model().layout.layout.openSessions.first?.windows.count, 1)
+        XCTAssertTrue(floats(client).contains { $0.pane == id })
+    }
+
+    func testPendingListTailDockRestoresTheFloatWhenItsHostTransfers() throws {
+        let (owner, client) = try shown(twoFloats)
+        let source = try XCTUnwrap(owner.testSession)
+        let id = PaneID(number: 2), window = WindowID(number: 1)
+        let pane = try XCTUnwrap(source.pane(id)), host = try XCTUnwrap(pane.window as? FloatWindow)
+        let layer = try XCTUnwrap(source.floatLayer(of: id))
+        let chrome = try XCTUnwrap(layer.visualChromes.first { $0.pane == id })
+        owner.sidebar.isCollapsed = false
+        owner.window.orderFront(nil)
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let gripFrame = try screen(grip(chrome))
+        let list = owner.sidebar.list
+        let tail = owner.window.convertToScreen(list.convert(list.visualTailFrame, to: nil))
+        let start = NSPoint(x: gripFrame.midX, y: gripFrame.midY), end = NSPoint(x: tail.midX, y: tail.midY)
+        let entered = Latch()
+        let response = DispatchSemaphore(value: 0)
+        defer { response.signal() }
+        owner.testEditor { _ in
+            entered.set()
+            _ = response.wait(timeout: .now() + 5)
+            throw CocoaError(.userCancelled)
+        }
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseUp, end, in: host))
+        wait("the dock edit waits for its result") { entered.isSet && owner.testEditing }
+        guard case .awaitingDock = host.position else { return XCTFail("expected a pending dock") }
+        XCTAssertEqual(host.alphaValue, 0)
+
+        let destination = SessionView(runtime: source.runtime)
+        destination.client = client
+        destination.surface = source.surface
+        destination.frame = source.frame
+        try XCTUnwrap(source.superview).addSubview(destination)
+        defer { destination.close() }
+        destination.adoptFloats(from: source)
+        destination.update(try client.model().layout.layout.openSessions, shown: window, selected: nil, marks: [:])
+        destination.show(window)
+        XCTAssertTrue(destination.pane(id)?.window === host)
+        XCTAssertEqual(host.alphaValue, 1)
+        response.signal()
+        wait("the refused edit settles") { !owner.testEditing }
+        XCTAssertTrue(destination.pane(id)?.window === host)
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertTrue(floats(client).contains { $0.pane == id })
+    }
+
     func testAnotherFloatThatClosesLeavesTheGripWithItsDrag() throws {
         let (owner, client) = try shown(twoFloats)
         let session = try XCTUnwrap(owner.testSession)

@@ -1,6 +1,20 @@
 {
   "components": {
     "schemas": {
+      "BreakWindow": {
+        "properties": {
+          "window": {
+            "$ref": "#/components/schemas/WindowId"
+          },
+          "zoom": {
+            "$ref": "#/components/schemas/PaneId"
+          }
+        },
+        "required": [
+          "window"
+        ],
+        "type": "object"
+      },
       "CountedRuntime": {
         "properties": {
           "live_panes": {
@@ -301,6 +315,12 @@
               "pane": {
                 "$ref": "#/components/schemas/PaneId"
               },
+              "session": {
+                "$ref": "#/components/schemas/SessionId"
+              },
+              "source": {
+                "$ref": "#/components/schemas/BreakWindow"
+              },
               "type": {
                 "const": "break_pane",
                 "type": "string"
@@ -308,7 +328,8 @@
             },
             "required": [
               "type",
-              "pane"
+              "pane",
+              "session"
             ],
             "type": "object"
           },

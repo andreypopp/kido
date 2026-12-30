@@ -5,6 +5,8 @@ export const groups = [
   { name: 'ko', t: 2 },
   { name: 'Kido.app', t: 0 },
   { name: 'koa', t: 1 },
+  { name: 'koapp', t: 4 },
+  { name: 'kow', t: 3 },
 ] as const;
 export type Group = (typeof groups)[number]['name'];
 export type Frontmatter = { title: string; group: Group; order: number };

@@ -72,7 +72,7 @@ import WebKit
 
 @MainActor func floatHosts(over view: NSView) -> [FloatWindow] {
     guard let window = view.window else { return [] }
-    let hosts = NSApp.windows.compactMap { $0 as? FloatWindow }.filter { $0.content.logical?.window === window && !$0.content.isHidden }
+    let hosts = NSApp.windows.compactMap { $0 as? FloatWindow }.filter { $0.content.logical?.window === window && !$0.content.isHidden && $0.alphaValue > 0 }
     var logicals: [WindowView] = []
     for host in hosts { if let logical = host.content.logical, !logicals.contains(where: { $0 === logical }) { logicals.append(logical) } }
     return logicals.flatMap { $0.visualFloatHosts }.filter { host in hosts.contains { $0 === host } }
@@ -260,7 +260,7 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
         NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { super.invokeTest() }
     }
 
-    func fullscreenHostImage(_ owner: WindowOwner, root: NSView, crop: NSRect? = nil) throws -> NSImage {
+    func fullscreenHostImage(_ owner: WindowOwner, root: NSView, crop: NSRect? = nil, overlays: [NSWindow] = []) throws -> NSImage {
         let size = root.bounds.size
         let header = fullscreenHeader(width: size.width, background: nil)
         header.titlebarAppearsTransparent = true
@@ -277,7 +277,8 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
         if owner.sidebar.hasPaneHeader { host.addSubview(tabs) }
         host.layoutSubtreeIfNeeded()
         header.display()
-        let body = try croppedImage(root, to: root.bounds)
+        let body = if overlays.isEmpty { try croppedImage(root, to: root.bounds) }
+            else { familyImage(of: root, hosts: (floatHosts(over: root) as [NSWindow]) + [noticesOverlay(over: root)].compactMap { $0 } + overlays) }
         let band = try croppedImage(host, to: host.bounds)
         let area = crop ?? NSRect(origin: .zero, size: size)
         return NSImage(size: area.size, flipped: false) { _ in

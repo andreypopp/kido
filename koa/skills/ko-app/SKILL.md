@@ -1,11 +1,12 @@
 ---
 name: ko-app
-description: Write, run, debug and look at a webview app in ko - a `ko:app` program that `koapp` runs, or the page of a page pane with `ko page` (picture, console, eval, debugger, network). Use when the user wants to write, run, debug or look at a webview app or a page pane, or wants a screenshot of a page.
+description: Write, run, debug and look at a koapp app - a TypeScript webview app (a `ko:app` program) that `koapp` builds and runs - or the page of a page pane with `ko page` (picture, console, eval, debugger, network). Use when the user wants to write, run, debug or look at a webview app or a page pane, or wants a screenshot of a page.
 ---
 
-# A webview app of ko
+# A koapp app, and the page of a pane
 
-An app is a small TypeScript program with a page. The page shows in a pane
+koapp is a tool of its own, not a part of ko or Kido.app. A koapp app is a
+small TypeScript program with a page. The page shows in a pane
 of Kido.app, or in a browser. A module whose first statement is
 `"use server"` runs in Node; the page imports its functions and calls them
 as async functions. `koapp` builds, checks and starts the app, and
@@ -135,7 +136,9 @@ ko.select({ id: "notes/7", title: "Shopping" });     // the page shows this reco
 page selects it; a record of the server always wins. Add the listener
 before the first `await` of the page, else a pick is refused. There is no
 row while the pane has no root record: call `view.status` in the server
-code. In a page without `koapp`, the same members are in `window.ko`.
+code. In a page without `koapp`, the same members are in `window.ko`;
+<https://kido.tools/docs/apps/> describes that lower level (`ko webview`,
+the Node SDK, `window.ko`, the sandbox).
 
 ## Traps
 

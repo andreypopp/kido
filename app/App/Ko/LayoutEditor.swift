@@ -154,26 +154,28 @@ extension KoSchema.Window {
     func canZoom(_ pane: PaneID) -> Bool {
         panes.count > 1 && panes.contains(pane)
     }
+
+    func canBreakPane(_ pane: PaneID) -> Bool { effectiveZoom == nil && canZoom(pane) }
 }
 
 enum PaneMove {
     case beside(PaneID, KoSchema.Edge)
     case windowEdge(WindowID, KoSchema.Edge)
-    case newWindow
+    case newWindow(session: SessionID, source: WindowID?)
 
     func edit(_ pane: PaneID) -> KoSchema.Edit {
         switch self {
         case .beside(let target, let edge): .dock(.init(edge: edge, pane: pane, target: target))
         case .windowEdge(let window, let edge): .dockWindow(.init(edge: edge, pane: pane, window: window))
-        case .newWindow: .breakPane(.init(pane: pane))
+        case .newWindow(let session, let source): .breakPane(.init(pane: pane, session: session, source: source.map { .init(window: $0) }))
         }
     }
 }
 
 extension KoSchema.OpenSession {
-    func moveTargets(_ pane: PaneID) -> (windows: [KoSchema.Window], newWindow: Bool)? {
+    func moveTargets(_ pane: PaneID) -> (windows: [KoSchema.Window], source: WindowID, newWindow: Bool)? {
         guard let source = windows.first(where: { $0.panes.contains(pane) }), canDrag(pane, in: source) else { return nil }
-        return (windows.filter { $0.id != source.id }, source.panes.count > 1)
+        return (windows.filter { $0.id != source.id }, source.id, source.canBreakPane(pane))
     }
 
     func canDrag(_ pane: PaneID, in window: KoSchema.Window) -> Bool {
