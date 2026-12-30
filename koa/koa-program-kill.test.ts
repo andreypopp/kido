@@ -71,6 +71,11 @@ test('a kill of koa while a job, two foreground commands and a user command run:
   const file = sessionFile(app), next = await kill(app, file);
   for (const name of names) await runs.open(name);
   await settled(file, 'the results, the notices and the answers', ({ notices, users, shells }) => count(notices, 'data of job') > 0 && count(notices, 'kid result') > 0 && count(users, 'queued question') > 0 && shells.length > 0);
+  // koa stores a notice before the page shows the turn that it starts, so a quiet page can come too early.
+  const parts = ['data of job', 'kid result', 'data of root', 'data of user', 'queued question'];
+  const last = () => JSON.stringify(app.provider.requests.findLast(({ body }) => JSON.stringify(body.messages).includes('set up'))?.body.messages);
+  await pollUntil(() => parts.every(part => last().includes(part)), WAIT_MS, 'a request with all results');
+  await settled(file, 'the last answer', ({ answers }) => answers.at(-1) === 'noted');
   await quiet(next);
   const found = read(await savedEntries(file));
   await runs.once(...names);
@@ -80,8 +85,7 @@ test('a kill of koa while a job, two foreground commands and a user command run:
   assert.deepEqual([count(found.users, 'root work'), count(found.users, 'queued question')], [1, 1]);
   assert.equal(found.answers.at(-1), 'noted');
   assert.deepEqual(app.provider.violations, []);
-  const last = JSON.stringify(app.provider.requests.findLast(({ body }) => JSON.stringify(body.messages).includes('set up'))?.body.messages);
-  for (const part of ['data of job', 'kid result', 'data of root', 'data of user', 'queued question']) assert.equal(last.split(part).length, 2, `the model sees "${part}" once`);
+  for (const part of parts) assert.equal(last().split(part).length, 2, `the model sees "${part}" once`);
   assert.ok(app.provider.requests.some(({ body }) => body.messages.at(-1)?.role === 'tool' && JSON.stringify(body.messages.at(-1)).includes('data of kid')), 'the subagent gets the output of its command');
 });
 
