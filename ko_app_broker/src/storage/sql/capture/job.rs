@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ko_wire::protocol::tools::Service;
-use rusqlite::{Connection, Transaction, TransactionState};
+use rusqlite::{Connection, Transaction};
 
 use super::super::{
     Mode, QueryContext, QueryError, QueryResult, Statement, check_transaction,
@@ -164,6 +164,7 @@ impl CaptureState {
 pub(in crate::storage) struct PinnedCapture {
     pending: Option<Arc<Manifest>>,
     recording: Option<Recording>,
+    wrote: bool,
 }
 
 impl PinnedCapture {
@@ -178,7 +179,13 @@ impl PinnedCapture {
         Ok(Self {
             pending,
             recording: None,
+            wrote: false,
         })
+    }
+
+    /// Whether a statement of this transaction changed a row.
+    pub(in crate::storage) fn wrote(&self) -> bool {
+        self.wrote
     }
 
     pub(in crate::storage) fn run(
@@ -193,11 +200,7 @@ impl PinnedCapture {
         let mut capture = state.resume(self.pending.take());
         let result = (|| {
             if self.recording.is_none() {
-                let wrote = tx
-                    .transaction_state(Some("main"))
-                    .map_err(QueryError::Storage)?
-                    == TransactionState::Write;
-                if registry.has_watches() && !wrote {
+                if registry.has_watches() && !self.wrote {
                     // The registry can name tables which are newer than this snapshot.
                     let mut specs = registry.capture_projection();
                     specs.retain(|spec| tables.contains_key(&spec.name));
@@ -220,15 +223,22 @@ impl PinnedCapture {
             };
             let query =
                 QueryContext::with_capture(tx, tables, access).map_err(QueryError::Storage)?;
-            let Some(recording) = self.recording.take() else {
-                return query.run(statement, Mode::Execute, &mut bytes);
+            let armed = match self.recording.take() {
+                Some(recording) => Some(
+                    capture
+                        .callback(tx)
+                        .and_then(|callback| callback.resume(recording))
+                        .map_err(QueryError::Storage)?,
+                ),
+                None => None,
             };
-            let armed = capture
-                .callback(tx)
-                .and_then(|callback| callback.resume(recording))
-                .map_err(QueryError::Storage)?;
+            // Counted after the trigger install: its DDL is not a write of the service.
+            let changes = tx.total_changes();
             let result = query.run(statement, Mode::Execute, &mut bytes)?;
-            self.recording = Some(armed.suspend().map_err(QueryError::Storage)?);
+            self.wrote |= tx.total_changes() > changes;
+            if let Some(armed) = armed {
+                self.recording = Some(armed.suspend().map_err(QueryError::Storage)?);
+            }
             Ok(result)
         })();
         self.pending = capture.pending;

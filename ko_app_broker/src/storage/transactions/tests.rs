@@ -1192,4 +1192,98 @@ mod live {
         f.transact(&mut slots, &[(INSERT, vec![id(2), text(DATE)])]);
         assert_eq!(f.patched(&mut events), (1, 0));
     }
+
+    /// Production begins deferred. This takes the writer lock before the first statement.
+    fn begin_immediate(f: &mut Fixture, slots: &mut Slots<'_>) {
+        f.begin(slots, 1);
+        let slot = slots
+            .slots
+            .iter()
+            .find(|slot| slot.matches(key(1)))
+            .unwrap();
+        slot.connection
+            .execute_batch("COMMIT; BEGIN IMMEDIATE")
+            .unwrap();
+    }
+
+    #[test]
+    fn an_immediate_transaction_records_its_first_statement() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let mut events = f.watch(EVENTS);
+        begin_immediate(&mut f, &mut slots);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        f.end(&mut slots, 1, true);
+        assert_eq!(f.patched(&mut events), (1, 0));
+    }
+
+    fn commit(f: &mut Fixture, slots: &mut Slots<'_>) -> bool {
+        slots
+            .end(&mut f.db, &mut f.registry, key(1), true)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn an_immediate_write_without_a_capture_rebuilds() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        begin_immediate(&mut f, &mut slots);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        let mut events = f.watch(EVENTS);
+        f.run(&mut slots, 1, INSERT, vec![id(2), text(DATE)])
+            .unwrap();
+        let before = f.registry.stats();
+        assert!(commit(&mut f, &mut slots));
+        f.refresh(&mut events);
+        assert_eq!(f.registry.stats().reseeds, before.reseeds.saturating_add(1));
+    }
+
+    #[test]
+    fn an_immediate_transaction_which_changes_no_row_publishes_nothing() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let events = f.watch(EVENTS);
+        let update = r#"UPDATE "calendar.event" SET startsAt = $1 WHERE id = $2"#;
+        for (sql, params) in [(IDS, vec![]), (update, vec![text(LATER), id(9)])] {
+            begin_immediate(&mut f, &mut slots);
+            f.run(&mut slots, 1, sql, params).unwrap();
+            assert!(!commit(&mut f, &mut slots), "{sql}");
+            assert!(!f.dirty(&events), "{sql}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_write_counts_as_a_write() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        f.transact(&mut slots, &[(INSERT, vec![id(1), text(DATE)])]);
+        for (sql, params) in [
+            (
+                r#"INSERT OR REPLACE INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#,
+                vec![id(1), text(LATER)],
+            ),
+            (
+                r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)
+                ON CONFLICT (id) DO UPDATE SET startsAt = excluded.startsAt"#,
+                vec![id(1), text(DATE)],
+            ),
+            (
+                r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2) RETURNING id"#,
+                vec![id(2), text(DATE)],
+            ),
+            (
+                r#"UPDATE "calendar.event" SET id = $1 WHERE id = $2"#,
+                vec![id(3), id(2)],
+            ),
+            (r#"DELETE FROM "calendar.event""#, vec![]),
+        ] {
+            // Without a watch there are no triggers.
+            f.begin(&mut slots, 1);
+            f.run(&mut slots, 1, sql, params).unwrap();
+            assert!(commit(&mut f, &mut slots), "{sql}");
+        }
+    }
 }

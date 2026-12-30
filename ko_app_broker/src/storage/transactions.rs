@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ko_wire::protocol::tools::{Service, data};
-use rusqlite::{Connection, Transaction, TransactionBehavior, TransactionState};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 use super::watch::{ProjectedRows, Registry};
@@ -253,10 +253,9 @@ impl Slots<'_> {
         let result = if commit {
             bounded(slot.connection, now, active.deadline, |budget| {
                 let wrote = active
-                    .tx
-                    .transaction_state(Some("main"))
-                    .map_err(sql_error)?
-                    == TransactionState::Write;
+                    .capture
+                    .as_ref()
+                    .is_some_and(sql::PinnedCapture::wrote);
                 if let Some(capture) = &mut active.capture {
                     *changes = capture
                         .finish(slot.capture, &active.tx)
