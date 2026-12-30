@@ -68,7 +68,60 @@ struct Binding<'a> {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Failure {
-    Failed { path: String, error: String },
+    Failed { path: String, error: FailureMessage },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FailureMessage {
+    #[serde(rename = "Expected an exported main() function.")]
+    MissingMain,
+    #[serde(rename = "Expected main() to return an object or void.")]
+    InvalidMain,
+    #[serde(rename = "Expected close to be a function.")]
+    InvalidClose,
+    #[serde(rename = "Service build timed out.")]
+    BuildTimeout,
+    #[serde(rename = "Service startup timed out.")]
+    StartupTimeout,
+    #[serde(rename = "Expected a stable, regular service file.")]
+    UnstableFile,
+    #[serde(rename = "Service path is outside the approved directories")]
+    OutsideApproval,
+    #[serde(rename = "Service build failed.")]
+    Build,
+    #[serde(rename = "Service could not start or stop.")]
+    StartOrStop,
+    #[serde(rename = "Additional service failures omitted.")]
+    Omitted,
+    #[serde(rename = "Service host stopped.", skip_deserializing)]
+    HostStopped,
+}
+
+impl Failure {
+    fn valid(&self) -> bool {
+        let Self::Failed { path, .. } = self;
+        let directory = ".koapp/services";
+        if path == directory {
+            return true;
+        }
+        let Some(name) = path.strip_prefix(".koapp/services/") else {
+            return false;
+        };
+        !matches!(name, "" | "." | "..")
+            && name.encode_utf16().count() <= 512
+            && !name.contains('/')
+            && !name
+                .split(|c: char| !c.is_ascii_hexdigit())
+                .any(|run| run.len() >= 32)
+            && !name.chars().any(|c| {
+                c.is_control()
+                    || matches!(u32::from(c),
+                0xad | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 | 0x180e |
+                0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f |
+                0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f |
+                0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f)
+            })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -143,7 +196,7 @@ impl Link {
             poll.free(timer);
             return Err(error);
         }
-        let token = poll.watch(stream.as_fd(), Interest::Read);
+        let token = poll.watch(stream.as_fd(), Interest::of(true, !output.is_empty()));
         Ok(Self {
             stream,
             watch: Some((token, timer, deadline)),
@@ -193,7 +246,11 @@ impl Link {
                 (Phase::Active { deadline }, Reply::Alive {}) => {
                     *deadline = after(now, self.heartbeat)?
                 }
-                (Phase::Active { .. }, Reply::Report { failures }) => self.failures = failures,
+                (Phase::Active { .. }, Reply::Report { failures })
+                    if failures.len() <= 2048 && failures.iter().all(Failure::valid) =>
+                {
+                    self.failures = failures;
+                }
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
@@ -369,6 +426,14 @@ impl Services {
         result
     }
 
+    pub(crate) fn bootstrapping(&self) -> bool {
+        matches!(&self.link.phase, Phase::Starting { output, .. } if !output.is_empty())
+    }
+
+    pub(crate) fn exited(&self) -> io::Result<bool> {
+        self.child.peek_exit().map(|exit| exit.is_some())
+    }
+
     pub fn failures(&self) -> &[Failure] {
         &self.link.failures
     }
@@ -493,15 +558,15 @@ mod tests {
         assert_eq!(link.partial, b"{\"type\":\"start");
         peer.write_all(concat!(
             "ed\"}\n{\"type\":\"alive\"}\n",
-            "{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\"old.ts\",\"error\":\"old\"}]}\n",
-            "{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\"new.ts\",\"error\":\"\\u001b[0m\"}]}\n"
+            "{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/old.ts\",\"error\":\"Service build failed.\"}]}\n",
+            "{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/new.ts\",\"error\":\"Service could not start or stop.\"}]}\n"
         ).as_bytes()).unwrap();
         step(&mut link, &mut poll, &mut events).unwrap();
         assert_eq!(
             link.failures,
             [Failure::Failed {
-                path: "new.ts".into(),
-                error: "\u{1b}[0m".into()
+                path: ".koapp/services/new.ts".into(),
+                error: FailureMessage::StartOrStop
             }]
         );
         peer.write_all(b"{\"type\":\"report\",\"failures\":[]}\n")
@@ -525,6 +590,9 @@ mod tests {
             b"{\"type\":\"started\"}\n{\"type\":\"started\"}\n",
             b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"live\",\"path\":\"x\",\"error\":\"y\"}]}\n",
             b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\"x\",\"error\":\"y\",\"extra\":true}]}\n",
+            b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/tasks.ts\",\"error\":\"Raw exception text\"}]}\n",
+            b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/a\\u200b.ts\",\"error\":\"Service build failed.\"}]}\n",
+            b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/0123456789abcdef0123456789abcdef.ts\",\"error\":\"Service build failed.\"}]}\n",
         ] {
             let (mut link, mut peer) = link_fixture(&mut poll);
             peer.write_all(input).unwrap();
@@ -534,18 +602,17 @@ mod tests {
         }
         let (mut link, _peer) = link_fixture(&mut poll);
         link.receive(STARTED).unwrap();
-        let prefix =
-            b"{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\"x\",\"error\":\"";
-        let suffix = b"\"}]}\n";
+        let prefix = b"{\"type\":\"report\",\"failures\":[]}".as_slice();
+        let suffix = b"\n";
         link.receive(prefix).unwrap();
-        link.receive(&vec![b'a'; RECORD_LIMIT - prefix.len() - suffix.len()])
+        link.receive(&vec![b' '; RECORD_LIMIT - prefix.len() - suffix.len()])
             .unwrap();
         link.receive(suffix).unwrap();
         link.receive(prefix).unwrap();
-        link.receive(&vec![b'a'; RECORD_LIMIT - prefix.len() - suffix.len() + 1])
-            .unwrap();
         assert_eq!(
-            link.receive(suffix).unwrap_err().kind(),
+            link.receive(&vec![b' '; RECORD_LIMIT - prefix.len()])
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidData
         );
         link.close(&mut poll);
@@ -626,8 +693,9 @@ mod tests {
         )
         .unwrap();
         let (token, _, _) = link.watch.unwrap();
-        assert_eq!(poll.interest_of(token), Interest::Read);
+        assert!(poll.interest_of(token).writes());
         link.turn(&mut poll, &events, false).unwrap();
+        assert_eq!(poll.interest_of(token), Interest::Read);
         assert_eq!(
             peer.read(&mut [0]).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
@@ -833,6 +901,12 @@ mod tests {
             .unwrap();
             let (token, timer, _) = services.link.watch.unwrap();
             let poll = grant.poll();
+            wait_for(poll, &mut events, |events| {
+                events
+                    .ready()
+                    .iter()
+                    .any(|ready| ready.token == token && ready.write)
+            });
             services.turn(poll, &events, true).unwrap();
             let bound = poll.timer();
             poll.start(bound, LIMIT, None).unwrap();

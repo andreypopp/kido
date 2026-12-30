@@ -13,10 +13,14 @@ use ko_sys::sock;
 use ko_sys::spawn::{self, Env};
 use ko_wire::protocol::{self, tools as wire};
 use serde::{Deserialize, Deserializer, Serialize};
-use uuid::Uuid;
 
+mod exchange;
+
+use exchange::Exchange;
+pub(crate) use exchange::{Dispatch, Progress};
+
+use super::Database;
 use super::catalog::{CatalogRejection, ServiceMetadata};
-use super::{Database, parse_id};
 use crate::admission::{Grant, Target, verify_session_lock};
 use crate::ipc::{append_record, record, until};
 
@@ -135,12 +139,19 @@ pub(crate) struct Link {
     stream: UnixStream,
     child: Program,
     state: State,
+    sequence: u64,
 }
 
 #[derive(Debug)]
 enum State {
-    Opening { open: Queue, reply: Vec<u8> },
-    Ready { database: Uuid },
+    Opening {
+        open: Queue,
+        reply: Vec<u8>,
+    },
+    Ready {
+        database: wire::DatabaseId,
+        exchange: Exchange,
+    },
 }
 
 #[derive(Debug)]
@@ -198,6 +209,7 @@ impl Link {
                 open,
                 reply: Vec::new(),
             },
+            sequence: 0,
         }
     }
 
@@ -223,7 +235,9 @@ impl Link {
         match receive(&self.stream, reply)? {
             Input::Record(Reply::Ready { database }) => {
                 self.state = State::Ready {
-                    database: parse_id(&database)?,
+                    database: wire::DatabaseId::try_from(database)
+                        .map_err(|_| io::ErrorKind::InvalidData)?,
+                    exchange: Exchange::Idle,
                 };
                 self.quiet()?;
                 Ok(true)
@@ -233,18 +247,37 @@ impl Link {
         }
     }
 
-    pub(crate) fn quiet(&self) -> io::Result<()> {
-        if trailing(&self.stream)? || self.child.peek_exit()?.is_some() {
+    pub(crate) fn database(&self) -> Option<wire::DatabaseId> {
+        match &self.state {
+            State::Ready { database, .. } => Some(database.clone()),
+            State::Opening { .. } => None,
+        }
+    }
+
+    pub(crate) fn child_alive(&self) -> io::Result<()> {
+        if self.child.peek_exit()?.is_some() {
             return Err(io::Error::other("dashboard storage process ended"));
         }
         Ok(())
     }
 
-    pub(crate) fn stop(self, signals: &Signals, timeout: Duration) -> Stopped {
-        if let State::Ready {
-            database: _database,
-        } = self.state
-        {
+    fn quiet(&self) -> io::Result<()> {
+        self.child_alive()?;
+        let reading = matches!(
+            self.state,
+            State::Ready {
+                exchange: Exchange::Reading { .. },
+                ..
+            }
+        );
+        if !reading && trailing(&self.stream)? {
+            return Err(io::Error::other("dashboard storage process ended"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stop(mut self, signals: &Signals, timeout: Duration) -> Stopped {
+        if matches!(self.state, State::Ready { .. }) {
             let result = until(timeout).and_then(|end| self.close(signals, end));
             if result.is_ok() {
                 return Stopped::Reaped(self.child.reap());
@@ -263,13 +296,16 @@ impl Link {
         }
     }
 
-    fn close(&self, signals: &Signals, deadline: Instant) -> io::Result<()> {
+    fn close(&mut self, signals: &Signals, deadline: Instant) -> io::Result<()> {
         let mut output = record(&Request::Close {})?;
         let mut bytes = Vec::new();
         let mut pending = Vec::new();
-        let mut phase = Closing::Send;
+        let mut phase = Closing::Drain;
         loop {
-            remaining(deadline)?;
+            let end = self
+                .catalog_deadline()
+                .map_or(deadline, |job| job.min(deadline));
+            remaining(end)?;
             signals.take(&mut pending)?;
             pending.clear();
             let exit = self.child.peek_exit()?;
@@ -277,6 +313,21 @@ impl Link {
                 return Err(io::Error::other("dashboard storage close failed"));
             }
             let want = match phase {
+                Closing::Drain => {
+                    let State::Ready { exchange, .. } = &mut self.state else {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    };
+                    if !exchange.can_close() || exit.is_some() {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    exchange.receive(&self.stream)?;
+                    if !matches!(exchange, Exchange::Reading { .. }) {
+                        *exchange = Exchange::Idle;
+                        phase = Closing::Send;
+                        continue;
+                    }
+                    Want::Read
+                }
                 Closing::Send => {
                     if exit.is_some() || trailing(&self.stream)? {
                         return Err(io::Error::other(
@@ -322,7 +373,7 @@ impl Link {
                 self.stream.as_fd(),
                 want,
                 Some(signals.fd()),
-                Some(remaining(deadline)?),
+                Some(remaining(end)?),
             )?;
         }
     }
@@ -330,6 +381,7 @@ impl Link {
 
 #[derive(Debug)]
 enum Closing {
+    Drain,
     Send,
     Ack,
     Eof,

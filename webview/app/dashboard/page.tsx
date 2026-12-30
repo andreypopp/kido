@@ -28,7 +28,6 @@ void snapshot(life.signal).then(value => {
     dashboard?.update({ ...initial, services });
   }
   update(current);
-  if (current.kind !== 'connecting') return;
 
   async function poll() {
     if (life.signal.aborted) return;

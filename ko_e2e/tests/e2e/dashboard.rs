@@ -1,12 +1,17 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
-use crate::harness::{Dir, Server, ko, poll, quote, start, start_with, text_of, which};
+use crate::harness::{
+    Dir, Server, ko, poll, poll_detailed, poll_for, quote, start, start_with, text_of, which,
+};
 
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
     vec![
@@ -125,6 +130,13 @@ fn dashboard_terminal_consent_and_external_grant() {
     fs::remove_file(lock_file(&s)).unwrap();
 }
 
+fn live_feed((status, body): (u16, Vec<u8>)) -> Vec<Value> {
+    assert_eq!(status, 200);
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(value["kind"], "live");
+    value["rows"].as_array().unwrap().clone()
+}
+
 fn dashboard_args() -> Vec<PathBuf> {
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp");
     vec![launcher, "dashboard".into()]
@@ -153,7 +165,8 @@ fn dashboard_pane(
         s,
         None,
         "/panes",
-        &json!({"session": session, "cwd": project, "command":{"type":"argv", "argv":argv}}),
+        &json!({"session": session, "cwd": project, "command":{"type":"argv", "argv":argv},
+            "env":[{"name":"XDG_STATE_HOME", "value": format!("{}/", text_of(&s.dir.canonicalize().unwrap()))}]}),
     )
 }
 
@@ -291,7 +304,99 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
             {"id":"todo.ts","kind":"file","name":"todo","description":""}
         ])
     );
-    assert_eq!(inventory["services"]["kind"], "unavailable");
+    assert_eq!(inventory["services"]["kind"], "connecting");
+    let feed =
+        |build: &str| live_feed(s.read_reply(rpc(&s, owner, build, "dashboard/services", b"[]")));
+    assert!(feed(&build).is_empty());
+    let services = storage.join("services");
+    fs::create_dir(&services).unwrap();
+    let tasks = services.join("tasks.ts");
+    let broken = services.join("broken.ts");
+    let close = project.join("tasks-closed");
+    let source = r#"
+        import { enrollAndConnect } from 'ko:app/tools';
+        import { existsSync, writeFileSync } from 'node:fs';
+        import { env } from 'node:process';
+        export async function main() {
+          if ('KO_SOCKET' in env || 'KO_PANE' in env || 'KO_PANE_TOKEN' in env) {
+            writeFileSync('unexpected-owner-credentials', 'present');
+            throw new Error('Unexpected owner credentials.');
+          }
+          const service = await enrollAndConnect('tasks', { title: 'Tasks' });
+          void (async () => {
+            const deadline = performance.now() + 5000;
+            while (!existsSync('tasks-ready')) {
+              if (service.signal.aborted || performance.now() >= deadline) return;
+              await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            if (!service.signal.aborted) await service.ready();
+          })().catch(() => {});
+          return { close() { writeFileSync('tasks-closed', 'closed'); } };
+        }
+    "#;
+    fs::write(
+        &broken,
+        "export function main() { throw new Error('PRIVATE SERVICE DETAIL'); }",
+    )
+    .unwrap();
+    fs::write(&tasks, source).unwrap();
+    poll_detailed(
+        "authenticated service and safe load failure",
+        (Duration::from_secs(5), Duration::from_millis(50)),
+        || {
+            assert!(!project.join("unexpected-owner-credentials").exists());
+            let rows = feed(&build);
+            let failure = json!({
+                "kind": "failed", "path": ".koapp/services/broken.ts",
+                "error": "Service could not start or stop."
+            });
+            if rows
+                .iter()
+                .any(|row| row["name"] == "tasks" && row["kind"] == "connected")
+                && rows.contains(&failure)
+            {
+                Ok(())
+            } else {
+                Err(format!(": {rows:?}"))
+            }
+        },
+    );
+    fs::write(project.join("tasks-ready"), "ready").unwrap();
+    let ready = |build: &str, title: &str| {
+        let mut found = Value::Null;
+        poll("service becomes ready", || {
+            found = feed(build)
+                .into_iter()
+                .find(|row| row["kind"] == "ready" && row["title"] == title)
+                .unwrap_or(Value::Null);
+            !found.is_null()
+        });
+        found
+    };
+    let first = ready(&build, "Tasks");
+    fs::write(&broken, "export function main() {}").unwrap();
+    poll("fixed module clears the load failure", || {
+        feed(&build) == [first.clone()]
+    });
+    fs::write(
+        &tasks,
+        source.replace("title: 'Tasks'", "title: 'Updated tasks'"),
+    )
+    .unwrap();
+    let edited = ready(&build, "Updated tasks");
+    assert_eq!(edited["id"], first["id"]);
+    assert_ne!(edited["key"], first["key"]);
+    assert_eq!(fs::read_to_string(&close).unwrap(), "closed");
+    fs::remove_file(&close).unwrap();
+    fs::remove_file(&tasks).unwrap();
+    poll("deleted module closes and leaves the feed", || {
+        close.is_file() && feed(&build).is_empty()
+    });
+    fs::remove_file(&close).unwrap();
+    fs::write(&tasks, source).unwrap();
+    let restored = ready(&build, "Tasks");
+    assert_eq!(restored["id"], first["id"]);
+    assert_ne!(restored["key"], edited["key"]);
     assert_eq!(inventory["issues"], json!([]));
     assert_eq!(s.rows().len(), 1);
     assert_eq!(rpc_status(&s, owner, &build, "dashboard/open", br#"{"call":"55555555-5555-5555-5555-555555555555","args":[{"type":"text/plain","size":1}],"uploads":[0]}"#), 400);
@@ -329,6 +434,7 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     assert_eq!(rpc_status(&s, owner, &build, "@stop", b""), 404);
     assert_eq!(rpc_status(&s, owner, &build, "@stop-build", b""), 204);
     s.screen_has(owner, "DASHBOARD-DONE-1=0");
+    assert_eq!(fs::read_to_string(&close).unwrap(), "closed");
     fs::File::open(&storage).unwrap().try_lock().unwrap();
     assert_eq!(s.row(owner)["surface"]["webview"], Value::Null);
     app(&s, child, "DASHBOARD_SINGLE_APP");
@@ -337,8 +443,15 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     s.screen_has(owner, "DASHBOARD-AGAIN");
     let reused = enter(&s, owner);
     assert_ne!(reused, build);
+    let restarted = ready(&reused, "Tasks");
+    assert_eq!(restarted["id"], restored["id"]);
+    assert_ne!(restarted["key"], restored["key"]);
     assert_eq!(
         rpc_status(&s, owner, &build, "dashboard/open", br#"["todo"]"#),
+        409
+    );
+    assert_eq!(
+        rpc_status(&s, owner, &build, "dashboard/services", b"[]"),
         409
     );
     assert_eq!(rpc_status(&s, owner, &build, "@stop-build", b""), 409);
@@ -448,6 +561,370 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
             .iter()
             .any(|row| row["id"] == retained || row["parent"] == next_owner)
     );
+}
+
+#[test]
+fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
+    let node = which("node").expect("dashboard needs Node 24 or later");
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        ko().parent().unwrap().display(),
+        node.canonicalize().unwrap().parent().unwrap().display()
+    );
+    let s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
+    let instance = instance(&s);
+    let project = s.scratch.join("project");
+    let apps = project.join(".koapp/apps");
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(
+        apps.join("notes.ts"),
+        "document.body.textContent = 'notes';",
+    )
+    .unwrap();
+    let wrapper = s.scratch.join("ko");
+    let blocked = s.scratch.join("post-blocked");
+    let release = crate::runtime::fifo(&s.scratch, "release-post");
+    fs::write(&wrapper, format!(
+        "#!/bin/sh\nif [ \"$#\" -eq 6 ] && [ \"$*\" = 'api -X POST --input - /panes' ]; then\n  : > {}\n  IFS= read -r release < {} || exit 1\n  [ \"$release\" = go ] || exit 1\nfi\nexec {} \"$@\"\n",
+        quote(text_of(&blocked)), quote(text_of(&release)), quote(text_of(&ko().canonicalize().unwrap()))
+    )).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let made = dashboard_pane(
+        &s,
+        &project,
+        None,
+        vec![
+            checkout.join("build/koapp/bin/koapp-broker"),
+            wrapper,
+            node.canonicalize().unwrap(),
+            gate().canonicalize().unwrap(),
+            checkout.join("webview/app/dashboard-host.ts"),
+        ],
+    );
+    let owner = made["pane"].as_str().unwrap();
+    let session = &made["session"];
+    let lock = session_lock(&instance, session);
+    let socket = lock.with_extension("sock");
+    let mut client = s.ws("/client");
+    client.send(&json!({
+        "type":"hello","program":"ko","device":"dashboard-tools","remote":false,"webview":"inspect",
+        "focused":false,"sizing":{"type":"disabled"}
+    }));
+    let welcome = client.welcome();
+    let headers = s.client_headers(welcome["client"].as_str().unwrap());
+    let enter = || {
+        s.screen_has(owner, "[o] Once");
+        assert!(!socket.exists());
+        s.text(owner, "o\n");
+        s.wait_row(owner, "dashboard document and serve stream", |row| {
+            let view = &row["surface"]["webview"];
+            view["page"]["path"] == "/" && view["serving"] == true
+        });
+        assert!(socket.exists());
+    };
+    let peer = |label: &str| {
+        let file = s.scratch.join(label);
+        let script = format!(
+            r#"umask 077; printf '%s' "$KO_PANE_TOKEN" > {}; printf 'PEER-READY\n'; exec cat"#,
+            quote(text_of(&file))
+        );
+        let made = crate::panes::post(
+            &s,
+            None,
+            "/panes",
+            &json!({"session":session,"command":{"type":"argv","argv":["/bin/sh","-c",script]}}),
+        );
+        s.screen_has(made["pane"].as_str().unwrap(), "PEER-READY");
+        let token = fs::read_to_string(&file).unwrap();
+        fs::remove_file(file).unwrap();
+        (made, token)
+    };
+    let (a_pane, a_token) = peer("peer-a");
+    let (b_pane, b_token) = peer("peer-b");
+    enter();
+    let connect = || {
+        let stream = UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        BufReader::new(stream)
+    };
+    let call = |peer: &mut BufReader<UnixStream>, request: Value| -> Value {
+        let kind = request["type"].as_str().unwrap();
+        writeln!(peer.get_mut(), "{request}")
+            .unwrap_or_else(|error| panic!("send {kind}: {error}"));
+        let mut line = String::new();
+        assert_ne!(peer.read_line(&mut line).unwrap(), 0, "read {kind}");
+        serde_json::from_str(&line).unwrap()
+    };
+    let hello = |pane: &Value, token: &str| json!({"type":"hello","version":1,"instance": instance,"session":session,"pane":pane["pane"],"token":token});
+    let mut a = connect();
+    let first = call(&mut a, hello(&a_pane, &a_token));
+    assert_eq!(first["type"], "welcome");
+    let database = &first["database"];
+    let mut pinned = hello(&b_pane, &b_token);
+    pinned["database"] = database.clone();
+    let mut b = connect();
+    let second = call(&mut b, pinned.clone());
+    assert_eq!(second["database"], *database);
+    assert_ne!(first["connection"], second["connection"]);
+    for (field, value, kind) in [
+        ("pane", json!(owner), "credential"),
+        ("token", json!("0".repeat(32)), "credential"),
+        ("session", json!("session_18446744073709551615"), "refused"),
+        (
+            "database",
+            json!("01234567-89ab-4cde-8fab-0123456789ab"),
+            "refused",
+        ),
+    ] {
+        let mut wrong = pinned.clone();
+        wrong[field] = value;
+        let reply = call(&mut connect(), wrong);
+        assert_eq!(reply["type"], "refused");
+        assert_eq!(reply["kind"], kind);
+    }
+    let denied = call(
+        &mut connect(),
+        json!({"type":"host_hello","version":1,"grant":"0".repeat(64)}),
+    );
+    assert_eq!(denied["kind"], "credential");
+    let secret = "1".repeat(64);
+    let enrolled = call(
+        &mut a,
+        json!({"type":"enroll","id":1,"name":"notes","secret":secret,"description":"Details"}),
+    );
+    assert_eq!(enrolled["type"], "enrolled");
+    let service = &enrolled["service"];
+    let mut other = connect();
+    assert_eq!(call(&mut other, pinned.clone())["type"], "welcome");
+    let conflict = call(
+        &mut other,
+        json!({"type":"enroll","id":1,"name":"notes","secret":"2".repeat(64)}),
+    );
+    assert_eq!(conflict["kind"], "conflict");
+    assert_eq!(other.read_line(&mut String::new()).unwrap(), 0);
+    let mut other = connect();
+    assert_eq!(call(&mut other, pinned.clone())["type"], "welcome");
+    let bad = call(
+        &mut other,
+        json!({"type":"auth","id":1,"credential":{"service":service,"secret":"2".repeat(64)}}),
+    );
+    assert_eq!(bad["kind"], "credential");
+    let auth = |id| json!({"type":"auth","id":id,"credential":{"service":service,"secret":secret}});
+    assert_eq!(call(&mut a, auth(2))["service"], *service);
+    let list = |peer: &mut BufReader<UnixStream>, id| {
+        call(peer, json!({"type":"list_services","id":id}))["rows"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let rows = list(&mut a, 3);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["ready"], false);
+    assert_eq!(rows[0]["title"], "notes");
+    assert_eq!(
+        call(&mut a, json!({"type":"ready","id":4}))["type"],
+        "ready"
+    );
+    let mut update = auth(1);
+    update["title"] = json!("Notebook");
+    assert_eq!(call(&mut b, update)["service"], *service);
+    let rows = list(&mut b, 2);
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row["id"], service["id"]);
+        assert_eq!(row["title"], "Notebook");
+        assert_eq!(row["description"], "Details");
+        assert_eq!(row["ready"], row["connection"] == first["connection"]);
+    }
+    s.edit(|layout| {
+        let sessions = layout["sessions"].as_array_mut().unwrap();
+        let windows = sessions[0]["windows"].as_array_mut().unwrap();
+        let index = windows
+            .iter()
+            .position(|window| window["id"] == a_pane["window"])
+            .unwrap();
+        let window = windows.remove(index);
+        sessions.push(json!({"name":"moved peer","windows":[window]}));
+    });
+    s.edit(|layout| {
+        let sessions = layout["sessions"].as_array_mut().unwrap();
+        let mut other = sessions.pop().unwrap();
+        let window = other["windows"].as_array_mut().unwrap().pop().unwrap();
+        sessions[0]["windows"].as_array_mut().unwrap().push(window);
+    });
+    assert_eq!(a.read_line(&mut String::new()).unwrap(), 0);
+    let rows = list(&mut b, 3);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["connection"], second["connection"]);
+    assert_eq!(
+        call(&mut connect(), hello(&a_pane, &a_token))["type"],
+        "welcome"
+    );
+
+    let (status, html) = s.exchange("GET", &format!("/panes/{owner}/webview/"), &headers, b"");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(html).unwrap();
+    let build = html
+        .split_once("const __APP_BUILD__ = \"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    let mut rpc_headers = headers.clone();
+    rpc_headers.push(("X-App-Build".into(), build.into()));
+    rpc_headers.push(("Content-Type".into(), "application/json".into()));
+    let rpc = |name, body: &[u8]| {
+        s.send_request(
+            "POST",
+            &format!("/panes/{owner}/webview/@rpc/{name}"),
+            &rpc_headers,
+            body,
+        )
+    };
+    let mut opening = rpc("dashboard/open", br#"["notes.ts"]"#);
+    poll("dashboard launch reached its POST gate", || {
+        blocked.is_file()
+    });
+    let (fresh_pane, fresh_token) = peer("peer-during-post");
+    let mut fresh = connect();
+    let reply = call(&mut fresh, hello(&fresh_pane, &fresh_token));
+    assert_eq!(reply["type"], "welcome");
+    assert_eq!(reply["database"], *database);
+    let mut update = auth(1);
+    update["title"] = json!("During launch");
+    assert_eq!(call(&mut fresh, update)["service"], *service);
+    let rows = list(&mut b, 4);
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["id"], service["id"]);
+        assert_eq!(row["title"], "During launch");
+    }
+    crate::runtime::release(&s.scratch, &release, "go");
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 204);
+    let services = project.join(".koapp/services");
+    fs::create_dir(&services).unwrap();
+    fs::write(
+        services.join("hosted.ts"),
+        r#"
+        import { enrollAndConnect } from 'ko:app/tools';
+        export async function main() {
+          const service = await enrollAndConnect('hosted');
+          await service.ready();
+        }
+    "#,
+    )
+    .unwrap();
+    let feed = || live_feed(s.read_reply(rpc("dashboard/services", b"[]")));
+    poll("hosted service appears next to the pane peers", || {
+        let rows = feed();
+        rows.len() == 3
+            && rows
+                .iter()
+                .any(|row| row["name"] == "hosted" && row["kind"] == "ready")
+    });
+    let stall = services.join("stall.ts");
+    let witness_path = s.scratch.join("stall-witness");
+    let witness = UnixListener::bind(&witness_path).unwrap();
+    witness.set_nonblocking(true).unwrap();
+    fs::write(
+        &stall,
+        format!(
+            r#"
+        import {{ writeFileSync }} from 'node:fs';
+        import {{ createConnection }} from 'node:net';
+        import {{ once }} from 'node:events';
+        export async function main() {{
+          const socket = createConnection({});
+          await once(socket, 'connect');
+          writeFileSync('stall-entered', 'entered');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20_000);
+          writeFileSync('stall-returned', 'returned');
+          socket.destroy();
+        }}
+    "#,
+            json!(witness_path)
+        ),
+    )
+    .unwrap();
+    poll("service enters its synchronous stall", || {
+        project.join("stall-entered").is_file()
+    });
+    let (mut stalled_host, _) = witness.accept().unwrap();
+    fs::remove_file(stall).unwrap();
+    let failure =
+        json!({"kind":"failed", "path":".koapp/services", "error":"Service host stopped."});
+    poll_for(
+        "heartbeat timeout revokes only the service host",
+        (Duration::from_secs(12), Duration::from_millis(100)),
+        || {
+            let rows = feed();
+            rows.len() == 3
+                && rows.contains(&failure)
+                && rows.iter().any(|row| row["key"] == second["connection"])
+                && rows.iter().any(|row| row["key"] == reply["connection"])
+        },
+    );
+    let rows = list(&mut b, 5);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["name"] == "notes"));
+    fs::remove_file(&blocked).unwrap();
+    let mut opening = rpc("dashboard/open", br#"["notes.ts"]"#);
+    poll(
+        "dashboard can launch an app after service host loss",
+        || blocked.is_file(),
+    );
+    crate::runtime::release(&s.scratch, &release, "go");
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 204);
+    stalled_host.set_nonblocking(false).unwrap();
+    stalled_host
+        .set_read_timeout(Some(Duration::from_secs(11)))
+        .unwrap();
+    assert_eq!(stalled_host.read(&mut [0]).unwrap(), 0);
+    assert!(!project.join("stall-returned").exists());
+    assert!(feed().contains(&failure));
+    let mut stopping = rpc("@stop-build", b"");
+    assert_eq!(s.read_head(&mut stopping, &mut Vec::new()).status, 204);
+    poll_detailed(
+        "dashboard exits after the stalled service host stops",
+        (Duration::from_secs(21), Duration::from_millis(50)),
+        || {
+            let screen = s.screen(owner);
+            screen
+                .contains("DASHBOARD-DONE-1=0")
+                .then_some(())
+                .ok_or_else(|| format!(": {screen}"))
+        },
+    );
+    assert!(!socket.exists());
+    assert_eq!(b.read_line(&mut String::new()).unwrap(), 0);
+    assert_eq!(fresh.read_line(&mut String::new()).unwrap(), 0);
+    s.text(owner, "again\n");
+    enter();
+    let mut restarted = connect();
+    assert_eq!(call(&mut restarted, pinned)["database"], *database);
+    assert_eq!(call(&mut restarted, auth(1))["service"], *service);
+    assert!(
+        list(&mut restarted, 2)
+            .iter()
+            .any(|row| row["name"] == "notes" && row["title"] == "During launch")
+    );
+    s.delete(&format!("/panes/{owner}")).ok();
+    assert_eq!(restarted.read_line(&mut String::new()).unwrap(), 0);
+    poll("dashboard tools socket removed after owner loss", || {
+        !socket.exists()
+    });
+    drop(client);
+    poll("dashboard session lock released", || {
+        fs::File::open(&lock).unwrap().try_lock().is_ok()
+    });
+    fs::remove_file(lock).unwrap();
 }
 
 #[test]

@@ -14,12 +14,19 @@ pub(crate) fn until(timeout: Duration) -> io::Result<Instant> {
 }
 
 pub(crate) fn record(value: &impl Serialize) -> io::Result<Queue> {
+    limited_record(value, RECORD_LIMIT)?.ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+pub(crate) fn limited_record(value: &impl Serialize, limit: usize) -> io::Result<Option<Queue>> {
     let mut bytes = protocol::json(value).into_bytes();
-    if bytes.is_empty() || bytes.len() >= RECORD_LIMIT {
+    if bytes.is_empty() {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    if bytes.len() >= limit {
+        return Ok(None);
+    }
     bytes.push(b'\n');
-    Ok(Queue::new(bytes))
+    Ok(Some(Queue::new(bytes)))
 }
 
 pub(crate) fn append_record<'a>(
