@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ko_wire::protocol::tools::{Service, data::Watch};
 
-use crate::ivm_plan::SourceSpec;
+use crate::{TableName, ivm_plan::SourceSpec};
 
 use super::super::sql::{Scalar, Statement};
 use super::{Peer, State, View, start::Run};
@@ -27,7 +27,7 @@ fn statement_key(service: &Service, sql: &str, params: &[Scalar]) -> StatementKe
 struct Entry {
     bytes: usize,
     staged: usize,
-    tables: Vec<String>,
+    tables: Vec<TableName>,
     statement: StatementKey,
 }
 
@@ -36,7 +36,7 @@ pub(super) struct Index {
     views: BTreeMap<Watch, Entry>,
     statements: BTreeMap<StatementKey, BTreeSet<Watch>>,
     /// The views that a commit to a table concerns.
-    tables: BTreeMap<String, BTreeSet<Watch>>,
+    tables: BTreeMap<TableName, BTreeSet<Watch>>,
     subscribers: BTreeMap<Watch, BTreeSet<(Peer, Watch)>>,
     runs: BTreeMap<Watch, BTreeSet<Run>>,
     /// The runs that have a snapshot.
@@ -100,7 +100,7 @@ impl Index {
         };
         for table in &tables {
             self.tables
-                .entry(String::clone(table))
+                .entry(TableName::clone(table))
                 .or_default()
                 .insert(key);
         }
@@ -149,7 +149,10 @@ impl Index {
             .copied()
     }
 
-    pub(super) fn readers<'a>(&self, tables: impl Iterator<Item = &'a String>) -> BTreeSet<Watch> {
+    pub(super) fn readers<'a>(
+        &self,
+        tables: impl Iterator<Item = &'a TableName>,
+    ) -> BTreeSet<Watch> {
         tables
             .filter_map(|table| self.tables.get(table))
             .flatten()

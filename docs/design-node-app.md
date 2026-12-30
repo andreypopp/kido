@@ -2299,10 +2299,16 @@ The definitions catalog is part of the database format. The owner
 creates it with the identity and service catalog, never on a later
 open. Only an enrolled service with a simple name can define a table.
 A name with a suffix is not a separate SQL namespace. A table name is
-one quoted identifier, with the service name and the lower-case local
-name separated by a period. A repeat of the same definition succeeds.
-A different definition cannot replace the table. Creation of the table,
-its checks and its catalog entry is one transaction.
+one quoted identifier, with the service name and the local name as
+declared, separated by a period, for example `"todo.Todo"`. SQL takes
+any spelling of the ASCII letters. The schema, the error texts and
+`koapp_definitions.source` keep the declared one. A `define` of a name
+that differs only in case is a conflict, and the text names the existing
+table. In the broker, `TableName` compares names without ASCII case; the
+schema gives the declared spelling for a name from outside. A repeat of
+the same definition succeeds. A different definition cannot replace the
+table. Creation of the table, its checks and its catalog entry is one
+transaction.
 
 `ko_app_broker/src/storage/sql/schema.rs` generates strict tables from
 closed object schemas. Storage compares the physical schema with the
@@ -2413,7 +2419,7 @@ value as a parameter.
 
 A row id is `<table>_` and 20 characters of lower-case Crockford base32,
 for example `todo_01jgc3k9x2v7m4q8t5wz`. The prefix is the table name in
-lower case, without the service. The 20 characters are 100 bits: 48 bits
+lower case, without the service, also for a table `Todo`. The 20 characters are 100 bits: 48 bits
 of Unix milliseconds and then 52 random bits. Thus the text order of the
 ids of one table is the order of their creation, and new rows go to the
 end of the primary key index.

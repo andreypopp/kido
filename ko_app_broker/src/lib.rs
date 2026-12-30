@@ -9,5 +9,8 @@ pub mod lease;
 pub mod services;
 pub mod storage;
 pub mod supervisor;
+mod table_name;
 pub mod tools;
 mod transactions;
+
+pub use table_name::TableName;

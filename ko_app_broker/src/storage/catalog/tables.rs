@@ -24,7 +24,7 @@ const READ: &str =
     "SELECT source, service_name, service_id, definition FROM main.koapp_definitions";
 
 fn read(row: &Row<'_>) -> rusqlite::Result<TableDescription> {
-    let name = TableName::try_from(bounded_text(row, 0, 320)?).map_err(function_error)?;
+    let source = bounded_text(row, 0, 320)?;
     let owner = Service {
         name: ServiceName::try_from(bounded_text(row, 1, 256)?).map_err(function_error)?,
         id: ServiceId::try_from(bounded_text(row, 2, 36)?).map_err(function_error)?,
@@ -32,13 +32,10 @@ fn read(row: &Row<'_>) -> rusqlite::Result<TableDescription> {
     let json = bounded_text(row, 3, FrameLimit::Established.bytes())?;
     let definition: Definition = protocol::decode(json.as_bytes())
         .map_err(|_| function_error("invalid table definition"))?;
-    let declared = format!("{}.{}", owner.name.as_ref(), definition.name);
-    if !name.as_ref().eq_ignore_ascii_case(&declared) {
+    if source != format!("{}.{}", owner.name.as_ref(), definition.name) {
         return Err(function_error("invalid table owner"));
     }
-    // Shown as the service declared it, since a source can be lower case. A source with the
-    // declared spelling can be given as it is. SQL takes both spellings.
-    let name = TableName::try_from(declared).map_err(function_error)?;
+    let name = TableName::try_from(source).map_err(function_error)?;
     Ok(TableDescription {
         name,
         owner,
@@ -179,6 +176,7 @@ mod tests {
 
     use super::*;
     use crate::storage::{Database, sql, tests::Project};
+    use crate::table_name::row_prefix;
 
     fn deadline() -> Instant {
         Instant::now().checked_add(Duration::from_secs(8)).unwrap()
@@ -204,7 +202,7 @@ mod tests {
         title: &str,
         indexes: &str,
     ) {
-        let table = name.to_ascii_lowercase();
+        let table = row_prefix(name);
         let json = format!(
             r#"{{"name":"{name}","schema":{{"title":"{title}","type":"object","properties":{{
                 "id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}},

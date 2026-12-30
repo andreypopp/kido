@@ -1,5 +1,6 @@
 // Each function must accept exactly what pi-schema does (checks.js, formats/typebox/*.js).
 
+use crate::TableName;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -25,12 +26,12 @@ thread_local! {
 /// The error text for the failed CHECK `constraint`, if it refused a row id. Call it on the
 /// thread of the statement, before anything else runs there.
 pub(super) fn refusal(
-    tables: &BTreeMap<String, schema::Table>,
+    tables: &BTreeMap<TableName, schema::Table>,
     constraint: &str,
 ) -> Option<String> {
     let (source, field) = constraint.rsplit_once('.')?;
     let kind = tables
-        .get(source)?
+        .get(&source.into())?
         .definition
         .schema
         .properties

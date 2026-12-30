@@ -751,7 +751,7 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op).unwrap())
         };
         let define = |name: &str| {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             format!(
                 r#"{{"type":"define","definition":{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}}}"#
             )
@@ -1059,7 +1059,7 @@ mod tests {
             (
                 wrong_id,
                 Failure::Conflict,
-                r#"sales.item.id: expected an id of "item" (item_ and 20 characters), got one with the prefix "other""#,
+                r#"sales.Item.id: expected an id of "item" (item_ and 20 characters), got one with the prefix "other""#,
             ),
         ] {
             let reply = run(&mut db, op);
@@ -1139,7 +1139,7 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op).unwrap())
         };
         let define = |name: &str| {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             Operation::Define {
             definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
         }
@@ -1219,7 +1219,7 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op).unwrap())
         };
         let define = |name: &str| {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             Operation::Define {
             definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
         }
@@ -1520,7 +1520,7 @@ mod tests {
             .unwrap()
             .service;
         let definition = |name: &str| -> sql::Definition {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap()
         };
         db.store

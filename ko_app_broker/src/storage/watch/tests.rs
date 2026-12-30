@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::time::Duration;
 
 use ko_wire::protocol::{
@@ -84,7 +85,7 @@ struct ProjectedSource {
     rows: BTreeMap<String, Option<Vec<Scalar>>>,
 }
 
-type ProjectedRows = BTreeMap<String, ProjectedSource>;
+type ProjectedRows = BTreeMap<TableName, ProjectedSource>;
 
 fn attach(changes: &mut Changes, images: ProjectedRows) {
     let Changes::Tables(tables) = changes else {
@@ -143,7 +144,7 @@ fn publish_images(
                     .join(", ");
                 let query = format!(
                     "SELECT {columns} FROM {} WHERE {} = ?",
-                    quote(&spec.name),
+                    quote(spec.name.as_str()),
                     quote(&spec.columns.get(spec.primary_key).unwrap().name)
                 );
                 let mut rows = BTreeMap::new();
@@ -432,7 +433,7 @@ fn mixed_images_probe_only_missing_keys() {
         true,
         true,
         |images| {
-            let source = images.get_mut("sales.customer").unwrap();
+            let source = images.get_mut(&"sales.customer".into()).unwrap();
             source.rows.retain(|_, row| row.is_none());
             assert_eq!(source.rows.len(), 1);
         },
@@ -669,7 +670,7 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
             true,
             true,
             |images| {
-                let source = images.get_mut("sales.customer").unwrap();
+                let source = images.get_mut(&"sales.customer".into()).unwrap();
                 *source
                     .rows
                     .values_mut()
@@ -2030,7 +2031,7 @@ fn a_plan_that_misses_a_reported_column_is_not_accepted() {
             .iter()
             .map(|&c| c.to_owned())
             .collect::<BTreeSet<_>>();
-        BTreeMap::from([(table.to_owned(), columns)])
+        BTreeMap::from([(table.into(), columns)])
     };
     let slots = [source(&["id", "Amount"]), source(&["id", "done"])];
     let covers = super::incremental::covers;
@@ -2836,8 +2837,13 @@ fn a_join_with_using_refreshes_after_each_change() {
                 .transaction(WAIT, |tx| Ok(sql::execute(tx, query, mode)?.sources))
                 .unwrap();
             let both = query.sql.contains("crm.customer");
-            assert_eq!(sources.contains("crm.customer"), both, "{}", query.sql);
-            assert!(sources.contains("sales.customer"), "{}", query.sql);
+            assert_eq!(
+                sources.contains(&"crm.customer".into()),
+                both,
+                "{}",
+                query.sql
+            );
+            assert!(sources.contains(&"sales.customer".into()), "{}", query.sql);
         }
         assert_eq!(
             registry.plan(peer(1), client.watch).unwrap(),
@@ -4144,7 +4150,7 @@ fn check_index_watches(direct: bool) {
                 Ok(sql::execute(tx, query, sql::Mode::Watch)?.sources)
             })
             .unwrap();
-        assert!(sources.contains("sales.customer"), "{}", query.sql);
+        assert!(sources.contains(&"sales.customer".into()), "{}", query.sql);
     }
     let id = |n: u64| format!("customer_{n:020}");
     let row = |n: u64, region: &str, name: &str| format!("('{}','{region}','{name}')", id(n));

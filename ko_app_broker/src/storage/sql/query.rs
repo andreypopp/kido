@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::ops::ControlFlow;
 use std::{
     cell::Cell,
@@ -65,14 +66,14 @@ pub struct QueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Scalar>>,
     pub row_count: usize,
-    pub sources: BTreeSet<String>,
+    pub sources: BTreeSet<TableName>,
 }
 
 /// Takes one row of a result. `Break` ends the query.
 pub(in crate::storage) type RowSink<'a> = &'a mut dyn FnMut(&[Scalar]) -> ControlFlow<()>;
 
 /// Each table that SQLite read, with the columns that it reported.
-type Reads = BTreeMap<String, BTreeSet<String>>;
+type Reads = BTreeMap<TableName, BTreeSet<String>>;
 
 fn recorded(reads: Arc<Mutex<Reads>>) -> Result<Reads, QueryError> {
     Arc::try_unwrap(reads)
@@ -86,16 +87,16 @@ struct Policy {
     schema: Arc<Schema>,
     /// The table of each b-tree of `temp`, where only a capture of the tests has tables.
     /// An empty map refuses each open in `temp`.
-    temp_roots: BTreeMap<i64, Arc<str>>,
+    temp_roots: BTreeMap<i64, TableName>,
     capture: capture::Access,
 }
 
-/// The table of each b-tree of `main`, by root page, with the name in lower case.
-fn roots(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<i64, Arc<str>>> {
+/// The table of each b-tree of `main`, by root page, with the name as declared.
+fn roots(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<i64, TableName>> {
     schema_roots(tx, "main")
 }
 
-fn schema_roots(tx: &Transaction<'_>, schema: &str) -> rusqlite::Result<BTreeMap<i64, Arc<str>>> {
+fn schema_roots(tx: &Transaction<'_>, schema: &str) -> rusqlite::Result<BTreeMap<i64, TableName>> {
     // A view and a trigger have page 0.
     let mut statement = tx.prepare(&format!(
         "SELECT rootpage, tbl_name FROM {schema}.sqlite_schema WHERE rootpage > 0"
@@ -103,16 +104,16 @@ fn schema_roots(tx: &Transaction<'_>, schema: &str) -> rusqlite::Result<BTreeMap
     let mut rows = statement.query([])?;
     let mut roots = BTreeMap::new();
     // The b-trees of one table share its name.
-    let mut names = BTreeSet::<Arc<str>>::new();
+    let mut names = BTreeSet::<TableName>::new();
     let mut remaining = MAX_SCHEMA_NAME_BYTES;
     while let Some(row) = rows.next()? {
-        let table = bounded_text(row, 1, MAX_SQL)?.to_ascii_lowercase();
-        let (table, bytes) = match names.get(table.as_str()) {
+        let table = TableName::from(bounded_text(row, 1, MAX_SQL)?);
+        let (table, bytes) = match names.get(&table) {
             Some(shared) => (shared.clone(), 32),
             None => {
-                let shared = Arc::<str>::from(table);
+                let shared = table;
                 names.insert(shared.clone());
-                let bytes = 32_usize.saturating_add(shared.len());
+                let bytes = 32_usize.saturating_add(shared.as_str().len());
                 (shared, bytes)
             }
         };
@@ -125,7 +126,7 @@ fn schema_roots(tx: &Transaction<'_>, schema: &str) -> rusqlite::Result<BTreeMap
 
 pub(super) fn schema(
     tx: &Transaction<'_>,
-    mut tables: BTreeMap<String, super::schema::Table>,
+    mut tables: BTreeMap<TableName, super::schema::Table>,
 ) -> rusqlite::Result<Arc<Schema>> {
     for table in tables.values_mut() {
         table.definition = without_annotations(&table.definition);
@@ -136,15 +137,15 @@ pub(super) fn schema(
     )?;
     let mut rows = statement.query([])?;
     // The capture tables are the only objects in `temp`.
-    let mut non_ctes = BTreeSet::from([capture::HEAP, capture::CONTROL].map(str::to_owned));
+    let mut non_ctes = BTreeSet::from([capture::HEAP, capture::CONTROL].map(TableName::from));
     let mut remaining = MAX_SCHEMA_NAME_BYTES;
     while let Some(row) = rows.next()? {
-        let name = bounded_text(row, 0, MAX_SQL)?.to_ascii_lowercase();
-        charge(&mut remaining, 32_usize.saturating_add(name.len()))
+        let name = TableName::from(bounded_text(row, 0, MAX_SQL)?);
+        charge(&mut remaining, 32_usize.saturating_add(name.as_str().len()))
             .map_err(|_| super::Rejection::Invalid)?;
         // SQLite also registers these at their first use. Each reader of the set
         // decides on both groups by the name, before it looks here.
-        if !TABLE_FUNCTIONS.contains(&name.as_str()) && !name.starts_with("pragma_") {
+        if !table_function(&name) && !name.has_prefix("pragma_") {
             non_ctes.insert(name);
         }
     }
@@ -459,21 +460,22 @@ fn authorize<'db>(
                     column_name,
                 } => {
                     let empty_read = database.is_none() && column_name.is_empty();
-                    let name = table_name.to_ascii_lowercase();
-                    if (main || empty_read) && policy.schema.tables.contains_key(&name) {
+                    let name = TableName::from(table_name);
+                    let defined = policy.schema.table(&name);
+                    if let Some(declared) = defined.filter(|_| main || empty_read) {
                         sources.lock().is_ok_and(|mut sources| {
-                            let columns = sources.entry(name).or_default();
+                            let columns = sources.entry(declared.clone()).or_default();
                             if !column_name.is_empty() && !columns.contains(column_name) {
                                 columns.insert(column_name.to_owned());
                             }
                             true
                         })
-                    } else if (main || empty_read) && TABLE_FUNCTIONS.contains(&name.as_str()) {
+                    } else if (main || empty_read) && table_function(&name) {
                         true
                     } else if empty_read {
                         // SQLite sends an empty column and no database for some CTE and table reads.
-                        !name.starts_with("sqlite_")
-                            && !name.starts_with("pragma_")
+                        !name.has_prefix("sqlite_")
+                            && !name.has_prefix("pragma_")
                             && !policy.schema.non_ctes.contains(&name)
                     } else {
                         false
@@ -483,10 +485,7 @@ fn authorize<'db>(
                     mode == Mode::Execute
                         && policy.capture.allows_write()
                         && main
-                        && policy
-                            .schema
-                            .tables
-                            .contains_key(&table_name.to_ascii_lowercase())
+                        && policy.schema.tables.contains_key(&table_name.into())
                 }
                 _ => false,
             }
@@ -781,9 +780,16 @@ fn lex<'sql>(
     Ok(())
 }
 
+fn table_function(name: &TableName) -> bool {
+    TABLE_FUNCTIONS.iter().any(|function| name.is(function))
+}
+
 /// Checks the text. SQLite sends no READ for the merged column of a join with USING
-/// or NATURAL, so for such a statement this returns each name in it, in lower case.
-fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<BTreeSet<String>>> {
+/// or NATURAL, so for such a statement this returns each name in it.
+fn preflight(
+    sql: &str,
+    capture: &capture::Access,
+) -> rusqlite::Result<Option<BTreeSet<TableName>>> {
     if capture.contains_tag(sql) {
         return Err(function_error("reserved SQL capture name"));
     }
@@ -819,14 +825,14 @@ fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<BT
     names(sql).map(Some)
 }
 
-/// Each name in the text, in lower case.
-fn names(sql: &str) -> rusqlite::Result<BTreeSet<String>> {
+/// Each name in the text.
+fn names(sql: &str) -> rusqlite::Result<BTreeSet<TableName>> {
     let mut names = BTreeSet::new();
     lex(sql, |lexeme| {
         match lexeme {
             Lexeme::Numbered => (),
             Lexeme::Word(word) => {
-                names.insert(word.to_ascii_lowercase());
+                names.insert(word.into());
             }
             // No table name can follow these characters in the grammar of SQLite.
             Lexeme::Quoted {
@@ -837,7 +843,7 @@ fn names(sql: &str) -> rusqlite::Result<BTreeSet<String>> {
             Lexeme::Quoted { body, quote, .. } => {
                 let doubled = [quote, quote].iter().collect::<String>();
                 let name = body.replace(&doubled, quote.encode_utf8(&mut [0; 4]));
-                names.insert(name.to_ascii_lowercase());
+                names.insert(name.into());
             }
         }
         Ok(())
@@ -885,25 +891,25 @@ fn explained(error: rusqlite::Error, sql: &str, refused: &OnceLock<String>) -> r
 }
 
 impl Policy {
-    fn private(&self, name: &str) -> bool {
+    fn private(&self, name: &TableName) -> bool {
         !self.schema.tables.contains_key(name)
-            && !TABLE_FUNCTIONS.contains(&name)
+            && !table_function(name)
             && (self.schema.non_ctes.contains(name)
                 || ["sqlite_", "pragma_", "koapp_"]
                     .iter()
-                    .any(|prefix| name.starts_with(prefix))
-                || self.capture.baseline_name(name))
+                    .any(|prefix| name.has_prefix(prefix))
+                || self.capture.baseline_name(name.as_str()))
     }
 
     /// The defined tables that a join can read without a READ. A name of a private
     /// object refuses the statement, as its READ would.
-    fn joined(&self, names: BTreeSet<String>) -> rusqlite::Result<Vec<String>> {
+    fn joined(&self, names: BTreeSet<TableName>) -> rusqlite::Result<Vec<TableName>> {
         let mut tables = Vec::new();
         for name in names {
-            if self.schema.tables.contains_key(&name) {
-                tables.push(name);
+            if let Some(declared) = self.schema.table(&name) {
+                tables.push(declared.clone());
             } else if self.private(&name) {
-                return Err(denied(Some(&name)));
+                return Err(denied(Some(name.as_str())));
             }
         }
         Ok(tables)
@@ -1106,7 +1112,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         &self,
         sql: &str,
         params: Option<&[Scalar]>,
-    ) -> rusqlite::Result<BTreeSet<String>> {
+    ) -> rusqlite::Result<BTreeSet<TableName>> {
         let mut tables = BTreeSet::new();
         #[cfg(test)]
         if PROGRAM_GUARD_OFF.get() {
@@ -1141,14 +1147,14 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 _ => return Err(denied(None)),
             };
             let table = roots.get(&root).ok_or_else(|| denied(None))?;
-            if database == 0 && self.policy.schema.tables.contains_key(&**table) {
-                tables.insert(table.to_string());
+            if database == 0 && self.policy.schema.tables.contains_key(table) {
+                tables.insert(table.clone());
             } else if !(database == 1
                 && trigger
                 && self.policy.capture.allows_write()
-                && table.starts_with("koapp_"))
+                && table.has_prefix("koapp_"))
             {
-                return Err(denied(Some(table)));
+                return Err(denied(Some(table.as_str())));
             }
         }
         Ok(tables)
@@ -1193,7 +1199,9 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     /// `VOpen` does not name its module, so the names of the statement must.
     fn only_json_tables(&self, sql: &str) -> rusqlite::Result<bool> {
         let names = names(sql)?;
-        Ok(TABLE_FUNCTIONS.iter().any(|name| names.contains(*name))
+        Ok(TABLE_FUNCTIONS
+            .iter()
+            .any(|name| names.contains(&(*name).into()))
             && !names.iter().any(|name| self.policy.private(name)))
     }
 
@@ -1264,12 +1272,12 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
 
     pub(in crate::storage) fn definitions(
         &self,
-    ) -> impl Iterator<Item = (&str, &super::schema::Definition)> {
+    ) -> impl Iterator<Item = (&TableName, &super::schema::Definition)> {
         self.policy
             .schema
             .tables
             .iter()
-            .map(|(name, table)| (name.as_str(), &table.definition))
+            .map(|(name, table)| (name, &table.definition))
     }
 
     pub(in crate::storage) fn watch(
@@ -1525,7 +1533,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         for source in &sources {
             charge(
                 bytes,
-                32_usize.saturating_add(source.len().saturating_mul(6)),
+                32_usize.saturating_add(source.as_str().len().saturating_mul(6)),
             )
             .map_err(QueryError::Statement)?;
         }
@@ -1602,7 +1610,7 @@ impl QueryContext<'_, '_> {
                 .join(", ");
             let sql = format!(
                 "SELECT {columns} FROM main.{} {suffix}",
-                quote(&source.name)
+                quote(source.name.as_str())
             );
             let prepared = self.tx.prepare(&sql)?;
             self.opened(&sql, None)?;

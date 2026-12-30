@@ -129,7 +129,7 @@ fn a_dropped_step_gives_again_and_then_a_read() {
         match how {
             0 => {
                 f.registry.commit(Changes::Tables(
-                    [("sales.order".to_owned(), TableChanges::All)].into(),
+                    [("sales.order".into(), TableChanges::All)].into(),
                 ));
                 assert_eq!(f.finish(run, 100), Progress::Again);
             }
@@ -181,7 +181,7 @@ fn a_storage_error_of_finish_is_no_error_of_the_values() {
     // A key without its row, which finish has to look up.
     f.registry.commit(Changes::Tables(
         [(
-            "sales.order".to_owned(),
+            "sales.order".into(),
             TableChanges::Keys {
                 recorded: None,
                 keys: [(
@@ -319,18 +319,18 @@ fn a_commit_reads_only_the_views_of_its_tables() {
             columns: vec!["id".to_owned()],
             rows: Vec::new(),
             row_count: 0,
-            sources: BTreeSet::from([format!("sales.t{}", n % 50)]),
+            sources: BTreeSet::from([format!("sales.t{}", n % 50).into()]),
         };
         f.registry
             .insert_sqlite(key, peer(n + 1), &f.service, result);
     }
     f.registry.commit(Changes::Tables(
-        [("sales.t7".to_owned(), TableChanges::All)].into(),
+        [("sales.t7".into(), TableChanges::All)].into(),
     ));
     assert_eq!(f.registry.stats().views_visited, 100);
     assert_eq!(f.registry.take_changed().len(), 100);
     f.registry.commit(Changes::Tables(
-        [("sales.other".to_owned(), TableChanges::All)].into(),
+        [("sales.other".into(), TableChanges::All)].into(),
     ));
     assert_eq!(f.registry.stats().views_visited, 100);
 }

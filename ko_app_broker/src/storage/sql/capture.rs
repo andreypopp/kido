@@ -1,3 +1,4 @@
+use crate::TableName;
 #[cfg(test)]
 use std::collections::BTreeSet;
 use std::{collections::BTreeMap, sync::Arc};
@@ -28,7 +29,7 @@ const HEAP_DDL: &str = "CREATE TABLE koapp_capture (source TEXT, old_id TEXT, ne
 #[derive(Debug, Clone, PartialEq)]
 pub enum Changes {
     /// A table which is not listed is proven unchanged.
-    Tables(BTreeMap<String, TableChanges>),
+    Tables(BTreeMap<TableName, TableChanges>),
     Reset,
 }
 
@@ -63,7 +64,7 @@ pub enum Image {
 
 #[cfg(test)]
 impl Changes {
-    pub(in crate::storage) fn key_sets(&self) -> BTreeMap<String, BTreeSet<String>> {
+    pub(in crate::storage) fn key_sets(&self) -> BTreeMap<TableName, BTreeSet<String>> {
         let Self::Tables(tables) = self else {
             panic!("expected keys, not a reset");
         };
@@ -131,7 +132,7 @@ impl Access {
     }
 
     pub(super) fn baseline_name(&self, token: &str) -> bool {
-        matches!(self, Self::Baseline(Some(names)) if names.contains_key(&token.to_ascii_lowercase()))
+        matches!(self, Self::Baseline(Some(names)) if names.keys().any(|name| name.eq_ignore_ascii_case(token)))
     }
 
     pub(super) fn contains_tag(&self, sql: &str) -> bool {
@@ -186,7 +187,7 @@ impl Access {
 
 pub(super) fn access(
     tx: &Transaction<'_>,
-    tables: &BTreeMap<String, Table>,
+    tables: &BTreeMap<TableName, Table>,
 ) -> rusqlite::Result<Access> {
     verify_access(tx, tables, true)
 }
@@ -217,13 +218,13 @@ fn log_body(source: &str, old: &str, new: &str, gate: &str) -> String {
     )
 }
 
-fn triggers(tables: &BTreeMap<String, Table>) -> BTreeMap<String, (&str, String)> {
+fn triggers(tables: &BTreeMap<TableName, Table>) -> BTreeMap<String, (&str, String)> {
     let mut triggers = BTreeMap::new();
     for source in tables.keys() {
         for mutation in Mutation::ALL {
             let (action, old, new) = mutation.sql();
             let name = format!("{HEAP}:{source}:{}", action.to_ascii_lowercase());
-            let effect = log_body(source, old, new, "");
+            let effect = log_body(source.as_str(), old, new, "");
             let body = format!("\"{name}\" AFTER {action} ON main.\"{source}\" BEGIN {effect} END");
             triggers.insert(name, (source.as_str(), body));
         }
@@ -233,7 +234,7 @@ fn triggers(tables: &BTreeMap<String, Table>) -> BTreeMap<String, (&str, String)
 
 pub(super) fn verified(
     tx: &Transaction<'_>,
-    tables: &BTreeMap<String, Table>,
+    tables: &BTreeMap<TableName, Table>,
 ) -> rusqlite::Result<Option<BTreeMap<String, String>>> {
     match verify_access(tx, tables, false)? {
         Access::Baseline(names) => Ok(names),
@@ -243,7 +244,7 @@ pub(super) fn verified(
 
 fn verify_access(
     tx: &Transaction<'_>,
-    tables: &BTreeMap<String, Table>,
+    tables: &BTreeMap<TableName, Table>,
     idle: bool,
 ) -> rusqlite::Result<Access> {
     let mut statement = tx.prepare("SELECT type, name, tbl_name, sql FROM temp.sqlite_schema")?;
@@ -298,7 +299,7 @@ pub fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 #[cfg(test)]
 pub(in crate::storage) fn install_baseline(
     tx: &Transaction<'_>,
-    tables: &BTreeMap<String, Table>,
+    tables: &BTreeMap<TableName, Table>,
 ) -> rusqlite::Result<BTreeMap<String, String>> {
     let triggers = triggers(tables);
     create_baseline(tx, &triggers)?;
@@ -333,10 +334,10 @@ pub fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
 
 pub(in crate::storage) fn finish_baseline(
     tx: &Transaction<'_>,
-    tables: &BTreeMap<String, Table>,
+    tables: &BTreeMap<TableName, Table>,
     triggers: &BTreeMap<String, String>,
 ) -> rusqlite::Result<Changes> {
-    let changes = read_log(tx, |source| tables.contains_key(source))?;
+    let changes = read_log(tx, |source| tables.contains_key(&source.into()))?;
     for trigger in triggers.keys() {
         tx.execute(&format!("DROP TRIGGER temp.\"{trigger}\""), [])?;
     }
@@ -345,7 +346,7 @@ pub(in crate::storage) fn finish_baseline(
 }
 
 fn read_log(tx: &Transaction<'_>, contains: impl Fn(&str) -> bool) -> rusqlite::Result<Changes> {
-    let mut changes = BTreeMap::<String, BTreeMap<String, RowChange>>::new();
+    let mut changes = BTreeMap::<TableName, BTreeMap<String, RowChange>>::new();
     let overflow: bool = tx.query_one(
         "SELECT EXISTS (SELECT 1 FROM temp.koapp_capture WHERE rowid > ?1)",
         [MAX_MUTATIONS],
@@ -359,7 +360,7 @@ fn read_log(tx: &Transaction<'_>, contains: impl Fn(&str) -> bool) -> rusqlite::
             if !contains(&source) {
                 return Err(function_error("invalid captured source"));
             }
-            let keys = changes.entry(source).or_default();
+            let keys = changes.entry(source.into()).or_default();
             for i in [1, 2] {
                 if row.get_ref(i)? != ValueRef::Null {
                     let unknown = RowChange::Changed {

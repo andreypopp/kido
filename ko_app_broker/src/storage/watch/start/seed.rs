@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Transaction;
 
-use crate::ivm_plan::{SourceSpec, execute::Change};
+use crate::{
+    TableName,
+    ivm_plan::{SourceSpec, execute::Change},
+};
 
 use super::super::super::sql::{Compiled, QueryContext, Statement};
 use super::super::{
@@ -42,7 +45,7 @@ enum Phase {
 #[derive(Debug)]
 pub(super) struct Pending {
     sources: Vec<SourceSpec>,
-    tables: BTreeSet<String>,
+    tables: BTreeSet<TableName>,
     columns: Vec<String>,
     /// Without the window, if the statement has one.
     unwindowed: Option<String>,
@@ -242,7 +245,7 @@ impl Pending {
     }
 
     /// Whether the query has the columns of the plan, and only its tables.
-    pub(super) fn answered(&mut self, columns: &[String], tables: &BTreeSet<String>) -> bool {
+    pub(super) fn answered(&mut self, columns: &[String], tables: &BTreeSet<TableName>) -> bool {
         self.columns == columns && self.tables == *tables
     }
 
@@ -262,8 +265,8 @@ impl Pending {
     /// Keeps the changes of a commit, and returns the bytes that they took.
     pub(super) fn stage(
         &mut self,
-        changes: &BTreeMap<String, TableChanges>,
-        layouts: &BTreeMap<&str, Layout<'_>>,
+        changes: &BTreeMap<TableName, TableChanges>,
+        layouts: &BTreeMap<&TableName, Layout<'_>>,
         staging: Staging,
     ) -> usize {
         if self.useless() {

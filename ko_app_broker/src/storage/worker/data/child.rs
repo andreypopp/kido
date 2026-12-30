@@ -680,7 +680,7 @@ mod tests {
                 columns: vec!["id".to_owned()],
                 rows: Vec::new(),
                 row_count: 0,
-                sources: ["sales.item".to_owned()].into(),
+                sources: ["sales.item".into()].into(),
             });
             child
                 .handle(database, ToStorage::Report(run, answer))
@@ -701,6 +701,49 @@ mod tests {
                 .unwrap();
             let replies = said(receiver).0;
             assert!(replies.is_empty(), "{replies:?}");
+        });
+    }
+
+    #[test]
+    fn a_run_without_a_reader_gives_each_waiter_busy_and_a_later_watch_works() {
+        with_child(|child, database, actor, receiver| {
+            for sequence in [1, 2] {
+                child
+                    .handle(database, job(actor, sequence, sequence, watch("SELECT 1")))
+                    .unwrap();
+            }
+            let run = said(receiver).1.unwrap();
+            // What the link reports for `NoThread`, or for an open error it can try again.
+            let busy = Report::Failed(Failure::Busy, None);
+            child
+                .handle(database, ToStorage::Report(run, busy))
+                .unwrap();
+            let replies = said(receiver).0;
+            assert!(
+                matches!(
+                    replies[..],
+                    [
+                        Reply::Error {
+                            kind: Failure::Busy,
+                            ..
+                        },
+                        Reply::Error {
+                            kind: Failure::Busy,
+                            ..
+                        }
+                    ]
+                ),
+                "{replies:?}"
+            );
+            child
+                .handle(database, job(actor, 3, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            opened(&said(receiver).0[0]);
         });
     }
 

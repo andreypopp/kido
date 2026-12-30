@@ -1,6 +1,7 @@
 //! A watch whose SQL runs on read connections. The registry starts no SQL: it
 //! numbers each read, and the caller reports what the reader did.
 
+use crate::TableName;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::ops::ControlFlow;
@@ -246,11 +247,11 @@ struct Owed {
     /// When the reader had its snapshot.
     acknowledged: Option<Instant>,
     /// The tables that commits changed since then.
-    changed: BTreeSet<String>,
+    changed: BTreeSet<TableName>,
 }
 
 impl Flight {
-    pub(super) fn committed<'a>(&mut self, tables: impl Iterator<Item = &'a String>) {
+    pub(super) fn committed<'a>(&mut self, tables: impl Iterator<Item = &'a TableName>) {
         if let Some(owed) = &mut self.owes
             && owed.acknowledged.is_some()
         {
@@ -866,8 +867,8 @@ impl Registry {
 
     pub(super) fn stage_seeds(
         &mut self,
-        tables: &BTreeMap<String, super::TableChanges>,
-        layouts: &BTreeMap<&str, Layout<'_>>,
+        tables: &BTreeMap<TableName, super::TableChanges>,
+        layouts: &BTreeMap<&TableName, Layout<'_>>,
         mut staging: Staging,
     ) {
         for run in self.index.working() {

@@ -998,11 +998,11 @@ mod tests {
                 Invalid,
                 "only one statement is allowed; use executeBatch for several",
             ),
-            (Conflict, "UNIQUE constraint failed: example.item.id"),
-            (Conflict, "NOT NULL constraint failed: example.item.label"),
+            (Conflict, "UNIQUE constraint failed: example.Item.id"),
+            (Conflict, "NOT NULL constraint failed: example.Item.label"),
             (
                 Conflict,
-                "CHECK constraint failed: field \"label\" of table \"example.item\"",
+                "CHECK constraint failed: field \"label\" of table \"example.Item\"",
             ),
             (Invalid, "RAISE() may only be used within a trigger-program"),
             (
@@ -1053,7 +1053,7 @@ mod tests {
             (Refused, "table \"sqlite_schema\" is not available to apps"),
             (
                 Conflict,
-                "example.item.id: expected an id of \"item\" (item_ and 20 characters), got one with the prefix \"event\"",
+                "example.Item.id: expected an id of \"item\" (item_ and 20 characters), got one with the prefix \"event\"",
             ),
         ];
         for ((sql, expected), got) in sql.iter().zip(expected).zip(&seen) {
@@ -1084,7 +1084,7 @@ mod tests {
         let skipped =
             r#"INSERT OR IGNORE INTO "example.item" VALUES ('event_00000000000000000001', 'aa')"#;
         let failed = r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002', 'b')"#;
-        let own = "CHECK constraint failed: field \"label\" of table \"example.item\"";
+        let own = "CHECK constraint failed: field \"label\" of table \"example.Item\"";
         let batch = wire::data::Operation::ExecuteBatch {
             statements: vec![text_of(skipped), text_of(failed)],
         };
@@ -1159,7 +1159,7 @@ mod tests {
             said(&mut link, peer, batch(statements)),
             (
                 data::Failure::Conflict,
-                Some("statement 900: CHECK constraint failed: field \"label\" of table \"example.item\"".to_owned())
+                Some("statement 900: CHECK constraint failed: field \"label\" of table \"example.Item\"".to_owned())
             )
         );
         assert_eq!(count(&mut link), saved);
@@ -1530,7 +1530,7 @@ mod tests {
         let mut link = data::DataLink::new(stream).unwrap();
         let peer = link.open_peer(service.clone()).unwrap();
         for name in ["Todo", "Calendar"] {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             let definition = protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}},"date":{{"type":"string","format":"date-time"}}}},"required":["id","date"]}}}}"#).as_bytes()).unwrap();
             execute_data(&mut link, peer, Operation::Define { definition }).unwrap();
         }

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::TableName;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::ErrorKind,
@@ -33,7 +34,7 @@ fn images(changes: &Changes, table: &str) -> (SourceSpec, Rows) {
     let TableChanges::Keys {
         recorded: Some(recorded),
         keys,
-    } = &tables[table]
+    } = &tables[&table.into()]
     else {
         panic!("expected images of {table}");
     };
@@ -140,7 +141,7 @@ fn default_capture_drops_images_then_triggers_as_watches_leave() {
     assert!(matches!(
         &changes,
         Changes::Tables(tables)
-            if matches!(tables["sales.item"], TableChanges::Keys { recorded: None, .. })
+            if matches!(tables[&"sales.item".into()], TableChanges::Keys { recorded: None, .. })
     ));
     registry.commit(changes);
     let Next::Ready(Outcome::Reset { items, .. }) = db
@@ -512,7 +513,7 @@ fn of(table: &str, id: &str) -> String {
 
 /// `ITEM` under another table name.
 fn item_named(name: &str) -> Definition {
-    let pattern = format!("^{}_", name.to_ascii_lowercase());
+    let pattern = format!("^{}_", crate::table_name::row_prefix(name));
     let json = ITEM.replace("\"Item\"", &format!("\"{name}\""));
     decode(json.replace("^item_", &pattern).as_bytes()).unwrap()
 }
@@ -589,7 +590,7 @@ fn schema_is_closed_persistent_and_owned() {
             assert_eq!(tx.total_changes(), changes);
             assert_eq!(
                 active_definitions(tx)?.into_keys().collect::<Vec<_>>(),
-                ["sales.item"]
+                [TableName::from("sales.item")]
             );
             for invalid in [
                 ITEM.replace("Item", "item"),
@@ -716,7 +717,7 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
         .transaction(GUARD, |tx| {
             let mut stored = described.clone();
             stored.schema.required.sort();
-            assert_eq!(active_definitions(tx)?["sales.rule"], stored);
+            assert_eq!(active_definitions(tx)?[&"sales.rule".into()], stored);
             check(tx);
             Ok(())
         })
@@ -1237,7 +1238,7 @@ fn reports_the_columns_that_a_query_reads() {
                 let columns = columns.iter().map(|c| (*c).to_owned()).collect();
                 assert_eq!(
                     reads,
-                    BTreeMap::from([("sales.item".to_owned(), columns)]),
+                    BTreeMap::from([("sales.item".into(), columns)]),
                     "{sql}"
                 );
             }
@@ -1348,7 +1349,7 @@ fn reads_json_table_functions_and_no_private_table() {
         .transaction(GUARD, |tx| {
             insert(tx, A)?;
             let context = QueryContext::new(tx)?;
-            let item = BTreeSet::from(["sales.item".to_owned()]);
+            let item = BTreeSet::from([TableName::from("sales.item")]);
             for (sql, rows, sources) in [
                 ("SELECT value FROM json_each('[1,2]')", 2, BTreeSet::new()),
                 ("SELECT * FROM main.json_each('[1]')", 1, BTreeSet::new()),
@@ -1696,7 +1697,7 @@ fn a_rolled_back_define_leaves_nothing_at_its_schema_version() {
         assert_eq!(compiled.database, db.id);
         select(&tx, &compiled, "b").unwrap();
         assert!(select(&tx, &compiled, "a").is_err());
-        let columns = &compiled.schema.tables["sales.extra"]
+        let columns = &compiled.schema.tables[&"sales.extra".into()]
             .definition
             .schema
             .properties;
@@ -1768,7 +1769,7 @@ fn a_long_read_keeps_its_definitions_and_does_not_replace_the_newest() {
             .unwrap(),
         old_version
     );
-    assert!(!old.schema.tables.contains_key("sales.extra"));
+    assert!(!old.schema.tables.contains_key(&"sales.extra".into()));
     assert!(select(&long, &old, "a").is_err());
     assert!(std::sync::Arc::ptr_eq(
         &newest,
@@ -1787,13 +1788,15 @@ fn compiled_definitions_change_only_with_the_ddl() {
         let compiled = schema.load(&tx).unwrap();
         let ddl: String = tx
             .query_one(
-                "SELECT sql FROM sqlite_schema WHERE name = 'sales.extra'",
+                "SELECT sql FROM sqlite_schema WHERE name = 'sales.Extra'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
         (
-            compiled.schema.tables["sales.extra"].definition.clone(),
+            compiled.schema.tables[&"sales.extra".into()]
+                .definition
+                .clone(),
             ddl,
         )
     };
@@ -1897,14 +1900,20 @@ fn compiled_names_cover_every_connection() {
             .iter()
             .filter(|name| !JSON_TABLES.contains(&name.as_str()))
             .filter(|name| !name.starts_with("pragma_"))
-            .filter(|name| !compiled.schema.non_ctes.contains(*name))
+            .filter(|name| !compiled.schema.non_ctes.contains(&name.as_str().into()))
             .collect::<Vec<_>>();
         assert!(missing.is_empty(), "{missing:?}");
     }
     let listed = &compiled.schema.non_ctes;
-    assert!(listed.contains("koapp_capture") && listed.contains("koapp_capture_ctl"));
-    assert!(!JSON_TABLES.iter().any(|name| listed.contains(*name)));
-    assert!(!listed.iter().any(|name| name.starts_with("pragma_")));
+    assert!(
+        listed.contains(&"koapp_capture".into()) && listed.contains(&"koapp_capture_ctl".into())
+    );
+    assert!(
+        !JSON_TABLES
+            .iter()
+            .any(|name| listed.contains(&(*name).into()))
+    );
+    assert!(!listed.iter().any(|name| name.has_prefix("pragma_")));
     assert!(names(&db.store.connection).contains("koapp_capture_ctl"));
     pool.close().unwrap();
     db.store
@@ -1947,7 +1956,7 @@ fn a_rolled_back_define_leaves_no_root_page() {
     for connection in [&db.store.connection, &other] {
         let tx = read(connection);
         let compiled = latest(&store, &tx);
-        for source in ["sales.a", "sales.b", "sales.item"] {
+        for source in ["sales.A", "sales.B", "sales.Item"] {
             let root: i64 = tx
                 .query_one(
                     "SELECT rootpage FROM sqlite_schema WHERE type = 'table' AND name = ?1",
@@ -1955,7 +1964,7 @@ fn a_rolled_back_define_leaves_no_root_page() {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(&*compiled.schema.roots[&root], source);
+            assert_eq!(compiled.schema.roots[&root].as_str(), source);
             let context = QueryContext::reading(&tx, &compiled).unwrap();
             let query = statement(&format!(r#"SELECT id FROM "{source}""#), vec![]);
             assert_eq!(
@@ -1975,7 +1984,7 @@ fn counted(
     tx: &Transaction<'_>,
     sql: &str,
     params: Vec<Scalar>,
-) -> (Option<BTreeSet<String>>, usize, usize) {
+) -> (Option<BTreeSet<TableName>>, usize, usize) {
     let compiled = latest(store, tx);
     verdicts::HITS.set(0);
     verdicts::MISSES.set(0);
@@ -1995,8 +2004,8 @@ fn stored(compiled: &Compiled, sql: &str) -> bool {
     compiled.schema.verdicts.get(sql).is_some()
 }
 
-fn sources(names: &[&str]) -> Option<BTreeSet<String>> {
-    Some(names.iter().map(|&name| name.to_owned()).collect())
+fn sources(names: &[&str]) -> Option<BTreeSet<TableName>> {
+    Some(names.iter().map(|&name| name.into()).collect())
 }
 
 const BY_ID: &str = r#"SELECT done FROM "sales.item" WHERE id = ?"#;
@@ -2388,7 +2397,7 @@ fn a_context_for_reading_refuses_writes() {
 }
 
 /// The defined and private tables that the program of `sql` opens, without any guard.
-fn opened_tables(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<BTreeSet<String>> {
+fn opened_tables(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<BTreeSet<TableName>> {
     let mut roots = BTreeMap::new();
     let mut statement = tx.prepare("SELECT rootpage, tbl_name FROM main.sqlite_schema")?;
     let mut rows = statement.query([])?;
@@ -2402,7 +2411,7 @@ fn opened_tables(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<BTreeSet<S
     while let Some(row) = rows.next()? {
         let (opcode, database): (String, i64) = (row.get(1)?, row.get(4)?);
         if matches!(opcode.as_str(), "OpenRead" | "ReopenIdx" | "OpenWrite") && database == 0 {
-            opened.insert(roots[&row.get::<_, i64>(3)?].to_ascii_lowercase());
+            opened.insert(TableName::from(roots[&row.get::<_, i64>(3)?].as_str()));
         }
     }
     Ok(opened)
@@ -2471,7 +2480,7 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
     db.store
         .transaction(GUARD, |tx| define(tx, &other, &definition))
         .unwrap();
-    let defined = ["sales.item", "crm.item"];
+    let defined = ["sales.item", "crm.item"].map(TableName::from);
     let private = [
         ("koapp_services", "name"),
         ("koapp_services", "digest"),
@@ -2499,8 +2508,8 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                 };
                 let text =
                     |table: &str, column: &str| form.replace('@', table).replace('#', column);
-                for name in defined {
-                    for table in spellings(name) {
+                for name in &defined {
+                    for table in spellings(name.as_str()) {
                         let sql = text(&table, "id");
                         for &mode in modes {
                             tx.execute_batch("SAVEPOINT form")?;
@@ -2511,10 +2520,7 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                             let result = result?;
                             assert!(opened.is_subset(&result.sources), "{sql}: {opened:?}");
                             assert!(
-                                result
-                                    .sources
-                                    .iter()
-                                    .all(|source| defined.contains(&source.as_str())),
+                                result.sources.iter().all(|source| defined.contains(source)),
                                 "{sql}"
                             );
                         }
@@ -2544,7 +2550,7 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                             if by_program.is_ok() {
                                 let opened = opened_tables(tx, &sql)?;
                                 assert!(
-                                    opened.iter().all(|table| defined.contains(&table.as_str())),
+                                    opened.iter().all(|table| defined.contains(table)),
                                     "program guard: {sql}: {opened:?}"
                                 );
                             }
@@ -3044,7 +3050,7 @@ fn capture_and_watches_see_the_row_id_of_the_default() {
     let Changes::Tables(tables) = &changes else {
         panic!("expected images")
     };
-    let TableChanges::Keys { keys, .. } = &tables["sales.todo"] else {
+    let TableChanges::Keys { keys, .. } = &tables[&"sales.todo".into()] else {
         panic!("expected keys")
     };
     let Some(RowChange::Changed {
@@ -3639,7 +3645,7 @@ fn a_refused_row_id_has_a_text_without_the_value() {
             let item = r#"INSERT INTO "sales.todo_item" (id, title) VALUES ($1, 'a')"#;
             let item_text = |got: &str| {
                 Some(format!(
-                    "sales.todo_item.id: expected an id of \"todo_item\" (todo_item_ and 20 characters), got {got}"
+                    "sales.Todo_item.id: expected an id of \"todo_item\" (todo_item_ and 20 characters), got {got}"
                 ))
             };
             assert_eq!(
@@ -3666,4 +3672,342 @@ fn a_refused_row_id_has_a_text_without_the_value() {
         })
         .unwrap();
     db.close().unwrap();
+}
+
+/// `sales.Todo` and `sales.Note`, declared with a capital.
+fn declared(db: &mut Database) -> (Service, Definition, Definition) {
+    let service = owner(db, "sales");
+    let fields = r#","n":{"type":"integer","minimum":0}"#;
+    let todo = rows_of("Todo", &row_id_field("todo"), fields);
+    let note = rows_of("Note", &row_id_field("note"), "");
+    try_define(db, &service, &todo).unwrap();
+    try_define(db, &service, &note).unwrap();
+    (service, todo, note)
+}
+
+/// Each row of the schema and of the definitions.
+fn catalog_text(db: &mut Database) -> Vec<String> {
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            tx.prepare(
+                "SELECT concat_ws('|', type, name, tbl_name, sql) FROM sqlite_schema
+                 UNION ALL SELECT concat_ws('|', source, definition) FROM koapp_definitions",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_name_that_differs_only_in_case_is_refused() {
+    let project = Project::new();
+    let mut db = project.open();
+    let (service, todo, _) = declared(&mut db);
+    let before = catalog_text(&mut db);
+    for (name, title) in [("todo", None), ("TODO", Some("Only a title"))] {
+        let mut other = todo.clone();
+        other.name = name.into();
+        other.schema.title = title.map(str::to_owned);
+        assert_eq!(
+            try_define(&mut db, &service, &other).unwrap_err(),
+            format!(
+                "SQL request conflicts with stored data: table \"sales.Todo\" exists: \
+                 \"{name}\" differs from its name only in case"
+            )
+        );
+        assert_eq!(catalog_text(&mut db), before);
+    }
+    // The key of the definitions takes no second spelling either.
+    let error = db
+        .store
+        .connection
+        .execute(
+            "INSERT INTO koapp_definitions SELECT upper(source), service_name, service_id,
+             definition FROM koapp_definitions WHERE source = 'sales.Todo'",
+            [],
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "UNIQUE constraint failed: koapp_definitions.source"
+    );
+}
+
+/// What the bundled SQLite tells the authorizer and writes into the schema.
+#[test]
+fn sqlite_gives_the_declared_spelling_except_for_an_empty_read() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{Arc, Mutex};
+
+    let project = Project::new();
+    let mut db = project.open();
+    declared(&mut db);
+    let connection = second(&mut db);
+    let seen = Arc::new(Mutex::new(BTreeSet::<(String, Option<String>)>::new()));
+    let log = Arc::clone(&seen);
+    connection
+        .authorizer(Some(move |ctx: AuthContext<'_>| {
+            use AuthAction::*;
+            if let Read { table_name, .. }
+            | Insert { table_name }
+            | Update { table_name, .. }
+            | Delete { table_name } = ctx.action
+                && table_name.contains('.')
+            {
+                let database = ctx.database_name.map(str::to_owned);
+                log.lock().unwrap().insert((table_name.into(), database));
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    let main = Some("main".to_owned());
+    for (sql, table, database) in [
+        (r#"SELECT TITLE FROM "SALES.TODO""#, "sales.Todo", &main),
+        (
+            r#"INSERT INTO "SALES.TODO" (title) VALUES ('a')"#,
+            "sales.Todo",
+            &main,
+        ),
+        (
+            r#"UPDATE "sales.TODO" SET TITLE = 'b'"#,
+            "sales.Todo",
+            &main,
+        ),
+        (r#"DELETE FROM "Sales.todo" WHERE 0"#, "sales.Todo", &main),
+        (r#"SELECT count(*) FROM "SALES.TODO""#, "SALES.TODO", &None),
+    ] {
+        seen.lock().unwrap().clear();
+        connection.prepare(sql).unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            BTreeSet::from([(table.to_owned(), database.clone())]),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn errors_and_indexes_show_the_declared_spelling() {
+    let project = Project::new();
+    let mut db = project.open();
+    let (service, todo, _) = declared(&mut db);
+    let unique = indexed(todo, vec![index(true, &[("title", false)], None)]);
+    try_define(&mut db, &service, &unique).unwrap();
+    db.close().unwrap();
+    let mut db = project.open();
+    assert!(
+        index_ddl(&mut db)
+            .iter()
+            .any(|ddl| ddl.contains("ON \"sales.Todo\""))
+    );
+    run(&mut db, r#"INSERT INTO "SALES.TODO" (title) VALUES ('a')"#);
+    for (sql, text) in [
+        (
+            r#"INSERT INTO "SALES.TODO" (title) VALUES ('a')"#,
+            "UNIQUE constraint failed: sales.Todo.title",
+        ),
+        (
+            r#"INSERT INTO "SALES.TODO" (n) VALUES (1)"#,
+            "NOT NULL constraint failed: sales.Todo.title",
+        ),
+        (
+            r#"INSERT INTO "SALES.TODO" (title, n) VALUES ('b', -1)"#,
+            "field \"n\" of table \"sales.Todo\"",
+        ),
+        (
+            r#"INSERT INTO "SALES.TODO" (id, title) VALUES ('x', 'b')"#,
+            "sales.Todo.id: expected an id of \"todo\"",
+        ),
+    ] {
+        let error = db
+            .store
+            .transaction(Duration::from_secs(8), |tx| {
+                let error = execute(tx, &statement(sql, vec![]), Mode::Execute).unwrap_err();
+                Ok(error.to_string())
+            })
+            .unwrap();
+        assert!(error.contains(text), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn watches_in_any_spelling_follow_a_write_of_another_service() {
+    use crate::storage::watch::{Next, WatchPlan};
+    use ko_wire::protocol::tools::data::Outcome;
+
+    let project = Project::new();
+    let mut db = project.open();
+    declared(&mut db);
+    let other = owner(&mut db, "crm");
+    let mut registry = Registry::new(db.id());
+    let peer = Peer::new(std::num::NonZeroU64::MIN);
+    let budget = Duration::from_secs(8);
+    run(&mut db, r#"INSERT INTO "sales.Note" (title) VALUES ('a')"#);
+    let tables = BTreeSet::from([TableName::from("sales.Todo")]);
+    let mut watches = Vec::new();
+    for sql in [
+        r#"SELECT id, title FROM "sales.Todo" ORDER BY id"#,
+        r#"SELECT id, title FROM "SALES.TODO" ORDER BY id"#,
+        r#"SELECT lower(title) AS t FROM "SALES.todo" ORDER BY t"#,
+        r#"SELECT count(*) AS c FROM "SALES.TODO""#,
+        r#"SELECT title FROM "sales.NOTE" JOIN "SALES.TODO" USING (title)"#,
+    ] {
+        let query = statement(sql, vec![]);
+        let (outcome, sources) = db
+            .store
+            .transaction(budget, |tx| {
+                let outcome = registry
+                    .watch(tx, &compiled(tx), peer, &other, query.clone())
+                    .map_err(|_| crate::storage::function_error("watch failed"))?;
+                Ok((outcome, execute(tx, &query, Mode::Watch)?.sources))
+            })
+            .unwrap();
+        let Outcome::Reset { watch, version, .. } = outcome else {
+            panic!("{sql}")
+        };
+        let found = sources.iter().filter(|name| tables.contains(*name));
+        // The spelling of the schema, not of the statement.
+        assert_eq!(
+            found.map(TableName::as_str).collect::<Vec<_>>(),
+            ["sales.Todo"],
+            "{sql}"
+        );
+        watches.push((sql, watch, version));
+    }
+    let plans: BTreeSet<_> = watches
+        .iter()
+        .map(|&(_, watch, _)| registry.plan(peer, watch).unwrap() == WatchPlan::Incremental)
+        .collect();
+    assert_eq!(plans, BTreeSet::from([false, true]));
+    let command = statement(r#"INSERT INTO "SaLeS.tOdO" (title) VALUES ('a')"#, vec![]);
+    let (changes, _) = db
+        .sealed_write(
+            budget,
+            &other,
+            &mut registry,
+            (CapturePlan::default(), Some(Write::One(&command))),
+            Observer::OFF,
+            Ok::<_, ()>,
+        )
+        .ok()
+        .unwrap()
+        .capture
+        .unwrap();
+    let captured = changes.key_sets();
+    assert_eq!(
+        captured.keys().map(TableName::as_str).collect::<Vec<_>>(),
+        ["sales.Todo"]
+    );
+    registry.commit(changes);
+    for (sql, watch, version) in watches {
+        let next = db
+            .store
+            .transaction(budget, |tx| {
+                registry
+                    .next(tx, &compiled(tx), peer, watch, Some(version))
+                    .map_err(|_| crate::storage::function_error("watch refresh failed"))
+            })
+            .unwrap();
+        assert!(matches!(next, Next::Ready(_)), "{sql}: {next:?}");
+    }
+}
+
+#[test]
+fn a_private_table_in_another_spelling_stays_refused_by_each_guard() {
+    use super::query::{NAME_GUARD_OFF, PROGRAM_GUARD_OFF};
+
+    let project = Project::new();
+    let mut db = project.open();
+    declared(&mut db);
+    let store = db.store.schema.clone();
+    let connection = second(&mut db);
+    // Only a read transaction stores the schema, and with it the verdicts.
+    latest(&store, &read(&connection));
+    let tx = &read(&connection);
+    for sql in [
+        r#"SELECT id FROM "Koapp_Definitions""#,
+        r#"SELECT count(*) FROM "KOAPP_DATABASE""#,
+        r#"SELECT count(*) FROM "Koapp_Services""#,
+        r#"SELECT count(*) FROM "SQLITE_SCHEMA""#,
+        r#"SELECT count(*) FROM "SALES.TODO", "KOAPP_TOOLS""#,
+        r#"SELECT title FROM "SALES.TODO" JOIN "KOAPP_SERVICES" USING (title)"#,
+    ] {
+        // With no guard off, then with each of the two off alone.
+        for off in [None, Some(&PROGRAM_GUARD_OFF), Some(&NAME_GUARD_OFF)] {
+            if let Some(guard) = off {
+                guard.set(true);
+            }
+            // The second call can find what the first one stored.
+            let found = [(); 2].map(|()| counted(&store, tx, sql, vec![]).0);
+            let watched = execute(tx, &statement(sql, vec![]), Mode::Watch);
+            if let Some(guard) = off {
+                guard.set(false);
+            }
+            assert_eq!(found, [None, None], "{sql}");
+            assert!(watched.is_err(), "{sql}");
+        }
+    }
+}
+
+#[test]
+fn two_spellings_have_the_declared_sources_on_a_miss_and_on_a_hit() {
+    use super::query::{NAME_GUARD_OFF, PROGRAM_GUARD_OFF};
+
+    let project = Project::new();
+    let mut db = project.open();
+    declared(&mut db);
+    let store = db.store.schema.clone();
+    let connection = second(&mut db);
+    // Only a read transaction stores the schema, and with it the verdicts.
+    latest(&store, &read(&connection));
+    let todo: &[&str] = &["sales.Todo"];
+    let both: &[&str] = &["sales.Note", "sales.Todo"];
+    let tx = &read(&connection);
+    for (texts, expected) in [
+        (
+            [
+                r#"SELECT title FROM "sales.Todo""#,
+                r#"SELECT title FROM "SALES.TODO""#,
+            ],
+            todo,
+        ),
+        (
+            [
+                r#"SELECT count(*) FROM "sales.Todo""#,
+                r#"SELECT count(*) FROM "SALES.TODO""#,
+            ],
+            todo,
+        ),
+        (
+            [
+                r#"SELECT title FROM "sales.Todo" JOIN "sales.Note" USING (title)"#,
+                r#"SELECT title FROM "SALES.TODO" JOIN "sales.NOTE" USING (title)"#,
+            ],
+            both,
+        ),
+    ] {
+        // With the program guard off, no run uses the verdicts.
+        for (off, runs) in [
+            (None, [(0, 1), (1, 0)]),
+            (Some(&NAME_GUARD_OFF), [(1, 0), (1, 0)]),
+            (Some(&PROGRAM_GUARD_OFF), [(0, 0), (0, 0)]),
+        ] {
+            for sql in texts {
+                if let Some(guard) = off {
+                    guard.set(true);
+                }
+                let found = [(); 2].map(|()| counted(&store, tx, sql, vec![]));
+                if let Some(guard) = off {
+                    guard.set(false);
+                }
+                for ((sources, hits, misses), run) in found.into_iter().zip(runs) {
+                    let sources = sources.unwrap();
+                    let names = sources.iter().map(TableName::as_str);
+                    assert_eq!(names.collect::<Vec<_>>(), expected, "{sql}");
+                    assert_eq!((hits, misses), run, "{sql}");
+                }
+            }
+        }
+    }
 }

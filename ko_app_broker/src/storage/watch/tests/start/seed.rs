@@ -328,7 +328,7 @@ fn a_change_of_a_whole_table_asks_for_a_new_read() {
     let mut f = Fixture::seeded();
     let (watch, run) = scanned(&mut f, TOTAL);
     f.registry.commit(Changes::Tables(
-        [("sales.order".to_owned(), TableChanges::All)].into(),
+        [("sales.order".into(), TableChanges::All)].into(),
     ));
     assert_eq!(f.finish(run, 1), Progress::Again);
     assert_eq!(f.finish(run, 1), Progress::Gone);

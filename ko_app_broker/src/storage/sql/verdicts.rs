@@ -20,6 +20,7 @@
 //! at its first hit. A full `used` becomes `old`, and the `old` before it goes. A
 //! text which runs again in each such generation stays.
 
+use crate::TableName;
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
@@ -39,7 +40,7 @@ thread_local! {
         const { std::cell::Cell::new(0) };
 }
 
-pub(super) type Tables = Arc<BTreeSet<String>>;
+pub(super) type Tables = Arc<BTreeSet<TableName>>;
 
 #[derive(Debug, Clone)]
 struct Verdict {
@@ -47,11 +48,11 @@ struct Verdict {
     readonly: bool,
 }
 
-fn cost(sql: &str, tables: &BTreeSet<String>) -> usize {
+fn cost(sql: &str, tables: &BTreeSet<TableName>) -> usize {
     tables
         .iter()
         .fold(ENTRY_BYTES.saturating_add(sql.len()), |bytes, name| {
-            bytes.saturating_add(TABLE_BYTES.saturating_add(name.len()))
+            bytes.saturating_add(TABLE_BYTES.saturating_add(name.as_str().len()))
         })
 }
 
@@ -156,7 +157,7 @@ mod tests {
     const LIMIT: usize = 64 * 1024;
 
     fn tables() -> Tables {
-        Arc::new(BTreeSet::from(["sales.item".to_owned()]))
+        Arc::new(BTreeSet::from([TableName::from("sales.item")]))
     }
 
     /// Each part holds its limit, and `old` one entry more.

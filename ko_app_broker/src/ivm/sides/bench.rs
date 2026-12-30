@@ -909,7 +909,7 @@ const SUMS_BYTES: usize = 5 * (size_of::<(Id, Sum)>() + 24);
 
 fn specs() -> [SourceSpec; 2] {
     let spec = |name: &str, columns: [(&str, Kind); 3], extra: Option<(&str, Kind)>| SourceSpec {
-        name: name.to_owned(),
+        name: name.into(),
         primary_key: 0,
         columns: columns
             .into_iter()

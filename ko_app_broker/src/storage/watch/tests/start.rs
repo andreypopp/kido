@@ -408,7 +408,7 @@ fn the_two_kinds_of_calls_do_not_share_a_registry() {
 
 fn source(table: &str, columns: &[(&str, Kind)]) -> SourceSpec {
     SourceSpec {
-        name: table.to_owned(),
+        name: table.into(),
         columns: columns
             .iter()
             .map(|&(name, kind)| ColumnSpec {

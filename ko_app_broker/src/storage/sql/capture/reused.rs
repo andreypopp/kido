@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard},
@@ -44,8 +45,8 @@ struct Trigger {
 pub(in crate::storage) struct Manifest {
     pub(in crate::storage::sql) method: Method,
     pub(in crate::storage::sql) tag: Uuid,
-    sources: Vec<String>,
-    projection: BTreeMap<String, Recorded>,
+    sources: Vec<TableName>,
+    projection: BTreeMap<TableName, Recorded>,
     triggers: BTreeMap<String, Trigger>,
 }
 
@@ -57,8 +58,8 @@ impl Manifest {
     fn new(
         method: Method,
         tag: Uuid,
-        sources: Vec<String>,
-        projection: BTreeMap<String, Recorded>,
+        sources: Vec<TableName>,
+        projection: BTreeMap<TableName, Recorded>,
     ) -> Self {
         let mut triggers = BTreeMap::new();
         for (slot, source) in sources.iter().enumerate() {
@@ -67,7 +68,7 @@ impl Manifest {
                 let name = format!("{HEAP}:{tag}:{source}:{}", action.to_ascii_lowercase());
                 let effect = match method {
                     Method::Heap => log_body(
-                        source,
+                        source.as_str(),
                         old,
                         new,
                         "(SELECT active FROM koapp_capture_ctl) = 1 AND ",
@@ -106,7 +107,7 @@ impl Manifest {
     }
 
     pub(in crate::storage::sql) fn projected_column(&self, source: &str, column: &str) -> bool {
-        self.projection.get(source).is_some_and(|recorded| {
+        self.projection.get(&source.into()).is_some_and(|recorded| {
             recorded
                 .spec
                 .columns
@@ -118,8 +119,8 @@ impl Manifest {
     pub(in crate::storage) fn matches<'a>(
         &self,
         method: Method,
-        sources: impl Iterator<Item = &'a String>,
-        projection: &BTreeMap<String, Recorded>,
+        sources: impl Iterator<Item = &'a TableName>,
+        projection: &BTreeMap<TableName, Recorded>,
     ) -> bool {
         self.method == method && self.sources.iter().eq(sources) && self.projection == *projection
     }
@@ -127,8 +128,8 @@ impl Manifest {
     pub(in crate::storage) fn install(
         tx: &Transaction<'_>,
         method: Method,
-        sources: Vec<String>,
-        projection: BTreeMap<String, Recorded>,
+        sources: Vec<TableName>,
+        projection: BTreeMap<TableName, Recorded>,
     ) -> rusqlite::Result<Arc<Self>> {
         let tag = tx.query_one("SELECT gen_random_uuid()", [], |row| {
             Uuid::parse_str(row.get_ref(0)?.as_str()?).map_err(|_| invalid())
@@ -174,7 +175,7 @@ impl Manifest {
                 "trigger" => self.triggers.get(name).is_some_and(|trigger| {
                     self.sources
                         .get(trigger.slot)
-                        .is_some_and(|source| source == table)
+                        .is_some_and(|source| source.as_str() == table)
                         && ddl.strip_prefix("CREATE TRIGGER ") == Some(trigger.body.as_str())
                 }),
                 _ => false,
@@ -238,7 +239,7 @@ impl Manifest {
 
     pub(in crate::storage::sql) fn read_idle(
         tx: &Transaction<'_>,
-        tables: &BTreeMap<String, Table>,
+        tables: &BTreeMap<TableName, Table>,
     ) -> rusqlite::Result<Arc<Self>> {
         use crate::storage::catalog::bounded_text;
         let mut statement =
@@ -264,11 +265,11 @@ impl Manifest {
                     if tag.replace(id).is_some_and(|old| old != id) {
                         return Err(invalid());
                     }
-                    let source = bounded_text(row, 2, 320)?;
+                    let source = TableName::from(bounded_text(row, 2, 320)?);
                     let table = tables.get(&source).ok_or_else(invalid)?;
                     if name.ends_with(":insert") {
                         let ddl = bounded_text(row, 3, usize::MAX)?;
-                        if let Some(spec) = read_projection(table, &source, &ddl)? {
+                        if let Some(spec) = read_projection(table, source.as_str(), &ddl)? {
                             projection.insert(source.clone(), Recorded { spec, old: false });
                         }
                     } else if name.ends_with(":delete")
@@ -346,9 +347,9 @@ fn valid_spec(table: &Table, spec: &SourceSpec) -> bool {
 
 pub(in crate::storage::sql) fn projection(
     tx: &Transaction<'_>,
-    tables: &BTreeMap<String, Table>,
+    tables: &BTreeMap<TableName, Table>,
     sources: Vec<Recorded>,
-) -> rusqlite::Result<BTreeMap<String, Recorded>> {
+) -> rusqlite::Result<BTreeMap<TableName, Recorded>> {
     let limit =
         usize::try_from(tx.limit(Limit::SQLITE_LIMIT_FUNCTION_ARG)?).map_err(|_| invalid())?;
     let mut result = BTreeMap::new();
@@ -745,7 +746,7 @@ mod tests {
         let manifest = Manifest::new(
             Method::Rust,
             Uuid::nil(),
-            vec!["p.a".to_owned()],
+            vec!["p.a".into()],
             BTreeMap::new(),
         );
         let _armed = callback.arm(Arc::new(manifest), &allowance).unwrap();

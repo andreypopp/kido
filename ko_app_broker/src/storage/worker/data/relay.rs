@@ -2416,6 +2416,84 @@ mod tests {
     }
 
     #[test]
+    fn a_define_during_the_start_of_a_watch_leaves_it_with_the_right_rows() {
+        use hook::Phase;
+        const ROWS: u32 = 9_000;
+        // A change of columns is not supported, so the define of the table adds an index.
+        const INDEXED: &str = r#"{"name":"Reading","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"tag":{"type":"string"}},"required":["id","tag"]},"indexes":[{"unique":false,"on":[{"field":"tag","desc":false}]}]}"#;
+        const OTHER: &str = r#"{"name":"Extra","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^extra_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#;
+        let row = statement(&format!(
+            r#"INSERT INTO "example.reading" (id, tag) VALUES ('reading_{ROWS:020}', 'new')"#
+        ));
+        for (peer, phase, definition) in [
+            (501, Phase::Answer, INDEXED),
+            (502, Phase::Portion, INDEXED),
+            (503, Phase::Finish, INDEXED),
+            (504, Phase::Finish, OTHER),
+        ] {
+            let mut worker = Worker::open();
+            define_readings(&mut worker);
+            worker.done(1, readings(0, ROWS));
+            let sql = format!("{BY_ID} /* define {peer} */");
+            let definition = protocol::decode(definition.as_bytes()).unwrap();
+            // The reader is held after its snapshot, or the storage thread at a slice.
+            let key = match phase {
+                Phase::Answer => sql.clone(),
+                _ => format!("storage {peer}"),
+            };
+            let (held, release) = hook::hold(&key, phase);
+            let watch = worker.run(peer, watched(&sql));
+            let mut views = BTreeMap::new();
+            if phase != Phase::Answer {
+                open_view_of(&mut worker, &mut views, peer);
+            }
+            held.recv_timeout(GUARD).unwrap();
+            let define = worker.run(9, Operation::Define { definition });
+            let write = worker.run(8, row.clone());
+            let mut waited = BTreeSet::from([define, write]);
+            if phase == Phase::Answer {
+                waited.insert(watch);
+            } else {
+                worker.ping();
+                release.send(()).unwrap();
+            }
+            while !waited.is_empty() {
+                let reply = worker.unparked();
+                let (Reply::Result { sequence, .. } | Reply::Error { sequence, .. }) = &reply
+                else {
+                    panic!("unexpected: {reply:?}")
+                };
+                assert!(waited.remove(sequence), "{reply:?}");
+                if *sequence == watch {
+                    reset_view(reply, &mut views, peer);
+                } else {
+                    assert!(matches!(reply, Reply::Result { .. }), "{reply:?}");
+                }
+                // The held reader goes on only after the define and the write.
+                if phase == Phase::Answer && !waited.contains(&define) && !waited.contains(&write) {
+                    let _ = release.send(());
+                }
+            }
+            let end = Instant::now() + GUARD;
+            while views[&peer].2.len() != ROWS as usize + 1 {
+                assert!(Instant::now() < end, "{peer}: the watch has not all rows");
+                let (watch, version, ..) = views[&peer];
+                let after = Some(version);
+                let next = worker.run(peer, Operation::Next { watch, after });
+                let mut pending = BTreeMap::from([(next, peer)]);
+                settle(&mut worker, &mut views, &mut pending, &[next]);
+            }
+            let new = views[&peer]
+                .2
+                .iter()
+                .filter(|item| matches!(&item.row.0[1], Cell::Text { value } if value == "new"))
+                .count();
+            assert_eq!(new, 1, "{peer}");
+            worker.close();
+        }
+    }
+
+    #[test]
     fn eof_frees_a_reader_which_waits_for_a_credit() {
         let mut worker = Worker::open();
         define_readings(&mut worker);
@@ -3290,6 +3368,15 @@ mod tests {
     }
 
     fn open_view(worker: &mut Worker, views: &mut Views) {
+        open_view_of(worker, views, 1);
+    }
+
+    fn open_view_of(worker: &mut Worker, views: &mut Views, peer: u64) {
+        let reply = worker.unparked();
+        reset_view(reply, views, peer);
+    }
+
+    fn reset_view(reply: Reply, views: &mut Views, peer: u64) {
         let Reply::Result {
             outcome:
                 Outcome::Reset {
@@ -3299,11 +3386,11 @@ mod tests {
                     ..
                 },
             ..
-        } = worker.unparked()
+        } = reply
         else {
-            panic!("expected a reset");
+            panic!("expected a reset: {reply:?}");
         };
-        views.insert(1, (watch, version, items, 0));
+        views.insert(peer, (watch, version, items, 0));
     }
 
     #[test]
@@ -4136,7 +4223,7 @@ mod tests {
         let (page, size): (usize, usize) = db
             .query_row(
                 "SELECT rootpage, page_size FROM sqlite_schema, pragma_page_size
-                 WHERE name = 'example.item'",
+                 WHERE name = 'example.Item'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -4154,6 +4241,19 @@ mod tests {
             "database operation failed: DatabaseCorrupt"
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_panic_of_the_reader_of_a_run_ends_the_worker() {
+        let mut worker = Worker::open();
+        let sql = r#"SELECT id FROM "example.item" /* the reader panics */"#;
+        hook::set(sql, |phase| {
+            assert!(phase != hook::Phase::Answer, "the test panics");
+        });
+        worker.run(1, watched(sql));
+        // The process ends, so no client waits for a live one.
+        let error = worker.thread.take().unwrap().join().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "a read thread panicked");
     }
 
     #[test]

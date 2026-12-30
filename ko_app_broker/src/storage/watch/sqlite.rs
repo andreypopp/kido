@@ -1,9 +1,10 @@
+use crate::TableName;
 use crate::ivm_plan::SourceSpec;
 
 use super::super::sql::{self, Definition, QueryResult, Scalar};
 
 pub(super) fn source_specs<'a>(
-    definitions: impl Iterator<Item = (&'a str, &'a Definition)>,
+    definitions: impl Iterator<Item = (&'a TableName, &'a Definition)>,
 ) -> Vec<SourceSpec> {
     definitions
         .filter_map(|(name, definition)| {
@@ -15,7 +16,7 @@ pub(super) fn source_specs<'a>(
                 .map(|(name, field)| sql::column_spec(name, field, schema.required.contains(name)))
                 .collect();
             Some(SourceSpec {
-                name: name.to_owned(),
+                name: name.clone(),
                 columns,
                 primary_key,
             })

@@ -861,7 +861,7 @@ impl ToolExpected {
             | (Self::Search, ToolResult::Found { .. })
             | (Self::Tables, ToolResult::Tables { .. }) => true,
             (Self::DescribeTable(name), ToolResult::Table { table }) => {
-                name.as_ref().eq_ignore_ascii_case(table.name.as_ref())
+                crate::TableName::from(name.as_ref().as_str()).is(table.name.as_ref())
             }
             (Self::Describe(name), ToolResult::Described { contract }) => name == &contract.name,
             _ => false,

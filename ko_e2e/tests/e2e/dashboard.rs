@@ -1929,7 +1929,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let foreign = rpc(13, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"INSERT INTO \"todo.Todo\" (id, title, done, \"createdBy\") VALUES ('event_00000000000000000001', 'a', FALSE, 'b')", "params":[]}}})).1;
     assert_eq!(
         foreign,
-        json!({"error":"conflict","message":"todo.todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
+        json!({"error":"conflict","message":"todo.Todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
     );
     let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
     assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");

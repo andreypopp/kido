@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -9,7 +10,7 @@ use super::{Scalar, TableChanges, incremental::value, projected::Layout};
 
 #[derive(Debug, Default)]
 pub(super) struct DirtyKeys {
-    sources: BTreeMap<String, BTreeSet<String>>,
+    sources: BTreeMap<TableName, BTreeSet<String>>,
     count: usize,
     key_bytes: usize,
     images: BTreeMap<usize, BTreeMap<Rc<str>, Image>>,
@@ -33,19 +34,19 @@ pub(super) struct Image {
 impl DirtyKeys {
     pub(super) fn stage(
         &mut self,
-        sources: &BTreeSet<String>,
+        sources: &BTreeSet<TableName>,
         slots: &[SourceSpec],
-        changes: &BTreeMap<String, TableChanges>,
-        layouts: &BTreeMap<&str, Layout<'_>>,
+        changes: &BTreeMap<TableName, TableChanges>,
+        layouts: &BTreeMap<&TableName, Layout<'_>>,
         staging: Staging,
     ) -> bool {
         // A change that leaves the recorded columns as they were is no change
         // of a view whose columns they all are.
-        let covers = |source: &str| {
+        let covers = |source: &TableName| {
             layouts.get(source).is_some_and(|layout| {
                 slots
                     .iter()
-                    .filter(|spec| spec.name == source)
+                    .filter(|spec| spec.name == *source)
                     .all(|spec| layout.positions(spec).is_some())
             })
         };
@@ -81,7 +82,7 @@ impl DirtyKeys {
                 continue;
             };
             let layout = layouts
-                .get(spec.name.as_str())
+                .get(&spec.name)
                 .and_then(|layout| Some((layout, layout.positions(spec)?)));
             let covered = covers(&spec.name);
             for (id, change) in keys {
@@ -145,13 +146,13 @@ impl DirtyKeys {
         true
     }
 
-    fn insert(&mut self, source: &str, key: &str, available: usize) -> bool {
+    fn insert(&mut self, source: &TableName, key: &str, available: usize) -> bool {
         let source_keys = self.sources.get_mut(source);
         if source_keys.as_ref().is_some_and(|keys| keys.contains(key)) {
             return true;
         }
         let source_bytes = if source_keys.is_none() {
-            128_usize.saturating_add(source.len())
+            128_usize.saturating_add(source.as_str().len())
         } else {
             0
         };
@@ -163,7 +164,7 @@ impl DirtyKeys {
             keys.insert(key.to_owned());
         } else {
             self.sources
-                .insert(source.to_owned(), BTreeSet::from([key.to_owned()]));
+                .insert(source.clone(), BTreeSet::from([key.to_owned()]));
         }
         self.count = self.count.saturating_add(1);
         self.key_bytes = self.key_bytes.saturating_add(bytes);
@@ -190,7 +191,7 @@ impl DirtyKeys {
                 entry.remove();
                 self.key_bytes = self
                     .key_bytes
-                    .saturating_sub(128_usize.saturating_add(source.len()));
+                    .saturating_sub(128_usize.saturating_add(source.as_str().len()));
             }
             self.count = self.count.saturating_sub(1);
             self.key_bytes = self
@@ -217,11 +218,11 @@ impl DirtyKeys {
         self.key_bytes.saturating_add(self.image_bytes)
     }
 
-    pub(super) fn get(&self, source: &str) -> Option<&BTreeSet<String>> {
+    pub(super) fn get(&self, source: &TableName) -> Option<&BTreeSet<String>> {
         self.sources.get(source)
     }
 
-    pub(super) fn needs_probe(&self, slot: usize, source: &str) -> bool {
+    pub(super) fn needs_probe(&self, slot: usize, source: &TableName) -> bool {
         self.get(source).map_or(0, BTreeSet::len) != self.images.get(&slot).map_or(0, BTreeMap::len)
     }
 
