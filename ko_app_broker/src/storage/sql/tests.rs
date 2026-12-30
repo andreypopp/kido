@@ -2197,7 +2197,7 @@ fn an_error_has_the_same_text_with_a_verdict_as_with_a_full_check() {
         let batch = |compiled: &Compiled| {
             let context = QueryContext::with(&tx, compiled).unwrap();
             let statements = [statement("SELECT 1 AS n", vec![]), failing.clone()];
-            let result = context.run_prepared(&statements, true, &mut |_| Ok(()));
+            let result = context.run_prepared(&statements, true, &Cancel::new(), &mut |_| Ok(()));
             format!("{:?}", result.unwrap_err())
         };
         let runs: [&dyn Fn(&Compiled) -> String; 2] = [&single, &batch];
