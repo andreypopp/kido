@@ -974,9 +974,9 @@ fn interrupted_projection_preserves_subscription() {
         let sources = sqlite::source_specs(context.definitions());
         let error = context.with_projections(sources.iter().map(Some), sql::Projection::Scan, |statements| {
             let stmt = statements.first_mut().unwrap().as_mut().unwrap();
-            tx.progress_handler(1, Some(|| true));
+            tx.progress_handler(1, Some(|| true)).unwrap();
             let result = stmt.raw_query().next().map(|_| ());
-            tx.progress_handler(0, None::<fn() -> bool>);
+            tx.progress_handler(0, None::<fn() -> bool>).unwrap();
             result
         }).unwrap_err();
         assert!(matches!(WatchError::from(error), WatchError::Interrupted));
@@ -1964,6 +1964,8 @@ fn table_and_new_functions_use_the_sqlite_plan() {
         r#"SELECT id, random() AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, datetime('now') AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, changes() AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, sqrt(length(id)) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT median(length(id)) AS r FROM "sales.customer""#,
     ] {
         let query = statement(sql, vec![]);
         let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
@@ -2298,5 +2300,44 @@ fn sales_workloads_stay_incremental_with_negative_amounts() {
                 r#"DELETE FROM "sales.order" WHERE amountCents < -1000"#,
             ],
         );
+    }
+}
+
+/// A stored zero has no sign, so SQLite can show only `0.0`. The plan is not asserted:
+/// it changes when REAL keys become incremental.
+#[test]
+fn zeros_with_a_sign_match_sqlite_after_each_commit() {
+    let (_project, mut db, service, mut registry) = readings();
+    let queries = [
+        r#"SELECT x, count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY x"#,
+        r#"SELECT DISTINCT x FROM "sales.reading" ORDER BY x"#,
+        r#"SELECT a.id AS l, b.x AS x FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.x=b.x ORDER BY a.id, b.id"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let mut clients = queries
+        .clone()
+        .map(|query| Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query)));
+    for commit in [
+        reading(1, "a", "1", "0.0"),
+        reading(2, "b", "1", "-0.0"),
+        r#"UPDATE "sales.reading" SET x=0.0 WHERE tag='b'"#.into(),
+        r#"UPDATE "sales.reading" SET x=-0.0 WHERE tag='b'"#.into(),
+        r#"DELETE FROM "sales.reading" WHERE tag='b'"#.into(),
+    ] {
+        publish(&mut db, &mut registry, &[statement(&commit, vec![])], true);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in queries.iter().zip(&mut clients) {
+                    client.apply(
+                        registry
+                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .unwrap(),
+                    );
+                    // `Cell` compares a REAL by its bits.
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }

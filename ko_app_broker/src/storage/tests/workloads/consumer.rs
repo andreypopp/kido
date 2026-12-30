@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use ko_wire::protocol::tools::data::{Cell, Item, Key, Outcome, Row, Version, Watch};
-use rusqlite::types::{Value, ValueRef};
+use rusqlite::types::Value;
 
 use super::Rows;
 
@@ -113,7 +113,7 @@ impl Consumer {
                     .iter()
                     .map(|cell| match cell {
                         Cell::Null {} => Value::Null,
-                        Cell::Text { value } => ValueRef::Text(value.as_bytes()).into(),
+                        Cell::Text { value } => Value::Text(value.clone()),
                         Cell::Integer { value } => Value::Integer(value.as_ref().parse().unwrap()),
                         Cell::Real { value } => Value::Real(f64::from_bits(
                             u64::from_str_radix(value.as_ref(), 16).unwrap(),

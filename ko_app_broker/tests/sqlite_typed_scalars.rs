@@ -437,7 +437,7 @@ const EXPECTED_BARE_CAST: &[&str] = &[
 
 #[test]
 fn typed_row_matches_strict_table() {
-    assert_eq!(rusqlite::version(), "3.50.2");
+    assert_eq!(rusqlite::version(), "3.53.2");
     let rows = rows();
     let typed = rows.iter().map(|row| stored(row)).collect::<Vec<_>>();
     let db = database(&rows);
@@ -568,6 +568,23 @@ fn real_bits_in_triggers_and_reads() {
         .flat_map(|&n| [(vec![real(n)], real(n)), (vec![real(n), real(n)], real(n))])
         .collect::<Vec<_>>();
     assert_eq!(actual, expected);
+    // No write of a zero with a sign keeps the sign.
+    for zero in ["-0.0", "round(-0.1)", "0.0 * -1"] {
+        for sql in [
+            format!("INSERT OR REPLACE INTO r VALUES (1, {zero})"),
+            format!("UPDATE r SET score = {zero}"),
+        ] {
+            db.execute_batch(&sql).unwrap();
+            let read = db
+                .query_row("SELECT score FROM r", [], |row| {
+                    Ok(Cell::from(row.get_ref(0)?))
+                })
+                .unwrap();
+            let seen = std::mem::take(&mut *seen.lock().unwrap());
+            assert_eq!(read, Cell::Real(0), "{sql}");
+            assert!(seen.iter().all(|cell| *cell == read), "{sql}: {seen:?}");
+        }
+    }
 }
 
 /// The construct, its source, and the type that carries its affinity into the typed row.
@@ -813,5 +830,49 @@ fn typed_row_benchmark() {
                 report(case, mode, batch, timing);
             }
         }
+    }
+}
+
+/// The affinity of a compound subquery: a derived column takes that of each arm's row.
+#[test]
+fn affinity_of_a_compound_subquery() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE c (i INTEGER, s TEXT) STRICT;
+         INSERT INTO c VALUES (5, '5')",
+    )
+    .unwrap();
+    let rows = |sql: String| {
+        let mut statement = db.prepare(&sql).unwrap();
+        let columns = statement.column_count();
+        let mut rows = statement.query([]).unwrap();
+        let mut all = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            all.push(
+                (0..columns)
+                    .map(|column| Cell::from(row.get_ref(column).unwrap()))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        all
+    };
+    let text = |text: &str| Cell::Text(text.into());
+    let integer = [text("integer"), Cell::Integer(1), Cell::Integer(0)];
+    let string = [text("text"), Cell::Integer(0), Cell::Integer(1)];
+    for (first, second, derived) in [
+        ("i", "s", [integer.clone(), string.clone()]),
+        ("s", "i", [string.clone(), integer.clone()]),
+    ] {
+        let arms = format!("SELECT {first} AS x FROM c UNION ALL SELECT {second} FROM c");
+        assert_eq!(
+            rows(format!("SELECT typeof(x), x = 5, x = '5' FROM ({arms})")),
+            derived,
+            "{arms}"
+        );
+        assert_eq!(
+            rows(format!("SELECT ({arms}) = 5, ({arms}) = '5'")),
+            [[Cell::Integer(1), Cell::Integer(1)]],
+            "{arms}"
+        );
     }
 }

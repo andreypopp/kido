@@ -111,7 +111,9 @@ struct Authorized<'a>(&'a Connection);
 
 impl Drop for Authorized<'_> {
     fn drop(&mut self) {
-        self.0
+        // It fails only for a connection that rusqlite does not own, and then the guard stays.
+        let _ = self
+            .0
             .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     }
 }
@@ -142,13 +144,24 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("->", Scalar),
         ("->>", Scalar),
         ("abs", Scalar),
+        ("acos", Scalar),
+        ("acosh", Scalar),
+        ("asin", Scalar),
+        ("asinh", Scalar),
+        ("atan", Scalar),
+        ("atan2", Scalar),
+        ("atanh", Scalar),
         ("avg", Rows),
         ("bm25", Refused),
+        ("ceil", Scalar),
+        ("ceiling", Scalar),
         ("changes", Volatile),
         ("char", Scalar),
         ("coalesce", Scalar),
         ("concat", Scalar),
         ("concat_ws", Scalar),
+        ("cos", Scalar),
+        ("cosh", Scalar),
         ("count", Rows),
         ("cume_dist", Rows),
         ("current_date", Volatile),
@@ -156,8 +169,11 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("current_timestamp", Volatile),
         ("date", Time),
         ("datetime", Time),
+        ("degrees", Scalar),
         ("dense_rank", Rows),
+        ("exp", Scalar),
         ("first_value", Rows),
+        ("floor", Scalar),
         ("format", Scalar),
         ("fts3_tokenizer", Refused),
         ("fts5", Refused),
@@ -176,6 +192,7 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("instr", Scalar),
         ("json", Scalar),
         ("json_array", Scalar),
+        ("json_array_insert", Scalar),
         ("json_array_length", Scalar),
         ("json_error_position", Scalar),
         ("json_extract", Scalar),
@@ -193,6 +210,7 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("json_valid", Scalar),
         ("jsonb", Scalar),
         ("jsonb_array", Scalar),
+        ("jsonb_array_insert", Scalar),
         ("jsonb_extract", Scalar),
         ("jsonb_group_array", Rows),
         ("jsonb_group_object", Rows),
@@ -214,13 +232,19 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("like", Scalar),
         ("likelihood", Scalar),
         ("likely", Scalar),
+        ("ln", Scalar),
         ("load_extension", Refused),
+        ("log", Scalar),
+        ("log10", Scalar),
+        ("log2", Scalar),
         ("lower", Scalar),
         ("ltrim", Scalar),
         ("match", Refused),
         ("matchinfo", Refused),
         ("max", Scalar),
+        ("median", Rows),
         ("min", Scalar),
+        ("mod", Scalar),
         ("nth_value", Rows),
         ("ntile", Rows),
         ("nullif", Scalar),
@@ -228,8 +252,15 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("offsets", Refused),
         ("optimize", Refused),
         ("percent_rank", Rows),
+        ("percentile", Rows),
+        ("percentile_cont", Rows),
+        ("percentile_disc", Rows),
+        ("pi", Scalar),
+        ("pow", Scalar),
+        ("power", Scalar),
         ("printf", Scalar),
         ("quote", Scalar),
+        ("radians", Scalar),
         ("random", Volatile),
         ("randomblob", Volatile),
         ("rank", Rows),
@@ -241,6 +272,8 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("rtreenode", Refused),
         ("rtrim", Scalar),
         ("sign", Scalar),
+        ("sin", Scalar),
+        ("sinh", Scalar),
         ("snippet", Refused),
         ("soundex", Scalar),
         ("sqlite_compileoption_get", Scalar),
@@ -248,17 +281,21 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("sqlite_log", Refused),
         ("sqlite_source_id", Scalar),
         ("sqlite_version", Scalar),
+        ("sqrt", Scalar),
         ("strftime", Time),
         ("string_agg", Rows),
         ("substr", Scalar),
         ("substring", Scalar),
         ("subtype", Scalar),
         ("sum", Rows),
+        ("tan", Scalar),
+        ("tanh", Scalar),
         ("time", Time),
         ("timediff", Time),
         ("total", Rows),
         ("total_changes", Volatile),
         ("trim", Scalar),
+        ("trunc", Scalar),
         ("typeof", Scalar),
         ("unhex", Scalar),
         ("unicode", Scalar),
@@ -291,7 +328,7 @@ fn authorize(
     mode: Mode,
     policy: Arc<Policy>,
     sources: Arc<Mutex<Reads>>,
-) -> Authorized<'_> {
+) -> rusqlite::Result<Authorized<'_>> {
     db.authorizer(Some(move |ctx: AuthContext<'_>| {
         use AuthAction::*;
         let database = ctx.database_name;
@@ -361,8 +398,8 @@ fn authorize(
         } else {
             Authorization::Deny
         }
-    }));
-    Authorized(db)
+    }))?;
+    Ok(Authorized(db))
 }
 
 fn charge(left: &mut usize, bytes: usize) -> rusqlite::Result<()> {
@@ -632,7 +669,8 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             Mode::Watch,
             self.policy.clone(),
             Arc::clone(&reads),
-        );
+        )
+        .map_err(QueryError::Storage)?;
         let prepared = self.tx.prepare(&statement.sql).map(drop);
         drop(guard);
         prepared.map_err(QueryError::Statement)?;
@@ -647,7 +685,8 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     ) -> Result<QueryResult, QueryError> {
         preflight(&statement.sql, &self.policy.capture).map_err(QueryError::Statement)?;
         let sources = Arc::default();
-        let guard = authorize(self.tx, mode, self.policy.clone(), Arc::clone(&sources));
+        let guard = authorize(self.tx, mode, self.policy.clone(), Arc::clone(&sources))
+            .map_err(QueryError::Storage)?;
         let result = run_statement(self.tx, statement, mode, bytes);
         drop(guard);
         let sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
@@ -695,7 +734,7 @@ impl QueryContext<'_, '_> {
             Projection::Probe => "WHERE \"id\" = ?1",
         };
         let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-        let _guard = authorize(self.tx, Mode::Watch, self.policy.clone(), Arc::default());
+        let _guard = authorize(self.tx, Mode::Watch, self.policy.clone(), Arc::default())?;
         let mut statements = Vec::new();
         for source in sources {
             let Some(source) = source else {

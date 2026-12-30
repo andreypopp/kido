@@ -148,7 +148,7 @@ impl Database {
                     catalog::validate_contents(&snapshot).map_err(sql_error)?;
                     Ok::<_, io::Error>(id)
                 },
-            )?;
+            )??;
             snapshot.commit().map_err(sql_error)?;
             let mode: String = store
                 .connection
@@ -454,6 +454,7 @@ impl Store {
                     tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
                     Ok(value)
                 })
+                .map_err(TxnFailure::Storage)?
             });
         finish_transaction(db, Some(tx)).map_err(TxnFailure::Storage)?;
         if let Some(capture) = capture {
@@ -475,11 +476,13 @@ fn finish_transaction(db: &Connection, tx: Option<Transaction<'_>>) -> io::Resul
     Ok(())
 }
 
-fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> T {
-    db.progress_handler(10_000, Some(move || Instant::now() >= deadline));
+fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> io::Result<T> {
+    db.progress_handler(10_000, Some(move || Instant::now() >= deadline))
+        .map_err(sql_error)?;
     let result = work();
-    db.progress_handler(0, None::<fn() -> bool>);
-    result
+    // `work` can commit, so an error here must not replace its result. The old deadline stays.
+    let _ = db.progress_handler(0, None::<fn() -> bool>);
+    Ok(result)
 }
 
 fn random_id(mut entropy: &File) -> io::Result<Uuid> {

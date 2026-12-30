@@ -90,7 +90,7 @@ impl Evaluator {
             deadline,
             time,
         };
-        interrupt_at(&evaluator.db, deadline);
+        interrupt_at(&evaluator.db, deadline).map_err(storage)?;
         for program in programs {
             let prepared = evaluator.prepare(program, &selects)?;
             evaluator.programs.push(prepared);
@@ -100,7 +100,9 @@ impl Evaluator {
 
     pub(in crate::storage) fn set_deadline(&mut self, deadline: Instant) {
         self.deadline = deadline;
-        interrupt_at(&self.db, deadline);
+        // It fails only for a connection that rusqlite does not own, and then the earlier
+        // deadline stays.
+        let _ = interrupt_at(&self.db, deadline);
     }
 
     pub(in crate::storage) fn retained_bytes(&self) -> usize {
@@ -274,8 +276,8 @@ impl Scalars for Evaluator {
     }
 }
 
-fn interrupt_at(db: &Connection, deadline: Instant) {
-    db.progress_handler(PROGRESS_OPS, Some(move || Instant::now() >= deadline));
+fn interrupt_at(db: &Connection, deadline: Instant) -> rusqlite::Result<()> {
+    db.progress_handler(PROGRESS_OPS, Some(move || Instant::now() >= deadline))
 }
 
 /// The connection and the number of SELECTs that its authorizer has seen.
@@ -301,7 +303,7 @@ fn open(programs: usize, time: bool) -> rusqlite::Result<(Connection, Arc<Atomic
             _ => Authorization::Deny,
         },
         _ => Authorization::Deny,
-    }));
+    }))?;
     Ok((db, selects))
 }
 
@@ -1189,6 +1191,43 @@ mod tests {
     #[test]
     fn gives_the_result_of_each_scalar_function() {
         const CALLS: &[(&str, &str)] = &[
+            ("acos", r#"acos("t"."amount" / 10.0)"#),
+            ("acosh", r#"acosh("t"."amount")"#),
+            ("asin", r#"asin("t"."amount" / 10.0)"#),
+            ("asinh", r#"asinh("t"."amount" / 10.0)"#),
+            ("atan", r#"atan("t"."amount" / 10.0)"#),
+            ("atan2", r#"atan2("t"."amount", 2)"#),
+            ("atanh", r#"atanh("t"."amount" / 10.0)"#),
+            ("ceil", r#"ceil("t"."amount" / 10.0)"#),
+            ("ceiling", r#"ceiling("t"."amount" / 10.0)"#),
+            ("cos", r#"cos("t"."amount" / 10.0)"#),
+            ("cosh", r#"cosh("t"."amount" / 10.0)"#),
+            ("degrees", r#"degrees("t"."amount" / 10.0)"#),
+            ("exp", r#"exp("t"."amount" / 10.0)"#),
+            ("floor", r#"floor("t"."amount" / 10.0)"#),
+            (
+                "json_array_insert",
+                r#"json_array_insert("t"."doc", '$.a[0]', 9)"#,
+            ),
+            (
+                "jsonb_array_insert",
+                r#"jsonb_array_insert("t"."doc", '$.a[0]', 9)"#,
+            ),
+            ("ln", r#"ln("t"."amount" / 10.0)"#),
+            ("log", r#"log("t"."amount" / 10.0)"#),
+            ("log10", r#"log10("t"."amount" / 10.0)"#),
+            ("log2", r#"log2("t"."amount" / 10.0)"#),
+            ("mod", r#"mod("t"."amount", 2)"#),
+            ("pi", r#"pi() * "t"."amount""#),
+            ("pow", r#"pow("t"."amount", 2)"#),
+            ("power", r#"power("t"."amount", 2)"#),
+            ("radians", r#"radians("t"."amount" / 10.0)"#),
+            ("sin", r#"sin("t"."amount" / 10.0)"#),
+            ("sinh", r#"sinh("t"."amount" / 10.0)"#),
+            ("sqrt", r#"sqrt("t"."amount" / 10.0)"#),
+            ("tan", r#"tan("t"."amount" / 10.0)"#),
+            ("tanh", r#"tanh("t"."amount" / 10.0)"#),
+            ("trunc", r#"trunc("t"."amount" / 10.0)"#),
             ("->", r#""t"."doc" -> '$.x'"#),
             ("->>", r#""t"."doc" ->> '$.x'"#),
             ("abs", r#"abs("t"."amount")"#),
@@ -1316,6 +1355,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn gives_the_math_results_of_a_strict_table() {
+        let db = table();
+        db.execute_batch("CREATE TABLE m (x ANY, y ANY) STRICT")
+            .unwrap();
+        let numbers = [
+            Value::Null,
+            Value::Integer(-1),
+            Value::Integer(0),
+            Value::Integer(1),
+            Value::Integer(2),
+            Value::Integer(400),
+            Value::Integer(i64::MIN),
+            Value::Integer(i64::MAX),
+            Value::Real(Real::new(-0.0).unwrap()),
+            Value::Real(Real::new(0.5).unwrap()),
+            Value::Real(Real::new(-2.5).unwrap()),
+            Value::Real(Real::new(1e300).unwrap()),
+            text_value("2"),
+            text_value("a"),
+        ];
+        let one = [
+            "acos", "acosh", "asin", "asinh", "atan", "atanh", "ceil", "ceiling", "cos", "cosh",
+            "degrees", "exp", "floor", "ln", "log", "log10", "log2", "radians", "sin", "sinh",
+            "sqrt", "tan", "tanh", "trunc",
+        ];
+        let two = ["atan2", "log", "mod", "pow", "power"];
+        let calls = one
+            .iter()
+            .map(|name| format!("{name}(@x)"))
+            .chain(two.iter().map(|name| format!("{name}(@x, @y)")));
+        let mut infinite = 0;
+        for call in calls {
+            let expression = call
+                .replace("@x", "\"t\".\"x\"")
+                .replace("@y", "\"t\".\"y\"");
+            let mut evaluator = Evaluator::new(
+                &[program(&[&expression], None, &["t.x:n", "t.y:n"])],
+                later(),
+            )
+            .unwrap();
+            let sql = format!("SELECT {expression} FROM m AS t");
+            for x in &numbers {
+                for y in &numbers {
+                    db.execute_batch("DELETE FROM m").unwrap();
+                    db.execute(
+                        "INSERT INTO m VALUES (?1, ?2)",
+                        [sql_value(x), sql_value(y)],
+                    )
+                    .unwrap();
+                    let actual = run(&mut evaluator, &[x.clone(), y.clone()]);
+                    let stored = db
+                        .query_row(&sql, [], |row| row.get::<_, Option<f64>>(0))
+                        .unwrap();
+                    if stored.is_some_and(f64::is_infinite) {
+                        infinite += 1;
+                        assert!(
+                            matches!(actual, Err(ScalarError::Evaluation)),
+                            "{expression} {x:?} {y:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            actual.unwrap(),
+                            control(&db, &sql, &positional(&[])).unwrap(),
+                            "{expression} {x:?} {y:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(infinite > 0);
+        // Outside the domain SQLite gives NULL.
+        for expression in ["sqrt(-1)", "ln(0)", "log(-1)", "acos(2)", "mod(1, 0)"] {
+            let mut evaluator =
+                Evaluator::new(&[program(&[expression], None, &[])], later()).unwrap();
+            assert_eq!(
+                run(&mut evaluator, &[]).unwrap(),
+                Some(vec![Value::Null]),
+                "{expression}"
+            );
+        }
+    }
+
     /// What `new` relies on if an aggregate passed the authorizer. A window adds a SELECT instead.
     #[test]
     fn the_probe_finds_each_aggregate_but_no_window() {
@@ -1327,6 +1449,10 @@ mod tests {
         };
         for aggregate in [
             "avg(x)",
+            "median(x)",
+            "percentile(x, 50)",
+            "percentile_cont(x, 0.5)",
+            "percentile_disc(x, 0.5)",
             "count(*)",
             "group_concat(x)",
             "json_group_array(x)",
