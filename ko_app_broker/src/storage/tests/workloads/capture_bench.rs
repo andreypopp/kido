@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     num::NonZeroU64,
 };
@@ -182,8 +182,8 @@ impl Run {
                 .collect::<Vec<usize>>();
             (counts, None)
         } else {
-            let (results, changes, projected) = if self.mode == Mode::Projected {
-                let (results, changes, projected) = if case.measure_phases {
+            let (results, changes) = if self.mode == Mode::Projected {
+                if case.measure_phases {
                     db.capture_write_projected_timed(
                         actor,
                         &mut self.registry,
@@ -193,11 +193,10 @@ impl Run {
                 } else {
                     db.capture_write_projected(actor, &mut self.registry, &case.writes)
                 }
-                .unwrap();
-                (results, changes, Some(projected))
+                .unwrap()
             } else {
                 let strategy = self.mode.strategy();
-                let (results, changes) = if case.measure_phases {
+                if case.measure_phases {
                     db.capture_write_timed(
                         strategy,
                         actor,
@@ -208,25 +207,26 @@ impl Run {
                 } else {
                     db.capture_write(strategy, actor, &mut self.registry, &case.writes)
                 }
-                .unwrap();
-                (results, changes, None)
+                .unwrap()
             };
             let counts = results.iter().map(|result| result.row_count).collect();
-            (counts, Some((changes, projected)))
+            (counts, Some(changes))
         };
         let transaction = start.elapsed();
         drop(slots);
         let stage = match captured {
-            Some((changes, projected)) if matches!(self.reader, Reader::Watch { .. }) => {
-                assert_eq!(changes, case.keys, "{:?} {:?}", self.mode, case.sample);
-                timed(|| match projected {
-                    Some(projected) => self.registry.commit_projected(changes, projected),
-                    None => self.registry.commit(changes),
-                })
-                .1
+            Some(changes) if matches!(self.reader, Reader::Watch { .. }) => {
+                assert_eq!(
+                    changes.key_sets(),
+                    case.keys,
+                    "{:?} {:?}",
+                    self.mode,
+                    case.sample
+                );
+                timed(|| self.registry.commit(changes)).1
             }
-            Some((changes, _)) => {
-                assert_eq!(changes, sql::Changes::Keys(BTreeMap::new()));
+            Some(changes) => {
+                assert!(changes.key_sets().is_empty());
                 Time::default()
             }
             None => Time::default(),
@@ -330,7 +330,7 @@ impl Run {
 struct Case<'a> {
     sample: Sample,
     writes: Vec<sql::Statement>,
-    keys: sql::Changes,
+    keys: BTreeMap<String, BTreeSet<String>>,
     states: &'a [[Rows; 4]; 2],
     measure_phases: bool,
 }
@@ -827,9 +827,9 @@ fn release_bulk_commit_hold_benchmark() {
                         .unwrap();
                         break 'samples;
                     };
-                    if let Some((changes, projected)) = write.capture {
-                        assert_eq!(changes, sql::Changes::Reset);
-                        registry.commit_projected(changes, projected);
+                    if let Some((changes, _charge)) = write.capture {
+                        assert_eq!(changes.key_sets()["sales.order"].len(), orders);
+                        registry.commit(changes);
                     }
                     write.value[0].row_count
                 };
@@ -843,7 +843,7 @@ fn release_bulk_commit_hold_benchmark() {
                     checked(&mut db, |tx| Ok(pull(tx, &mut registry, peer, client))).unwrap()
                 });
                 reads.push(read.wall);
-                // More than 10,000 mutations: the view is rebuilt.
+                // More than 10,000 dirty keys: the view is rebuilt.
                 assert_eq!(registry.stats().reseeds, before.reseeds.saturating_add(1));
                 client.deliver(outcome).unwrap();
                 let expected =

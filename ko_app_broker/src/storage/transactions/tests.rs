@@ -627,8 +627,8 @@ mod live {
             ) else {
                 panic!("primary write failed: {sql}")
             };
-            if let Some((changes, projected)) = write.capture {
-                self.registry.commit_projected(changes, projected);
+            if let Some((changes, _charge)) = write.capture {
+                self.registry.commit(changes);
             }
         }
 
@@ -1148,7 +1148,7 @@ mod live {
     }
 
     #[test]
-    fn projected_values_over_the_budget_probe_every_key() {
+    fn values_over_the_dirty_image_budget_probe_their_keys() {
         let (mut f, mut pool) = Fixture::new();
         let definition = decode(
             br#"{"name":"note","schema":{"type":"object","additionalProperties":false,
@@ -1173,7 +1173,8 @@ mod live {
         );
         f.refresh(&mut count);
         let after = f.registry.stats();
-        assert_eq!(after.key_probes.saturating_sub(before.key_probes), 20);
+        // The dirty keys hold 1 MiB of images: one value fits.
+        assert_eq!(after.key_probes.saturating_sub(before.key_probes), 19);
         assert_eq!(after.reseeds, before.reseeds);
         assert_eq!(f.plan(&count), WatchPlan::Incremental);
     }

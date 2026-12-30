@@ -437,8 +437,8 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>, pooled: bool) {
             );
             match (batch.end, write) {
                 (End::Commit, Ok(write)) => {
-                    if let Some((changes, projected)) = write.capture {
-                        registry.commit_projected(changes, projected);
+                    if let Some((changes, _charge)) = write.capture {
+                        registry.commit(changes);
                     }
                 }
                 (

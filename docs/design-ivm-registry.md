@@ -19,9 +19,18 @@ operation must match the peer that opened the subscription. A new
 connection for the same service cannot use the old connection's tokens.
 On disconnect, retire the peer. Remove a shared view when its last
 subscriber leaves. Admit at most 16 subscriptions per peer and 128 per
-registry. The registry accounts for retained state across all views
-against one 256 MiB budget. This is separate from the temporary work
-budget for the active plan.
+registry. This is separate from the temporary work budget for the
+active plan.
+
+The views and the open recordings of changes share one memory budget
+of 256 MiB (`ko_app_broker/src/storage/sql/capture/allowance.rs`).
+A part of it, 1/16 but at least 16 MiB, is only for recordings. Without
+this part, views that fill the budget would make each recording lose
+its keys, and each commit would rebuild the views. A recording can use
+all that the views leave free, but it never takes memory from a view.
+The limit for views does not count open recordings: a large transaction
+must not make another view fail. The sum can thus exceed the budget
+until the open transactions end.
 
 Share a result only within the same database, schema and authority, for
 the exact query text and typed arguments. In particular, a boolean and
@@ -68,7 +77,8 @@ next read. A key need occur only once: the maintained state has the old
 row and the new snapshot supplies the final row. A missing row is a
 deletion. A move needs both keys. A self-join needs the changes at both
 logical inputs. If the keys exceed the budget, discard the list and
-rebuild instead. Each incremental view can keep up to 10,000 dirty keys
+rebuild instead. If a commit reports that all rows of a table can have
+changed, rebuild only the views that read this table. Each incremental view can keep up to 10,000 dirty keys
 and 1 MiB of key data, subject to the registry budget. A slow reader
 does not need a log of commits.
 
@@ -81,8 +91,15 @@ used only for a filter, join, group or sort. A self-join can need
 different columns on its two inputs. A SQLite-only view needs no
 projected values, but its source changes still matter.
 
-The changed keys are authoritative. Projected rows are optional. Pass
-both to `Registry::commit_projected` only after a successful commit.
+`Registry::commit` gets the changes of each table: its changed keys,
+the recorded columns and, for each key, the row before and after the
+transaction. The changed keys are authoritative, and the rows are
+optional. A table that is not listed did not change. Pass the changes
+only after a successful commit. Two commits can record different
+columns. Convert their rows to the columns of the view before you
+combine them. The registry now uses only the row after the
+transaction. It reads a key without one from SQLite.
+
 This path requires a capture that can prove the final value for each
 key. In particular, if a statement can roll back to a savepoint without
 discarding the corresponding callback records, use the transactional
