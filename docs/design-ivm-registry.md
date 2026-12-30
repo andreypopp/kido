@@ -396,9 +396,11 @@ waits before the next one. The wait follows from the time since the
 snapshot.
 
 A live plan with more than 4,096 changed keys steps in parts, also with
-`finish`. The view has no result until the last part. If more than a third
-of its rows changed, it gets a new seed. A step has 500 ms. After that,
-the view loses its plan and SQLite answers in the other thread.
+`finish`. The view has no result until the last part, and then the client
+gets a reset. [Delivery](#delivery) says what this does to row keys. If
+more than a third of its rows changed, the view gets a new seed. A step
+has 500 ms. After that, the view loses its plan and SQLite answers in the
+other thread.
 
 Live plans have the memory before seeds. If the memory does not suffice,
 the largest seed ends first. `take_ended` names the runs that the registry
@@ -413,6 +415,11 @@ Each insertion names its immediate predecessor, or the head of the
 result. A change to row identities matters even if the display values
 are equal. A new seed replaces all identities. It thus always gives a new
 version and a reset, even if the visible rows are the same.
+
+A step in parts can do the same for some rows. A row can leave the result
+in one part and return in another. It then has a new key, and the view
+has a new version, even if the visible rows are the same. All other steps
+keep the key of a row that stays visible.
 
 A plan never gives a row a key that the view had before, also after a
 new seed or a time on SQLite. While the view uses SQLite, the key of a
