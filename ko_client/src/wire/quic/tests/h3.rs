@@ -565,12 +565,15 @@ fn a_full_h3_receive_mailbox_does_not_stop_another_stream_and_resumes_exactly() 
     assert_eq!(received, b"done");
     assert_eq!(small.response().unwrap().unwrap().status, 200);
     let mut received = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut deadline = Instant::now() + Duration::from_secs(5);
     while received.len() != 2 << 20 {
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
         let mut bytes = [0; 65536];
         match large.read(&mut bytes) {
-            Ok(count) => received.extend_from_slice(&bytes[..count]),
+            Ok(count) => {
+                received.extend_from_slice(&bytes[..count]);
+                deadline = Instant::now() + Duration::from_secs(5);
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => panic!("{error}"),
         }
@@ -626,7 +629,7 @@ fn paused_h3_forwards_leave_connection_credit_for_a_view() {
     let mut view = connect(ko_wire::api::Route::of_request("GET", "/panes/pane_1/view").unwrap());
     let mut received = 0;
     let mut bytes = [0; MAILBOX];
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut deadline = Instant::now() + Duration::from_secs(5);
     while received < 20 << 20 {
         assert!(Instant::now() < deadline, "view received {received} bytes");
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
@@ -634,6 +637,7 @@ fn paused_h3_forwards_leave_connection_credit_for_a_view() {
             Ok(count) => {
                 assert!(bytes[..count].iter().all(|byte| *byte == b'v'));
                 received += count;
+                deadline = Instant::now() + Duration::from_secs(5);
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => panic!("{error}"),

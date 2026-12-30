@@ -150,7 +150,9 @@ impl Fixture {
         let query = statement(format!(r#"SELECT id, n FROM "{table}" ORDER BY id"#));
         let (registry, actor) = (&mut self.registry, &self.actor);
         let reset = read(&mut self.db, |tx| {
-            registry.watch(tx, peer(), actor, query).unwrap()
+            registry
+                .watch(tx, &sql::compiled(tx), peer(), actor, query)
+                .unwrap()
         });
         self.views.push(Consumer::new(reset));
     }
@@ -169,7 +171,13 @@ impl Fixture {
         let query = statement(format!(r#"SELECT id, n FROM "{table}" ORDER BY id"#));
         let (outcome, expected) = read(&mut self.db, |tx| {
             let next = registry
-                .next(tx, peer(), consumer.watch, Some(consumer.version))
+                .next(
+                    tx,
+                    &sql::compiled(tx),
+                    peer(),
+                    consumer.watch,
+                    Some(consumer.version),
+                )
                 .unwrap();
             let outcome = match next {
                 Next::Ready(outcome) => outcome,
@@ -682,7 +690,9 @@ fn a_large_recording_takes_no_room_from_the_views() {
     let query = statement(r#"SELECT id FROM "p.b" ORDER BY id"#.to_owned());
     let (registry, actor) = (&mut fixture.registry, &fixture.actor);
     read(&mut fixture.db, |tx| {
-        registry.watch(tx, peer(), actor, query).unwrap()
+        registry
+            .watch(tx, &sql::compiled(tx), peer(), actor, query)
+            .unwrap()
     });
     let delete = data::Statement {
         sql: r#"DELETE FROM "p.b" WHERE n>150"#.to_owned(),
@@ -751,7 +761,9 @@ fn a_wide_table_records_what_fits_in_the_arguments() {
             .transaction(WAIT, |tx| {
                 let query = statement(query.clone());
                 Ok(Consumer::new(
-                    registry.watch(tx, peer(), actor, query).unwrap(),
+                    registry
+                        .watch(tx, &sql::compiled(tx), peer(), actor, query)
+                        .unwrap(),
                 ))
             })
             .unwrap()

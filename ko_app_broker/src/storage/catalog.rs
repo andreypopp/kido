@@ -156,7 +156,7 @@ impl Database {
 struct CatalogWrites<'a>(&'a Connection);
 
 impl<'a> CatalogWrites<'a> {
-    fn only(db: &'a Connection) -> Self {
+    fn only(db: &'a Connection) -> rusqlite::Result<Self> {
         db.authorizer(Some(|context: AuthContext<'_>| {
             let table = |name: &str| {
                 context.database_name == Some("main")
@@ -172,13 +172,9 @@ impl<'a> CatalogWrites<'a> {
                     pragma_value,
                 } => match pragma_name {
                     "foreign_key_list" => true,
-                    "database_list"
-                    | "user_version"
-                    | "foreign_keys"
-                    | "recursive_triggers"
-                    | "ignore_check_constraints"
-                    | "trusted_schema"
-                    | "writable_schema" => pragma_value.is_none(),
+                    "database_list" | "user_version" | "schema_version" | "module_list" => {
+                        pragma_value.is_none()
+                    }
                     _ => false,
                 },
                 _ => false,
@@ -188,14 +184,16 @@ impl<'a> CatalogWrites<'a> {
             } else {
                 Authorization::Deny
             }
-        }));
-        Self(db)
+        }))?;
+        Ok(Self(db))
     }
 }
 
 impl Drop for CatalogWrites<'_> {
     fn drop(&mut self) {
-        self.0
+        // It fails only for a connection that rusqlite does not own, and then the guard stays.
+        let _ = self
+            .0
             .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     }
 }
@@ -208,9 +206,17 @@ impl Store {
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, TxnFailure<E>> {
+        // The outer error is that of the guard, the inner one that of `work`.
         self.checked_transaction(behavior, budget, |tx| {
-            let _catalog = CatalogWrites::only(tx);
-            work(tx)
+            let _catalog = CatalogWrites::only(tx).map_err(Err)?;
+            work(tx).map_err(Ok)
+        })
+        .map_err(|failure| match failure {
+            TxnFailure::BeginBusy => TxnFailure::BeginBusy,
+            TxnFailure::Rejected(Ok(error)) => TxnFailure::Rejected(error),
+            TxnFailure::Rejected(Err(error)) => TxnFailure::Storage(sql_error(error)),
+            TxnFailure::Commit(error) => TxnFailure::Commit(error),
+            TxnFailure::Storage(error) => TxnFailure::Storage(error),
         })
     }
 

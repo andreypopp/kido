@@ -13,11 +13,13 @@ use ko_sys::clock::thread_cpu_time;
 use rusqlite::{Connection, params};
 
 use super::{JoinIndex, JoinSide, Snapshot, join_sides};
-use crate::ivm::{Batch, Error, Group, Join, Ordered, Totals};
+use crate::ivm::{
+    Batch, Error, Group, Join, Metric, MetricKind, Numeric, Ordered, PartialJoin, Totals,
+};
 use crate::ivm_plan::execute::{Change, Executable, Limits, Live, Value};
 use crate::ivm_plan::{ColumnSpec, Kind, Source, SourceSpec};
 
-type Id = Rc<str>;
+pub(super) type Id = Rc<str>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Order {
@@ -55,7 +57,7 @@ fn runs(part: &str) -> bool {
         .map_or(true, |parts| parts.split(',').any(|name| name == part))
 }
 
-fn size(default: usize) -> usize {
+pub(super) fn size(default: usize) -> usize {
     if cfg!(debug_assertions) {
         panic!("run this benchmark with --release");
     }
@@ -65,12 +67,12 @@ fn size(default: usize) -> usize {
 // Time.
 
 #[derive(Debug, Clone, Copy)]
-struct Time {
-    wall: Duration,
-    cpu: Duration,
+pub(super) struct Time {
+    pub(super) wall: Duration,
+    pub(super) cpu: Duration,
 }
 
-fn timed<T>(run: impl FnOnce() -> T) -> (T, Time) {
+pub(super) fn timed<T>(run: impl FnOnce() -> T) -> (T, Time) {
     let wall = Instant::now();
     let cpu = thread_cpu_time();
     let result = black_box(run());
@@ -89,14 +91,14 @@ fn percentile(values: impl Iterator<Item = Duration>, percent: usize) -> f64 {
 }
 
 #[derive(Debug)]
-struct Stats {
+pub(super) struct Stats {
     samples: usize,
     cpu: [f64; 2],
     wall: [f64; 2],
 }
 
 impl Stats {
-    fn of(times: &[Time]) -> Self {
+    pub(super) fn of(times: &[Time]) -> Self {
         let both =
             |of: fn(&Time) -> Duration| [50, 95].map(|p| percentile(times.iter().map(of), p));
         Self {
@@ -152,10 +154,10 @@ fn measure<S, T>(
 
 // Data.
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut x = self.0;
         x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -163,7 +165,7 @@ impl Random {
         x ^ (x >> 31)
     }
 
-    fn uuid(&mut self) -> Id {
+    pub(super) fn uuid(&mut self) -> Id {
         let high = u128::from(self.next()) << 64;
         uuid::Uuid::from_u128(high | u128::from(self.next()))
             .to_string()
@@ -765,10 +767,10 @@ impl Partial {
     }
 }
 
-// Form e2: sums are linear, so the step adds differences in place.
+// Form e2: the operator `PartialJoin`.
 
 struct Linear {
-    orders: BTreeMap<Id, Sum>,
+    orders: PartialJoin<Id, ()>,
     customers: JoinIndex<Id, Id>,
     sums: Sums,
 }
@@ -776,7 +778,7 @@ struct Linear {
 impl Linear {
     fn seed(world: &World) -> Self {
         let mut linear = Self {
-            orders: BTreeMap::new(),
+            orders: PartialJoin::new(&[MetricKind::Integer], |key, ()| heap(key)),
             customers: JoinIndex::new(),
             sums: Sums::default(),
         };
@@ -784,42 +786,39 @@ impl Linear {
         linear
     }
 
-    /// The change is dP x R_old + P_new x dR.
     fn step(&mut self, deltas: &Deltas, reads: &Reads) -> Changed {
         let mut group = BTreeMap::new();
-        let mut rows = deltas.orders.iter().peekable();
-        while let Some(((key, order), weight)) = rows.next() {
-            let mut change = times(row(order.amount), i128::from(weight));
-            while let Some(((_, order), weight)) = rows.next_if(|((next, _), _)| next == key) {
-                let more = times(row(order.amount), i128::from(weight));
-                change.0 = change.0.checked_add(more.0).unwrap();
-                change.1 = change.1.checked_add(more.1).unwrap();
-                change.2 = change.2.checked_add(more.2).unwrap();
-            }
-            Counted(&mut self.customers, reads)
-                .read(key, &mut |region: &Id, weight| {
-                    add(&mut group, region, times(change, i128::from(weight)));
+        self.orders
+            .step(
+                &deltas.orders,
+                &deltas.customers,
+                &mut Counted(&mut self.customers, reads),
+                |order, input| {
+                    input[0] = Some(Numeric::Integer(order.amount));
                     Ok(())
-                })
-                .unwrap();
-            if let Some(entry) = self.orders.get_mut(key) {
-                entry.0 = entry.0.checked_add(change.0).unwrap();
-                entry.1 = entry.1.checked_add(change.1).unwrap();
-                entry.2 = entry.2.checked_add(change.2).unwrap();
-                if entry.0 == 0 {
-                    self.orders.remove(key);
-                }
-            } else if change.0 != 0 {
-                self.orders.insert(key.clone(), change);
-            }
-        }
-        for ((key, region), weight) in deltas.customers.iter() {
-            if let Some(&entry) = self.orders.get(key) {
-                add(&mut group, region, times(entry, i128::from(weight)));
-            }
-        }
+                },
+                |(), region, tally, weight| {
+                    let [Metric::Integer { sum, magnitude, .. }] = *tally.metrics else {
+                        panic!("one integer metric");
+                    };
+                    add(
+                        &mut group,
+                        region,
+                        times((tally.rows, sum, magnitude), weight.into()),
+                    );
+                    Ok::<_, Error>(())
+                },
+            )
+            .unwrap();
         self.customers.apply_delta(&deltas.customers).unwrap();
         self.sums.commit(group)
+    }
+
+    fn bytes(&self, world: &World) -> usize {
+        self.orders
+            .retained_bytes()
+            .saturating_add(index_bytes(world.customers.iter().cloned(), heap))
+            .saturating_add(SUMS_BYTES)
     }
 }
 
@@ -1521,7 +1520,7 @@ fn release_sides_benchmark() {
         "seed size={size} form=e2 cpu_ms={:.1} wall_ms={:.1} bytes={}",
         time.cpu.as_secs_f64() * 1e3,
         time.wall.as_secs_f64() * 1e3,
-        partial_bytes(&world).saturating_add(SUMS_BYTES)
+        linear.bytes(&world)
     );
     assert_eq!(linear.sums.view(), base);
     for (case, expected) in cases.iter().zip(&expected).filter(|_| runs("e2")) {
@@ -1537,7 +1536,7 @@ fn release_sides_benchmark() {
                 assert_eq!(linear.sums.view(), expected.group);
             },
         );
-        let bytes = partial_bytes(&world).saturating_add(SUMS_BYTES);
+        let bytes = linear.bytes(&world);
         report(case, Sink::Group, "e2", &stats, seen, bytes);
     }
 
@@ -1944,7 +1943,7 @@ fn release_shapes_benchmark() {
         let (mut partial, time) = timed(|| Partial::seed(&world));
         seeded("e", time, partial_bytes(&world));
         let (mut linear, time) = timed(|| Linear::seed(&world));
-        seeded("e2", time, partial_bytes(&world));
+        seeded("e2", time, linear.bytes(&world));
         for (case, steps) in cases.iter().zip([100, 2, 2]) {
             let deltas = [case.deltas(0), case.deltas(1)];
             let mut views = Vec::new();

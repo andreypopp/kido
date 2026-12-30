@@ -242,6 +242,12 @@ mod data;
 mod invoke;
 mod transaction;
 
+/// Unlike a close, this ends the connection while the spawn of another test holds a copy of the
+/// descriptor.
+fn disconnect(peer: UnixStream) {
+    peer.shutdown(std::net::Shutdown::Both).unwrap();
+}
+
 fn id(value: u32) -> RequestId {
     RequestId::try_from(value).unwrap()
 }
@@ -369,7 +375,7 @@ fn direct_and_hosted_connections_have_independent_rows_and_shared_metadata() {
         assert_eq!(row.ready, row.connection == hosted_id);
         assert_eq!(row.tools.len(), 0);
     }
-    drop(other);
+    disconnect(other);
     h.tick();
     assert_eq!(h.rows().len(), 2);
     h.tools.set_host(None);
@@ -471,7 +477,7 @@ fn late_catalog_result_updates_metadata_without_resurrecting_peer() {
     auth(&peer, 1, &updated);
     let call = h.catalog().unwrap();
     peer.write_all(b"garbage").unwrap();
-    drop(peer);
+    disconnect(peer);
     h.complete_catalog(call.ticket, Ok(updated.clone()));
     let rows = h.rows();
     assert_eq!(rows.len(), 1);

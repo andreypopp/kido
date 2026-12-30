@@ -190,7 +190,7 @@ fn write_batch(
         let result = checked(db, |tx| {
             times.checked_entry = entry_start.elapsed();
             if let Some(registry) = &mut registry {
-                let (sample, time) = timed(|| registry.sample(tx));
+                let (sample, time) = timed(|| registry.sample(tx, &sql::compiled(tx)));
                 times.sample = time;
                 sample?;
                 let (capture, time) = timed(|| sql::begin_capture(tx));
@@ -287,7 +287,13 @@ fn transact(
 
 fn pull(tx: &Transaction<'_>, registry: &mut Registry, peer: Peer, consumer: &Consumer) -> Outcome {
     match registry
-        .next(tx, peer, consumer.watch, Some(consumer.version))
+        .next(
+            tx,
+            &sql::compiled(tx),
+            peer,
+            consumer.watch,
+            Some(consumer.version),
+        )
         .unwrap()
     {
         Next::Ready(outcome) => outcome,
@@ -456,7 +462,13 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>, pooled: bool) {
                 consumer.deliver(outcome).unwrap();
             } else {
                 let reset = registry
-                    .watch(tx, fallback_peer, &service, bind(&fallback_query))
+                    .watch(
+                        tx,
+                        &sql::compiled(tx),
+                        fallback_peer,
+                        &service,
+                        bind(&fallback_query),
+                    )
                     .unwrap();
                 fallback = Some(Consumer::new(reset));
             }
@@ -479,7 +491,9 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>, pooled: bool) {
                     let (consumer, previous, outcome) = match consumers.entry((query.sql, minimum))
                     {
                         Entry::Vacant(entry) => {
-                            let reset = registry.watch(tx, peer, &service, bind(&query)).unwrap();
+                            let reset = registry
+                                .watch(tx, &sql::compiled(tx), peer, &service, bind(&query))
+                                .unwrap();
                             (entry.insert(Consumer::new(reset.clone())), None, reset)
                         }
                         Entry::Occupied(entry) => {
@@ -543,7 +557,9 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>, pooled: bool) {
             let query = Statement::new(workload.select, vec![]);
             let rows = expected.rows(workload.kind);
             if step == 0 {
-                let reset = registry.watch(tx, peer, &service, bind(&query)).unwrap();
+                let reset = registry
+                    .watch(tx, &sql::compiled(tx), peer, &service, bind(&query))
+                    .unwrap();
                 emit_delivery(
                     &mut output,
                     (batch.label, workload.name, subscriber),

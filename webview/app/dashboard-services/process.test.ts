@@ -43,9 +43,9 @@ function fixture(t: TestContext) {
     rmSync(scratch, { recursive: true, force: true });
   });
 
-  function child() {
+  function child(lifeline: "pipe" | "ignore" = "pipe") {
     const child = spawn(process.execPath, [entry], {
-      cwd: root, env: { HOME: scratch }, stdio: ["ignore", "pipe", "pipe", "pipe"],
+      cwd: root, env: { HOME: scratch }, stdio: ["ignore", "pipe", "pipe", "pipe", lifeline],
     });
     const control = child.stdio[3] as Duplex;
     control.on("error", () => {});
@@ -179,6 +179,15 @@ test("refuses invalid bootstrap without reading or starting services", { timeout
   }));
   assert.equal(existsSync(marker), false);
   assert.equal(existsSync(f.init.binding.stateHome), false);
+});
+
+test("does not start without a watchdog", { timeout: 7000 }, async t => {
+  const f = fixture(t);
+  writeFileSync(join(f.services, "bad.ts"), 'import { writeFileSync } from "node:fs"; writeFileSync("ran", ""); export function main() {}');
+  const c = f.child("ignore");
+  c.control.write(line(f.init));
+  assert.deepEqual(await c.exited, { code: 1, frames: [] });
+  assert.equal(existsSync(join(f.root, "ran")), false);
 });
 
 test("times out a partial init", t => {
