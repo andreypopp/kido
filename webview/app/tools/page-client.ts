@@ -11,6 +11,7 @@ import { transactionClient, type TransactionContext } from "./transactions.ts";
 export { DataWatchError, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
 export type { ClientOf, Contract, Json, JsonObject, Options, ToolName, ToolSummary } from "./definitions.ts";
 export type { Transaction } from "./transactions.ts";
+export { newId } from "../row-id.ts";
 
 declare const __APP_BUILD__: string;
 declare const __APP_TOOLS_OWNER__: string;

@@ -985,6 +985,7 @@ mod tests {
             let call = match *name {
                 "current_date" | "current_time" | "current_timestamp" => (*name).to_owned(),
                 "randomblob" => "randomblob(1)".to_owned(),
+                "new_id" => "new_id('a')".to_owned(),
                 "strftime" => "strftime('%s')".to_owned(),
                 "timediff" => "timediff('now', 'now')".to_owned(),
                 _ => format!("{name}()"),

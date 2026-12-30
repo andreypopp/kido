@@ -1541,6 +1541,23 @@ mod tests {
     }
 
     #[test]
+    fn an_insert_that_takes_the_default_row_id_is_a_write() {
+        let mut worker = Worker::open();
+        let definition = protocol::decode(br#"{"name":"note","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^note_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
+        let define = worker.run(1, Operation::Define { definition });
+        assert!(worker.result(define).is_ok());
+        let insert = r#"INSERT INTO "example.note" DEFAULT VALUES RETURNING id"#;
+        let job = worker.run(1, statement(insert));
+        assert_eq!(rows_of(worker.result(job)), 1);
+        let job = worker.run(
+            1,
+            statement(r#"SELECT new_id('note'), id FROM "example.note""#),
+        );
+        assert_eq!(rows_of(worker.result(job)), 1);
+        worker.close();
+    }
+
+    #[test]
     fn a_reader_is_not_a_way_around_a_check() {
         let mut worker = Worker::open();
         for sql in [

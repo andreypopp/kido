@@ -1207,6 +1207,7 @@ fn allows_builtin_functions_and_refuses_private_ones() {
                 "date('now')",
                 "timediff('now', 'now')",
                 "gen_random_uuid()",
+                "new_id('todo')",
             ] {
                 let sql = format!("SELECT typeof({call})");
                 run(&sql, Mode::Execute)?;
@@ -2165,4 +2166,279 @@ fn the_program_check_accepts_the_text_that_runs_without_it() {
         })
         .unwrap();
     db.close().unwrap();
+}
+
+/// A definition of `name` with a row id and the given other fields, all required but `link`.
+fn rows_of(name: &str, id: &str, fields: &str) -> Definition {
+    let id = id.replace('\\', "\\\\");
+    decode(
+        format!(
+            r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,
+            "properties":{{"id":{id},"title":{{"type":"string"}}{fields}}},"required":["id","title"]}}}}"#
+        )
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+fn row_id_field(table: &str) -> String {
+    format!(r#"{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}"#)
+}
+
+fn assert_row_id(value: &Scalar, table: &str) -> String {
+    let Scalar::Text(id) = value else {
+        panic!("{value:?}")
+    };
+    let text = id.strip_prefix(&format!("{table}_")).unwrap();
+    assert_eq!(text.len(), 20, "{id}");
+    assert!(
+        text.bytes()
+            .all(|b| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&b))
+    );
+    id.clone()
+}
+
+#[test]
+fn a_row_id_is_the_default_of_the_id_column() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let link = format!(
+        r#","link":{{"anyOf":[{},{{"type":"null"}}]}}"#,
+        row_id_field("elsewhere")
+    );
+    let long = "A".repeat(63);
+    let budget = Duration::from_secs(8);
+    db.store
+        .transaction(budget, |tx| {
+            define(
+                tx,
+                &service,
+                &rows_of("Todo_item", &row_id_field("todo_item"), &link),
+            )?;
+            define(
+                tx,
+                &service,
+                &rows_of(&long, &row_id_field(&long.to_ascii_lowercase()), ""),
+            )?;
+            for (id, fields) in [
+                (row_id_field("other"), String::new()),
+                (
+                    row_id_field("bad").replace("\"string\"", r#""string","enum":["a"]"#),
+                    String::new(),
+                ),
+                (
+                    row_id_field("bad").replace("\"string\"", r#""string","minLength":1"#),
+                    String::new(),
+                ),
+                (
+                    row_id_field("bad").replace("\"string\"", r#""string","maxLength":40"#),
+                    String::new(),
+                ),
+                (
+                    row_id_field("bad").replace("\"string\"", r#""string","format":"uuid""#),
+                    String::new(),
+                ),
+                (
+                    r#"{"type":"string","pattern":"\\S"}"#.to_owned(),
+                    String::new(),
+                ),
+                (
+                    format!(r#"{{"anyOf":[{},{{"type":"null"}}]}}"#, row_id_field("bad")),
+                    String::new(),
+                ),
+                (
+                    row_id_field("bad"),
+                    r#","x":{"type":"string","pattern":"a"}"#.to_owned(),
+                ),
+                (
+                    row_id_field("bad"),
+                    format!(r#","x":{}"#, row_id_field("Bad")),
+                ),
+            ] {
+                let fields = fields.replace('\\', "\\\\");
+                assert!(
+                    define(tx, &service, &rows_of("bad", &id, &fields)).is_err(),
+                    "{id} {fields}"
+                );
+            }
+
+            let one = exec(
+                tx,
+                r#"INSERT INTO "sales.todo_item" (title) VALUES ('a') RETURNING id"#,
+            )?;
+            let first = assert_row_id(&one.rows[0][0], "todo_item");
+            let many = exec(
+                tx,
+                r#"INSERT INTO "sales.todo_item" (title) WITH RECURSIVE n(i) AS
+                   (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+                   SELECT CAST(i AS TEXT) FROM n RETURNING id"#,
+            )?;
+            let mut before = first.clone();
+            for row in &many.rows {
+                let id = assert_row_id(&row[0], "todo_item");
+                assert!(id > before, "{before} {id}");
+                before = id;
+            }
+            let of_long = long.to_ascii_lowercase();
+            let row = exec(
+                tx,
+                &format!(r#"INSERT INTO "sales.{of_long}" (title) VALUES ('a') RETURNING id"#),
+            )?;
+            assert_row_id(&row.rows[0][0], &of_long);
+
+            let own = "todo_item_00000000000000000000";
+            exec(
+                tx,
+                &format!(r#"INSERT INTO "sales.todo_item" (id, title) VALUES ('{own}', 'b')"#),
+            )?;
+            for id in [
+                "todo_00000000000000000001".to_owned(),
+                A.to_owned(),
+                own.to_ascii_uppercase(),
+                format!("{own}\n"),
+            ] {
+                let error = exec(
+                    tx,
+                    &format!(r#"INSERT INTO "sales.todo_item" (id, title) VALUES ('{id}', 'b')"#),
+                )
+                .unwrap_err();
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::ConstraintViolation),
+                    "{id}"
+                );
+            }
+            // Without an id, nothing conflicts: the row is new.
+            let replaced = exec(
+                tx,
+                r#"INSERT OR REPLACE INTO "sales.todo_item" (title) VALUES ('a') RETURNING id"#,
+            )?;
+            assert!(assert_row_id(&replaced.rows[0][0], "todo_item") > before);
+            let count = exec(tx, r#"SELECT count(*) FROM "sales.todo_item""#)?;
+            assert_eq!(count.rows, [[Scalar::Integer(1003)]]);
+
+            let selected = exec(tx, "SELECT new_id('Todo'), new_id('todo')")?;
+            assert!(
+                assert_row_id(&selected.rows[0][0], "todo")
+                    < assert_row_id(&selected.rows[0][1], "todo")
+            );
+            for bad in ["NULL", "1", "''", "'a.b'", "'1a'", "x'61'"] {
+                assert!(exec(tx, &format!("SELECT new_id({bad})")).is_err(), "{bad}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+    // The schema comparison accepts the stored DEFAULT.
+    let mut db = project.open();
+    db.store
+        .transaction(budget, |tx| {
+            exec(
+                tx,
+                r#"INSERT INTO "sales.todo_item" (title) VALUES ('after')"#,
+            )
+            .map(drop)
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn capture_and_watches_see_the_row_id_of_the_default() {
+    use crate::storage::watch::Next;
+    use ko_wire::protocol::tools::data::{Cell, Outcome};
+
+    let project = Project::new();
+    let mut db = project.open();
+    let actor = owner(&mut db, "sales");
+    let mut registry = Registry::new(db.id());
+    let budget = Duration::from_secs(8);
+    let peers = [std::num::NonZeroU64::MIN, std::num::NonZeroU64::MAX].map(Peer::new);
+    db.store
+        .transaction(budget, |tx| {
+            define(tx, &actor, &rows_of("todo", &row_id_field("todo"), ""))
+        })
+        .unwrap();
+    // The first watch is incremental, the second one runs its query again.
+    let watches: Vec<_> = [
+        r#"SELECT id, title FROM "sales.todo" ORDER BY id"#,
+        r#"SELECT lower(id) AS id, title FROM "sales.todo" ORDER BY id"#,
+    ]
+    .into_iter()
+    .zip(peers)
+    .map(|(sql, peer)| {
+        let outcome = db.store.transaction(budget, |tx| {
+            registry
+                .watch(tx, &compiled(tx), peer, &actor, statement(sql, vec![]))
+                .map_err(|_| crate::storage::function_error("watch failed"))
+        });
+        let Outcome::Reset { watch, version, .. } = outcome.unwrap() else {
+            panic!("expected a reset")
+        };
+        (peer, watch, version)
+    })
+    .collect();
+    let write = |db: &mut Database, registry: &mut Registry, sql: &str| {
+        let command = statement(sql, vec![]);
+        let sealed = db
+            .sealed_write(
+                budget,
+                &actor,
+                registry,
+                (CapturePlan::default(), Some(Write::One(&command))),
+                Observer::OFF,
+                Ok::<_, ()>,
+            )
+            .ok()
+            .unwrap();
+        sealed.capture.unwrap().0
+    };
+    let changes = write(
+        &mut db,
+        &mut registry,
+        r#"INSERT INTO "sales.todo" (title) VALUES ('a')"#,
+    );
+    let (_, rows) = images(&changes, "sales.todo");
+    let (id, row) = rows.first_key_value().unwrap();
+    assert_row_id(&Scalar::Text(id.clone()), "todo");
+    assert!(row.as_ref().unwrap().contains(&Scalar::Text(id.clone())));
+    let (id, inserted) = (id.clone(), row.clone());
+    registry.commit(changes);
+    for (peer, watch, version) in watches {
+        let next = db
+            .store
+            .transaction(budget, |tx| {
+                registry
+                    .next(tx, &compiled(tx), peer, watch, Some(version))
+                    .map_err(|_| crate::storage::function_error("watch refresh failed"))
+            })
+            .unwrap();
+        let found = match next {
+            Next::Ready(Outcome::Patch { put, .. }) => put[0].row.0[0].clone(),
+            Next::Ready(Outcome::Reset { items, .. }) => items[0].row.0[0].clone(),
+            _ => panic!("expected the row"),
+        };
+        assert_eq!(found, Cell::Text { value: id.clone() });
+    }
+    let changes = write(
+        &mut db,
+        &mut registry,
+        r#"UPDATE "sales.todo" SET title = 'b'"#,
+    );
+    let Changes::Tables(tables) = &changes else {
+        panic!("expected images")
+    };
+    let TableChanges::Keys { keys, .. } = &tables["sales.todo"] else {
+        panic!("expected keys")
+    };
+    let Some(RowChange::Changed {
+        after: Image::Row(after),
+        ..
+    }) = keys.get(&id)
+    else {
+        panic!("expected the new image: {keys:?}")
+    };
+    assert!(after.contains(&Scalar::Text(id.clone())));
+    assert_ne!(Some(after), inserted.as_ref());
 }

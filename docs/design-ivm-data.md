@@ -106,7 +106,7 @@ boolean, an integer, a number or a string, alone or nullable. All types
 support `enum`, `const`, `title` and `description`. Integers and numbers
 also support `minimum`, `maximum`, `exclusiveMinimum`,
 `exclusiveMaximum` and `multipleOf`. Strings also support `minLength`,
-`maxLength`, the `pattern` `\S` and the `format` `uuid`, `date-time`,
+`maxLength`, the `pattern` `\S` or of a row id and the `format` `uuid`, `date-time`,
 `date`, `time`, `email` or `uri`. An `anyOf` can contain only literal
 values and null, or one schema and null. `define` refuses all other
 keywords and forms. The error names the field and the keyword.

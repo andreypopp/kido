@@ -577,6 +577,8 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
         "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;
          PRAGMA synchronous=FULL;",
     )?;
+    let entropy = Arc::new(entropy);
+    sql::register_new_id(db, Arc::clone(&entropy))?;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
     db.create_scalar_function("gen_random_uuid", 0, flags, move |_| {
         random_id(&entropy)
