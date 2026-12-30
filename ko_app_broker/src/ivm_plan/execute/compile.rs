@@ -356,6 +356,10 @@ impl Executable {
                 *aggregate = multi_group::Aggregate::RealSum(finish);
             }
         }
+        let real_sums = grouping
+            .iter()
+            .flat_map(|group| &group.metrics)
+            .any(|(_, aggregate)| matches!(aggregate, multi_group::Aggregate::RealSum(_)));
         let sources = inputs.len();
         let mut nodes: Vec<Node> = inputs
             .into_iter()
@@ -501,6 +505,7 @@ impl Executable {
             sources: plan.sources,
             columns,
             approximate,
+            real_sums,
             nodes,
             prefix,
             ties: plan.sink.ties,
@@ -580,6 +585,16 @@ impl Executable {
         })
     }
 
+    /// The statement without its window, if it has one.
+    pub fn unwindowed(&self) -> Option<&str> {
+        self.unwindowed.as_deref()
+    }
+
+    /// Near sums of reals can then have SQLite's rows in another order.
+    pub fn real_sums(&self) -> bool {
+        self.real_sums
+    }
+
     /// A plan that takes over a view gives no row a key that the view had.
     pub fn set_last_key(&mut self, key: u64) {
         self.last_key = key;
@@ -612,6 +627,10 @@ pub struct Seed {
 }
 
 impl Seed {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.live.retained_bytes()
+    }
+
     /// Takes more rows, with the work limits of one step.
     pub fn portion(
         self,

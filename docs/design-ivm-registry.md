@@ -361,6 +361,50 @@ with too many changed keys or an unknown outcome. It then keeps the
 number of failures, the steps since a seed for work, and the wait time
 on SQLite. Only a new schema version clears them.
 
+## Watches that read in other threads
+
+`ko_app_broker/src/storage/watch/start.rs` has a second set of calls, in
+which the registry starts no SQL query. One registry uses either these
+calls or `watch` and `next`, and refuses the other set.
+
+`open` and `refresh` give the rows at once, a read for another thread, or
+the number of a run to wait for. A run gets its snapshot between two
+commits, and `acknowledged` tells the registry so. From then on, the
+registry stages each commit for the run. A client can join a run only if
+no commit changed its view since the snapshot. Otherwise it could get rows
+from before its own write.
+
+If the statement can have a plan, the read also has scans and a check
+statement:
+
+1. `answered` publishes the rows of SQLite. The client does not wait for
+   the plan.
+2. `portion` adds scanned rows to the plan.
+3. `check` compares the plan with a second read of the same snapshot,
+   without the window, by the rules of [Tied rows](#tied-rows). It stops
+   the read as soon as the answer is known.
+4. `finish` applies the staged keys, a limited number in each call. The
+   plan takes the view over only in a call that leaves no key staged. The
+   client then gets a reset.
+
+A key is staged with its present row, and the plan replaces the row of
+that key. A change that is staged twice thus counts once.
+
+A commit that does not tell its keys ends the seed, and so does a
+definition. A seed that ends early, or that commits restart too often,
+waits before the next one. The wait follows from the time since the
+snapshot.
+
+A live plan with more than 4,096 changed keys steps in parts, also with
+`finish`. The view has no result until the last part. If more than a third
+of its rows changed, it gets a new seed. A step has 500 ms. After that,
+the view loses its plan and SQLite answers in the other thread.
+
+Live plans have the memory before seeds. If the memory does not suffice,
+the largest seed ends first. `take_ended` names the runs that the registry
+ended, and `take_changed` the subscriptions with a changed view. A commit
+reads only the views of its tables.
+
 ## Delivery
 
 Keep at most one patch per shared view. A reader at its base version

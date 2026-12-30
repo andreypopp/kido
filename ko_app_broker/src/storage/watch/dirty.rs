@@ -170,6 +170,49 @@ impl DirtyKeys {
         true
     }
 
+    /// Moves at most `keys` keys, with their images, to a new set. `slots` are
+    /// the sources of the images.
+    pub(super) fn take(&mut self, keys: usize, slots: &[SourceSpec]) -> Self {
+        if keys >= self.count {
+            return std::mem::take(self);
+        }
+        let mut taken = Self::default();
+        while taken.count < keys {
+            let Some(mut entry) = self.sources.first_entry() else {
+                break;
+            };
+            let source = entry.key().clone();
+            let Some(key) = entry.get_mut().pop_first() else {
+                entry.remove();
+                continue;
+            };
+            if entry.get().is_empty() {
+                entry.remove();
+                self.key_bytes = self
+                    .key_bytes
+                    .saturating_sub(128_usize.saturating_add(source.len()));
+            }
+            self.count = self.count.saturating_sub(1);
+            self.key_bytes = self
+                .key_bytes
+                .saturating_sub(64_usize.saturating_add(key.len()));
+            for (slot, _) in slots.iter().enumerate().filter(|(_, s)| s.name == source) {
+                if let Some((id, image)) = self
+                    .images
+                    .get_mut(&slot)
+                    .and_then(|rows| rows.remove_entry(key.as_str()))
+                {
+                    self.image_bytes = self.image_bytes.saturating_sub(image.bytes);
+                    taken.image_bytes = taken.image_bytes.saturating_add(image.bytes);
+                    taken.images.entry(slot).or_default().insert(id, image);
+                }
+            }
+            taken.insert(&source, &key, usize::MAX);
+        }
+        self.images.retain(|_, rows| !rows.is_empty());
+        taken
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         self.key_bytes.saturating_add(self.image_bytes)
     }

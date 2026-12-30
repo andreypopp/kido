@@ -30,7 +30,7 @@ const MAX_PARAM_BYTES: usize = 1024 * 1024;
 const MAX_SCHEMA_NAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_COLUMNS: usize = 128;
 const MAX_COLUMN_NAME_BYTES: usize = 256;
-const MAX_ROWS: usize = 10_000;
+pub(in crate::storage) const MAX_ROWS: usize = 10_000;
 const MAX_CELLS: usize = 250_000;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 

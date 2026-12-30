@@ -13,6 +13,9 @@ use crate::storage::sql::{Compiled, QueryContext, QueryResult};
 const NAMES: &str = "SELECT name FROM \"sales.customer\" ORDER BY name";
 const STATUSES: &str = "SELECT status FROM \"sales.order\" ORDER BY status";
 
+mod part2;
+mod seed;
+
 struct Fixture {
     db: Database,
     reader: Connection,
@@ -23,7 +26,14 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// Without plans, for the runs that are only a query.
     fn new() -> Self {
+        let mut fixture = Self::planned();
+        fixture.registry.sqlite_only = true;
+        fixture
+    }
+
+    fn planned() -> Self {
         let project = Project::new();
         let (db, service, registry) = setup(&project);
         let reader = db
@@ -85,20 +95,31 @@ impl Fixture {
     }
 
     fn open(&mut self, who: u64, sql: &str) -> (Watch, Opened) {
-        let compiled = self.compiled();
-        self.registry
-            .open(
-                &compiled,
-                peer(who),
-                &self.service,
-                statement(sql, Vec::new()),
-            )
+        let (registry, service) = (&mut self.registry, &self.service);
+        self.db
+            .store
+            .transaction(WAIT, |tx| {
+                let compiled = sql::compiled(tx);
+                let query = statement(sql, Vec::new());
+                Ok(registry.open(tx, &compiled, peer(who), service, query))
+            })
+            .unwrap()
             .unwrap()
     }
 
     fn refresh(&mut self, who: u64, watch: Watch) -> Opened {
-        let compiled = self.compiled();
-        self.registry.refresh(peer(who), watch, &compiled).unwrap()
+        self.try_refresh(who, watch).unwrap()
+    }
+
+    fn try_refresh(&mut self, who: u64, watch: Watch) -> Result<Opened, WatchError> {
+        let registry = &mut self.registry;
+        self.db
+            .store
+            .transaction(WAIT, |tx| {
+                let compiled = sql::compiled(tx);
+                Ok(registry.refresh(peer(who), watch, tx, &compiled))
+            })
+            .unwrap()
     }
 
     fn answer(&mut self, read: &Read, rows: QueryResult) {
@@ -463,9 +484,9 @@ fn a_scan_gives_portions_and_tells_a_bad_value_from_the_sink() {
     assert_eq!(f.registry.check(run, check), Progress::Gone);
     let compiled = f.compiled();
     let registry = &mut f.registry;
-    let finished =
-        f.db.store
-            .transaction(WAIT, |tx| Ok(registry.finish(run, tx, &compiled).unwrap()));
+    let finished = f.db.store.transaction(WAIT, |tx| {
+        Ok(registry.finish(run, 1, tx, &compiled).unwrap())
+    });
     assert_eq!(finished.unwrap(), Progress::Gone);
 }
 
@@ -508,6 +529,7 @@ impl Model {
                 self.runs.push((read, None));
                 (run, false)
             }
+            Opened::Step(_) => panic!("a step"),
             Opened::Wait(run) => (run, false),
             Opened::Later(run) => (run, true),
         };
@@ -534,11 +556,7 @@ impl Model {
                 let rows = f.rows(waiter.who, waiter.watch).0;
                 assert!(rows >= waiter.floor, "{rows} rows, not {}", waiter.floor);
             } else {
-                let compiled = f.compiled();
-                match f
-                    .registry
-                    .refresh(peer(waiter.who), waiter.watch, &compiled)
-                {
+                match f.try_refresh(waiter.who, waiter.watch) {
                     Ok(opened) => {
                         self.start(
                             f,

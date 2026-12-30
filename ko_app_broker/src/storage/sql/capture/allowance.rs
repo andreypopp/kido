@@ -39,6 +39,11 @@ impl Allowance {
     }
 
     #[cfg(test)]
+    pub(in crate::storage) fn views(&self) -> usize {
+        self.0.views.load(SeqCst)
+    }
+
+    #[cfg(test)]
     pub(in crate::storage) fn recorded(&self) -> usize {
         self.0.recordings.load(SeqCst)
     }
