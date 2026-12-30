@@ -184,7 +184,7 @@ test("provider selects the transaction at dispatch, commits each callback, and r
     assert.deepEqual(f.sql.map(op => op.tx), [handle, undefined]);
     shouldInvalidate = true;
     const invalid = f.dispatch(planner, "add");
-    assert.deepEqual(await invalid.result, { type: "failure", kind: "invalid_result" });
+    assert.deepEqual(await invalid.result, { type: "failure", kind: "invalid_result", message: "Invalid tool result at /: expected string, got integer" });
     assert.deepEqual(f.entries.slice(5).map(op => op.type), ["begin", "commit", "call", "return"]);
     shouldInterrupt = true;
     const interrupted = f.dispatch(planner, "add");
@@ -289,7 +289,7 @@ test("each callback of a tool commits before it resolves, and a caught failure d
   try {
     await provider.service.register(tools);
     await provider.service.ready();
-    assert.deepEqual(await provider.dispatch(planner, "add").result, { type: "failure", kind: "invalid_result" });
+    assert.deepEqual(await provider.dispatch(planner, "add").result, { type: "failure", kind: "invalid_result", message: "Invalid tool result at /: expected string, got integer" });
     assert.deepEqual(provider.entries.slice(1).map(op => op.type), ["begin", "rollback", "begin", "commit", "begin", "commit", "return"]);
   } finally {
     await provider.service.close();

@@ -63,6 +63,20 @@ export type Inputs = [ClientOf<typeof service>, Options]; document.body.textCont
   assert.equal(typesOnly.pageTools, false);
   assert.equal(identity(typesOnly.code), undefined);
   assert.ok(typesOnly.serverInputs.every(({ path }) => !path.includes("/tools/")));
+  await writeFile(page, `import type service from './todo.ts';
+import type { CallContext, CheckedTools, Cleanup, ClientOf, ConnectedService, Contract, ErrorKind, IndexEntry, Json, JsonObject,
+  JsonSchema, Operations, Options, RunningService, Schema, ServiceDefinition, ServiceError, ServiceIdentity, SqlResult, SqlRow,
+  SqlScalar, SqlStatement, SqlWatch, Start, Static, Table, TableEntry, Tool, ToolName, ToolSummary, Tools, Transaction,
+  TransactionContext, TransactOptions,
+  Index, TableContract, TableOperations, TableSummary } from 'ko:app/data';
+export type Named = [CallContext, CheckedTools<Tools>, Cleanup, ClientOf<typeof service>, ConnectedService, Contract, ErrorKind,
+  IndexEntry, Json, JsonObject, JsonSchema, Operations, Options, RunningService, Schema<Json>, ServiceDefinition, ServiceError,
+  ServiceIdentity, SqlResult, SqlRow, SqlScalar, SqlStatement, SqlWatch, Start, Static<Schema<Json>>, Table, TableEntry,
+  Tool<Schema<JsonObject>, Schema<Json>>, ToolName, ToolSummary, Tools, Transaction, TransactionContext, TransactOptions,
+  Index, TableContract, TableOperations, TableSummary];
+export const kinds: ErrorKind[] = ['failed', 'invalid', 'expired'];
+export function kindOf(error: ServiceError): ErrorKind { return error.kind; }`);
+  assert.deepEqual(await checkApp(input, await buildApp(input)), []);
   const ordinary = join(dir, "ordinary.ts");
   await writeFile(ordinary, `${source}\nimport { read } from './rpc.ts';\nvoid read();`);
   await writeFile(join(dir, "rpc.ts"), `"use server"; export async function read() { return 1; }`);

@@ -649,8 +649,8 @@ locally and does not prevent a list on the same connection.
 An error from the broker has the
 broker's `message` and its `kind`. The message of a statement error has
 the text of SQLite or of the broker's check, and it can be only about
-the app's own statement. A storage fault has a fixed text, and so does
-the caller of a nested tool. The page gets the same message. A function
+the app's own statement. A storage fault has a fixed text. The
+page gets the same message. A function
 that the authorizer refuses gives `refused`. A rejected watch gives the
 same kind as `execute`: `invalid` or `refused`.
 
@@ -713,8 +713,9 @@ under the same contract. Only the contract goes to the broker.
 connection. It does not open a second connection. The broker supplies
 the caller identity separately from the arguments. Validate arguments
 before running the handler. Validate the result after JSON conversion,
-so the schema checks what the caller will receive. Do not send the
-handler's exception text to the caller.
+so the schema checks what the caller will receive. If the handler throws,
+the caller gets the message of the error, without the secrets of the host
+and without the stack.
 
 Omit optional fields that have no value. For example, call
 `calendar.schedule({ title, startsAt })` without `tripId`. The SDK
@@ -1112,6 +1113,10 @@ restart itself.
 
 ## Dashboard app discovery
 
+The page asks the host for the list every two seconds, so a new, changed
+or removed app shows without a restart. If a read fails, the page keeps
+the last list and shows the reason until the next good read.
+
 After approval, `listApps` in `webview/app/dashboard-apps.ts` checks
 project identity before and after it scans the immediate entries of
 `.koapp/apps`. It accepts two forms:
@@ -1149,7 +1154,7 @@ authorize a later launch.
 ## Open a dashboard app
 
 `appView` in `webview/app/dashboard-launch.ts` keeps the listed IDs
-and their kinds for one view. The browser sends only an ID to `open`.
+and their kinds from the last list. The browser sends only an ID to `open`.
 The adapter checks that ID against the view, then scans the project
 again. The ID and kind must still match. The adapter takes the name
 from the new list and checks the project and entry paths again. For a
@@ -2712,10 +2717,33 @@ increasing sequence as ordinary requests and cancellations.
 
 A return can cross an interrupt. A late, duplicate or wrong-provider
 return gets `refused` without ending that connection or changing the
-call result. An invalid argument report maps to `invalid`. A handler
-failure, an invalid result or cancellation after dispatch can leave
-side effects. The caller gets `unknown_outcome`, not exception text
-or a promise that nothing changed.
+call result.
+
+The reply to a call that failed in the provider is the `invoke` outcome
+`failed` with a kind and a message of at most 8 KiB. The client throws it
+as an error with that message:
+
+- `invalid`: the tool name or the arguments are wrong. The handler did not
+  run. An `invalid` error of the handler's own SQL is not this kind.
+- `failed`: the handler threw, or its result does not fit its schema. It
+  can have committed before that, so this kind does not say that nothing
+  was saved. Do not repeat a write only because of it. A provider with too
+  many calls gives this kind too, with a message that says so. So does a
+  statement of the handler that ends a transaction of the caller, with a
+  fixed text: the text of a nested statement is not for the owner.
+- `unknown_outcome`: the provider, the connection or the reply was lost,
+  or the call was cancelled after its dispatch.
+
+The message keeps its line breaks. The host removes its secrets before it
+cuts the text. The stack never goes to the caller. The host writes it to
+the log of the services, also for an invalid result, but not for invalid
+arguments.
+
+An optional field of a table reads back as null, but the schema `opt()`
+does not allow null. At the border of a tool, for arguments and results,
+the SDK drops a null whose key is not required and whose schema does not
+allow null. It goes through objects, arrays and `nullable()`, not through
+other unions. It does not change the object of the handler.
 
 Use a `transaction` request to begin, commit or roll back. The reply
 has the same request ID. The optional `tx` field on a transport frame

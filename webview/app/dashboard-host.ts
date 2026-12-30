@@ -8,7 +8,7 @@ import { webview, type Webview } from "../index.ts";
 import type { components } from "../ko-api.d.ts";
 import { appView, wireId } from "./dashboard-launch.ts";
 import type { Approved } from "./dashboard-trust.ts";
-import type { DashboardSnapshot, LogEntry, LogTarget } from "./dashboard-types.ts";
+import type { AppList, DashboardSnapshot, LogEntry, LogTarget } from "./dashboard-types.ts";
 import { readLog } from "./dashboard-services/log.ts";
 import { renderDashboard } from "./dashboard/document.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
@@ -195,8 +195,19 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
   let logRead: Promise<unknown> = Promise.resolve();
   let opening: Promise<void> | undefined;
   let reading: { reply: Promise<Services>; subscribe(signal: AbortSignal): void } | undefined;
+  let listing: Promise<AppList> | undefined;
+  // A page which loads again starts with the last good list.
+  let current = snapshot;
   return {
-    snapshot: { values: 0, uploads: false, async run() { return snapshot; } },
+    snapshot: { values: 0, uploads: false, async run() { return current; } },
+    apps: { values: 0, uploads: false, run(): Promise<AppList> {
+      return listing ??= inventory.list()
+        .then(({ apps, issues }): AppList => {
+          current = { ...current, apps, issues };
+          return { apps, issues };
+        }, (error: Error): AppList => ({ error: error.message }))
+        .finally(() => { listing = undefined; });
+    } },
     services: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<Services> {
       signal.throwIfAborted();
       if (!reading) {

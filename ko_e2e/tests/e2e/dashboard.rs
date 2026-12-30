@@ -1500,14 +1500,14 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
           const check = async () => {
             await assert.rejects(self.execute(`SELECT nope FROM "ledger.entry"`),
               { kind: "invalid", message: `no such column: nope (line 1, column 8, near "nope")` });
-            // A nested tool: the caller gets the kind, not the text of another service's SQL.
+            // A nested tool: it ran, so the call failed. The text of its SQL is not for the caller.
             await assert.rejects(self.transact(tx => tx.call("clerk.bad", {})),
-              { kind: "invalid", message: "Invalid request" });
-            // The caller catches the error of the nested tool: the commit reports the close.
+              { kind: "failed", message: "A statement in the transaction failed." });
+            // The caller catches the error of the nested tool: transact() still fails with it.
             await assert.rejects(self.transact(async tx => {
               await tx.execute(insert, ["nested"]);
-              await assert.rejects(tx.call("clerk.bad", {}), { kind: "invalid" });
-            }), { kind: "invalid" });
+              await assert.rejects(tx.call("clerk.bad", {}), { kind: "failed" });
+            }), { kind: "failed" });
             let first: unknown;
             await assert.rejects(self.transact(async tx => {
               try { await tx.call("clerk.bad", {}); } catch (error) { first = error; throw error; }
@@ -1937,6 +1937,11 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     assert_eq!(nested_patch["type"], "patch", "{nested_patch}");
     assert_eq!(nested_patch["put"].as_array().unwrap().len(), 1);
     assert_eq!(rpc(11, &owner, &build, unwatch).1["type"], "unwatched");
+    let missing = json!({"lane":"invoke","op":{"type":"call","name":"todo.complete","args":"{\"id\":\"todo_00000000000000000001\"}"}});
+    assert_eq!(
+        rpc(14, &owner, &build, missing).1,
+        json!({"type":"failed","kind":"failed","message":"Todo item not found."})
+    );
     s.delete(&format!("/panes/{pane}")).ok();
     dashboard.stop();
 }

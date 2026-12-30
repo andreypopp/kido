@@ -7,7 +7,7 @@ import { pageToolsPath } from "./page-entry.ts";
 const bundled = await build({ entryPoints: [new URL("./page-client.ts", import.meta.url).pathname],
   bundle: true, write: false, format: "iife", globalName: "tools", platform: "browser" });
 
-function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protocol = "ko:", prelude = "") {
+function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protocol = "ko:", prelude = "", globals = {}) {
   let parse: (text: string) => unknown;
   const fetch = async (path: string, init: RequestInit) => {
     assert.equal(path, pageToolsPath);
@@ -20,7 +20,7 @@ function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protoc
     return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => parse(JSON.stringify(answer)) };
   };
   const context = { fetch, location: { protocol }, AbortController, AbortSignal, TextEncoder,
-    __APP_BUILD__: "current", __APP_TOOLS_OWNER__: "document" };
+    __APP_BUILD__: "current", __APP_TOOLS_OWNER__: "document", ...globals };
   const initialized = runInNewContext(`${prelude}\n${bundled.outputFiles![0]!.text}\n({ tools, parse: JSON.parse })`, context) as {
     tools: typeof import("./page-client.ts"); parse: (text: string) => unknown;
   };
@@ -115,6 +115,98 @@ test("browser SDK performs lazy watches and transaction callbacks without exposi
   await assert.rejects(browser.execute("SELECT 1"), { kind: "unavailable" });
 });
 
+test("a failed call in a page throws the text of the tool", { timeout: 5000 }, async () => {
+  const tools = sdk(body => ({ type: "failed", kind: body.op.name === "todo.add" ? "invalid_arguments" : "failed", message: "No such item." }));
+  await assert.rejects(tools.call("todo.add", {}), { message: "No such item.", kind: "invalid" });
+  await assert.rejects(tools.call("todo.complete", {}), { message: "No such item.", kind: "failed" });
+});
+
+const answers = (body: any) => ({ begin: { type: "begun", tx: "c".repeat(32) }, commit: { type: "committed" },
+  rollback: { type: "rolled_back" }, execute: executed, execute_batch: { type: "batch", results: [executed.result] },
+  call: { type: "called", result: "1" } } as Record<string, unknown>)[body.op.type];
+
+test("the outer functions of a page refuse work before the first await of a transact() callback", { timeout: 5000 }, async () => {
+  const sent: string[] = [];
+  const tools = sdk(body => { sent.push(body.op.type); return answers(body); });
+  const outer = tools.client<any>("worker");
+  const later = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  const open = tools.transact(async () => {
+    const refused = [
+      assert.rejects(tools.execute("SELECT 1"), { message: "Use tx.execute inside transact()." }),
+      assert.rejects(tools.executeBatch([{ sql: "SELECT 1" }]), { message: "Use tx.execute for each statement inside transact()." }),
+      assert.rejects(tools.call("worker.run", {}), { message: "Use tx.call inside transact()." }),
+      assert.rejects(outer.run(), { message: "Use tx.client inside transact()." }),
+      assert.rejects(tools.client<any>("worker").run(), { message: "Use tx.client inside transact()." }),
+      assert.rejects(tools.transact(async () => {}), { message: /Do not nest transact/ }),
+    ];
+    assert.throws(() => tools.watch("SELECT 1"), { message: "Start a watch outside of transact()." });
+    entered.resolve();
+    await Promise.all(refused);
+    await later.promise;
+  });
+  await entered.promise;
+  // Other code of the page, while the transaction is open.
+  await tools.execute("SELECT 1");
+  await tools.executeBatch([{ sql: "SELECT 1" }]);
+  await tools.call("worker.run", {});
+  await outer.run();
+  tools.watch("SELECT 1");
+  await tools.transact(async () => {});
+  later.resolve();
+  await open;
+  await assert.rejects(tools.transact(() => { throw new Error("at once"); }), /at once/);
+  await tools.execute("SELECT 1");
+});
+
+test("an expired transaction names a call outside of it which waited for its lock", { timeout: 5000 }, async () => {
+  const more = "A call outside of the transaction waited for its lock: use tx.execute inside transact().";
+  const clock = { now: 0 };
+  const tools = sdk(body => {
+    if (body.op.type === "commit") return { error: "expired" };
+    if (body.op.type === "execute") clock.now += Number(body.op.statement.sql.slice("SELECT ".length));
+    return answers(body);
+  }, "ko:", "Date.now = () => clock.now;", { clock });
+  const expired = async (sql: string | undefined) => {
+    const entered = Promise.withResolvers<void>(), leave = Promise.withResolvers<void>();
+    const open = tools.transact(async () => { entered.resolve(); await leave.promise; });
+    await entered.promise;
+    if (sql) await tools.execute(sql);
+    leave.resolve();
+    return open.then(() => assert.fail("committed"), (error: Error & { kind: string }) => {
+      assert.equal(error.kind, "expired");
+      return error.message;
+    });
+  };
+  const text = await expired(undefined);
+  assert.doesNotMatch(text, /outside of the transaction waited/);
+  assert.equal(await expired("SELECT 50"), text);
+  assert.equal(await expired("SELECT 10000"), `${text} ${more}`);
+  // A call which ended before the transaction began.
+  await tools.execute("SELECT 20000");
+  assert.equal(await expired(undefined), text);
+});
+
+test("a readOnly transaction, and one which answered after a slow call, do not blame that call", { timeout: 5000 }, async () => {
+  const clock = { now: 0 };
+  const tools = sdk(body => {
+    if (body.op.type === "commit") return { error: "expired" };
+    if (body.op.type === "execute" && !body.tx) clock.now += 10_000;
+    return answers(body);
+  }, "ko:", "Date.now = () => clock.now;", { clock });
+  for (const readOnly of [true, false]) {
+    const entered = Promise.withResolvers<void>(), leave = Promise.withResolvers<void>();
+    const open = tools.transact(async tx => {
+      entered.resolve();
+      await leave.promise;
+      if (!readOnly) await tx.execute("SELECT 1");
+    }, { readOnly });
+    await entered.promise;
+    await tools.execute("SELECT 1");
+    leave.resolve();
+    await assert.rejects(open, (error: Error) => !error.message.includes("outside of the transaction waited"));
+  }
+});
+
 test("the page bundle has no node: import", async () => {
   const { metafile } = await build({ entryPoints: [new URL("./page-client.ts", import.meta.url).pathname],
     bundle: true, write: false, metafile: true, platform: "node", format: "esm" });
@@ -153,6 +245,8 @@ test("four waiting page operations do not make a transaction's statements busy",
     return body.tx ? executed : new Promise(() => {});
   });
   await tools.transact(async tx => {
+    // After the first await, the outer calls are not refused.
+    await null;
     for (let n = 0; n < 4; n++) void tools.execute("SELECT 1");
     await Promise.all(Array.from({ length: 6 }, () => tx.execute("SELECT 1")));
   });

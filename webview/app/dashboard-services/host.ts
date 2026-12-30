@@ -9,7 +9,7 @@ import { interruptible } from "../tools/interruptible.ts";
 import { nodeGuard } from "../tools/node-guard.ts";
 import { runDefinition, type Cleanup } from "../tools/service.ts";
 import { evaluate, fingerprint, ServiceInputs } from "./compiler.ts";
-import { errorText, mapped } from "./errors.ts";
+import { errorText, mapped, redact } from "./errors.ts";
 import { ignoreData, logFile, serviceConsole, serviceLog, type Level } from "./log.ts";
 
 type Dispose = () => unknown;
@@ -294,6 +294,10 @@ export function serviceHost(project: Approved, edge: Edge) {
       gen.name = name;
       const service = await step("Connect", () => connect(name, {
         title, description, signal, onSecret: secret => { secrets.add(secret); },
+        onToolFailure(tool, text, failure) {
+          if (failure) logError(gen, `Tool "${tool}"`, failure.error);
+          return redact(text, secrets);
+        },
       }));
       connection = service.signal;
       await runDefinition(definition, service, signal, { step, start });

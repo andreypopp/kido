@@ -4,11 +4,11 @@ import { isInvokeOperation } from "./invoke-wire.ts";
 import type { RunningService, Service } from "./service-types.ts";
 import { isServiceName } from "./wire.ts";
 
-type IndexEntry = readonly string[] | { readonly on: readonly string[]; readonly where: string };
-type TableEntry = { readonly schema: Schema<JsonObject>; readonly indexes?: readonly IndexEntry[]; readonly unique?: readonly IndexEntry[] };
-type Table = Schema<JsonObject> | TableEntry;
+export type IndexEntry = readonly string[] | { readonly on: readonly string[]; readonly where: string };
+export type TableEntry = { readonly schema: Schema<JsonObject>; readonly indexes?: readonly IndexEntry[]; readonly unique?: readonly IndexEntry[] };
+export type Table = Schema<JsonObject> | TableEntry;
 export type Cleanup = () => void | Promise<void>;
-type Start = (service: RunningService, signal: AbortSignal) => void | Cleanup | Promise<void | Cleanup>;
+export type Start = (service: RunningService, signal: AbortSignal) => void | Cleanup | Promise<void | Cleanup>;
 type Definition = {
   readonly name: string;
   readonly title?: string;

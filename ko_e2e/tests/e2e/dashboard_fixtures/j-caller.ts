@@ -34,7 +34,7 @@ async function exercise(self: RunningService, signal: AbortSignal) {
   strictEqual(first.rows, 0);
   await rejects(self.call('provider.route', { caller: 42 }), { kind: 'invalid' });
   await rejects(other.bad(), error => {
-    strictEqual((error as { kind?: string }).kind, 'unknown_outcome');
+    strictEqual((error as { kind?: string }).kind, 'failed');
     strictEqual(inspect(error).includes('PRIVATE_RESULT'), false);
     return true;
   });

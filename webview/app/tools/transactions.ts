@@ -25,7 +25,7 @@ export interface TransactionContext extends ScopedOperations {
 
 export interface TransactionPort {
   readonly signal: AbortSignal;
-  /** Only Node has one. A page relies on the time limit of the broker. */
+  /** The one of a page covers only the part of the callback before its first `await`. */
   readonly guard?: Guard;
   request(op: TxOperation, signal?: AbortSignal): Promise<TxOutcome>;
   operations(signal: AbortSignal, current: () => TxHandle | undefined): ScopedOperations;
@@ -50,6 +50,19 @@ export function outerOperations(guard: Guard | undefined, { execute, call }: Pic
     },
     call: guarded("Use tx.call inside transact()."),
     client: <T>(service: string) => clientProxy<T>(guarded("Use tx.client inside transact()."), service),
+  };
+}
+
+export function outerData(guard: Guard | undefined, { executeBatch, watch }: Pick<DataClient, "executeBatch" | "watch">) {
+  return {
+    async executeBatch(...args: Parameters<DataClient["executeBatch"]>) {
+      refuseInside(guard, "Use tx.execute for each statement inside transact().");
+      return executeBatch(...args);
+    },
+    watch<R>(...args: Parameters<DataClient["watch"]>) {
+      refuseInside(guard, "Start a watch outside of transact().");
+      return watch<R>(...args);
+    },
   };
 }
 

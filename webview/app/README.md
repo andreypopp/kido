@@ -253,6 +253,16 @@ export default service("todo", {
   child processes goes nowhere.
 - The dashboard creates `.koapp/.gitignore` for the database and the logs
   if there is none. Commit `.koapp/services` and `.koapp/apps`.
+- If a tool throws, its caller gets an error with the same message and the
+  kind `failed`. The stack is only in the Services view. Changes that the
+  tool committed before stay saved. If the SQL of the tool fails in a
+  transaction of the caller, the message is only `A statement in the
+  transaction failed.`
+- `opt()` accepts a missing key, not null. A tool drops a null under an
+  `opt()` key from its arguments and its result, so a row of a table with
+  an optional field is a valid result. In other code the row has null. For
+  a table field that can be empty, `nullable()` says it better.
+- Use `oneOf(["open", "done"])` for a field with a fixed set of values.
 - Another service calls these tools with
   `tx.client<typeof todo>("todo")`, after
   `import type todo from "./todo.ts"`. If two services use each other's
@@ -297,6 +307,11 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
   `transact`. If the callback runs no statement for ten seconds while
   another app waits to write, the transaction ends with an error of the
   kind `expired`, and nothing is saved.
+- Before the first `await` of the callback, an `execute` or `call` that is
+  not of `tx` fails at once. After an `await` a page cannot notice it. A
+  read then does not see the changes of the transaction. A write waits for
+  the transaction itself until that expires, and can then succeed although
+  the transaction saved nothing.
 - To read several results from one state of the database, use
   `transact(async tx => { ... }, { readOnly: true })`. It blocks nobody and
   cannot write.
@@ -306,8 +321,16 @@ caller of the tool used a transaction, the handler joins it, and the
 caller commits.
 
 The first operation opens a connection. The page cannot publish tools
-or define tables. If a call loses its reply, do not assume that it had
-no effect. The runtime does not repeat it.
+or define tables.
+
+An error has a `kind` (the type `ErrorKind`). For a call of a tool:
+
+- `invalid`: the name or the arguments are wrong. The tool did not run.
+- `failed`: the tool threw or gave an invalid result. The message is the
+  one of the tool. It can have saved changes before that, so do not repeat
+  a write only because of this kind.
+- `unknown_outcome`: the reply was lost. Do not assume that the call had
+  no effect. The runtime does not repeat it.
 
 ## Server functions
 

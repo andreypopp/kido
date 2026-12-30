@@ -15,6 +15,7 @@ use serde::{
 use super::{Description, Service, ToolName, lower_hex};
 
 const TEXT_BYTES: usize = 4096;
+const FAILURE_BYTES: usize = 8192;
 const SCHEMA_BYTES: usize = 64 * 1024;
 const JSON_BYTES: usize = 1024 * 1024;
 const NESTED_BYTES: usize = super::MAX_FRAME_BYTES - SCHEMA_BYTES;
@@ -67,6 +68,14 @@ checked!(
     String,
     |s: &String| json(s, JSON_BYTES).is_some(),
     json_schema!({"type":"string","maxLength":JSON_BYTES}),
+    Debug
+);
+
+checked!(
+    FailureText,
+    String,
+    |s: &String| !s.is_empty() && s.len() <= FAILURE_BYTES,
+    json_schema!({"type":"string","minLength":1,"maxLength":FAILURE_BYTES}),
     Debug
 );
 
@@ -320,24 +329,39 @@ pub enum FailureKind {
     InvalidArguments,
     InvalidResult,
     Failed,
-    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Completion {
-    Success { result: ResultText },
-    Failure { kind: FailureKind },
+    Success {
+        result: ResultText,
+    },
+    Failure {
+        kind: FailureKind,
+        message: FailureText,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     Registered {},
-    Found { tools: Summaries },
-    Described { contract: Contract },
-    Called { result: ResultText },
+    Found {
+        tools: Summaries,
+    },
+    Described {
+        contract: Contract,
+    },
+    Called {
+        result: ResultText,
+    },
     Returned {},
+    /// The reply to a call whose tool did not give a result.
+    Failed {
+        kind: FailureKind,
+        message: FailureText,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -449,6 +473,10 @@ mod tests {
             );
             assert_eq!(
                 SchemaText::try_from(object_text(SCHEMA_BYTES.saturating_add(offset))).is_ok(),
+                valid
+            );
+            assert_eq!(
+                FailureText::try_from("é".repeat(FAILURE_BYTES / 2) + &"a".repeat(offset)).is_ok(),
                 valid
             );
             assert_eq!(

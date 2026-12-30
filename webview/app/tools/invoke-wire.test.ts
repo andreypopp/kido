@@ -16,6 +16,11 @@ test("shared invocation wire vectors", () => {
   }
   assert(matchesInvoke("call", { type: "called", result: "null" }));
   assert(!matchesInvoke("call", { type: "returned" }));
+  const failed = (message: string) => ({ type: "failed", kind: "failed", message }) as const;
+  assert(matchesInvoke("call", failed("x")));
+  for (const operation of ["register", "search", "describe", "return"] as const) assert(!matchesInvoke(operation, failed("x")));
+  assert(isInvokeOutcome(failed("é".repeat(4096))));
+  assert(!isInvokeOutcome(failed("é".repeat(4096) + "a")));
 });
 
 test("opaque JSON round trip and VM objects", () => {

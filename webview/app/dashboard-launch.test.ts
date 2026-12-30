@@ -141,3 +141,20 @@ test("refusals and unknown outcomes never cause a second dispatch", async t => {
   edge.owner = "pane_02";
   await assert.rejects(view(), /Invalid app launch binding/);
 });
+
+test("a new list of the view finds added and removed apps, and a failed one keeps the last", async t => {
+  const { apps, directory, view } = await fixture(t);
+  writeFileSync(join(apps, "old.ts"), "");
+  const dashboard = await view();
+  directory("added");
+  rmSync(join(apps, "old.ts"));
+  assert.deepEqual((await dashboard.list()).apps.map(app => app.id), ["added"]);
+  assert.deepEqual(await dashboard.open("added"), placement);
+  await assert.rejects(dashboard.open("old.ts"), /view/);
+  renameSync(apps, `${apps}-moved`);
+  writeFileSync(apps, "");
+  await assert.rejects(dashboard.list(), /Cannot list the apps directory/);
+  rmSync(apps);
+  renameSync(`${apps}-moved`, apps);
+  assert.deepEqual(await dashboard.open("added"), placement);
+});

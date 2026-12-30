@@ -3,8 +3,13 @@ import type { Operations } from "./definitions.ts";
 import type { TransactionContext } from "./transactions.ts";
 
 export { DataWatchError, type Index, type TableContract, type TableSummary, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
-export type { ClientOf, Contract, Json, JsonObject, Options, ServiceDefinition, ToolName, ToolSummary } from "./definitions.ts";
-export type { Transaction } from "./transactions.ts";
+export type { TableOperations } from "./data-access.ts";
+export type { CallContext, CheckedTools, ClientOf, Contract, ErrorKind, Json, JsonObject, JsonSchema, Operations, Options, Schema,
+  ServiceDefinition, ServiceError, Static, Tool, ToolName, Tools, ToolSummary } from "./definitions.ts";
+export type { Transaction, TransactionContext, TransactOptions } from "./transactions.ts";
+export type { Cleanup, IndexEntry, Start, Table, TableEntry } from "./service.ts";
+export type { ConnectedService, RunningService } from "./service-types.ts";
+export type { Service as ServiceIdentity } from "./wire.ts";
 export { newId } from "../row-id.ts";
 export declare const execute: DataClient["execute"], executeBatch: DataClient["executeBatch"], watch: DataClient["watch"];
 export declare const call: Operations["call"], client: Operations["client"];
@@ -12,7 +17,5 @@ export declare const search: Operations["search"], describe: Operations["describ
 export declare const tables: TableOperations["tables"], describeTable: TableOperations["describeTable"];
 export declare const transact: TransactionContext["transact"];
 
-export { id } from "./definitions.ts";
-export { arr, bool, int, lit, nullable, num, obj, opt, str, tool, type CallContext, type CheckedTools, type Static, type Tools } from "./definitions.ts";
+export { arr, bool, id, int, lit, nullable, num, obj, oneOf, opt, str, tool, union } from "./definitions.ts";
 export { service } from "./service.ts";
-export type { RunningService } from "./service-types.ts";
