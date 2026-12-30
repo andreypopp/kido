@@ -11,7 +11,7 @@ use crate::lease::Lease;
 use super::{Ticket, Tools, peer::Peer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PeerKey(Ticket);
+pub struct PeerKey(pub(super) Ticket);
 
 #[derive(Debug)]
 pub struct DataCall {
@@ -30,12 +30,7 @@ impl Tools {
         }
         let index = self.peers.iter().position(Peer::data_ready)?;
         let ticket = self.ticket().ok()?;
-        let key = if let Some(key) = self.peers.get(index)?.data_key() {
-            key
-        } else {
-            PeerKey(self.ticket().ok()?)
-        };
-        let call = self.peers.get_mut(index)?.take_data(ticket, key)?;
+        let call = self.peers.get_mut(index)?.take_data(ticket)?;
         let peer = self.peers.remove(index);
         self.peers.push(peer);
         Some(call)

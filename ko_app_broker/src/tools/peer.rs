@@ -10,6 +10,7 @@ use ko_wire::protocol::tools::{
     ClientHello, ErrorKind, FrameLimit, Reply, Request, RequestId, ServerHello, Service,
     ServiceRowFields,
     data::{Operation, Outcome},
+    invoke,
 };
 
 use super::{Call, DataCall, PeerKey, Proof, Ticket, message};
@@ -87,6 +88,7 @@ pub(super) struct Peer {
     pending: VecDeque<Pending>,
     output: VecDeque<Output>,
     data: Option<DataPeer>,
+    pub(super) key: Option<PeerKey>,
 }
 
 impl std::fmt::Debug for Peer {
@@ -99,7 +101,6 @@ impl std::fmt::Debug for Peer {
 
 #[derive(Debug)]
 struct DataPeer {
-    key: PeerKey,
     taken: Vec<Taken>,
 }
 
@@ -135,11 +136,21 @@ enum OutputKind {
     Data,
     Cancelled,
     Ack,
+    Invocation(Credit),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Credit {
+    Call,
+    Invoke,
+    Interrupt,
+    Return,
+    RefusedReturn,
 }
 
 impl OutputKind {
     fn reserved(self) -> bool {
-        matches!(self, Self::Cancelled | Self::Ack)
+        matches!(self, Self::Cancelled | Self::Ack | Self::Invocation(_))
     }
 }
 
@@ -154,7 +165,14 @@ struct Pending {
 pub(super) enum LiveOp {
     Ready,
     List,
-    Data { op: Box<Operation>, bytes: usize },
+    Data {
+        op: Box<Operation>,
+        bytes: usize,
+    },
+    Invoke {
+        op: Box<invoke::Operation>,
+        bytes: usize,
+    },
 }
 
 impl Peer {
@@ -174,6 +192,7 @@ impl Peer {
             pending: VecDeque::new(),
             output: VecDeque::new(),
             data: None,
+            key: None,
         }
     }
 
@@ -268,7 +287,10 @@ impl Peer {
                     .filter(|out| {
                         matches!(
                             out.kind,
-                            OutputKind::Ordinary | OutputKind::Data | OutputKind::Cancelled
+                            OutputKind::Ordinary
+                                | OutputKind::Data
+                                | OutputKind::Cancelled
+                                | OutputKind::Invocation(Credit::Call)
                         )
                     })
                     .count(),
@@ -279,7 +301,7 @@ impl Peer {
         if self.ordinary() >= ACTIVE {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if matches!(op, LiveOp::Data { .. }) && self.consumed > 0 {
+        if matches!(op, LiveOp::Data { .. } | LiveOp::Invoke { .. }) && self.consumed > 0 {
             self.input = self
                 .input
                 .get(self.consumed..)
@@ -300,7 +322,8 @@ impl Peer {
         self.pending.pop_front().map(|job| (job.id, job.op))
     }
 
-    pub(super) fn take_data(&mut self, ticket: Ticket, key: PeerKey) -> Option<DataCall> {
+    pub(super) fn take_data(&mut self, ticket: Ticket) -> Option<DataCall> {
+        let key = self.key?;
         let Phase::Live(row) = &self.phase else {
             return None;
         };
@@ -327,10 +350,9 @@ impl Peer {
         else {
             return None;
         };
-        let data = self.data.get_or_insert_with(|| DataPeer {
-            key,
-            taken: Vec::new(),
-        });
+        let data = self
+            .data
+            .get_or_insert_with(|| DataPeer { taken: Vec::new() });
         data.taken.push(Taken {
             ticket,
             id,
@@ -341,7 +363,7 @@ impl Peer {
         });
         Some(DataCall {
             ticket,
-            peer: data.key,
+            peer: key,
             actor: Service {
                 id: row.id.clone(),
                 name: row.name.clone(),
@@ -352,11 +374,13 @@ impl Peer {
     }
 
     pub(super) fn data_key(&self) -> Option<PeerKey> {
-        self.data.as_ref().map(|data| data.key)
+        self.data.as_ref()?;
+        self.key
     }
 
     pub(super) fn retire_data(&mut self) -> Option<PeerKey> {
-        self.data.take().map(|data| data.key)
+        self.data.take()?;
+        self.key
     }
 
     pub(super) fn data_current(&self, ticket: Ticket) -> bool {
@@ -506,7 +530,7 @@ impl Peer {
         self.pending
             .iter()
             .map(|job| match job.op {
-                LiveOp::Data { bytes, .. } => bytes,
+                LiveOp::Data { bytes, .. } | LiveOp::Invoke { bytes, .. } => bytes,
                 LiveOp::Ready | LiveOp::List => 0,
             })
             .sum()
@@ -684,11 +708,32 @@ impl Peer {
         )
     }
 
+    pub(super) fn credit(&self, credit: Credit) -> (usize, usize) {
+        self.output
+            .iter()
+            .filter(|out| out.kind == OutputKind::Invocation(credit))
+            .fold((0usize, 0usize), |(count, bytes), out| {
+                (
+                    count.saturating_add(1),
+                    bytes.saturating_add(out.bytes.capacity()),
+                )
+            })
+    }
+
+    pub(super) fn invocation_reply(
+        &mut self,
+        frame: &Reply,
+        budget: usize,
+        credit: Credit,
+    ) -> io::Result<()> {
+        self.queue_reply(frame, budget, OutputKind::Invocation(credit))
+    }
+
     fn queue_control(&mut self, frame: &Reply, kind: OutputKind) -> io::Result<()> {
         let room = CONTROL_BYTES.saturating_sub(
             self.output
                 .iter()
-                .filter(|out| out.kind.reserved())
+                .filter(|out| matches!(out.kind, OutputKind::Ack | OutputKind::Cancelled))
                 .map(|out| out.bytes.capacity())
                 .sum(),
         );

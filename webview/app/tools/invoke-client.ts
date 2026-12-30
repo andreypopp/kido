@@ -30,14 +30,15 @@ export function invocationClient(port: InvokePort) {
   let handlersInFlight = 0;
   let argBytes = 0;
   let resultBytes = 0;
-  let phase: "open" | "registering" | "preparing" | "announcing" | "ready" = "open";
+  let phase: "open" | "registering" | "announcing" | "ready" = "open";
   let closing: Promise<void> | undefined;
 
   async function request<T extends InvokeOutcome["type"]>(op: InvokeOperation, expect: T, scope: AbortSignal) {
     scope.throwIfAborted();
     if (!isInvokeOperation(op)) throw new Error("Invalid tools request.");
-    const outcome = await interruptible(scope, () => port.request(op, scope));
-    scope.throwIfAborted();
+    // A dispatched Call can have a result even after the caller cancels it.
+    const outcome = op.type === "call" || op.type === "register" ? await port.request(op, scope)
+      : await interruptible(scope, () => port.request(op, scope));
     if (!isInvokeOutcome(outcome) || outcome.type !== expect) {
       const error = new Error("Invalid tools reply.");
       if (op.type === "register") lifetime.abort(error);
@@ -101,15 +102,11 @@ export function invocationClient(port: InvokePort) {
     const scoped = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
     scoped.throwIfAborted();
     if (phase !== "open") throw new Error("Wait for tool registration before readiness. Call readiness once.");
-    phase = "preparing";
     try {
-      // Let the sender report whether cancellation happened before delivery.
-      await interruptible(signal, () => {
-        scoped.throwIfAborted();
-        phase = "announcing";
-        return send({ signal: scoped });
-      });
-      signal.throwIfAborted();
+      // Only the sender knows whether Ready already reached the broker.
+      phase = "announcing";
+      await send({ signal: scoped });
+      lifetime.signal.throwIfAborted();
       phase = "ready";
     } catch (error) {
       phase = "open";
