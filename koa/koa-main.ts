@@ -160,6 +160,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
   "session-id": { type: "value", value: "ID", help: "Use this id for a new session" },
   model: { type: "value", value: "MODEL", help: "provider/model-id[:thinking]" },
   runtime: { type: "value", value: "NAME", help: "Route tools to a runtime" },
+  tools: { type: "flag", help: "Use dashboard tools for this host agent and its host subagents" },
 } }, async (args, ctx) => {
   const { view, argv, cwd: launch, pid, tty, write, taken, stop } = ctx;
   const resumeToken = taken.OSC7577_TOKEN;
@@ -499,7 +500,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
     const buildTree = ({ kit, dirs, sessionDirectory }: Awaited<ReturnType<typeof loadLibrary>>) => createTree({
-      kit, dirs, sessionDirectory, ...(invocation && { invocation }), name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skills: writeSkills(kit.library.pi, dirs), rootView,
+      kit, dirs, sessionDirectory, ...(invocation && { invocation }), name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, tools: args.tools, skills: writeSkills(kit.library.pi, dirs), rootView,
       ...(taken.KOA_MOVE_NOTICE && (reloaded === 'reload' || reloaded === 'restart') && file === args.session && { moveNotice: { id: taken.KOA_MOVE_NOTICE, kind: reloaded } }),
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),

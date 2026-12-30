@@ -281,7 +281,7 @@ export type AgentPart = {
   close(reason: CloseReason): Promise<void>;
 };
 
-export function agentExtension(host: AgentHost): AgentPart {
+export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashboard-tools.ts').DashboardAgentTools): AgentPart {
   const { env } = host.facts, isRoot = (): boolean => !host.self.parent;
   let session: Session | undefined, conversation: Conversation | undefined;
   let ownSessionId = '';
@@ -1381,7 +1381,7 @@ export function agentExtension(host: AgentHost): AgentPart {
   };
 
   return {
-    extension: { name: 'koa', tools, hooks: [hook(GenerationTask, {
+    extension: { name: 'koa', tools: dashboard ? [...tools, ...dashboard.tools] : tools, hooks: [hook(GenerationTask, {
       async beforeRequest({ messages }, _api, context) { requested = !context.abortSignal?.aborted; return { messages: await label(messages) }; },
       async onRunEnd(end, api, context) {
         if (closed) return;
@@ -1429,7 +1429,7 @@ export function agentExtension(host: AgentHost): AgentPart {
       closed = true;
       stopPeerClient();
       pendingPeers.clear();
-      await reporting;
+      await Promise.all([reporting, dashboard?.close()]);
       await stopVars();
       if (active && reason !== 'reload') await unsetVars();
       host.exit = undefined;
