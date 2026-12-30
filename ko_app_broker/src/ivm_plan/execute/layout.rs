@@ -71,10 +71,10 @@ impl Slot {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Sort<T> {
-    slot: T,
-    descending: bool,
-    nulls_first: bool,
+pub(super) struct Sort<T> {
+    pub(super) slot: T,
+    pub(super) descending: bool,
+    pub(super) nulls_first: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -91,7 +91,7 @@ enum Metric {
     Extreme(Slot, Extreme),
 }
 
-fn sum_value(value: &Value) -> Result<Option<i64>, Error> {
+pub(super) fn sum_value(value: &Value) -> Result<Option<i64>, Error> {
     match value {
         Value::Integer(value) => Ok(Some(*value)),
         Value::Null => Ok(None),
@@ -134,7 +134,7 @@ impl MetricValues<'_> {
     }
 }
 
-fn charge_groups<'a>(
+pub(super) fn charge_groups<'a>(
     keys: impl Iterator<Item = &'a Row>,
     global: bool,
     remaining: &mut usize,
@@ -355,7 +355,7 @@ impl Layout {
         }
     }
 
-    fn sort<T: Copy>(
+    pub(super) fn sort<T: Copy>(
         terms: &[Sort<T>],
         mut read: impl FnMut(T) -> Result<Value, Error>,
     ) -> Result<SortKey, Error> {

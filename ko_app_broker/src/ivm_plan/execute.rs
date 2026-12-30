@@ -9,6 +9,9 @@ use super::{
 use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Ordered};
 
 mod chain;
+#[cfg(test)]
+#[path = "graph/mod.rs"]
+mod graph;
 mod layout;
 mod multi_group;
 mod prefix;
