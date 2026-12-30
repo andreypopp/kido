@@ -1355,13 +1355,46 @@ The caller must check child status on each wake. A grant refresh can
 already have read the signal pipe. The transport does not wait for a child.
 
 At most 32 connections can wait for authentication. At most 128 can
-hold or reserve an authenticated slot. Each peer sends one frame and
-waits for one reply. The handshake has five seconds. The next request
-before authentication, a partial frame and a blocked reply each have
-a deadline. An idle authenticated connection has none. Large partial
-frames cannot take the space reserved for small requests from other
-peers. If a list cannot fit the output budget, the broker can return
-`busy` without removing the authenticated connection.
+hold or reserve an authenticated slot. Until the broker finishes
+writing the authentication reply, each peer sends one frame and waits
+for one reply. The handshake has five seconds. The next request before
+authentication also has a deadline.
+
+After authentication the peer can send several requests without
+waiting for a reply. The broker keeps each connection's pending work
+on that peer. It admits cancellation before dispatch and runs ordinary
+requests in order. Thus a list after a successful ready request sees
+the new state. A second ready request with a new ID returns `invalid`
+without cancelling later requests. A repeated request ID, a malformed
+frame or a request in the wrong phase ends the connection.
+
+The broker rotates among peers and limits the number of frames,
+bytes and operations per turn. Before dispatch on a peer, the broker
+processes all complete frames already in that peer's input buffer.
+Thus a turn limit cannot make a request overtake a buffered
+cancellation. If complete frames or runnable work remain in memory,
+a timer resumes the work without a new socket event. An incomplete
+frame or a blocked write alone does not cause an immediate wake.
+
+The broker limits ordinary requests and cancellations separately.
+`ko_app_broker/src/tools.rs` and `ko_app_broker/src/tools/peer.rs`
+set the queue limits and deadlines. The broker reserves one ordinary
+slot for each possible live peer. Thus a group of blocked peers cannot
+take the last slot of another peer. A reply counts against the limit
+until the writer finishes it. The broker encodes at most one ordinary
+reply per peer at a time. The writer finishes each frame before it
+starts another. Separate input and output budgets
+reserve room for small frames from other peers and for cancellation
+replies. If a list cannot fit, the broker can return `busy` without
+removing the authenticated connection. An overflow can close the
+connection that caused it.
+
+A partial input frame, queued work and a blocked output frame have
+separate deadlines. New input does not extend the deadline
+of a blocked reply. An idle authenticated connection has no deadline.
+Loss of access or disconnection discards that peer's queued work and
+output. A new connection cannot inherit them, even if it has the same
+service name or the operating system reuses a file descriptor.
 
 ## Service catalog
 
@@ -1427,6 +1460,17 @@ duplicates. The codecs check the names, not the order.
 Match the complete service name before the separator:
 a service name can itself contain a period. No list or diagnostic
 may include a pane token, grant or enrollment secret.
+
+A cancellation has its own request ID and names an earlier ID on the
+same authenticated connection. The broker acknowledges the cancellation
+with `cancel_ack`. This acknowledgment does not mean that it undid an
+operation. If the target was still queued, its own terminal reply is
+an error of kind `cancelled`. Otherwise the original result stands.
+An unknown earlier ID, a completed request or a cancellation as target
+is a no-op. The broker does not keep a history of completed IDs. A
+request cannot target itself or a future ID. The error `unknown_outcome`
+means that the result of the original operation is not known. Neither
+error kind is a cancellation acknowledgment.
 
 The codecs check complete frames. They do not prove the caller's
 identity, check the order of requests or enforce a deadline. The

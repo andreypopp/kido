@@ -18,12 +18,14 @@ use crate::lease::{Lease, Membership};
 mod peer;
 mod socket;
 
-use peer::{Access, FRAME_BYTES, Input, PRE_AUTH_BYTES, Peer, Phase, Work};
+use peer::{Access, FRAME_BYTES, IO_BYTES, Input, LiveOp, PRE_AUTH_BYTES, Peer, Phase, Work};
 use socket::Socket;
 
 const PRE_AUTH_PEERS: usize = 32;
 const LIVE_PEERS: usize = 128;
 const PROOFS: usize = 4;
+const SHARED_ACTIVE: usize = 256 - LIVE_PEERS;
+const TURN_FRAMES: usize = 8;
 const SPILL_BYTES: usize = 2 * FRAME_BYTES - (PRE_AUTH_PEERS + LIVE_PEERS) * PRE_AUTH_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,7 +125,7 @@ impl Tools {
         let Some(lease) = grant.refresh()? else {
             let now = Instant::now();
             self.peers.retain(|peer| {
-                let keep = peer.deadline.is_none_or(|deadline| now < deadline);
+                let keep = peer.next_deadline().is_none_or(|deadline| now < deadline);
                 if !keep {
                     self.retired.push(peer.token);
                 }
@@ -274,7 +276,7 @@ impl Tools {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             for peer in &mut self.peers {
-                if let Phase::Live(row) = &mut peer.phase
+                if let Phase::Authenticating(row) | Phase::Live(row) = &mut peer.phase
                     && row.id == metadata.service.id
                 {
                     row.title.clone_from(&metadata.title);
@@ -340,7 +342,7 @@ impl Tools {
                     },
                     budget,
                 )?;
-                peer.phase = Phase::Live(ServiceRowFields {
+                peer.phase = Phase::Authenticating(ServiceRowFields {
                     connection: peer.connection.take().ok_or(io::ErrorKind::InvalidData)?,
                     id: service.id,
                     name: service.name,
@@ -455,39 +457,60 @@ impl Tools {
         if !self.valid(lease) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        for event in events.ready() {
-            let Some(index) = self.peers.iter().position(|peer| peer.token == event.token) else {
+        let mut index = 0;
+        while let Some(peer) = self.peers.get(index) {
+            let event = events
+                .ready()
+                .iter()
+                .find(|event| event.token == peer.token);
+            let read = event.is_some_and(|event| event.read);
+            let write = event.is_some_and(|event| event.write);
+            if !read && !write && !peer.buffered() {
+                index = index.saturating_add(1);
                 continue;
-            };
-            let mut peer = self.peers.swap_remove(index);
-            let frame = if event.read {
-                peer.read(budget(self.peers.iter().map(Peer::input_bytes)))
-            } else {
-                Ok(None)
-            };
-            let result = match frame {
-                Ok(Some(_)) if !peer.current(lease) => Err(io::ErrorKind::BrokenPipe.into()),
-                Ok(Some(Input::Hello(hello))) => {
-                    let result = self.admit(&mut peer, hello, lease);
-                    if let Err(error) = &result
-                        && error.kind() != io::ErrorKind::WouldBlock
-                    {
-                        self.finish(peer, false);
-                        return result;
-                    }
-                    result
-                }
-                Ok(Some(Input::Request(request))) => self.request(&mut peer, request),
-                Ok(None) => Ok(()),
-                Err(error) => Err(error),
             }
-            .and_then(|()| {
-                if event.write && peer.current(lease) {
-                    peer.write()?;
+            let mut peer = self.peers.remove(index);
+            let input_budget = budget(self.peers.iter().map(Peer::input_bytes));
+            let result = if peer.mux() {
+                self.read_live(&mut peer, lease, read, input_budget)
+            } else if read && peer.serial() {
+                match peer.read(input_budget) {
+                    Ok(Some(_)) if !peer.current(lease) => Err(io::ErrorKind::BrokenPipe.into()),
+                    Ok(Some(Input::Hello(hello))) => {
+                        let result = self.admit(&mut peer, hello, lease);
+                        if let Err(error) = &result
+                            && error.kind() != io::ErrorKind::WouldBlock
+                        {
+                            self.finish(peer, false);
+                            return result;
+                        }
+                        result
+                    }
+                    Ok(Some(Input::Request(request))) => self.request(&mut peer, request),
+                    Ok(None) => Ok(()),
+                    Err(error) => Err(error),
                 }
+            } else {
                 Ok(())
-            });
-            let keep = result.is_ok() && peer.current(lease);
+            };
+            let keep = result.is_ok()
+                && peer.current(lease)
+                && (!write || ((!peer.serial() || peer.quiet(lease)) && peer.write().is_ok()))
+                && peer.current(lease);
+            if keep {
+                self.peers.insert(index, peer);
+                index = index.saturating_add(1);
+            } else {
+                self.finish(peer, false);
+            }
+        }
+        for _ in 0..TURN_FRAMES {
+            let Some(index) = self.peers.iter().position(Peer::dispatchable) else {
+                break;
+            };
+            let mut peer = self.peers.remove(index);
+            let keep =
+                peer.current(lease) && self.dispatch(&mut peer).is_ok() && peer.current(lease);
             self.finish(peer, keep);
         }
         Ok(())
@@ -554,7 +577,16 @@ impl Tools {
                 },
             );
         }
-        let deadline = self.peers.iter().filter_map(|peer| peer.deadline).min();
+        let deadline = if active
+            && self
+                .peers
+                .iter()
+                .any(|peer| peer.buffered() || peer.dispatchable())
+        {
+            Some(Instant::now())
+        } else {
+            self.peers.iter().filter_map(Peer::next_deadline).min()
+        };
         if deadline != self.armed || deadline.is_some() && !poll.is_active(self.timer) {
             match deadline {
                 Some(deadline) => poll.start(
@@ -581,7 +613,7 @@ impl Tools {
     }
 
     fn output_budget(&self) -> usize {
-        budget(self.peers.iter().map(Peer::output_bytes))
+        Peer::ordinary_budget(budget(self.peers.iter().map(Peer::output_charge)))
     }
 
     fn welcome(&self, peer: &mut Peer) -> io::Result<()> {
@@ -589,7 +621,7 @@ impl Tools {
             ConnectionId::try_from(ko_sys::entropy::hex(16)?).map_err(io::Error::other)?;
         if self.peers.iter().any(|peer| {
             peer.connection.as_ref() == Some(&connection)
-                || matches!(&peer.phase, Phase::Live(row) if row.connection == connection)
+                || matches!(&peer.phase, Phase::Authenticating(row) | Phase::Live(row) if row.connection == connection)
         }) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
@@ -628,11 +660,7 @@ impl Tools {
             },
             self.output_budget(),
         )?;
-        peer.phase = if peer.phase.established() {
-            Phase::ClosingLive
-        } else {
-            Phase::Closed
-        };
+        peer.close_after_reply();
         Ok(())
     }
 
@@ -680,21 +708,10 @@ impl Tools {
     }
 
     fn request(&mut self, peer: &mut Peer, request: Request) -> io::Result<()> {
-        let id = match &request {
-            Request::Enroll { id, .. }
-            | Request::Auth { id, .. }
-            | Request::Ready { id }
-            | Request::ListServices { id } => id,
-        }
-        .clone();
-        if peer
-            .last
-            .as_ref()
-            .is_some_and(|last| last.as_ref() >= id.as_ref())
-        {
+        let id = request.id().clone();
+        if !accept_id(peer, &id) {
             return self.reject(peer, id, ErrorKind::Invalid);
         }
-        peer.last = Some(id.clone());
         let op = match request {
             Request::Enroll {
                 name,
@@ -722,7 +739,8 @@ impl Tools {
                     .filter(|peer| {
                         matches!(
                             &peer.phase,
-                            Phase::Live(_)
+                            Phase::Authenticating(_)
+                                | Phase::Live(_)
                                 | Phase::ClosingLive
                                 | Phase::Catalog(Work::Queued(Call {
                                     op: Operation::Auth { .. },
@@ -744,14 +762,77 @@ impl Tools {
                     description,
                 }
             }
-            Request::Ready { .. } if matches!(&peer.phase, Phase::Live(row) if !row.ready) => {
+            _ => return self.reject(peer, id, ErrorKind::Invalid),
+        };
+        peer.phase = Phase::Catalog(Work::Queued(Call {
+            ticket: self.ticket()?,
+            op,
+        }));
+        Ok(())
+    }
+
+    fn read_live(
+        &self,
+        peer: &mut Peer,
+        lease: &Lease,
+        read: bool,
+        budget: usize,
+    ) -> io::Result<()> {
+        let mut allowance = if read { IO_BYTES } else { 0 };
+        let shared = self
+            .peers
+            .iter()
+            .map(|peer| peer.ordinary().saturating_sub(1))
+            .sum::<usize>();
+        for _ in 0..TURN_FRAMES {
+            let Some(request) = peer.read_live(budget, &mut allowance)? else {
+                break;
+            };
+            if !peer.current(lease) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let id = request.id().clone();
+            if !accept_id(peer, &id) {
+                return self.reject(peer, id, ErrorKind::Invalid);
+            }
+            let op = match request {
+                Request::Ready { .. } => LiveOp::Ready,
+                Request::ListServices { .. } => LiveOp::List,
+                Request::Cancel { target, .. } if target.as_ref() < id.as_ref() => {
+                    peer.cancel(id, target)?;
+                    continue;
+                }
+                _ => return self.reject(peer, id, ErrorKind::Invalid),
+            };
+            let own = peer.ordinary();
+            if own > 0 && shared.saturating_add(own.saturating_sub(1)) >= SHARED_ACTIVE {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            peer.admit(id, op)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch(&self, peer: &mut Peer) -> io::Result<()> {
+        let (id, op) = peer.take_work().ok_or(io::ErrorKind::InvalidData)?;
+        let budget = self.output_budget();
+        match op {
+            LiveOp::Ready if matches!(&peer.phase, Phase::Live(row) if !row.ready) => {
+                peer.reply(&Reply::Ready { id }, budget)?;
                 if let Phase::Live(row) = &mut peer.phase {
                     row.ready = true;
                 }
-                return peer.reply(&Reply::Ready { id }, self.output_budget());
+                Ok(())
             }
-            Request::ListServices { .. } if matches!(peer.phase, Phase::Live(_)) => {
-                let budget = self.output_budget().min(FRAME_BYTES);
+            LiveOp::Ready => peer.reply(
+                &Reply::Error {
+                    id,
+                    kind: ErrorKind::Invalid,
+                    message: message(ErrorKind::Invalid)?,
+                },
+                budget,
+            ),
+            LiveOp::List => {
                 let size = self.listed(Some(peer)).fold(64_usize, |size, row| {
                     let text = row
                         .name
@@ -774,15 +855,9 @@ impl Tools {
                         message: message(ErrorKind::Busy)?,
                     }
                 };
-                return peer.reply(&reply, budget);
+                peer.reply(&reply, budget)
             }
-            _ => return self.reject(peer, id, ErrorKind::Invalid),
-        };
-        peer.phase = Phase::Catalog(Work::Queued(Call {
-            ticket: self.ticket()?,
-            op,
-        }));
-        Ok(())
+        }
     }
 
     fn listed<'a>(&'a self, own: Option<&'a Peer>) -> impl Iterator<Item = &'a ServiceRowFields> {
@@ -790,7 +865,7 @@ impl Tools {
             .iter()
             .chain(own)
             .filter_map(|peer| match &peer.phase {
-                Phase::Live(row) => Some(row),
+                Phase::Authenticating(row) | Phase::Live(row) => Some(row),
                 _ => None,
             })
     }
@@ -827,6 +902,18 @@ struct Bound {
     membership: Membership,
 }
 
+fn accept_id(peer: &mut Peer, id: &RequestId) -> bool {
+    if peer
+        .last
+        .as_ref()
+        .is_some_and(|last| last.as_ref() >= id.as_ref())
+    {
+        return false;
+    }
+    peer.last = Some(id.clone());
+    true
+}
+
 fn running(peer: &Peer, ticket: Ticket) -> bool {
     matches!(peer.phase, Phase::Proof(Work::Running(t)) | Phase::Catalog(Work::Running(t)) if t == ticket)
 }
@@ -854,6 +941,8 @@ fn message(kind: ErrorKind) -> io::Result<Message> {
             ErrorKind::Busy => "Broker busy",
             ErrorKind::Unavailable => "Service unavailable",
             ErrorKind::Internal => "Broker error",
+            ErrorKind::Cancelled => "Request cancelled",
+            ErrorKind::UnknownOutcome => "Request outcome unknown",
         }
         .to_owned(),
     )
