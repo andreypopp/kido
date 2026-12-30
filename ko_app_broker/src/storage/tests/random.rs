@@ -149,11 +149,13 @@ fn open_other(
     service: &Service,
     query: &Query,
 ) -> Result<Option<Client>, Failure> {
+    let schema = db.store.schema.clone();
     let (outcome, full) = db
         .store
         .transaction(WAIT, |tx| {
             let peer = Peer::new(NonZeroU64::new(OTHER).unwrap());
-            let outcome = registry.watch(tx, peer, service, query.statement());
+            let compiled = schema.transaction().load(tx)?;
+            let outcome = registry.watch(tx, &compiled, peer, service, query.statement());
             Ok((outcome, oracle(tx, query)))
         })
         .map_err(invalid)?;
@@ -173,11 +175,13 @@ fn pull_other(
     client: &mut Client,
     query: &Query,
 ) -> Result<bool, Failure> {
+    let schema = db.store.schema.clone();
     let (next, full) = db
         .store
         .transaction(WAIT, |tx| {
             let peer = Peer::new(NonZeroU64::new(OTHER).unwrap());
-            let next = registry.next(tx, peer, client.watch, Some(client.version));
+            let compiled = schema.transaction().load(tx)?;
+            let next = registry.next(tx, &compiled, peer, client.watch, Some(client.version));
             Ok((next, oracle(tx, query)))
         })
         .map_err(invalid)?;
@@ -244,6 +248,14 @@ fn setup(project: &Project, statements: &[Statement]) -> Result<(Database, Servi
             Ok(())
         })
         .map_err(invalid)?;
+    // The store keeps a schema only from a read transaction, as the reads of production.
+    let tx = db
+        .store
+        .connection
+        .unchecked_transaction()
+        .map_err(invalid)?;
+    db.store.schema.transaction().load(&tx).map_err(invalid)?;
+    drop(tx);
     Ok((db, service))
 }
 
@@ -272,6 +284,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
     let project = Project::new();
     let (mut db, service) = setup(&project, &case.setup)?;
     let mut registry = Registry::new(db.id());
+    let schema = db.store.schema.clone();
     let statement = query.statement();
     let expected = query.expected();
     let want = match expected {
@@ -287,7 +300,8 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         let (opened_watch, full, tables) = db
             .store
             .transaction(WAIT, |tx| {
-                let watch = registry.watch(tx, peer(who), &service, statement.clone());
+                let compiled = schema.transaction().load(tx)?;
+                let watch = registry.watch(tx, &compiled, peer(who), &service, statement.clone());
                 let full = oracle(tx, query);
                 let sources =
                     sql::execute(tx, &statement, sql::Mode::Watch).map(|result| result.sources);
@@ -380,9 +394,13 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         let (leader_next, lagger_next, full) = db
             .store
             .transaction(WAIT, |tx| {
-                let first = registry.next(tx, peer(LEADER), leader.watch, Some(leader.version));
-                let second = lags
-                    .then(|| registry.next(tx, peer(LAGGER), lagger.watch, Some(lagger.version)));
+                let compiled = schema.transaction().load(tx)?;
+                let mut next = |who, client: &Client| {
+                    let (watch, after) = (client.watch, Some(client.version));
+                    registry.next(tx, &compiled, peer(who), watch, after)
+                };
+                let first = next(LEADER, &leader);
+                let second = lags.then(|| next(LAGGER, &lagger));
                 Ok((first, second, oracle(tx, query)))
             })
             .map_err(invalid)?;
@@ -413,7 +431,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         // The counters of the registry are of all its watches.
         if want == WatchPlan::Incremental
             && other.is_none()
-            && (stats.reseeds, stats.read_misses) != (0, 0)
+            && (stats.reseeds, stats.read_misses, stats.near_ties) != (0, 0, 0)
         {
             return Err(here(failure(Kind::Stats, format!("{stats:?}"))));
         }

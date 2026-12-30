@@ -34,6 +34,14 @@ pub(super) enum Feature {
     NullGroupKey,
     Offset,
     HiddenSort,
+    /// Incremental, with exactly one join, which is inner.
+    InnerPlain,
+    InnerGrouped,
+    /// A commit that changes both tables of that join changes the result.
+    InnerPlainBoth,
+    InnerGroupedBoth,
+    /// The same for a self-join, where each change is of both inputs.
+    InnerSelfBoth,
 }
 
 #[derive(Debug, Default)]
@@ -111,6 +119,16 @@ fn features(query: &Query) -> BTreeSet<Feature> {
         Feature::Offset,
         query.window.as_ref().is_some_and(|w| w.offset.is_some()),
     );
+    if query.expected() == Expected::Incremental && matches!(&query.joins[..], [j] if !j.left) {
+        add(
+            if query.grouped() {
+                Feature::InnerGrouped
+            } else {
+                Feature::InnerPlain
+            },
+            true,
+        );
+    }
     add(
         Feature::HiddenSort,
         query.order.iter().any(|o| !outputs.contains(&o.term)),
@@ -232,6 +250,26 @@ impl Observer {
             .map(|r| &r.1)
             .eq(window.iter().map(|r| &r.1));
         self.changed |= changed;
+        if changed && !commit.rollback {
+            let touches = |table: usize| {
+                let name = format!("sales.t{table}\"");
+                commit.statements.iter().any(|s| s.sql.contains(&name))
+            };
+            let tables = query.tables();
+            if self.features.contains(&Feature::InnerPlain)
+                || self.features.contains(&Feature::InnerGrouped)
+            {
+                if tables[0] == tables[1] {
+                    self.features.insert(Feature::InnerSelfBoth);
+                } else if touches(tables[0]) && touches(tables[1]) {
+                    self.features.insert(if query.grouped() {
+                        Feature::InnerGroupedBoth
+                    } else {
+                        Feature::InnerPlainBoth
+                    });
+                }
+            }
+        }
         if self.incremental {
             let tables = query.reads();
             let reads = commit.statements.iter().any(|s| {

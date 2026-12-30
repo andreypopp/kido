@@ -114,11 +114,8 @@ pub(super) fn schema(
          UNION ALL SELECT name FROM pragma_module_list",
     )?;
     let mut rows = statement.query([])?;
-    // The capture tables are the only objects in `temp`. SQLite registers the `jsonb_`
-    // modules at their first use, so no list of one connection is sure to have them.
-    let mut non_ctes = BTreeSet::from(
-        [capture::HEAP, capture::CONTROL, "jsonb_each", "jsonb_tree"].map(str::to_owned),
-    );
+    // The capture tables are the only objects in `temp`.
+    let mut non_ctes = BTreeSet::from([capture::HEAP, capture::CONTROL].map(str::to_owned));
     let mut remaining = MAX_SCHEMA_NAME_BYTES;
     while let Some(row) = rows.next()? {
         let name = bounded_text(row, 0, MAX_SQL)?.to_ascii_lowercase();

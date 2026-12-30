@@ -49,10 +49,12 @@ impl Watched {
     fn open(project: &Project, rows: &[Statement], query: Statement) -> Self {
         let (mut db, service) = setup(project, rows).unwrap();
         let mut registry = Registry::new(db.id());
+        let schema = db.store.schema.clone();
         let outcome = db
             .store
             .transaction(WAIT, |tx| {
-                Ok(registry.watch(tx, peer(), &service, query.clone()))
+                let compiled = schema.transaction().load(tx)?;
+                Ok(registry.watch(tx, &compiled, peer(), &service, query.clone()))
             })
             .unwrap()
             .unwrap_or_else(|e| panic!("{e:?}: {} {:?}", query.sql, query.params));
@@ -89,11 +91,14 @@ impl Watched {
     /// The rows of the client and those of SQLite now.
     fn pull(&mut self) -> (Vec<Vec<Scalar>>, Vec<Vec<Scalar>>) {
         let (client, registry) = (&mut self.client, &mut self.registry);
+        let schema = self.db.store.schema.clone();
         let next = self
             .db
             .store
             .transaction(WAIT, |tx| {
-                Ok(registry.next(tx, peer(), client.watch, Some(client.version)))
+                let compiled = schema.transaction().load(tx)?;
+                let (watch, after) = (client.watch, Some(client.version));
+                Ok(registry.next(tx, &compiled, peer(), watch, after))
             })
             .unwrap()
             .unwrap();
@@ -288,5 +293,55 @@ fn literals_at_the_limits_read_the_values_of_sqlite() {
             );
             compare_values(query, &[value, value.next_up(), value.next_down()], plan);
         }
+    }
+}
+
+/// Group 0 sums to one ulp above 1.0 here and to 1.0 in SQLite, group 1 to 1.0
+/// in both. `HAVING`, `ORDER BY` and a window edge can then differ.
+#[test]
+fn near_ties_of_real_sums_can_differ_until_the_sums_are_apart() {
+    let above = 1.0_f64.next_up();
+    let rows: Vec<Statement> = [
+        (0, 1.0),
+        (0, 2f64.powi(-53)),
+        (0, 2f64.powi(-106)),
+        (1, 1.0),
+        (1, 0.0),
+        (1, 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(n, (i, r))| insert(n, i, r))
+    .collect();
+    let row = |i, sum| vec![Scalar::Integer(i), Scalar::Real(sum)];
+    for (tail, ours, theirs) in [
+        (
+            "HAVING SUM(r) > 1.0 ORDER BY i",
+            vec![row(0, above)],
+            vec![],
+        ),
+        (
+            "ORDER BY SUM(r), i",
+            vec![row(1, 1.0), row(0, above)],
+            vec![row(0, 1.0), row(1, 1.0)],
+        ),
+        (
+            "ORDER BY SUM(r) DESC, i DESC LIMIT 1",
+            vec![row(0, above)],
+            vec![row(1, 1.0)],
+        ),
+    ] {
+        let query = format!("SELECT i, SUM(r) FROM \"sales.t0\" GROUP BY i {tail}");
+        let project = Project::new();
+        let mut watched = Watched::open(&project, &rows, statement(&query, Vec::new()));
+        assert_eq!(watched.pull(), (ours, theirs), "{query}");
+        assert_eq!(watched.plan(), WatchPlan::Incremental, "{query}");
+        assert_eq!(watched.registry.stats().near_ties, 1, "{query}");
+        watched.commit(&[statement(
+            "DELETE FROM \"sales.t0\" WHERE i = 0 AND r < 0.5",
+            Vec::new(),
+        )]);
+        watched.assert_equal(&query);
+        assert_eq!(watched.plan(), WatchPlan::Incremental, "{query}");
     }
 }

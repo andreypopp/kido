@@ -1785,6 +1785,7 @@ fn names(db: &rusqlite::Connection) -> BTreeSet<String> {
 
 #[test]
 fn compiled_names_cover_every_connection() {
+    const JSON_TABLES: [&str; 4] = ["json_each", "json_tree", "jsonb_each", "jsonb_tree"];
     let project = Project::new();
     let (mut db, actor, mut registry, _) = watched_item(&project);
     let plain = second(&mut db);
@@ -1803,22 +1804,22 @@ fn compiled_names_cover_every_connection() {
     let pooled = pool.connections().next().unwrap();
     for connection in [&db.store.connection, pooled] {
         // SQLite registers some modules at their first use.
-        for module in ["json_each", "json_tree", "jsonb_each", "jsonb_tree"] {
+        for module in JSON_TABLES {
             let _ = connection.prepare(&format!("SELECT * FROM {module}('[]')"));
         }
         let names = names(connection);
         // The readers of the set decide on these by name.
         let missing = names
             .iter()
-            .filter(|name| !["json_each", "json_tree"].contains(&name.as_str()))
+            .filter(|name| !JSON_TABLES.contains(&name.as_str()))
             .filter(|name| !name.starts_with("pragma_"))
             .filter(|name| !compiled.schema.non_ctes.contains(*name))
             .collect::<Vec<_>>();
         assert!(missing.is_empty(), "{missing:?}");
     }
     let listed = &compiled.schema.non_ctes;
-    assert!(listed.contains("jsonb_each") && listed.contains("jsonb_tree"));
-    assert!(!listed.contains("json_each") && !listed.contains("json_tree"));
+    assert!(listed.contains("koapp_capture") && listed.contains("koapp_capture_ctl"));
+    assert!(!JSON_TABLES.iter().any(|name| listed.contains(*name)));
     assert!(!listed.iter().any(|name| name.starts_with("pragma_")));
     assert!(names(&db.store.connection).contains("koapp_capture_ctl"));
     pool.close().unwrap();
@@ -1829,6 +1830,10 @@ fn compiled_names_cover_every_connection() {
                 "SELECT count(*) FROM jsonb_each('[1]')",
                 "SELECT count(*) FROM jsonb_tree('[1]')",
                 "SELECT count(*) FROM json_each('[1]'), jsonb_each('[1]')",
+            ] {
+                exec(tx, sql)?;
+            }
+            for sql in [
                 "SELECT count(*) FROM pragma_table_list",
                 "SELECT count(*) FROM json_each('[1]'), pragma_table_list",
             ] {
