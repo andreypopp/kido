@@ -1,20 +1,23 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ko_wire::protocol::tools::Service;
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, Transaction, TransactionState};
 
 use super::super::{
     Mode, QueryContext, QueryError, QueryResult, Statement, check_transaction,
     query::{batch_budget, statement_budget},
-    schema::{tables, verify_owner},
+    schema::{Table, tables, verify_owner},
 };
 use super::{
     Access, CapturePhase, Changes,
-    reused::{Callback, Manifest, Method, projection},
+    reused::{Callback, Manifest, Method, Recording, projection},
 };
-use crate::storage::{
-    Database, TxnFailure, function_error,
-    watch::{ProjectedRows, Registry},
+use crate::{
+    ivm_plan::SourceSpec,
+    storage::{
+        Database, TxnFailure, function_error,
+        watch::{ProjectedRows, Registry},
+    },
 };
 
 #[cfg(test)]
@@ -147,6 +150,109 @@ impl CaptureState {
             state: self,
         })
     }
+
+    fn resume(&mut self, pending: Option<Arc<Manifest>>) -> CaptureTxn<'_> {
+        CaptureTxn {
+            state: self,
+            pending,
+        }
+    }
+}
+
+/// The capture of a transaction which spans several statements and jobs.
+#[derive(Debug, Default)]
+pub(in crate::storage) struct PinnedCapture {
+    pending: Option<Arc<Manifest>>,
+    recording: Option<Recording>,
+}
+
+impl PinnedCapture {
+    pub(in crate::storage) fn open(
+        state: &mut CaptureState,
+        tx: &Transaction<'_>,
+    ) -> rusqlite::Result<Self> {
+        let pending = state.transaction(tx)?.pending;
+        if pending.is_none() {
+            verify_layout(tx, None)?;
+        }
+        Ok(Self {
+            pending,
+            recording: None,
+        })
+    }
+
+    pub(in crate::storage) fn run(
+        &mut self,
+        state: &mut CaptureState,
+        tx: &Transaction<'_>,
+        registry: &Registry,
+        statement: &Statement,
+    ) -> Result<QueryResult, QueryError> {
+        let mut bytes = statement_budget(statement)?;
+        let tables = tables(tx).map_err(QueryError::Storage)?;
+        let mut capture = state.resume(self.pending.take());
+        let result = (|| {
+            if self.recording.is_none() {
+                let wrote = tx
+                    .transaction_state(Some("main"))
+                    .map_err(QueryError::Storage)?
+                    == TransactionState::Write;
+                if registry.has_watches() && !wrote {
+                    // The registry can name tables which are newer than this snapshot.
+                    let mut specs = registry.capture_projection();
+                    specs.retain(|spec| tables.contains_key(&spec.name));
+                    let projection = projection(tx, &tables, specs).map_err(QueryError::Storage)?;
+                    let manifest = capture
+                        .install(tx, &tables, Some((Method::Rust, projection)))
+                        .map_err(QueryError::Storage)?;
+                    if let Some(manifest) = manifest {
+                        let callback = capture.callback(tx).map_err(QueryError::Storage)?;
+                        let armed = callback.arm(manifest).map_err(QueryError::Storage)?;
+                        self.recording = Some(armed.suspend().map_err(QueryError::Storage)?);
+                    }
+                } else {
+                    capture.uninstall(tx).map_err(QueryError::Storage)?;
+                }
+            }
+            let access = match (&self.recording, &capture.pending) {
+                (Some(_), Some(manifest)) => Access::Reused(manifest.clone()),
+                _ => Access::Baseline(None),
+            };
+            let query =
+                QueryContext::with_capture(tx, tables, access).map_err(QueryError::Storage)?;
+            let Some(recording) = self.recording.take() else {
+                return query.run(statement, Mode::Execute, &mut bytes);
+            };
+            let armed = capture
+                .callback(tx)
+                .and_then(|callback| callback.resume(recording))
+                .map_err(QueryError::Storage)?;
+            let result = query.run(statement, Mode::Execute, &mut bytes)?;
+            self.recording = Some(armed.suspend().map_err(QueryError::Storage)?);
+            Ok(result)
+        })();
+        self.pending = capture.pending;
+        result
+    }
+
+    /// Call this before COMMIT.
+    pub(in crate::storage) fn finish(
+        &mut self,
+        state: &mut CaptureState,
+        tx: &Transaction<'_>,
+    ) -> rusqlite::Result<Option<(Changes, ProjectedRows)>> {
+        let changes = self.recording.take().map(Recording::finish).transpose()?;
+        state.resume(self.pending.clone()).verify_commit(tx)?;
+        Ok(changes)
+    }
+
+    pub(in crate::storage) fn complete(
+        self,
+        state: &mut CaptureState,
+        committed: bool,
+    ) -> rusqlite::Result<()> {
+        state.resume(self.pending).complete(committed)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -214,6 +320,30 @@ impl CaptureTxn<'_> {
             .callback
             .as_ref()
             .ok_or_else(|| crate::storage::function_error("missing SQL capture callback"))
+    }
+
+    fn install(
+        &mut self,
+        tx: &Transaction<'_>,
+        tables: &BTreeMap<String, Table>,
+        wanted: Option<(Method, BTreeMap<String, SourceSpec>)>,
+    ) -> rusqlite::Result<Option<Arc<Manifest>>> {
+        if self.pending.as_ref().is_some_and(|manifest| {
+            !wanted.as_ref().is_some_and(|(method, projection)| {
+                manifest.matches(*method, tables.keys(), projection)
+            })
+        }) {
+            self.uninstall(tx)?;
+        }
+        let Some((method, projection)) = wanted else {
+            return Ok(None);
+        };
+        if self.pending.is_none() {
+            // All tables, not only watched ones: a watch can open before a long transaction commits.
+            let sources = tables.keys().cloned().collect();
+            self.pending = Some(Manifest::install(tx, method, sources, projection)?);
+        }
+        Ok(self.pending.clone())
     }
 
     fn write(
@@ -284,22 +414,10 @@ impl CaptureTxn<'_> {
         } else {
             Default::default()
         };
-        if self.pending.as_ref().is_some_and(|manifest| {
-            !method.is_some_and(|method| manifest.matches(method, tables.keys(), &projection))
-        }) {
-            self.uninstall(tx).map_err(QueryError::Storage)?;
-        }
-        if let Some(method) = method {
-            let manifest = match self.pending.clone() {
-                Some(manifest) => manifest,
-                None => {
-                    let manifest =
-                        Manifest::install(tx, method, tables.keys().cloned().collect(), projection)
-                            .map_err(QueryError::Storage)?;
-                    self.pending = Some(manifest.clone());
-                    manifest
-                }
-            };
+        let manifest = self
+            .install(tx, &tables, method.map(|method| (method, projection)))
+            .map_err(QueryError::Storage)?;
+        if let (Some(method), Some(manifest)) = (method, manifest) {
             let query = QueryContext::with_capture(tx, tables, Access::Reused(manifest.clone()))
                 .map_err(QueryError::Storage)?;
             let (results, changes, projected) = match method {

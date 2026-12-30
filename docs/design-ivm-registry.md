@@ -1,10 +1,12 @@
 # Shared query watches
 
 The storage child owns one registry for one database connection. A
-registry cannot survive a reopen. Never pass a transaction from a second
-connection, even if it opens the same database. SQLite data versions
-are local to each connection. The database UUID check rejects a different
-database. It cannot detect a second connection to the same database.
+registry cannot survive a reopen. Read watch results only on that
+connection. Never pass a transaction from a second connection, even if
+it opens the same database. A second connection can supply only the
+changes that it captured and committed. The database UUID check rejects
+a different database. It cannot detect a second connection to the same
+database.
 `ko_app_broker/src/storage/watch.rs`
 defines its transaction interface. The registry does not wait for a
 change or keep transport requests. The caller must authenticate the
@@ -29,18 +31,34 @@ Do not use the first subscriber's original snapshot.
 
 ## The transaction boundary
 
-Use the same checked storage connection for reads and writes. Verify
-the database identity and sample SQLite's data version inside a pinned
-transaction. Another connection's commit invalidates all views. Do not
-sample a new version after the read transaction ends: a write between
-the read and the sample would be lost. Invalidate all views after a
-schema change or when the change history is uncertain.
+Verify the database identity and SQLite's schema version inside a
+pinned transaction. Invalidate all views after a schema change, a
+commit with an unknown outcome or a storage error.
 
-For local writes use the capture rules in
+No other program writes the database. The broker holds the project
+lock, and its storage child makes every commit. The registry does not
+look for commits that it did not get. Each commit in the child must
+thus be one of these:
+
+- A write by service SQL. It supplies its captured changes, or it
+  invalidates all views if capture did not cover the whole transaction.
+- A definition. It invalidates all views.
+- A catalog change. An SQLite authorizer refuses a write to any table
+  other than the service and tool catalogs.
+- A read. The child checks before commit that it did not write.
+
+One thread runs all storage jobs. It gives the changes of a commit to
+the registry before it starts the next job. SQLite permits one writer
+at a time and refuses a write from an old snapshot. The registry thus
+gets the changes in commit order, also when commits come from different
+connections.
+
+For writes use the capture rules in
 [Service SQL in storage](design-node-app.md#change-capture).
-The worker selects projected Rust capture for a watched statement or
-batch. The recorder needs only keys for sources with no live incremental
-plan. A write with no subscriptions needs neither capture nor sampling.
+The worker selects projected Rust capture for a watched statement,
+batch or explicit transaction. The recorder needs only keys for sources
+with no live incremental plan. A write with no subscriptions needs
+neither capture nor sampling.
 Publish the changed keys only after the outer transaction commits.
 Never publish a rolled-back batch. A failure to maintain a view cannot
 turn a committed write into a failed write.
@@ -56,7 +74,7 @@ does not need a log of commits.
 
 ## Capturing projected rows
 
-After the transaction sample, `Registry::capture_projection` supplies
+Before the first captured statement, `Registry::capture_projection` supplies
 the union of the columns that live incremental plans need. A physical
 table occurs once. The columns include the primary key and any values
 used only for a filter, join, group or sort. A self-join can need

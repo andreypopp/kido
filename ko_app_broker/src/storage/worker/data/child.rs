@@ -25,7 +25,6 @@ const PARKED: usize = 128;
 const PER_PEER: usize = 16;
 const DECISION_TIME: Duration = Duration::from_secs(40);
 const WAIT_TIME: Duration = Duration::from_secs(20);
-const SAMPLE_TIME: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 struct Prepared {
@@ -84,7 +83,6 @@ pub(in crate::storage::worker) struct Child<'pool> {
     control: VecDeque<(NonZeroU64, Failure)>,
     staged: Option<Prepared>,
     parked: BTreeMap<NonZeroU64, Waiter>,
-    sample: Option<Instant>,
     previous: Option<NonZeroU64>,
 }
 
@@ -109,7 +107,6 @@ impl<'pool> Child<'pool> {
             control: VecDeque::new(),
             staged: None,
             parked: BTreeMap::new(),
-            sample: None,
             previous: None,
         }
     }
@@ -137,9 +134,6 @@ impl<'pool> Child<'pool> {
             self.slots.next_deadline(),
             self.output.as_ref().map(|(_, end)| *end),
             self.staged.as_ref().map(|job| job.end),
-            (self.output.is_none() && sql)
-                .then_some(self.sample)
-                .flatten(),
             (self.output.is_none() && sql)
                 .then(|| self.parked.values().map(|waiter| waiter.cutoff).min())
                 .flatten(),
@@ -186,20 +180,12 @@ impl<'pool> Child<'pool> {
             let job = self.staged.take().ok_or_else(invalid)?;
             return self.dispatch(database, job, timeout);
         }
-        if self.parked.is_empty() {
-            self.sample = None;
-            return Ok(());
-        }
         if let Some((&sequence, _)) = self
             .parked
             .iter()
             .find(|(_, entry)| entry.cutoff <= now || self.needs_refresh(entry))
         {
             return self.refresh(database, sequence, now, timeout);
-        }
-        if self.sample.is_some_and(|end| end <= now) {
-            job::sample(database, &mut self.registry)?;
-            self.sample = Some(super::super::until(SAMPLE_TIME)?);
         }
         Ok(())
     }
@@ -373,9 +359,6 @@ impl<'pool> Child<'pool> {
                                 cutoff: super::super::until(WAIT_TIME)?,
                             },
                         );
-                        if self.sample.is_none() {
-                            self.sample = Some(super::super::until(SAMPLE_TIME)?);
-                        }
                         self.send(Reply::Parked { sequence }, timeout)
                     }
                     Next::Ready(output) => self.queue(output, timeout),
@@ -412,26 +395,17 @@ impl<'pool> Child<'pool> {
                 .map(|()| TxResult::Begun),
             TxOp::Execute { actor, statement } => self
                 .slots
-                .execute(database, key, &actor, statement)?
+                .execute(database, &self.registry, key, &actor, statement)?
                 .map(|result| TxResult::Executed { result }),
-            TxOp::Commit => {
-                let result = self.slots.end(database, key, true);
-                if matches!(
-                    &result,
-                    Ok(Ok(true) | Err(Failure::UnknownOutcome)) | Err(_)
-                ) {
-                    self.registry.invalidate();
+            TxOp::Commit => match self.slots.end(database, &mut self.registry, key, true)? {
+                Err(Failure::UnknownOutcome) => {
+                    return Err(io::Error::other("transaction commit outcome is unknown"));
                 }
-                match result? {
-                    Err(Failure::UnknownOutcome) => {
-                        return Err(io::Error::other("transaction commit outcome is unknown"));
-                    }
-                    outcome => outcome.map(|_| TxResult::Committed),
-                }
-            }
+                outcome => outcome.map(|_| TxResult::Committed),
+            },
             TxOp::Rollback => self
                 .slots
-                .end(database, key, false)?
+                .end(database, &mut self.registry, key, false)?
                 .map(|_| TxResult::RolledBack),
         };
         match result {
@@ -439,7 +413,7 @@ impl<'pool> Child<'pool> {
                 Ok(output) => self.queue(output, timeout),
                 Err(_) if execute => {
                     self.slots
-                        .end(database, key, false)?
+                        .end(database, &mut self.registry, key, false)?
                         .map_err(|_| invalid())?;
                     self.send(
                         Reply::Error {
@@ -568,7 +542,10 @@ mod tests {
         assert!(child.output.is_some());
         assert_eq!(child.slots.next_deadline(), None);
         assert_eq!(
-            child.slots.end(&mut database, key, true).unwrap(),
+            child
+                .slots
+                .end(&mut database, &mut child.registry, key, true)
+                .unwrap(),
             Err(Failure::Refused)
         );
 
