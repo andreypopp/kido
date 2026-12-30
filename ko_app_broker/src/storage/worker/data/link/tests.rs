@@ -280,6 +280,118 @@ fn unknown_outcome_can_only_come_from_local_link_loss() {
 }
 
 #[test]
+fn tx_dispatch_rechecks_admission_after_blocked_decision() {
+    let (mut link, _, mut child) = fixture();
+    let key = NonZeroU64::MIN;
+    let end = super::super::super::until(FRAME_TIME).unwrap();
+    let receipt = link.submit_tx(key, TxOp::Commit, end).unwrap();
+    link.turn(Instant::now(), |_| Ok(Dispatch::Pending))
+        .unwrap();
+    assert!(matches!(
+        read_request(&mut child),
+        Request::PrepareTx { sequence, key: sent, op: TxOp::Commit }
+            if sequence == receipt.1 && sent == key
+    ));
+    let filler = [0; 8192];
+    let mut filled = 0;
+    for bytes in [&filler[..], &filler[..1]] {
+        loop {
+            assert!(Instant::now() < end);
+            let count = frame::send(&link.stream, bytes).unwrap();
+            filled += count;
+            if count == 0 {
+                break;
+            }
+        }
+    }
+    link.turn(Instant::now(), |r| {
+        assert_eq!(r, receipt);
+        Ok(Dispatch::Live)
+    })
+    .unwrap();
+    assert_eq!(link.take_dispatched(), None);
+    child.read_exact(&mut vec![0; filled]).unwrap();
+    link.turn(Instant::now(), |r| {
+        assert_eq!(r, receipt);
+        Ok(Dispatch::Stale)
+    })
+    .unwrap();
+    let mut decision = [0];
+    child.read_exact(&mut decision).unwrap();
+    assert_eq!(decision, *b"-");
+    reply(
+        &mut child,
+        Reply::Error {
+            sequence: receipt.1,
+            kind: Failure::Cancelled,
+        },
+    );
+    link.turn(Instant::now(), |_| unreachable!()).unwrap();
+    assert_eq!(link.take_dispatched(), None);
+    let completion = link.take_tx_completion().unwrap();
+    assert_eq!(completion.receipt, receipt);
+    assert_eq!(completion.result.unwrap_err(), Failure::Cancelled);
+    link.submit_tx(key, TxOp::Rollback, end).unwrap();
+}
+
+#[test]
+fn tx_dispatch_precedes_and_preserves_known_commit_completion() {
+    let (mut link, _, mut child) = fixture();
+    let end = super::super::super::until(FRAME_TIME).unwrap();
+    let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit, end).unwrap();
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    read_request(&mut child);
+    let mut decision = [0];
+    child.read_exact(&mut decision).unwrap();
+    assert_eq!(decision, *b"+");
+    reply(
+        &mut child,
+        Reply::TxResult {
+            sequence: receipt.1,
+            outcome: TxResult::Committed,
+        },
+    );
+    assert!(!link.receive_available().unwrap());
+    assert!(link.take_tx_completion().is_none());
+    assert_eq!(link.take_dispatched(), Some(receipt));
+    assert_eq!(link.take_dispatched(), None);
+    link.cancel(receipt).unwrap();
+    assert!(link.receive_available().unwrap());
+    link.fail();
+    assert!(link.take_completion().is_none());
+    let completion = link.take_tx_completion().unwrap();
+    assert_eq!(completion.receipt, receipt);
+    assert!(matches!(completion.result, Ok(TxResult::Committed)));
+    assert!(link.take_tx_completion().is_none());
+}
+
+#[test]
+fn tx_wrong_reply_after_dispatch_is_unknown() {
+    let (mut link, _, mut child) = fixture();
+    let end = super::super::super::until(FRAME_TIME).unwrap();
+    let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit, end).unwrap();
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    assert_eq!(link.take_dispatched(), Some(receipt));
+    reply(
+        &mut child,
+        Reply::TxResult {
+            sequence: receipt.1,
+            outcome: TxResult::RolledBack,
+        },
+    );
+    assert_eq!(
+        link.turn(Instant::now(), |_| unreachable!())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    let completion = link.take_tx_completion().unwrap();
+    assert_eq!(completion.receipt, receipt);
+    assert_eq!(completion.result.unwrap_err(), Failure::UnknownOutcome);
+    assert!(link.take_tx_completion().is_none());
+}
+
+#[test]
 fn replayed_completion_fails_the_link() {
     let (mut link, peer, mut child) = fixture();
     let receipt = submit(&mut link, peer);
