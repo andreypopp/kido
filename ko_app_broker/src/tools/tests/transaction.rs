@@ -388,7 +388,7 @@ fn transaction_reports_storage_rejection_but_cannot_confirm_cleanup_failure() {
     assert_eq!(h.tools.take_rollback(), None);
 
     h.root(&peer, 5);
-    hang_up(peer);
+    disconnect(peer);
     h.until(|tools| tools.rollback_queued());
     let rollback = h.tools.take_rollback().unwrap();
     assert_eq!(
