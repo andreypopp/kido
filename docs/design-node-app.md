@@ -1507,7 +1507,25 @@ write side of the private socket. Keep the read side open during
 cleanup so that a report in progress does not get a broken pipe.
 Allow five seconds for cleanup. Stop the process group before reaping
 its leader. Complete this step before closing storage or releasing the
-project grant.
+project grant. If the host ends before it reports `started`, the message
+is “Service host did not start.”
+
+The host must not outlive the broker, which can be killed at any time.
+Two mechanisms make sure of it, and neither needs the broker:
+
+- The host ends its own process group as the last step of each stop, so
+  that child processes of a service end with it.
+- A worker thread, `webview/app/dashboard-services/watchdog.ts`, acts
+  even if a service blocks the main thread. It reads the pipe on
+  descriptor 4. Only the broker holds the write end, until it has reaped
+  the host. Thus the pipe does not end on a normal stop. When it ends,
+  the thread waits four seconds and then ends the process group. The
+  host reads its first record only after this thread is ready, within
+  the same five seconds. No service code runs without it.
+
+A child process that a service moves to its own process group is not
+covered. `webview/app/signals.ts` is the one module of `webview/app`
+that sends a signal. It can only reach a group that its process leads.
 
 ## Dashboard storage
 
@@ -2143,10 +2161,29 @@ A different definition cannot replace the table. Creation of the table,
 its checks and its catalog entry is one transaction.
 
 `ko_app_broker/src/storage/sql/schema.rs` generates strict tables from
-closed object schemas. On open and before service SQL, storage checks
-the owner and compares the physical schema with the objects it would
-create from the stored definitions. The name of a table alone never
-grants access.
+closed object schemas. Storage compares the physical schema with the
+objects it would create from the stored definitions. The name of a table
+alone never grants access.
+
+The checks have three times. When the database opens, storage checks the
+physical schema, the catalogs and the integrity of the rows. For a
+`schema_version` that it has not seen, it checks the private schema, the
+database identity and the physical schema again, and it compiles the
+definitions (`ko_app_broker/src/storage/sql/store.rs`). In each
+transaction it reads `schema_version` first and takes the compiled
+definitions for that version. It also checks the owner of the service.
+
+It is safe to skip the comparison for a known version. Only the broker
+writes the database, and each DDL statement changes `schema_version`. A
+version that a transaction did not commit is never stored: `define`
+marks the transaction before its first DDL statement, and a compile in
+a write transaction is not stored. The compiled definitions have no `title` and no `description`, so a change
+of those needs no new version.
+
+Each connection checks its settings when it opens. Only code of the
+broker can change a setting or a limit later, and it must restore it and
+check it, or drop the connection. The authorizer refuses `PRAGMA` in
+service SQL.
 
 A column constraint is a SQLite `CHECK` clause.
 `ko_app_broker/src/storage/sql/check.rs` makes it from the field type.
@@ -2162,7 +2199,9 @@ column.
 
 The DDL does not contain annotations. A repeated `define` that differs
 only in `title` or `description` updates the stored definition. Any
-other difference is a conflict.
+other difference is a conflict. An identical `define` compares in a read
+transaction and writes nothing, so it does not wait for the write lock
+and it does not invalidate the watches.
 
 The exact stored text identifies a row. A declared `INT`
 column is a boolean. A declared `INTEGER` column holds a signed
@@ -2232,13 +2271,14 @@ constraint. An outer conflict policy must not discard a change. Rollback
 to a savepoint removes its records. Storage combines repeated keys when
 it reads the log.
 
-The worker shares the verified table definitions across capture setup,
-statement execution and collection. This check is valid only inside the
-same transaction, after the first read fixes its snapshot. It cannot
-span a definition change. The service cannot supply a physical schema,
-a trigger, a capture method or a verified transaction. The storage comparison stops at the
-transaction boundary. It excludes reply encoding and transport for all
-methods. The worker still checks the encoded reply before commit.
+One transaction uses one set of compiled definitions for capture setup,
+statement execution and collection. A transaction across tool calls
+keeps its set, because its snapshot cannot change after the first read
+and service SQL cannot change the schema. The service cannot supply a
+physical schema, a trigger, a capture method or a compiled definition.
+The storage comparison stops at the transaction boundary. It excludes
+reply encoding and transport for all methods. The worker still checks
+the encoded reply before commit.
 
 The reusable methods keep temporary triggers on one connection. The
 first observed write installs them. An installation does not mean that
@@ -2246,6 +2286,10 @@ capture is active. Check the exact temporary objects and the idle state
 before reuse. A change to the set of sources or the columns to collect
 requires a new installation. A rollback must leave the previous
 installation usable. Never adopt unexpected temporary objects.
+The exact check of a Rust recorder installation reads each trigger.
+Storage skips it when `temp.schema_version` equals the version of the
+last check of this installation that ended in a commit. The first check
+after an installation and after any failed transaction is complete.
 
 For comparison, a second reusable method writes a temporary log and
 empties it after each capture. The production method calls a private

@@ -115,6 +115,7 @@ impl Database {
         let mut store = Store {
             connection,
             files: Arc::new(files),
+            schema: sql::SchemaStore::default(),
             capture: sql::CaptureState::default(),
             cancel: cancel::Cancel::new(),
         };
@@ -156,6 +157,11 @@ impl Database {
                         .ok_or_else(|| invalid("unknown database format"))?;
                     sql::validate_contents(&snapshot).map_err(sql_error)?;
                     catalog::validate_contents(&snapshot).map_err(sql_error)?;
+                    store
+                        .schema
+                        .transaction()
+                        .load(&snapshot)
+                        .map_err(sql_error)?;
                     Ok::<_, io::Error>(id)
                 },
             )??;
@@ -389,6 +395,7 @@ struct Store {
     connection: Connection,
     /// The read connections share it.
     files: Arc<Files>,
+    schema: sql::SchemaStore,
     capture: sql::CaptureState,
     /// The flag of the job that the storage thread runs.
     cancel: cancel::Cancel,
@@ -575,7 +582,7 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
             .map(|id| id.to_string())
             .map_err(|_| function_error("cannot generate UUID"))
     })?;
-    Ok(())
+    sql::check_settings(db)
 }
 
 /// Everything that changes the result of an expression.

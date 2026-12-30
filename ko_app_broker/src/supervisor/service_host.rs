@@ -1,6 +1,5 @@
 use std::io;
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -12,7 +11,7 @@ use ko_wire::protocol::tools::{DatabaseId, HostGrant};
 
 use super::Supervisor;
 use crate::ipc::until;
-use crate::services::{Failure, FailureMessage, Launch, Services};
+use crate::services::{Failure, FailureMessage, Held, Launch, Services};
 
 #[derive(Debug)]
 pub(super) enum Host {
@@ -20,10 +19,14 @@ pub(super) enum Host {
     Running(Services),
     Stopping {
         child: Program,
-        reader: UnixStream,
+        held: Held,
         phase: Stop,
+        started: bool,
     },
-    Failed(io::Result<()>),
+    Failed {
+        result: io::Result<()>,
+        started: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -34,12 +37,17 @@ pub(super) enum Stop {
 }
 
 const GRACE: Duration = Duration::from_secs(5);
-static STOPPED: LazyLock<[Failure; 1]> = LazyLock::new(|| {
+fn host_failure(error: FailureMessage) -> [Failure; 1] {
     [Failure::Failed {
         path: ".koapp/services".into(),
-        error: FailureMessage::HostStopped,
+        error,
     }]
-});
+}
+
+static STOPPED: LazyLock<[Failure; 1]> =
+    LazyLock::new(|| host_failure(FailureMessage::HostStopped));
+static NOT_STARTED: LazyLock<[Failure; 1]> =
+    LazyLock::new(|| host_failure(FailureMessage::HostNotStarted));
 
 impl Host {
     pub(super) fn wake(&self, now: Instant) -> Option<Instant> {
@@ -95,7 +103,10 @@ impl Supervisor<'_> {
             }
             Err(_) => {
                 self.revoke_host();
-                self.services = Host::Failed(Ok(()));
+                self.services = Host::Failed {
+                    result: Ok(()),
+                    started: false,
+                };
                 self.refresh()?;
                 self.grant.verify()?;
             }
@@ -128,11 +139,13 @@ impl Supervisor<'_> {
         self.revoke_host();
         let phase = Stop::Grace(until(GRACE)?);
         if let Host::Running(host) = std::mem::replace(&mut self.services, Host::Off) {
-            let (child, reader) = host.stop(self.grant.poll());
+            let started = host.started();
+            let (child, held) = host.stop(self.grant.poll());
             self.services = Host::Stopping {
                 child,
-                reader,
+                held,
                 phase,
+                started,
             };
         }
         Ok(())
@@ -168,16 +181,20 @@ impl Supervisor<'_> {
             && matches!(phase, Stop::Killed(_) | Stop::Expired { killed: true, .. })
             && let Host::Stopping {
                 child,
-                reader,
+                held,
                 phase,
+                started,
             } = std::mem::replace(&mut self.services, Host::Off)
         {
             let result = child.reap().map(drop);
-            drop(reader);
-            self.services = Host::Failed(match phase {
-                Stop::Expired { error, .. } => Err(error),
-                _ => result,
-            });
+            drop(held);
+            self.services = Host::Failed {
+                result: match phase {
+                    Stop::Expired { error, .. } => Err(error),
+                    _ => result,
+                },
+                started,
+            };
         }
         Ok(())
     }
@@ -186,7 +203,8 @@ impl Supervisor<'_> {
         match &self.services {
             Host::Running(host) => host.failures(),
             Host::Off => &[],
-            Host::Failed(_) | Host::Stopping { .. } => &*STOPPED,
+            Host::Failed { started, .. } | Host::Stopping { started, .. } if *started => &*STOPPED,
+            Host::Failed { .. } | Host::Stopping { .. } => &*NOT_STARTED,
         }
     }
 
@@ -198,8 +216,10 @@ impl Supervisor<'_> {
         }
         match &self.services {
             Host::Off => return Ok(()),
-            Host::Failed(_) => {
-                if let Host::Failed(result) = std::mem::replace(&mut self.services, Host::Off) {
+            Host::Failed { .. } => {
+                if let Host::Failed { result, .. } =
+                    std::mem::replace(&mut self.services, Host::Off)
+                {
                     return result;
                 }
             }
@@ -247,7 +267,7 @@ impl Supervisor<'_> {
             )?;
         }
         let result = match std::mem::replace(&mut self.services, Host::Off) {
-            Host::Failed(result) => result,
+            Host::Failed { result, .. } => result,
             _ => Ok(()),
         };
         failure.map_or(result, Err)

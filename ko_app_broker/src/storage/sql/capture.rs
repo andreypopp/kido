@@ -8,10 +8,9 @@ use uuid::Uuid;
 use crate::ivm_plan::SourceSpec;
 
 use super::super::{catalog::bounded_text, function_error};
-use super::{
-    Scalar, check_transaction,
-    schema::{Table, tables},
-};
+use super::{Scalar, schema::Table};
+#[cfg(test)]
+use super::{check_transaction, schema::tables};
 
 mod allowance;
 pub(in crate::storage) mod job;
@@ -23,6 +22,7 @@ pub(in crate::storage) use allowance::{Allowance, Charge};
 
 const MAX_MUTATIONS: usize = 10_000;
 pub(super) const HEAP: &str = "koapp_capture";
+pub(super) use reused::CONTROL;
 const HEAP_DDL: &str = "CREATE TABLE koapp_capture (source TEXT, old_id TEXT, new_id TEXT)";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +102,8 @@ pub(in crate::storage) enum CapturePhase {
 #[derive(Debug)]
 pub(super) enum Access {
     Baseline(Option<BTreeMap<String, String>>),
+    /// A context which only reads.
+    Reading,
     Idle(Arc<reused::Manifest>),
     Reused(Arc<reused::Manifest>),
 }
@@ -110,13 +112,22 @@ impl Access {
     pub(super) fn source(&self, name: &str) -> Option<&str> {
         match self {
             Self::Baseline(accessors) => Some(accessors.as_ref()?.get(name)?.as_str()),
-            Self::Idle(_) => None,
+            Self::Idle(_) | Self::Reading => None,
             Self::Reused(manifest) => manifest.source(name),
         }
     }
 
     pub(super) fn allows_write(&self) -> bool {
-        !matches!(self, Self::Idle(_))
+        !matches!(self, Self::Idle(_) | Self::Reading)
+    }
+
+    /// Only the captures of the tests have tables in `temp`.
+    pub(super) fn has_temp_tables(&self) -> bool {
+        match self {
+            Self::Baseline(names) => names.is_some(),
+            Self::Reused(manifest) => manifest.method == reused::Method::Heap,
+            Self::Idle(_) | Self::Reading => false,
+        }
     }
 
     pub(super) fn baseline_name(&self, token: &str) -> bool {
@@ -126,7 +137,7 @@ impl Access {
     pub(super) fn contains_tag(&self, sql: &str) -> bool {
         let manifest = match self {
             Self::Idle(manifest) | Self::Reused(manifest) => manifest,
-            Self::Baseline(_) => return false,
+            Self::Baseline(_) | Self::Reading => return false,
         };
         let mut bytes = Uuid::encode_buffer();
         let tag = manifest
@@ -141,7 +152,7 @@ impl Access {
 
     pub(super) fn main_column(&self, column: &str, source: &str) -> bool {
         match self {
-            Self::Idle(_) => false,
+            Self::Idle(_) | Self::Reading => false,
             Self::Baseline(_) => column == "id",
             Self::Reused(manifest) => column == "id" || manifest.projected_column(source, column),
         }
@@ -274,6 +285,7 @@ fn verify_access(
     }
 }
 
+#[cfg(test)]
 pub fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     check_transaction(tx)?;
     let tables = tables(tx)?;
@@ -296,6 +308,7 @@ pub(in crate::storage) fn install_baseline(
         .collect())
 }
 
+#[cfg(test)]
 fn create_baseline(
     tx: &Transaction<'_>,
     triggers: &BTreeMap<String, (&str, String)>,
@@ -310,6 +323,7 @@ fn create_baseline(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
     check_transaction(tx)?;
     let tables = tables(tx)?;

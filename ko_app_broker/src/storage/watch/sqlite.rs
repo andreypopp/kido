@@ -1,19 +1,6 @@
-use rusqlite::Transaction;
-use uuid::Uuid;
-
 use crate::ivm_plan::SourceSpec;
 
-use super::super::{
-    function_error,
-    sql::{self, Definition, QueryResult, Scalar},
-};
-
-pub(super) fn schema_version(tx: &Transaction<'_>, database: Uuid) -> rusqlite::Result<i64> {
-    if sql::check_transaction(tx)? != database {
-        return Err(function_error("watch database identity changed"));
-    }
-    tx.pragma_query_value(Some("main"), "schema_version", |r| r.get(0))
-}
+use super::super::sql::{self, Definition, QueryResult, Scalar};
 
 pub(super) fn source_specs<'a>(
     definitions: impl Iterator<Item = (&'a str, &'a Definition)>,

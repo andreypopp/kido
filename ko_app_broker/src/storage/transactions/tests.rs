@@ -283,7 +283,14 @@ fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
             let Ok(_) = db.store.checked_transaction(
                 rusqlite::TransactionBehavior::Deferred,
                 OPERATION,
-                |tx| Ok::<_, ()>(registry.watch(tx, peer, &calendar, events).unwrap()),
+                |tx| {
+                    let compiled = sql::compiled(tx);
+                    Ok::<_, ()>(
+                        registry
+                            .watch(tx, &compiled, peer, &calendar, events)
+                            .unwrap(),
+                    )
+                },
             ) else {
                 panic!("cannot watch")
             };
@@ -549,7 +556,8 @@ fn interrupted_verification_rolls_back_only_the_affected_key() {
         .unwrap();
     let active = slot.active.as_ref().unwrap();
     slot.connection.progress_handler(1, Some(|| true)).unwrap();
-    let result = convert(job::verify(&active.tx, db.id(), Some(&calendar)));
+    let schema = db.store.schema.transaction();
+    let result = convert(job::verify(&active.tx, &schema, db.id(), Some(&calendar)).map(drop));
     slot.connection
         .progress_handler(0, None::<fn() -> bool>)
         .unwrap();
@@ -775,7 +783,11 @@ mod live {
                 self.db
                     .store
                     .checked_transaction(TransactionBehavior::Deferred, OPERATION, |tx| {
-                        Ok::<_, ()>(registry.watch(tx, peer(), actor, statement).unwrap())
+                        Ok::<_, ()>(
+                            registry
+                                .watch(tx, &sql::compiled(tx), peer(), actor, statement)
+                                .unwrap(),
+                        )
                     })
             else {
                 panic!("cannot watch {sql}")
@@ -809,7 +821,13 @@ mod live {
                     .store
                     .checked_transaction(TransactionBehavior::Deferred, OPERATION, |tx| {
                         let next = registry
-                            .next(tx, peer(), client.watch, Some(client.version))
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(),
+                                client.watch,
+                                Some(client.version),
+                            )
                             .unwrap();
                         let outcome = match next {
                             Next::Ready(outcome) => outcome,
@@ -1126,12 +1144,15 @@ mod live {
     fn an_old_snapshot_ignores_a_table_defined_after_it() {
         let (mut f, mut pool) = Fixture::new();
         let mut slots = pool.slots();
-        f.begin(&mut slots, 1);
-        f.run(&mut slots, 1, IDS, vec![]).unwrap();
+        for key in [1, 2] {
+            f.begin(&mut slots, key);
+            f.run(&mut slots, key, IDS, vec![]).unwrap();
+        }
         define_extra(&mut f);
         let _extra = f.watch(EXTRA);
         assert_eq!(f.run(&mut slots, 1, IDS, vec![]), Ok(vec![]));
         f.end(&mut slots, 1, true);
+        assert!(f.run(&mut slots, 2, EXTRA, vec![]).is_err());
     }
 
     #[test]

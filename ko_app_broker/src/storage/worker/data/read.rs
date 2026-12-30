@@ -65,13 +65,18 @@ impl std::fmt::Debug for Readers {
 }
 
 impl Readers {
-    pub(in crate::storage) fn new(files: Arc<Files>, database: Uuid, wake: Arc<Wake>) -> Self {
+    pub(in crate::storage) fn new(
+        files: Arc<Files>,
+        schema: sql::SchemaStore,
+        database: Uuid,
+        wake: Arc<Wake>,
+    ) -> Self {
         let maximum = thread::available_parallelism().map_or(4, |count| count.get().max(4));
         #[cfg(test)]
         injected::keep(&files);
         let open = opener(Arc::clone(&files), database);
         let run = move |db: &mut Connection, cancel: &Cancel, only_reads: &dyn Fn(), work| {
-            run(db, cancel, (&files, database), only_reads, work)
+            run(db, cancel, (&files, &schema, database), only_reads, work)
         };
         Self {
             threads: Threads::new(open, Arc::clone(&wake), maximum, IDLE),
@@ -172,7 +177,7 @@ pub(in crate::storage::worker) fn can_retry(error: &io::Error) -> bool {
 pub(in crate::storage::worker) fn run(
     db: &mut Connection,
     cancel: &Cancel,
-    (files, database): (&Files, Uuid),
+    (files, schema, database): (&Files, &sql::SchemaStore, Uuid),
     only_reads: &dyn Fn(),
     work: Work,
 ) -> Read {
@@ -188,7 +193,7 @@ pub(in crate::storage::worker) fn run(
     match query(
         db,
         cancel,
-        (files, database),
+        (files, schema, database),
         only_reads,
         sequence,
         &actor,
@@ -213,7 +218,7 @@ pub(in crate::storage::worker) fn run(
 fn query(
     db: &mut Connection,
     cancel: &Cancel,
-    (files, database): (&Files, Uuid),
+    (files, schema, database): (&Files, &sql::SchemaStore, Uuid),
     only_reads: &dyn Fn(),
     sequence: NonZeroU64,
     actor: &Service,
@@ -226,8 +231,9 @@ fn query(
         super::probe::started(&statement.sql);
     }
     let tx = db.transaction().map_err(job::storage)?;
+    let schema = schema.transaction();
     let outcome = cancel::run(&tx, cancel, || {
-        job::verify(&tx, database, Some(actor))?;
+        let compiled = job::verify(&tx, &schema, database, Some(actor))?;
         let (statements, batch) = match op {
             Operation::Execute { statement } => (std::slice::from_ref(statement), false),
             Operation::ExecuteBatch { statements } => (statements.as_slice(), true),
@@ -239,7 +245,7 @@ fn query(
             .map(sql::Statement::try_from)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| Rejection::Job(Failure::Invalid))?;
-        match read_only(&tx, &statements, batch, only_reads) {
+        match read_only(&tx, &compiled, &statements, batch, only_reads) {
             Ok(rows) if batch => job::batch(rows).map(Some),
             Ok(rows) => job::executed(rows).map(Some),
             Err(error) => writes(error),
@@ -263,12 +269,13 @@ fn query(
 /// job before its first step.
 fn read_only(
     tx: &Transaction<'_>,
+    compiled: &sql::Compiled,
     statements: &[sql::Statement],
     batch: bool,
     only_reads: &dyn Fn(),
 ) -> Result<Vec<sql::QueryResult>, sql::QueryError> {
     let mut unknown = statements.len();
-    let query = sql::QueryContext::new(tx).map_err(sql::QueryError::Storage)?;
+    let query = sql::QueryContext::with(tx, compiled).map_err(sql::QueryError::Storage)?;
     query.run_prepared(statements, batch, &mut |readonly| {
         if !readonly {
             let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY);

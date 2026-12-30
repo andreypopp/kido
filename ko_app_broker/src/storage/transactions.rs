@@ -32,6 +32,7 @@ impl Key {
 #[derive(Debug)]
 pub(super) struct Pool {
     database_id: Uuid,
+    schema: sql::SchemaStore,
     connections: Vec<(Connection, sql::CaptureState)>,
     poisoned: bool,
     lock: Arc<DirectoryLock>,
@@ -62,15 +63,22 @@ impl Pool {
         }
         Ok(Self {
             database_id,
+            schema: database.store.schema.clone(),
             connections,
             poisoned: false,
             lock: Arc::clone(&files.directory),
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn connections(&self) -> impl Iterator<Item = &Connection> {
+        self.connections.iter().map(|(connection, _)| connection)
+    }
+
     pub(super) fn slots(&mut self) -> Slots<'_> {
         Slots {
             database_id: self.database_id,
+            schema: &self.schema,
             lock: &self.lock,
             slots: self
                 .connections
@@ -97,6 +105,7 @@ impl Pool {
 #[derive(Debug)]
 pub(super) struct Slots<'pool> {
     database_id: Uuid,
+    schema: &'pool sql::SchemaStore,
     lock: &'pool Arc<DirectoryLock>,
     slots: Vec<Slot<'pool>>,
     poisoned: &'pool mut bool,
@@ -114,6 +123,8 @@ struct Active<'pool> {
     key: Key,
     deadline: Instant,
     tx: Transaction<'pool>,
+    /// The schema of the snapshot of `tx`, which cannot change after the first read.
+    compiled: Option<Arc<sql::Compiled>>,
     capture: Option<sql::PinnedCapture>,
     committed: bool,
 }
@@ -159,11 +170,6 @@ impl Slots<'_> {
             if !connection.is_autocommit() {
                 return Err(invalid("transaction remains active"));
             }
-            match read_id(connection) {
-                Ok(Some(id)) if id == self.database_id => (),
-                Ok(_) => return Err(invalid("transaction database identity changed")),
-                Err(error) => return convert(Err(job::verified(error))),
-            }
             if !budget.arm(connection)? {
                 return Ok(Err(Failure::Refused));
             }
@@ -175,6 +181,7 @@ impl Slots<'_> {
                 key,
                 deadline,
                 tx,
+                compiled: None,
                 capture: None,
                 committed: false,
             });
@@ -203,7 +210,7 @@ impl Slots<'_> {
             convert(execute(
                 active,
                 slot.capture,
-                self.database_id,
+                (self.schema, self.database_id),
                 registry,
                 actor,
                 statement,
@@ -412,14 +419,23 @@ fn bounded<T>(
 fn execute(
     active: &mut Active<'_>,
     state: &mut sql::CaptureState,
-    id: Uuid,
+    (schema, id): (&sql::SchemaStore, Uuid),
     registry: &Registry,
     actor: &Service,
     statement: data::Statement,
     budget: &Budget,
 ) -> Work<data::Query> {
     let tx = &active.tx;
-    job::verify(tx, id, Some(actor))?;
+    let compiled = match &active.compiled {
+        Some(compiled) => {
+            job::authorize(tx, actor)?;
+            compiled
+        }
+        None => {
+            let compiled = job::verify(tx, &schema.transaction(), id, Some(actor))?;
+            active.compiled.insert(compiled)
+        }
+    };
     let statement =
         sql::Statement::try_from(statement).map_err(|_| Rejection::Job(Failure::Invalid))?;
     if !budget.arm(tx).map_err(Rejection::Fatal)? {
@@ -432,7 +448,7 @@ fn execute(
             .insert(sql::PinnedCapture::open(state, tx).map_err(job::verified)?),
     };
     let query = capture
-        .run(state, tx, registry, &statement)
+        .run(state, tx, compiled, registry, &statement)
         .map_err(job::query_error)?
         .try_into()
         .map_err(|_| Rejection::Job(Failure::Refused))?;

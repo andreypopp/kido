@@ -565,6 +565,7 @@ fn serve(
         (
             data::Readers::new(
                 Arc::clone(&database.store.files),
+                database.store.schema.clone(),
                 database.id(),
                 Arc::clone(&wake),
             ),
