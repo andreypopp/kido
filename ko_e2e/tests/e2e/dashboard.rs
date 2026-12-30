@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use ko_sys::pid::signal_descendant;
+use ko_sys::pid::{Pid, signal_descendant};
 use ko_sys::signal::Signal;
 use ko_sys::sock::peer_pid;
 use ko_wire::ids::{Instance, SessionId};
@@ -1412,6 +1412,60 @@ fn dashboard_storage_cleans_up_after_a_killed_broker() {
         String::from_utf8(output.stdout).unwrap(),
         r#"[{"note":"committed"}]"#
     );
+}
+
+#[test]
+fn dashboard_service_host_does_not_outlive_a_killed_broker() {
+    // The loop and the child end by themselves too, so that a failed test leaves no process.
+    for (case, main_thread, limit) in [
+        ("idle", "", 3),
+        (
+            "endless loop",
+            "for (const end = Date.now() + 20_000; Date.now() < end;);",
+            8,
+        ),
+    ] {
+        let s = hosted_dashboard_server();
+        let project = s.scratch.join("project");
+        let services = project.join(".koapp/services");
+        fs::create_dir_all(&services).unwrap();
+        fs::write(
+            services.join("parent.ts"),
+            format!(
+                r#"
+                import {{ spawn }} from "node:child_process";
+                import {{ renameSync, writeFileSync }} from "node:fs";
+                export function main() {{
+                  const child = spawn("/usr/bin/perl", ["-e",
+                    'pipe(my $read, my $write) or die; alarm 20; sysread($read, my $byte, 1)'], {{ stdio: "ignore" }});
+                  writeFileSync("pids-new", JSON.stringify([process.pid, child.pid]));
+                  renameSync("pids-new", "pids");
+                  {main_thread}
+                }}
+            "#
+            ),
+        )
+        .unwrap();
+        let dashboard = HostedDashboard::start(&s, &project);
+        let pids = project.join("pids");
+        poll("service has started its child", || pids.exists());
+        let pids: Vec<i64> = serde_json::from_slice(&fs::read(pids).unwrap()).unwrap();
+        let pids: Vec<Pid> = pids.into_iter().map(|pid| Pid::new(pid).unwrap()).collect();
+        assert_eq!(pids.len(), 2);
+        assert!(pids.iter().all(|pid| !pid.has_ended()), "{case}");
+        let peer = UnixStream::connect(dashboard.lock.with_extension("sock")).unwrap();
+        let broker = peer_pid(peer.as_fd()).unwrap().unwrap();
+        signal_descendant(s.child.pid(), broker, Signal::Kill).unwrap();
+        poll_for(
+            &format!("service host and its child end after the broker ({case})"),
+            (Duration::from_secs(limit), Duration::from_millis(20)),
+            || pids.iter().all(|pid| pid.has_ended()),
+        );
+        poll("session lock released after the broker was killed", || {
+            fs::File::open(&dashboard.lock).unwrap().try_lock().is_ok()
+        });
+        fs::remove_file(&dashboard.lock).unwrap();
+    }
 }
 
 #[test]

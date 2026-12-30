@@ -1391,7 +1391,9 @@ untrusted input. The modules:
 - **TypeScript.** `koa/koa-agent.ts` signals only the groups of the
   jobs it spawned, through `signalJob`, which takes a record of its
   registry; koa only the children it spawned, through `signalChild`
-  in `koa/koa-child.ts`; lint refuses `process.kill(` elsewhere in
+  in `koa/koa-child.ts`; the Dashboard's service host only its own
+  process group, through `endOwnGroup` in `webview/app/signals.ts`,
+  which takes no pid; lint refuses `process.kill(` elsewhere in
   `koa/`, `kodiff/` and `webview/` (design-koa.md, "Status records
   and signals"). kodiff signals only its own `ko api` and git
   children, through `ChildProcess.kill` and `execFile`'s timeout.

@@ -1509,7 +1509,25 @@ write side of the private socket. Keep the read side open during
 cleanup so that a report in progress does not get a broken pipe.
 Allow five seconds for cleanup. Stop the process group before reaping
 its leader. Complete this step before closing storage or releasing the
-project grant.
+project grant. If the host ends before it reports `started`, the message
+is “Service host did not start.”
+
+The host must not outlive the broker, which can be killed at any time.
+Two mechanisms make sure of it, and neither needs the broker:
+
+- The host ends its own process group as the last step of each stop, so
+  that child processes of a service end with it.
+- A worker thread, `webview/app/dashboard-services/watchdog.ts`, acts
+  even if a service blocks the main thread. It reads the pipe on
+  descriptor 4. Only the broker holds the write end, until it has reaped
+  the host. Thus the pipe does not end on a normal stop. When it ends,
+  the thread waits four seconds and then ends the process group. The
+  host reads its first record only after this thread is ready, within
+  the same five seconds. No service code runs without it.
+
+A child process that a service moves to its own process group is not
+covered. `webview/app/signals.ts` is the one module of `webview/app`
+that sends a signal. It can only reach a group that its process leads.
 
 ## Dashboard storage
 

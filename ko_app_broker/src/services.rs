@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, PipeWriter, Write};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -93,6 +93,8 @@ pub enum FailureMessage {
     StartOrStop,
     #[serde(rename = "Additional service failures omitted.")]
     Omitted,
+    #[serde(rename = "Service host did not start.", skip_deserializing)]
+    HostNotStarted,
     #[serde(rename = "Service host stopped.", skip_deserializing)]
     HostStopped,
 }
@@ -336,6 +338,15 @@ impl Link {
 pub struct Services {
     child: Program,
     link: Link,
+    life: PipeWriter,
+}
+
+/// Keep both until the program is reaped. The read side takes a late report, and the end of
+/// `life` tells the host that the broker is dead.
+#[derive(Debug)]
+pub struct Held {
+    pub stream: UnixStream,
+    pub life: PipeWriter,
 }
 
 impl Services {
@@ -386,6 +397,8 @@ impl Services {
         }
         .encode()?;
         let (stream, private) = UnixStream::pair()?;
+        // Every spawn closes all descriptors but its targets, so no other child holds `life`.
+        let (lifeline, life) = io::pipe()?;
         let null = OpenOptions::new()
             .read(true)
             .write(true)
@@ -400,6 +413,7 @@ impl Services {
                 (null.as_fd(), 1),
                 (null.as_fd(), 2),
                 (private.as_fd(), 3),
+                (lifeline.as_fd(), 4),
             ],
             Env::Only(&[]),
             Some(&cwd),
@@ -410,7 +424,7 @@ impl Services {
                 return Err(error);
             }
         };
-        Ok(Some(Self { child, link }))
+        Ok(Some(Self { child, link, life }))
     }
 
     pub fn turn(&mut self, poll: &mut Poll, events: &Events, current: bool) -> io::Result<()> {
@@ -438,8 +452,14 @@ impl Services {
         &self.link.failures
     }
 
-    pub fn stop(self, poll: &mut Poll) -> (Program, UnixStream) {
-        (self.child, self.link.close(poll))
+    pub(crate) fn started(&self) -> bool {
+        matches!(self.link.phase, Phase::Active { .. })
+    }
+
+    pub fn stop(self, poll: &mut Poll) -> (Program, Held) {
+        let Self { child, link, life } = self;
+        let stream = link.close(poll);
+        (child, Held { stream, life })
     }
 }
 
@@ -931,7 +951,8 @@ mod tests {
                 );
             }
             let poll = grant.poll();
-            let (program, mut witness) = services.stop(poll);
+            let (program, mut held) = services.stop(poll);
+            let witness = &mut held.stream;
             let witness_token = poll.watch(witness.as_fd(), Interest::Read);
             let pid = program.pid();
             if leader_exits {
@@ -956,5 +977,87 @@ mod tests {
         }
         grant.stop().unwrap();
         fs::write(root.join("checked"), "").unwrap();
+    }
+
+    #[test]
+    fn only_the_broker_keeps_the_lifeline_open() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::create_dir(&root).unwrap();
+        let (mut grant, _keep, _observer) = grant_fixture(&root);
+        fs::create_dir(root.join("dashboard-services")).unwrap();
+        fs::write(root.join("dashboard-host.ts"), "").unwrap();
+        // It waits for the lifeline and not for the end of descriptor 3.
+        fs::write(
+            root.join("dashboard-services/process.ts"),
+            "IFS= read -r more <&4 && exit 4\nexit 0\n",
+        )
+        .unwrap();
+        // A stand-in for the storage child, or for a proof command, that outlives the broker.
+        let sibling = || {
+            spawn::grouped(
+                Path::new("/usr/bin/perl"),
+                &[
+                    "-e",
+                    "pipe(my $read, my $write) or die; alarm 20; sysread($read, my $byte, 1)",
+                ],
+                &[],
+                Env::Only(&[]),
+                None,
+            )
+            .unwrap()
+        };
+        let before = sibling();
+        let services = Services::start(
+            &mut grant,
+            Launch {
+                node: Path::new("/bin/sh"),
+                host: &root.join("dashboard-host.ts"),
+                socket: &root.join("tools.sock"),
+                state_home: &root,
+                database: &database(),
+                host_grant: &HostGrant::try_from(SECRET.to_owned()).unwrap(),
+            },
+            LIMIT,
+            HEARTBEAT,
+        )
+        .unwrap()
+        .unwrap();
+        let after = sibling();
+        let (program, Held { stream, life }) = services.stop(grant.poll());
+        let mut pending = Vec::new();
+        let mut wait = |limit: Duration| {
+            let end = Instant::now() + limit;
+            while program.peek_exit().unwrap().is_none() {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                fd::wait(grant.signals().fd(), fd::Want::Read, None, Some(left)).unwrap();
+                grant.signals().take(&mut pending).unwrap();
+                pending.clear();
+            }
+            true
+        };
+        let stopped_early = wait(Duration::from_millis(100));
+        drop(life);
+        let ended = wait(LIMIT);
+        let siblings = [&before, &after].map(|child| child.peek_exit().unwrap());
+        for child in [&program, &before, &after] {
+            child.signal(Signal::Kill).unwrap();
+        }
+        let exit = program.reap().unwrap();
+        before.reap().unwrap();
+        after.reap().unwrap();
+        drop(stream);
+        grant.stop().unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!stopped_early, "a stop must not end the lifeline");
+        assert!(ended, "another process holds the lifeline");
+        assert_eq!(exit, Exit::Exited(0));
+        assert_eq!(siblings, [None, None]);
     }
 }
