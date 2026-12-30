@@ -72,6 +72,18 @@ zero. Apply all changes to each affected group and check all counts and
 sums before replacing any group result. If one fails, discard the step
 and use SQLite for the query.
 
+For `MIN` and `MAX`, retain the number of copies of each distinct
+non-null value in each group. When the last copy of the current minimum
+or maximum is removed, take the next value from this ordered map. Do not
+read the group again. Charge each distinct value and its text to the
+retained state budget before storing it. Two outputs that need the same
+aggregate of the same column share one map.
+
+Apply `HAVING` to the complete old and new rows of a changed group, after
+the group operator. Keep the state of a hidden group, because a later
+change can make it visible. A group that crosses the boundary enters or
+leaves the ordered result as an ordinary insertion or retraction.
+
 Only nonnegative integer amounts are eligible for an incremental sum.
 If the total fits a signed SQLite integer, every partial sum of the
 current rows fits too, in any scan order. A check of the total alone

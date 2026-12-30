@@ -80,6 +80,30 @@ fn rejected_row_charges_filter_and_seen_work_together() {
 }
 
 #[test]
+fn groups_hidden_by_having_stay_charged() {
+    let query = "SELECT status, max(dueAt) FROM \"sales.order\" GROUP BY status HAVING count(*) > 100 ORDER BY status";
+    let compile = |retained_bytes| {
+        let limits = Limits {
+            retained_bytes,
+            ..Limits::default()
+        };
+        Executable::compile(query, &[], &sales(), limits).unwrap()
+    };
+    let due = text(&"x".repeat(4096));
+    let row = [text("a"), text("open"), due];
+    let roomy = compile(1 << 20);
+    let base = roomy.base;
+    let live = roomy.seed([change(0, "a", Some(&row))]).unwrap();
+    assert_eq!(values(&live), Vec::<Vec<Value>>::new());
+    let used = live.retained_bytes();
+    assert!(used > base + 3 * 4096);
+    assert!(matches!(
+        compile(used - 1).seed([change(0, "a", Some(&row))]),
+        Err(Error::WorkLimit)
+    ));
+}
+
+#[test]
 fn order_and_sparse_patch_replay() {
     let exec = Executable::compile("SELECT o.id, o.customerId, o.amountCents AS cents, o.status, o.dueAt FROM \"sales.order\" AS o ORDER BY o.status, o.dueAt DESC NULLS LAST, o.id", &[], &sales(), Limits::default()).unwrap();
     assert_eq!(
