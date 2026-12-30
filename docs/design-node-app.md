@@ -571,26 +571,43 @@ results and watch iterator. A service module has its own JavaScript
 realm. Before validation the host copies the schema for `define`
 from plain records and arrays. It does not call schema accessors.
 
+The same authenticated connection carries tool calls in both directions.
+Import `tool` and the schema builders from `ko:app/tools`. Register
+handlers with `service.register(tools)` before calling `service.ready()`.
+Use `service.search()`, `service.describe(name)`, `service.call(name, args)`
+or `service.client<T>(serviceName)` to use another service's tools. A
+caller does not need to announce readiness to make a call. A handler can
+use these methods on its context to call another service. The new call
+uses the handler's service identity. See “Service tool definitions and
+calls” below.
+
 `webview/app/tools/socket.ts` keeps the handshake, enrollment and
 authentication in sequence. The handshake deadline includes the time
 to connect. After authentication the calls can overlap. While a
 watch opens or stays active, one of the 32 operation slots stays
 available for cleanup. Up to 16 watches can wait for cleanup. The
 client keeps separate space for one cancellation per operation.
-The limit for outgoing data is 32 MiB per connection. It includes
+Up to eight ordinary slots can hold outbound tool calls. The limit
+for ordinary outgoing data is 32 MiB per connection. It includes
 queued requests, sent requests that still need a reply and bytes
 that Node has not yet written. Of that amount 64 KiB stays available
 for control messages and cleanup.
 A full client refuses another ordinary operation without closing the
-connection.
+connection. Tool returns have eight separate slots. Each return has
+room for a 1 MiB JSON result, the extra escaping of that text inside
+the frame and 1024 bytes for the envelope. A return does not wait for
+an ordinary slot or use the space for watch cleanup.
 
 The writer assigns increasing request IDs in transmission order.
 The reader matches each reply by ID and expected type. It can receive
 parts of a frame or several frames in one read. The request must have
 been sent before the first part of its reply. Replies can arrive out
-of order. An error for one operation does not reject another. For
-example, the broker refuses a second `ready()` but still processes a
-list on the same connection. The client does not show the broker's
+of order. An authenticated socket also accepts invocation and interrupt
+events without a request ID, even when it has no pending requests.
+The client dispatches these events in frame order. A handler can start
+work before the promise for `ready()` resumes. A second `ready()` fails
+locally and does not prevent a list on the same connection.
+The client does not show the broker's
 error text, which can contain private data.
 
 Cancellation before the first write sends nothing. After dispatch,
@@ -601,7 +618,7 @@ that the operation had no effect.
 
 For `listServices()` and a pending `next` on an existing watch,
 cancellation rejects the request immediately. The client still checks
-the late reply. For `ready()`, `define`, `execute` and `executeBatch`,
+the late reply. For `ready()`, tool calls, `define`, `execute` and `executeBatch`,
 the original reply decides the result. A successful write stays
 successful after cancellation. If the connection ends before the
 result is known, the call rejects with an error whose `kind` is
@@ -616,8 +633,8 @@ releases the slot. The watch reports a cleanup error through `close()`.
 
 The welcome has five seconds. Enrollment, authentication, `ready()`
 and `listServices()` each have ten seconds. A data request has 50
-seconds, or 65 seconds for `next`. These deadlines include the wait
-to write and the time to read the reply. A pending `next` can wait
+seconds, or 65 seconds for `next`. A tool call has 55 seconds. These
+deadlines include the wait to write and the time to read the reply. A pending `next` can wait
 20 seconds at the worker before it returns an idle result. A cancel
 has a separate deadline. The client allows ten seconds for the write
 and then 15 seconds for the acknowledgement. It does not extend the
@@ -671,7 +688,10 @@ limit. One client permits 32 concurrent handlers and 64 outstanding
 invocations, including pending replies. Argument text in use and result
 text pending delivery each have an 8 MiB limit. The port must reserve
 capacity for control traffic. Accepting a return commits the port to
-drain its reply even if the invocation is then interrupted.
+drain its reply even if the invocation is then interrupted. A broker
+refusal of a stale return can occur after an interrupt or expiry. It
+completes that return without closing the connection. A transport
+failure is different: the client cannot confirm delivery.
 
 The port owner must check the private client's signal when it binds the
 client and observe subsequent aborts. Close the transport once, even if
