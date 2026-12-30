@@ -26,6 +26,7 @@ use consumer::Consumer;
 use sales::{End, Rows, Statement, WORKLOADS, int, read, trace};
 
 mod bench;
+mod capture_bench;
 mod consumer;
 mod prepared;
 mod scale;

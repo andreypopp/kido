@@ -199,3 +199,143 @@ elapsed times for the sparse case. They exclude transport and decoding.
 | orders-by-status | 91.5 | 93.5 | 0.83 | 0.92 |
 | customer-orders | 139.3 | 75.7 | 0.50 | 7.29 |
 | sales-by-region | 262.2 | 172.0 | 0.63 | 0.79 |
+
+## Compare capture methods
+
+The capture test uses the same file-backed fixtures and a separate
+SQLite replay. It calls the checked storage write operation, not a
+worker socket. It includes actor checks but excludes the worker reply
+encoding. Each run has one query and one subscriber, except the
+no-capture control. That control uses an empty registry and checks the
+result on the prepared follower. Compare write time, not follower read
+time, to isolate the capture cost.
+
+- `PerWrite` installs and removes the TEMP log and triggers for each
+  write. It checks the table definitions at several points.
+- `PerWriteShared` still installs and removes the objects but shares
+  the checked definitions across the write.
+- `PersistentHeap` reuses TEMP triggers and stores events in SQLite.
+- `PersistentRust` reuses TEMP triggers that call a Rust scalar
+  function to record the raw keys. The sealed write method does not
+  expose savepoints. This test does not use a callback in the general
+  transaction API.
+
+The shared paths move some checks into the entry interval. The phase
+markers do not isolate the cost of each DDL statement. Compare the full
+checked write plus registry staging across paths. No stage includes
+query refresh. The driver checks the touched keys, affected row counts
+and every ordered result outside the timers.
+
+```sh
+args='test --config profile.release.package.ko_app_broker.opt-level=2 --config profile.release.package.ko_app_broker.incremental=true --release -p ko_app_broker --lib release_sales_capture_benchmark -- --ignored --nocapture --test-threads=1 --format terse'
+export KO_IVM_CAPTURE_MODES=NoCapture,PerWrite,PerWriteShared,PersistentHeap,PersistentRust
+export KO_IVM_SIZES=10000 KO_IVM_CAPTURE_NO_CHURN=1 KO_IVM_SAMPLE_PAIRS=10
+export KO_IVM_CAPTURE_CASES=Sparse,Bulk,RepeatedKey,WideRow
+export KO_IVM_CAPTURE_TABLES=2,16 KO_IVM_CAPTURE_COLD=0
+scripts/quiet-limit 60 -- make cargo ARGS="$args"
+KO_IVM_REVERSE_MODES=1 scripts/quiet-limit 60 -- make cargo ARGS="$args"
+KO_IVM_CAPTURE_TABLES=2 KO_IVM_CAPTURE_CASES=Sparse,Bulk KO_IVM_CAPTURE_COLD=5 \
+  scripts/quiet-limit 60 -- make cargo ARGS="$args"
+```
+
+### Key capture results
+
+These runs used `cda738c35` with the capture driver on the same host
+and compiler settings as above. Phase timers were on in all modes.
+Each warm cell combines 160 writes: four queries, two mode orders and
+ten forward and reverse pairs per query and order. The repeated-key
+batch changes one order 31 times. The wide-row pair sets a 4 KiB status
+and restores it. Both directions count in the distribution. The test
+with 16 tables adds 14 empty unrelated definitions.
+
+Elapsed write time in microseconds, p50/p95, with two tables:
+
+| Method | Sparse | Bulk (512) | Repeated key | Wide row |
+| --- | ---: | ---: | ---: | ---: |
+| No capture | 218/307 | 699/977 | 361/597 | 208/358 |
+| Per write | 470/541 | 1,537/1,818 | 726/1,016 | 459/506 |
+| Per write, shared checks | 298/371 | 1,410/1,737 | 549/780 | 282/324 |
+| Persistent TEMP heap | 217/252 | 1,313/1,559 | 497/698 | 214/235 |
+| Rust keys | 203/235 | 872/1,156 | 403/545 | 200/231 |
+
+The Rust callback reduced median write time by 7% for sparse changes
+and 34% for bulk changes relative to the persistent heap. Both paths
+still read the affected rows on refresh. Each sparse, repeated or wide
+write needed one probe. Each bulk write needed 512. All 5,120 warm
+watched samples stayed incremental without a requery or recovery.
+There were no mismatches. The control and the watches use different read
+connections. Small differences from the control do not establish that
+capture makes a write faster.
+
+With 16 tables, sparse p50/p95 was 307/356 µs without capture,
+1,389/1,620 µs per write, 934/1,373 µs with shared checks, 419/584 µs
+with the persistent heap and 360/446 µs with Rust keys. The bulk median
+was lower with Rust keys (1,040 vs 1,542 µs), but the p95 was higher
+(4,002 vs 2,450 µs).
+
+The last command measured the first write after reopen and watch
+registration. These times exclude opening the database and seeding the
+watch. With two tables, five trials per query gave 20 observations per
+case and method. Sparse write p50/p95 was 465/578 µs with the persistent
+heap and 395/465 µs with Rust keys. Bulk write p50/p95 was 1,561/1,740 µs
+and 1,090/1,144 µs respectively.
+
+### Projected values versus Rust keys
+
+At `a47d22e7c` the driver also tested `Projected`. This mode copies
+the final column values needed by the watch. It stages them with the
+keys after commit. The registry can use these values instead of reading
+the changed rows by key. Both modes use the same checked read path.
+The read time includes the remaining storage and actor checks.
+
+Use the capture test arguments above. This comparison disables the
+individual write phase timers. It still measures the whole transaction,
+registry staging, the checked read and the combined cost. The two
+commands reverse the order of the strategies, not the order of the
+writes. Use `KO_IVM_CAPTURE_WORKLOADS` to select individual query names.
+
+```sh
+export KO_IVM_CAPTURE_PHASES=0 KO_IVM_SIZES=1000,10000,100000
+export KO_IVM_CAPTURE_MODES=PersistentRust,Projected KO_IVM_CAPTURE_TABLES=2
+export KO_IVM_CAPTURE_NO_CHURN=1 KO_IVM_CAPTURE_COLD=0 KO_IVM_SAMPLE_PAIRS=10
+export KO_IVM_CAPTURE_CASES=Sparse,Bulk,RepeatedKey,WideRow,Cold,Hot
+scripts/quiet-limit 60 -- make cargo ARGS="$args"
+KO_IVM_REVERSE_MODES=1 scripts/quiet-limit 60 -- make cargo ARGS="$args"
+```
+
+Each cell below shows Rust keys first and projected values second.
+Each method has 160 warm samples per case at 10,000 orders, pooled
+across the four queries. The first three columns are median thread CPU
+in microseconds. The last column is elapsed write p95 in microseconds.
+The total uses the sum for each sample before the median calculation.
+
+| Change | Write | Read | Total | Write p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Sparse | 182 / 182 | 192 / 112 | 375 / 296 | 237 / 242 |
+| Bulk | 778 / 1,012 | 1,178 / 793 | 1,947 / 1,790 | 916 / 1,163 |
+| Repeated key | 370 / 397 | 205 / 118 | 577 / 516 | 487 / 673 |
+| Wide row | 165 / 176 | 193 / 116 | 360 / 292 | 222 / 231 |
+
+Across all three sizes, all 2,880 warm projected deliveries used the
+direct path. They made no key probes, requeries or recovery seeds.
+The result checks passed. The sparse, repeated and wide writes each
+supplied one final row. The bulk write supplied 512. The dimension
+changes supplied one row to single-table watches and two to joins.
+The highest additional logical charge for staging a bulk write rose
+from 50 KiB to 344 KiB. Median bulk staging CPU at 10,000 orders rose
+from 63 to 183 µs.
+
+At 1,000 orders the median combined CPU for sparse changes fell from
+371 to 290 µs. At 100,000 it fell from 371 to 289 µs. For bulk writes
+at 100,000 orders the combined CPU fell from 1,981 to 1,782 µs, but
+write p95 rose from 957 to 1,532 µs. The hot customer still required
+join work. At 100,000 orders the median total CPU for the hot change
+in `sales-by-region` was 13.42 ms with keys and 13.01 ms with values.
+The direct path avoids probes, not the cost of updating the join.
+
+To measure schema changes, unset `KO_IVM_CAPTURE_NO_CHURN`. The test
+measures the definition transaction separately from the next write.
+It reports a requery after a schema change as recovery, not direct
+refresh. To measure first use after reopen, set `KO_IVM_CAPTURE_COLD`
+to the number of trials per query. Groups with fewer than 20 samples
+have no p95 in the driver summary.

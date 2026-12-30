@@ -8,6 +8,7 @@ use std::{
 
 use ko_wire::protocol::{json, tools::data::Outcome};
 
+use super::super::super::watch::WatchStats;
 use super::prepared::Follower;
 use super::sales::{Rows, WORKLOADS};
 use super::scale::{Sample, queries, seed};
@@ -25,23 +26,71 @@ enum Mode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Execution {
+pub(super) enum Execution {
     Unobserved,
     PreparedFollower,
     SharedSqlite,
     Incremental,
+    Direct,
+    Mixed,
     SqliteFallback,
     GuardedFallback,
     Recovery,
 }
 
 #[derive(Debug)]
-struct Expected {
-    initial: [Rows; 4],
-    cases: Vec<[[Rows; 4]; 2]>,
+pub(super) struct RefreshDelta {
+    pub(super) refreshes: u64,
+    pub(super) key_probes: u64,
+    pub(super) direct_rows: u64,
+    pub(super) sqlite_queries: u64,
+    pub(super) reseeds: u64,
 }
 
-fn replay(size: u32) -> Expected {
+impl RefreshDelta {
+    pub(super) fn execution(
+        &self,
+        before: Option<WatchPlan>,
+        after: WatchPlan,
+        sqlite_only: bool,
+    ) -> Execution {
+        if self.reseeds > 0 {
+            Execution::Recovery
+        } else if sqlite_only {
+            Execution::SharedSqlite
+        } else if before == Some(WatchPlan::Incremental)
+            && (after != WatchPlan::Incremental || self.sqlite_queries > 0)
+        {
+            Execution::GuardedFallback
+        } else if after != WatchPlan::Incremental || self.sqlite_queries > 0 {
+            Execution::SqliteFallback
+        } else if self.direct_rows == 0 {
+            Execution::Incremental
+        } else if self.key_probes == 0 {
+            Execution::Direct
+        } else {
+            Execution::Mixed
+        }
+    }
+
+    pub(super) fn between(staged: WatchStats, current: WatchStats) -> Self {
+        Self {
+            refreshes: current.refreshes.saturating_sub(staged.refreshes),
+            key_probes: current.key_probes.saturating_sub(staged.key_probes),
+            direct_rows: current.direct_rows.saturating_sub(staged.direct_rows),
+            sqlite_queries: current.sqlite_queries.saturating_sub(staged.sqlite_queries),
+            reseeds: current.reseeds.saturating_sub(staged.reseeds),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Expected {
+    pub(super) initial: [Rows; 4],
+    pub(super) cases: Vec<[[Rows; 4]; 2]>,
+}
+
+pub(super) fn replay(size: u32, samples: &[Sample]) -> Expected {
     let project = Project::new();
     let (mut db, _) = open(&project);
     seed(&mut db, size);
@@ -59,7 +108,7 @@ fn replay(size: u32) -> Expected {
         .unwrap()
     };
     let initial = snapshot(&mut db);
-    let cases = Sample::ALL
+    let cases = samples
         .iter()
         .map(|sample| {
             let writes = sample.statements();
@@ -75,7 +124,7 @@ fn replay(size: u32) -> Expected {
     Expected { initial, cases }
 }
 
-fn percentile(values: impl Iterator<Item = Duration>, percent: usize) -> u128 {
+pub(super) fn percentile(values: impl Iterator<Item = Duration>, percent: usize) -> u128 {
     let mut values: Vec<_> = values.collect();
     values.sort_unstable();
     let rank = values.len().saturating_mul(percent).div_ceil(100);
@@ -105,7 +154,7 @@ fn release_sales_benchmark() {
     }
     let mut output = io::stdout().lock();
     for size in sizes.split(',').map(|size| size.parse().unwrap()) {
-        let expected = replay(size);
+        let expected = replay(size, &Sample::ALL);
         for peers in peers.split(',').map(|peers| peers.parse().unwrap()) {
             assert!((1..=100).contains(&peers));
             for mode in modes {
@@ -261,25 +310,16 @@ fn benchmark(
                     peak = peak.max(staged.retained_bytes).max(current.retained_bytes);
                     let (peer, client) = &clients[0];
                     let plan = registry.plan(*peer, client.watch).unwrap();
-                    let refreshes = current.refreshes.saturating_sub(staged.refreshes);
-                    let key_probes = current.key_probes.saturating_sub(staged.key_probes);
-                    let sqlite_queries =
-                        current.sqlite_queries.saturating_sub(staged.sqlite_queries);
-                    let reseeds = current.reseeds.saturating_sub(staged.reseeds);
+                    let delta = RefreshDelta::between(staged, current);
+                    let RefreshDelta {
+                        refreshes,
+                        key_probes,
+                        sqlite_queries,
+                        reseeds,
+                        ..
+                    } = delta;
                     write!(details, " bytes={bytes} resets={resets} patches={patches} reset_rows={reset_rows} removes={removes} puts={puts} before_plan={before_plan:?} plan={plan:?} refreshes={refreshes} key_probes={key_probes} sqlite_queries={sqlite_queries} reseeds={reseeds} retained_bytes={} staged_bytes={}", current.retained_bytes, staged.retained_bytes).unwrap();
-                    if reseeds > 0 {
-                        Execution::Recovery
-                    } else if matches!(mode, Mode::SharedSqlite) {
-                        Execution::SharedSqlite
-                    } else if before_plan == Some(WatchPlan::Incremental)
-                        && (plan != WatchPlan::Incremental || sqlite_queries > 0)
-                    {
-                        Execution::GuardedFallback
-                    } else if plan == WatchPlan::Incremental && sqlite_queries == 0 {
-                        Execution::Incremental
-                    } else {
-                        Execution::SqliteFallback
-                    }
+                    delta.execution(before_plan, plan, matches!(mode, Mode::SharedSqlite))
                 } else {
                     Execution::Unobserved
                 };
