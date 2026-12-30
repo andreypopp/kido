@@ -490,13 +490,11 @@ fn random_id(mut entropy: &File) -> io::Result<Uuid> {
 
 fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
-    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
-    db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    configure_expressions(db)?;
     db.busy_timeout(BUSY)?;
     db.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;
-         PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",
+         PRAGMA synchronous=FULL;",
     )?;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
     db.create_scalar_function("gen_random_uuid", 0, flags, move |_| {
@@ -504,6 +502,16 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
             .map(|id| id.to_string())
             .map_err(|_| function_error("cannot generate UUID"))
     })?;
+    Ok(())
+}
+
+/// Everything that changes the result of an expression.
+fn configure_expressions(db: &Connection) -> rusqlite::Result<()> {
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
+    db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
     let pure = flags | FunctionFlags::SQLITE_DETERMINISTIC;
     db.create_scalar_function("koapp_utf8", 1, pure, |ctx| {
         Ok(ctx.get_raw(0).as_str().is_ok())

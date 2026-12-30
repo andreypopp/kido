@@ -110,14 +110,47 @@ fn function_allowed(name: &str, mode: Mode) -> bool {
     match name {
         "date" | "datetime" | "julianday" | "strftime" | "time" | "unixepoch"
         | "gen_random_uuid" => mode == Mode::Execute,
-        "abs" | "avg" | "char" | "coalesce" | "count" | "dense_rank" | "glob" | "group_concat"
-        | "hex" | "ifnull" | "iif" | "instr" | "json" | "json_array" | "json_extract"
-        | "json_group_array" | "json_group_object" | "json_object" | "kodb_timestamp"
-        | "kodb_uuid" | "koapp_utf8" | "length" | "like" | "lower" | "ltrim" | "max" | "min"
-        | "nullif" | "rank" | "replace" | "round" | "row_number" | "rtrim" | "substr"
-        | "substring" | "sum" | "total" | "trim" | "typeof" | "upper" => true,
-        _ => false,
+        "avg" | "count" | "dense_rank" | "group_concat" | "json_group_array"
+        | "json_group_object" | "rank" | "row_number" | "sum" | "total" => true,
+        _ => scalar_function_allowed(name),
     }
+}
+
+/// `min` and `max` are also aggregates when they have one argument.
+pub(super) fn scalar_function_allowed(name: &str) -> bool {
+    matches!(
+        name,
+        "abs"
+            | "char"
+            | "coalesce"
+            | "glob"
+            | "hex"
+            | "ifnull"
+            | "iif"
+            | "instr"
+            | "json"
+            | "json_array"
+            | "json_extract"
+            | "json_object"
+            | "kodb_timestamp"
+            | "kodb_uuid"
+            | "koapp_utf8"
+            | "length"
+            | "like"
+            | "lower"
+            | "ltrim"
+            | "max"
+            | "min"
+            | "nullif"
+            | "replace"
+            | "round"
+            | "rtrim"
+            | "substr"
+            | "substring"
+            | "trim"
+            | "typeof"
+            | "upper"
+    )
 }
 
 fn authorize(

@@ -1660,6 +1660,13 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+SQLite cannot check the progress budget inside one function call. A call
+on very large text can run past the deadline and hold the storage
+worker. For example, one `replace` with a search text of 500 KB on 1 MiB
+of text took between 5 and 8 seconds in a release build. Storage sets no
+size limit to prevent this. The service must limit the text that it
+gives to such a function.
+
 ## Service transaction frames
 
 `ko_app_broker/src/transactions.rs` manages transaction ownership. It
