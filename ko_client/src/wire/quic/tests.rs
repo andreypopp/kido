@@ -13,7 +13,7 @@ use crate::wire::tests::tls::{Fixtures, Key};
 
 pub(crate) struct Peer {
     pub(crate) socket: UdpSocket,
-    pub(crate) config: quiche::Config,
+    config: quiche::Config,
     pub(crate) connection: Option<quiche::Connection>,
     token: Token,
 }

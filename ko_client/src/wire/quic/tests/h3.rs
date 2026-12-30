@@ -993,3 +993,21 @@ fn cancelling_an_h3_open_while_joining_does_not_block_the_next_request() {
     assert_eq!(peer.sending.len(), 1);
     owner.detach(&mut poll, io::ErrorKind::ConnectionReset.into());
 }
+
+#[test]
+fn cancelled_h3_requests_leave_room_for_a_new_one() {
+    let (mut poll, driver, peer, _) = setup(Scenario::Accepted);
+    let (mut owner, access) = Connection::new(driver, &mut poll, "localhost".to_owned()).unwrap();
+    let mut peer = HttpPeer::new(peer);
+    let held: Vec<_> = (0..128)
+        .map(|_| access.open(request("/small")).unwrap())
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while access.open(request("/small")).is_err() {
+        turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
+    }
+    drop(held);
+    let reopened = access.open(request("/small"));
+    owner.detach(&mut poll, io::ErrorKind::Interrupted.into());
+    assert!(reopened.is_ok(), "{reopened:?}");
+}

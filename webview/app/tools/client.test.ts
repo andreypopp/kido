@@ -697,7 +697,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     if (frame.type !== "data") return false;
     switch (frame.op.type) {
       case "define":
-        assert.deepEqual(frame.op.definition.schema.properties, { id: { type: "integer" } });
+        assert.deepEqual(frame.op.definition.schema.properties, { id: { type: "string", format: "uuid" } });
         peer.send({ type: "data", id: frame.id, outcome: { type: "defined" } });
         return true;
       case "execute":
@@ -718,7 +718,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
   const blocked = blockNextWrite(t);
   await service.ready();
   const schema: Definition["schema"] = runInNewContext(`({ type: "object", required: ["id"],
-    additionalProperties: false, properties: { id: { type: "integer" } } })`);
+    additionalProperties: false, properties: { id: { type: "string", format: "uuid" } } })`);
   const withToJson = runInNewContext(`(() => {
     const properties = { id: { type: "integer" } };
     Object.defineProperty(properties, "toJSON", { value() { throw new Error("Do not call toJSON."); } });
@@ -731,7 +731,9 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     properties: { id: { type: "integer", extra: true } } })`);
   const plain = "Table: the schema must be plain JSON data.";
   for (const [invalid, message] of [[withToJson, plain], [withAccessor, plain], [withClass, plain],
-    [unsupported, 'Field "id": keyword "extra" is not supported.']]) {
+    [unsupported, 'Field "id": keyword "extra" is not supported.'],
+    [{ type: "object", properties: {}, required: [], additionalProperties: false },
+      'Field "id": must be the required row id of the table: id: id("unsafe").']]) {
     await assert.rejects(service.define("unsafe", invalid), { name: "TypeError", message });
   }
   const definition = service.define("notes", schema);

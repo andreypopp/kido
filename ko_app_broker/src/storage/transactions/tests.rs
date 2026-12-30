@@ -1302,3 +1302,41 @@ fn a_cancelled_statement_keeps_no_text() {
     let result = cancelled_if::<()>(false, Err(Failure::Invalid), &mut message);
     assert_eq!((result, message), (Err(Failure::Invalid), text()));
 }
+
+#[test]
+fn a_transaction_inserts_rows_with_the_default_row_id() {
+    const NOTE: &str = r#"{"name":"note","schema":{"type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","pattern":"^note_[0-9a-hjkmnp-tv-z]{20}$"},
+        "title":{"type":"string"}},"required":["id","title"]}}"#;
+    let project = Project::new();
+    let mut db = project.open();
+    let notes = owner(&mut db, "notes", NOTE);
+    let mut pool = Pool::open(&mut db).unwrap();
+    let mut slots = pool.slots();
+    assert_eq!(slots.begin(&mut db, key(1)).unwrap(), Ok(()));
+    let mut run = |sql: &str, params| {
+        exec(&mut slots, &mut db, key(1), &notes, sql, params)
+            .unwrap()
+            .unwrap()
+    };
+    let made = run(
+        r#"INSERT INTO "notes.note" (title) VALUES ('a') RETURNING id"#,
+        vec![],
+    );
+    let id = made.rows[0].0[0].clone();
+    assert!(
+        matches!(&id, data::Cell::Text { value } if value.starts_with("note_") && value.len() == 25)
+    );
+    let upserted = run(
+        r#"INSERT INTO "notes.note" (id, title) VALUES ($1, 'b')
+           ON CONFLICT(id) DO UPDATE SET title = excluded.title RETURNING id, title"#,
+        vec![id.clone()],
+    );
+    assert_eq!(upserted.rows, [data::Row(vec![id.clone(), text("b")])]);
+    let new = run(
+        r#"INSERT INTO "notes.note" (title) VALUES ('c') ON CONFLICT DO NOTHING RETURNING id"#,
+        vec![],
+    );
+    assert_ne!(new.rows[0].0[0], id);
+    assert_eq!(end(&mut slots, &mut db, key(1), true).unwrap(), Ok(true));
+}

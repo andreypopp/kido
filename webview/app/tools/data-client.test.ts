@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dataClient, type DataPort, type SqlScalar, type SqlStatement } from "./data-client.ts";
 import { MAX_BATCH, MAX_PARAMS, type DataOperation, type DataResult } from "./data-wire.ts";
-import { nullable, num, obj, opt } from "./definitions.ts";
+import { id, nullable, num, obj, opt } from "./definitions.ts";
 
 type Reset = Extract<DataResult, { type: "reset" }>;
 const reset: Reset = { type: "reset", watch: "1", version: "1", columns: ["n"],
@@ -84,8 +84,7 @@ test("preserves known outcomes and does not replay dispatched writes", async () 
       if (outcome) throw outcome;
       return { type: "defined" };
     });
-    const promise = client.define("table", { type: "object", properties: { n: { type: "integer" } },
-      required: ["n"], additionalProperties: false }, { signal: abort.signal });
+    const promise = client.define("table", obj({ id: id("table") }), { signal: abort.signal });
     if (outcome) await assert.rejects(promise, error => error === failure);
     else await promise;
     assert.deepEqual(calls.map(op => op.type), ["define"]);
@@ -272,17 +271,18 @@ test("limits starting watches and releases a slot on teardown", async () => {
 
 test("sends number columns from the schema builders as they are", async () => {
   const { client, calls } = fake(async () => ({ type: "defined" }));
-  await client.define("t", obj({ a: num(), b: opt(num()), c: nullable(num()), d: opt(nullable(num())) }));
-  await client.define("h", { type: "object", properties: { e: { anyOf: [{ type: "null" }, { type: "number" }] } },
-    required: ["e"], additionalProperties: false });
+  await client.define("t", obj({ id: id("t"), a: num(), b: opt(num()), c: nullable(num()), d: opt(nullable(num())) }));
+  await client.define("h", { type: "object", properties: { id: id("h"), e: { anyOf: [{ type: "null" }, { type: "number" }] } },
+    required: ["id", "e"], additionalProperties: false });
   const number = { type: "number" };
+  const rowId = (table: string) => JSON.parse(JSON.stringify(id(table)));
   const either = { anyOf: [number, { type: "null" }] };
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ type: "define", definition: { name: "t", schema: {
-    type: "object", properties: { a: number, b: number, c: either, d: either },
-    required: ["a", "c"], additionalProperties: false,
+    type: "object", properties: { id: rowId("t"), a: number, b: number, c: either, d: either },
+    required: ["id", "a", "c"], additionalProperties: false,
   } } }, { type: "define", definition: { name: "h", schema: {
-    type: "object", properties: { e: either },
-    required: ["e"], additionalProperties: false,
+    type: "object", properties: { id: rowId("h"), e: either },
+    required: ["id", "e"], additionalProperties: false,
   } } }]);
 });
 

@@ -4,9 +4,11 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use ko_wire::protocol::{
     decode, json,
-    tools::data::{FieldType, Format, Pattern},
+    tools::data::{FieldType, Format},
 };
 use rusqlite::{Connection, functions::FunctionFlags, types::ValueRef};
+
+use super::row_id;
 
 /// NULL passes: NOT NULL is the column's matter.
 fn accepts(kind: &FieldType, value: ValueRef<'_>) -> bool {
@@ -36,7 +38,10 @@ fn accepts(kind: &FieldType, value: ValueRef<'_>) -> bool {
             values.as_ref().is_none_or(|v| v.iter().any(|v| v == value))
                 && min_length.is_none_or(|n| length >= n as usize)
                 && max_length.is_none_or(|n| length <= n as usize)
-                && pattern.is_none_or(|Pattern::NonSpace| has_non_space(value))
+                && pattern.as_deref().is_none_or(|pattern| match pattern {
+                    r"\S" => has_non_space(value),
+                    _ => row_id::table(pattern).is_some_and(|table| row_id::matches(table, value)),
+                })
                 && format.is_none_or(|format| match format {
                     Format::Uuid => uuid(value),
                     Format::DateTime => date_time(value),

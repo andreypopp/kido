@@ -2251,7 +2251,8 @@ in effect from preparation through execution. Service SQL can read and
 write the active service tables, including those of another service.
 It cannot control the transaction, change the schema or access the
 private catalogs. A watch query can only read. It reports its source
-tables and cannot call the clock or generate a random UUID. Each
+tables. A watch shows the value that a function such as `random`,
+`gen_random_uuid` or `new_id` gave at its last refresh. Each
 statement uses either positional question marks or numbered dollar
 parameters. A dollar parameter selects its argument by number, not by
 order of use. Result rows follow the order of the columns. For a
@@ -2279,6 +2280,37 @@ accepts `'name'` as a table name. A literal that comes after `=`, `<`,
 has `USING`, `NATURAL` or a JSON table function and also a literal such
 as `'rtree'` or `'koapp_x'` in another place is refused. Pass such a
 value as a parameter.
+
+### Row ids
+
+A row id is `<table>_` and 20 characters of lower-case Crockford base32,
+for example `todo_01jgc3k9x2v7m4q8t5wz`. The prefix is the table name in
+lower case, without the service. The 20 characters are 100 bits: 48 bits
+of Unix milliseconds and then 52 random bits. Thus the text order of the
+ids of one table is the order of their creation, and new rows go to the
+end of the primary key index.
+
+An app declares the column as `id: id("Todo")`, a string with the
+`pattern` of the table. The column of the own table gets
+`DEFAULT (new_id('todo'))`, so an `INSERT` needs no id. It takes no
+other constraint than the pattern, because that could refuse every
+default id. The pattern of
+another table is refused for `id`. Each other field can use the row id
+pattern of any table, also of one that does not exist. It is not a
+foreign key. `id` with the `format` `uuid` is also accepted and has no
+`DEFAULT`.
+
+`new_id(table)` in SQL and `newId(table)` in TypeScript make an id
+(`ko_app_broker/src/storage/sql/row_id.rs`, `webview/app/row-id.ts`).
+When the clock stands still or goes back, the next id is the last one
+plus a random number of at most 32 bits. The order holds only in one
+process, or in one instance of the module.
+
+A row id shows when its row was made. Where an app must not show this,
+use `gen_random_uuid()` in an ordinary column. `INSERT OR REPLACE`
+without an id makes a new row with a new id. With `OR REPLACE`, an
+explicit NULL id also gets a new id, in `INSERT` and in `UPDATE`,
+because SQLite replaces the NULL with the default.
 
 ### What open checks
 

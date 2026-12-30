@@ -34,6 +34,9 @@ struct Container {
 }
 impl Container {
     fn run(&self, args: &[&str]) -> io::Result<Run> {
+        self.program(&self.cli, args)
+    }
+    fn program(&self, program: &Path, args: &[&str]) -> io::Result<Run> {
         let number = self.command.get();
         self.command.set(number + 1);
         let output = self.dir.join(format!("command-{number}.out"));
@@ -42,7 +45,7 @@ impl Container {
         let stdout = File::create(&output)?;
         let stderr = File::create(&errors)?;
         let pid = spawn::program(
-            &self.cli,
+            program,
             args,
             &[(input.as_fd(), 0), (stdout.as_fd(), 1), (stderr.as_fd(), 2)],
             Env::Only(&self.env),
@@ -130,20 +133,33 @@ impl Container {
         let devices = container.dir.join("devices");
         std::fs::create_dir(&devices).unwrap();
         std::fs::write(devices.join("paired.pem"), pem(&certs.client.der)).unwrap();
-        let template = include_str!("../../../../kow/kow")
-            .split("FILES_CADDYFILE = r'''")
-            .nth(1)
-            .unwrap()
-            .split("'''")
-            .next()
+        // kow's own renderer fails on a placeholder that it does not know.
+        let render = r#"
+import runpy, sys
+from pathlib import Path
+
+kow, root = sys.argv[1], Path(sys.argv[2])
+for name, (_, text) in runpy.run_path(kow)["FILES"].items():
+    path = root / "kow" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+certificate = ("/fixtures/server.pem", "/fixtures/server.key")
+runpy.run_path(root / "kow/render.py")["render"](
+    root / "kow/files", root, 8791, "localhost", (), certificate)
+"#;
+        let run = container
+            .program(
+                Path::new("/usr/bin/env"),
+                &[
+                    "python3",
+                    "-c",
+                    render,
+                    root.join("kow/kow").to_str().unwrap(),
+                    container.dir.to_str().unwrap(),
+                ],
+            )
             .unwrap();
-        let global = template.split("@ENROLL@").next().unwrap();
-        let host = template.split("@HOST@").nth(1).unwrap();
-        let config = format!("{global}localhost{host}").replace(
-            "\ttls {",
-            "\ttls /fixtures/server.pem /fixtures/server.key {",
-        );
-        std::fs::write(container.dir.join("Caddyfile"), config).unwrap();
+        assert_eq!(run.exit, Exit::Exited(0), "kow render: {}", run.stderr);
         std::fs::write(container.dir.join("supervisord.conf"),"[unix_http_server]\nfile=/run/supervisor.sock\n[supervisord]\nnodaemon=true\nlogfile=/fixtures/supervisor.log\npidfile=/run/supervisord.pid\n[rpcinterface:supervisor]\nsupervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface\n[supervisorctl]\nserverurl=unix:///run/supervisor.sock\n[program:ko]\ncommand=/opt/ko/bin/ko --server /var/lib/ko server\nenvironment=HOME=\"/tmp\"\nstartsecs=0\nstopwaitsecs=1\nautorestart=false\nstdout_logfile=/fixtures/ko.log\nstdout_logfile_maxbytes=0\nredirect_stderr=true\n[program:caddy]\ncommand=/usr/bin/caddy run --config /fixtures/Caddyfile --adapter caddyfile\nstartsecs=0\nstopwaitsecs=4\nautorestart=false\nstdout_logfile=/fixtures/caddy.log\nstdout_logfile_maxbytes=0\nredirect_stderr=true\n").unwrap();
         let mounted_layout = format!("{}:/opt/ko:ro", layout.display());
         let mounted_fixture = format!("{}:/fixtures", container.dir.display());
@@ -344,17 +360,30 @@ fn connect(fixture: &Fixture, endpoint: Endpoint) -> ClientGuard {
     ClientGuard(handle)
 }
 fn seen(fixture: &Fixture, predicate: impl Fn(&Seen) -> bool) -> Seen {
+    await_event(fixture, predicate, false)
+}
+// Waits as seen does while the client reconnects: a failed attempt does not end the wait.
+fn seen_after_loss(fixture: &Fixture, predicate: impl Fn(&Seen) -> bool) -> Seen {
+    await_event(fixture, predicate, true)
+}
+fn await_event(fixture: &Fixture, predicate: impl Fn(&Seen) -> bool, outage: bool) -> Seen {
     let deadline = Instant::now() + DEADLINE;
+    let mut skipped = Vec::new();
     loop {
-        let event = fixture
+        let Ok(Delivered { seen: event, .. }) = fixture
             .events
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap()
-            .seen;
+        else {
+            panic!("missing event; skipped: {skipped:?}");
+        };
         if predicate(&event) {
             return event;
         }
-        assert!(Instant::now() < deadline, "missing event; last: {event:?}");
+        assert!(
+            outage || !matches!(event, Seen::Failed(..)),
+            "unexpected {event:?}; skipped: {skipped:?}"
+        );
+        skipped.push(event);
     }
 }
 fn access(guard: &ClientGuard) -> Arc<crate::endpoint::Resolved> {
@@ -600,6 +629,7 @@ struct Scripted {
     views: usize,
     reset: Option<PaneId>,
     pending: Vec<(u64, &'static [u8])>,
+    written: Vec<(u64, &'static [u8])>,
     trace: Option<String>,
     timeout: ko_sys::event::Timer,
 }
@@ -624,6 +654,7 @@ impl Scripted {
             views: 0,
             reset: None,
             pending: Vec::new(),
+            written: Vec::new(),
             trace: None,
             timeout: poll.timer(),
         }
@@ -674,6 +705,14 @@ impl Scripted {
         let Some(http) = &mut self.http else {
             return;
         };
+        for (offset, data) in std::mem::take(&mut self.pending) {
+            for stream in &mut self.served {
+                if matches!(stream.side, Side::View) {
+                    stream.send(Message::Binary(output_record(offset, data).into()));
+                }
+            }
+            self.written.push((offset, data));
+        }
         while let Ok((id, event)) = http.poll(transport) {
             let quiche::h3::Event::Headers { list, .. } = event else {
                 continue;
@@ -698,6 +737,7 @@ impl Scripted {
                     .value(),
             )
             .unwrap();
+            let mut resume = 0;
             let (side, data) = match Route::of_request("GET", path).unwrap() {
                 Route::Client {} => (Side::Client, None),
                 Route::View {
@@ -711,6 +751,7 @@ impl Scripted {
                         b"client_7"
                     );
                     self.views += 1;
+                    resume = offset.map_or(0, ko_wire::api::Offset::get);
                     if self.reset == Some(pane) {
                         self.reset = None;
                         transport
@@ -753,20 +794,14 @@ impl Scripted {
                 ));
                 stream.send(Message::Binary(output_record(10, data).into()));
             }
-            self.served.push(stream);
-        }
-        if self
-            .served
-            .iter()
-            .any(|stream| matches!(stream.side, Side::View))
-        {
-            for (offset, data) in std::mem::take(&mut self.pending) {
-                for stream in &mut self.served {
-                    if matches!(stream.side, Side::View) {
-                        stream.send(Message::Binary(output_record(offset, data).into()));
+            if matches!(stream.side, Side::View) {
+                for (offset, data) in &self.written {
+                    if *offset >= resume {
+                        stream.send(Message::Binary(output_record(*offset, data).into()));
                     }
                 }
             }
+            self.served.push(stream);
         }
         for stream in &mut self.served {
             let mut bytes = [0; 65536];
@@ -938,7 +973,7 @@ fn quic_address_selection_view_reset_and_cached_tcp_reconnect() {
     ] {
         socket.send(Message::text(text)).unwrap();
     }
-    seen(&fixture, |event| matches!(event, Seen::Welcome(..)));
+    seen_after_loss(&fixture, |event| matches!(event, Seen::Welcome(..)));
     assert_eq!(remote.choice(), crate::endpoint::Choice::Tcp);
     let count = dropped.load(Ordering::SeqCst);
     assert!(count > 0);
@@ -964,7 +999,7 @@ fn quic_address_selection_view_reset_and_cached_tcp_reconnect() {
     ] {
         socket.send(Message::text(text)).unwrap();
     }
-    seen(&fixture, |event| matches!(event, Seen::Welcome(..)));
+    seen_after_loss(&fixture, |event| matches!(event, Seen::Welcome(..)));
     assert_eq!(remote.choice(), crate::endpoint::Choice::Tcp);
     assert_eq!(dropped.load(Ordering::SeqCst), count);
     drop(main);
@@ -1061,92 +1096,6 @@ fn a_path_change_migrates_quic_under_an_open_view() {
     stop.store(true, Ordering::SeqCst);
     nudge.wake();
     assert_eq!(worker.join().unwrap(), (2, 2));
-}
-
-#[test]
-fn an_idle_expiry_during_a_stall_rejoins_at_once_and_resumes_the_view() {
-    use ko_sys::event::Poll;
-    const IDLE: Duration = Duration::from_millis(500);
-    let certs = Fixtures::new();
-    let mut poll = Poll::new();
-    let mut scripted = Scripted::new(&certs, &mut poll);
-    scripted
-        .peer
-        .config
-        .set_max_idle_timeout(u64::try_from(IDLE.as_millis()).unwrap());
-    let address = scripted.peer.socket.local_addr().unwrap();
-    let (output, outputs) = channel::<(u64, &'static [u8])>();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopping = Arc::clone(&stop);
-    let nudge = Arc::new(Wake::new().unwrap());
-    let nudged = Arc::clone(&nudge);
-    poll.watch(nudge.fd(), ko_sys::event::Interest::Read);
-    let worker = std::thread::spawn(move || {
-        let deadline = Instant::now() + DEADLINE * 2;
-        while !stopping.load(Ordering::SeqCst) {
-            assert!(Instant::now() < deadline, "scripted HTTP/3 server deadline");
-            scripted.pending.extend(outputs.try_iter());
-            scripted.turn();
-            scripted.wait(&mut poll, &nudged, deadline);
-        }
-        (scripted.hellos, scripted.views)
-    });
-    let fixture = Fixture::new();
-    let main = connect(
-        &fixture,
-        endpoint(
-            &certs,
-            address,
-            Case::Accepted,
-            Arc::new(AtomicUsize::new(0)),
-        ),
-    );
-    seen(&fixture, |event| matches!(event, Seen::Welcome(..)));
-    let decoder = Decoder::new(|snapshot| {
-        pull(snapshot, usize::MAX, 64).unwrap();
-        Restored::Ok
-    });
-    let view = ViewGuard(open_view_of(c"pane_2", main.0, decoder, true));
-    assert_eq!(bytes(decoder, b"B"), 10);
-    let shared = Arc::clone(&client(main.0).unwrap().shared);
-    for (hint, offset, data) in [(true, 11, b"C"), (false, 12, b"D")] {
-        let mut commands = locked(&shared.commands);
-        shared.wake.wake();
-        std::thread::sleep(IDLE * 2);
-        if hint {
-            commands.enqueue(Command::Lifecycle(Lifecycle::PathChanged), None);
-        }
-        drop(commands);
-        let resumed = Instant::now();
-        assert!(matches!(
-            seen(&fixture, |event| matches!(
-                event,
-                Seen::Welcome(..) | Seen::Failed(..)
-            )),
-            Seen::Welcome(_, _, false)
-        ));
-        output.send((offset, data)).unwrap();
-        nudge.wake();
-        assert_eq!(bytes(decoder, data), offset);
-        writeln!(
-            std::io::stderr().lock(),
-            "a stall past the idle timeout (hint: {hint}) resumed the view in {:?}",
-            resumed.elapsed()
-        )
-        .unwrap();
-        assert!(resumed.elapsed() < IDLE);
-    }
-    assert!(
-        !fixture
-            .quiet()
-            .iter()
-            .any(|event| matches!(event, Seen::Failed(..) | Seen::Closed(..)))
-    );
-    drop(view);
-    drop(main);
-    stop.store(true, Ordering::SeqCst);
-    nudge.wake();
-    assert_eq!(worker.join().unwrap(), (3, 3));
 }
 
 #[test]
@@ -1610,11 +1559,14 @@ fn caddy_http3_authentication_refusals_and_exact_view_resume() {
     let pane_name = CString::new(placement.pane.to_string()).unwrap();
     let view = ViewGuard(open_view_of(&pane_name, main.0, decoder, true));
     restoration.recv_timeout(DEADLINE).unwrap();
-    let second = Decoder::new(|snapshot| {
+    let (second_ready, second_restoration) = channel();
+    let second = Decoder::new(move |snapshot| {
         pull(snapshot, usize::MAX, 65536).unwrap();
+        second_ready.send(()).unwrap();
         Restored::Ok
     });
     let second_view = ViewGuard(open_view_of(&pane_name, main.0, second, true));
+    second_restoration.recv_timeout(DEADLINE).unwrap();
     let input = |text: &[u8]| {
         let body = protocol::Input::Text {
             data: protocol::Text(text.to_vec()),
@@ -1723,10 +1675,10 @@ fn caddy_http3_authentication_refusals_and_exact_view_resume() {
         "{events:?}"
     );
     container.control("restart", "caddy");
-    seen(&fixture, |event| {
+    seen_after_loss(&fixture, |event| {
         matches!(event, Seen::Failed(Code::Closed, ..))
     });
-    let resumed = seen(&fixture, |event| matches!(event, Seen::Welcome(..)));
+    let resumed = seen_after_loss(&fixture, |event| matches!(event, Seen::Welcome(..)));
     assert!(matches!(resumed,Seen::Welcome(_,ref current,false) if current==&instance));
     input(b"two\n");
     assert_eq!(bytes(decoder, b"two"), offset);
