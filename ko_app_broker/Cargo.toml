@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 ko_sys = { path = "../ko_sys" }
-ko_wire = { path = "../ko_wire" }
+ko_wire = { path = "../ko_wire", features = ["koapp"] }
 libc.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
