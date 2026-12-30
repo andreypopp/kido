@@ -13,7 +13,7 @@ use super::{
     Access, CapturePhase, Changes, Charge, Recorded,
     reused::{Callback, Manifest, Method, Recording, projection},
 };
-use crate::storage::{Database, TxnFailure, function_error, watch::Registry};
+use crate::storage::{Database, TxnFailure, cancel::Cancel, function_error, watch::Registry};
 
 #[cfg(test)]
 use super::super::{execute_batch_checked, execute_checked};
@@ -80,6 +80,7 @@ impl Database {
     ) -> Result<WriteResult<T>, TxnFailure<WriteError<E>>> {
         let id = self.id();
         let schema = self.store.schema.transaction();
+        let cancel = self.store.cancel.clone();
         phase.emit(CapturePhase::Entry);
         let result = self
             .store
@@ -94,7 +95,7 @@ impl Database {
                 let (plan, write) = job;
                 let write = write.ok_or(WriteError::InvalidInput)?;
                 let WriteResult { value, capture } = capture
-                    .write(tx, &compiled, plan, registry, write, &mut phase)
+                    .write(tx, &compiled, plan, registry, (write, &cancel), &mut phase)
                     .map_err(WriteError::Query)?;
                 let value = preflight(value).map_err(WriteError::Preflight)?;
                 Ok(WriteResult { value, capture })
@@ -313,12 +314,13 @@ impl Write<'_> {
         self,
         query: &QueryContext<'_, '_>,
         bytes: &mut usize,
+        cancel: &Cancel,
     ) -> Result<Vec<QueryResult>, QueryError> {
         match self {
             Self::One(statement) => query
                 .run(statement, Mode::Execute, bytes)
                 .map(|result| vec![result]),
-            Self::Batch(statements) => query.run_batch(statements, bytes),
+            Self::Batch(statements) => query.run_batch(statements, bytes, cancel),
         }
     }
 }
@@ -403,7 +405,7 @@ impl CaptureTxn<'_> {
         compiled: &Compiled,
         plan: Plan,
         registry: &mut Registry,
-        write: Write<'_>,
+        (write, cancel): (Write<'_>, &Cancel),
         phase: &mut Observer<'_>,
     ) -> Result<WriteResult<Vec<QueryResult>>, QueryError> {
         use CapturePhase::*;
@@ -476,7 +478,7 @@ impl CaptureTxn<'_> {
                 Method::Heap => {
                     manifest.arm_heap(tx).map_err(QueryError::Storage)?;
                     phase.emit(Armed);
-                    let results = write.checked(&query, &mut bytes)?;
+                    let results = write.checked(&query, &mut bytes, cancel)?;
                     phase.emit(Executed);
                     let changes = manifest.finish_heap(tx).map_err(QueryError::Storage)?;
                     (results, (changes, registry.allowance().charge()))
@@ -487,7 +489,7 @@ impl CaptureTxn<'_> {
                         .arm(manifest, registry.allowance())
                         .map_err(QueryError::Storage)?;
                     phase.emit(Armed);
-                    let results = write.checked(&query, &mut bytes)?;
+                    let results = write.checked(&query, &mut bytes, cancel)?;
                     phase.emit(Executed);
                     (results, armed.finish().map_err(QueryError::Storage)?)
                 }
@@ -508,7 +510,7 @@ impl CaptureTxn<'_> {
         let query = QueryContext::with_capture(tx, compiled, Access::Baseline(accessors))
             .map_err(QueryError::Storage)?;
         phase.emit(Armed);
-        let results = write.checked(&query, &mut bytes)?;
+        let results = write.checked(&query, &mut bytes, cancel)?;
         phase.emit(Executed);
         let changes = query.finish_baseline().map_err(QueryError::Storage)?;
         phase.emit(Finished);

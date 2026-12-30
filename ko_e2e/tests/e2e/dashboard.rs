@@ -1493,6 +1493,49 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
 }
 
 #[test]
+fn dashboard_concurrent_requests_wait_in_the_service() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("ledger.ts"),
+        r#"
+        import { writeFileSync } from "node:fs";
+        import { enrollAndConnect, id, obj, str } from "ko:app/tools";
+        export async function main() {
+          const ledger = await enrollAndConnect("ledger");
+          await ledger.define("entry", obj({ id: id("entry"), note: str() }));
+          await ledger.ready();
+          const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
+          const count = `SELECT count(*) AS n FROM "ledger.entry"`;
+          const run = async () => {
+            await Promise.all(Array.from({ length: 400 }, (_, i) =>
+              ledger.execute(i % 2 ? count : insert, i % 2 ? [] : ["one"])));
+            await ledger.executeBatch(Array.from({ length: 200 }, () => ({ sql: insert, params: ["batch"] })));
+            await Promise.all(Array.from({ length: 100 }, () => ledger.transact(async tx => {
+              await Promise.all([tx.execute(insert, ["a"]), tx.execute(insert, ["b"])]);
+            })));
+            return (await ledger.execute(count)).rows;
+          };
+          void run().then(rows => writeFileSync("done", JSON.stringify(rows)),
+            error => writeFileSync("done", String(error.stack)));
+        }
+    "#,
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("the concurrent requests", || {
+        fs::read_to_string(project.join("done")).is_ok_and(|report| !report.is_empty())
+    });
+    assert_eq!(
+        fs::read_to_string(project.join("done")).unwrap(),
+        r#"[{"n":600}]"#
+    );
+    dashboard.stop();
+}
+
+#[test]
 fn dashboard_service_host_does_not_outlive_a_killed_broker() {
     // The loop and the child end by themselves too, so that a failed test leaves no process.
     for (case, main_thread, limit) in [
