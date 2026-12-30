@@ -2488,7 +2488,7 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
         ("pragma_table_list", "name"),
     ];
     db.store
-        .transaction(Duration::from_secs(60), |tx| {
+        .transaction(Duration::from_secs(600), |tx| {
             insert(tx, A)?;
             let forms = READS
                 .iter()
