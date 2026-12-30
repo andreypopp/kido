@@ -1,5 +1,10 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use rusqlite::{Transaction, config::DbConfig};
+use uuid::Uuid;
+
+use super::{function_error, read_id};
+
 mod capture;
 mod codec;
 mod query;
@@ -10,13 +15,11 @@ pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{
     Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,
 };
-pub(super) use schema::{DEFINITIONS_DDL, validate_contents};
+pub(super) use schema::{DEFINITIONS_DDL, validate_contents, verify_owner};
 pub use schema::{
     Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
     active_definitions, define,
 };
-
-use rusqlite::{Transaction, config::DbConfig};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Rejection {
@@ -40,9 +43,6 @@ impl From<Rejection> for rusqlite::Error {
         Self::UserFunctionError(Box::new(error))
     }
 }
-use uuid::Uuid;
-
-use super::{function_error, read_id};
 
 pub fn execute(
     tx: &Transaction<'_>,

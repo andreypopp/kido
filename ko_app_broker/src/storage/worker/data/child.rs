@@ -6,13 +6,19 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use ko_sys::event::Interest;
-use ko_wire::protocol::tools::{Service, data::{Operation, Outcome, Version, Watch}};
+use ko_wire::protocol::tools::{
+    Service,
+    data::{Operation, Outcome, Version, Watch},
+};
 use uuid::Uuid;
 
 use super::frame::{Input, Output};
 use super::job::{self, Next};
 use super::{Failure, Reply, Request, invalid};
-use crate::storage::{Database, watch::{Peer, Registry}};
+use crate::storage::{
+    Database,
+    watch::{Peer, Registry},
+};
 
 const PARKED: usize = 128;
 const PER_PEER: usize = 16;
@@ -33,6 +39,7 @@ struct Prepared {
 #[derive(Debug)]
 enum Decision {
     Waiting,
+    Cleanup,
     Dispatch,
 }
 
@@ -66,8 +73,14 @@ impl AsFd for Child {
 impl Child {
     pub(in crate::storage::worker) fn new(stream: UnixStream, database: Uuid) -> Self {
         Self {
-            stream, registry: Registry::new(database), input: Input::default(), output: None,
-            control: VecDeque::new(), staged: None, parked: BTreeMap::new(), sample: None,
+            stream,
+            registry: Registry::new(database),
+            input: Input::default(),
+            output: None,
+            control: VecDeque::new(),
+            staged: None,
+            parked: BTreeMap::new(),
+            sample: None,
             previous: None,
         }
     }
@@ -77,33 +90,64 @@ impl Child {
     }
 
     pub(in crate::storage::worker) fn deadline(&self, sql: bool) -> Option<Instant> {
-        let work = self.output.is_none() && (!self.control.is_empty() || sql && self.staged.as_ref().is_some_and(|job| matches!(job.decision, Decision::Dispatch)));
+        let work = self.output.is_none()
+            && (!self.control.is_empty()
+                || sql
+                    && self
+                        .staged
+                        .as_ref()
+                        .is_some_and(|job| matches!(job.decision, Decision::Dispatch))
+                || sql && self.parked.values().any(|entry| self.needs_refresh(entry)));
         [
             (self.input.buffered() || work).then(Instant::now),
             self.input.deadline(),
             self.output.as_ref().map(|(_, end)| *end),
             self.staged.as_ref().map(|job| job.end),
-            (self.output.is_none() && sql).then(|| self.sample).flatten(),
-            (self.output.is_none() && sql).then(|| self.parked.values().map(|waiter| waiter.cutoff).min()).flatten(),
-        ].into_iter().flatten().min()
+            (self.output.is_none() && sql)
+                .then(|| self.sample)
+                .flatten(),
+            (self.output.is_none() && sql)
+                .then(|| self.parked.values().map(|waiter| waiter.cutoff).min())
+                .flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
-    pub(in crate::storage::worker) fn turn(&mut self, database: &mut Database, timeout: Duration, sql: bool) -> io::Result<()> {
+    pub(in crate::storage::worker) fn turn(
+        &mut self,
+        database: &mut Database,
+        timeout: Duration,
+        sql: bool,
+    ) -> io::Result<()> {
         let now = Instant::now();
         if self.staged.as_ref().is_some_and(|job| job.end <= now) {
             return Err(io::ErrorKind::TimedOut.into());
         }
         if let Some((output, end)) = &mut self.output {
-            if *end <= now { return Err(io::ErrorKind::TimedOut.into()) }
-            if output.write(&self.stream)? { self.output = None; }
+            if *end <= now {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if output.write(&self.stream)? {
+                self.output = None;
+            }
         }
         self.read(timeout)?;
-        if self.output.is_some() { return Ok(()) }
+        if self.output.is_some() {
+            return Ok(());
+        }
         if let Some((sequence, kind)) = self.control.pop_front() {
             return self.send(Reply::Error { sequence, kind }, timeout);
         }
-        if !sql { return Ok(()) }
-        if self.staged.as_ref().is_some_and(|job| matches!(job.decision, Decision::Dispatch)) {
+        if !sql {
+            return Ok(());
+        }
+        if self
+            .staged
+            .as_ref()
+            .is_some_and(|job| matches!(job.decision, Decision::Dispatch))
+        {
             let job = self.staged.take().ok_or_else(invalid)?;
             return self.dispatch(database, job, timeout);
         }
@@ -111,18 +155,30 @@ impl Child {
             self.sample = None;
             return Ok(());
         }
+        if let Some((&sequence, _)) = self
+            .parked
+            .iter()
+            .find(|(_, entry)| entry.cutoff <= now || self.needs_refresh(entry))
+        {
+            return self.refresh(database, sequence, now, timeout);
+        }
         if self.sample.is_some_and(|end| end <= now) {
             job::sample(database, &mut self.registry)?;
             self.sample = Some(super::super::until(SAMPLE_TIME)?);
         }
-        self.refresh(database, now, timeout)
+        Ok(())
     }
 
     fn read(&mut self, timeout: Duration) -> io::Result<()> {
-        if let Some(job) = self.staged.as_mut().filter(|job| matches!(job.decision, Decision::Waiting)) {
+        if let Some(job) = self
+            .staged
+            .as_mut()
+            .filter(|job| matches!(job.decision, Decision::Waiting))
+        {
             match self.input.byte(&self.stream)? {
                 None => (),
                 Some(b'+') => job.decision = Decision::Dispatch,
+                Some(b'!') => job.decision = Decision::Cleanup,
                 Some(b'-') => {
                     let sequence = job.sequence;
                     self.staged = None;
@@ -132,16 +188,48 @@ impl Child {
             }
             return Ok(());
         }
-        match self.input.record(&self.stream, timeout)? {
-            Some(Request::Prepare { sequence, peer, actor, op }) => {
-                if self.staged.is_some() || Some(sequence) <= self.previous { return Err(invalid()) }
+        let request = self.input.record(&self.stream, timeout)?;
+        if request.is_some()
+            && let Some(job) = self
+                .staged
+                .as_mut()
+                .filter(|job| matches!(job.decision, Decision::Cleanup))
+        {
+            match &request {
+                Some(Request::Cancel { target }) if *target != job.sequence => (),
+                Some(Request::Retire { peer }) if *peer != job.peer => (),
+                _ => return Err(invalid()),
+            }
+            job.decision = Decision::Waiting;
+        }
+        match request {
+            Some(Request::Prepare {
+                sequence,
+                peer,
+                actor,
+                op,
+            }) => {
+                if self.staged.is_some() || Some(sequence) <= self.previous {
+                    return Err(invalid());
+                }
                 self.previous = Some(sequence);
-                self.staged = Some(Prepared { sequence, peer, actor, op, decision: Decision::Waiting, end: super::super::until(DECISION_TIME)? });
+                self.staged = Some(Prepared {
+                    sequence,
+                    peer,
+                    actor,
+                    op,
+                    decision: Decision::Waiting,
+                    end: super::super::until(DECISION_TIME)?,
+                });
             }
             Some(Request::Cancel { target }) => {
                 if self.parked.remove(&target).is_some() {
                     self.cancelled(target)?;
-                } else if self.staged.as_ref().is_some_and(|job| job.sequence == target) {
+                } else if self
+                    .staged
+                    .as_ref()
+                    .is_some_and(|job| job.sequence == target)
+                {
                     self.staged = None;
                     self.cancelled(target)?;
                 }
@@ -160,60 +248,133 @@ impl Child {
     }
 
     fn cancelled(&mut self, sequence: NonZeroU64) -> io::Result<()> {
-        if self.control.len() >= PARKED.saturating_add(1) { return Err(invalid()) }
-        self.control.push_back((sequence, Failure::Cancelled));
-        Ok(())
+        push_cancelled(&mut self.control, sequence)
     }
 
     fn cancel_waiters(&mut self, peer: NonZeroU64, watch: Option<Watch>) -> io::Result<()> {
-        let mut removed = self.parked.extract_if(.., |_, entry| entry.peer == peer && watch.is_none_or(|watch| entry.watch == watch));
-        let sequences: Vec<_> = removed.by_ref().map(|(sequence, _)| sequence).collect();
-        drop(removed);
-        for sequence in sequences { self.cancelled(sequence)?; }
+        for (sequence, _) in self.parked.extract_if(.., |_, entry| {
+            entry.peer == peer && watch.is_none_or(|watch| entry.watch == watch)
+        }) {
+            push_cancelled(&mut self.control, sequence)?;
+        }
         Ok(())
     }
 
-    fn dispatch(&mut self, database: &mut Database, job: Prepared, timeout: Duration) -> io::Result<()> {
-        let Prepared { sequence, peer, actor, op, .. } = job;
+    fn dispatch(
+        &mut self,
+        database: &mut Database,
+        job: Prepared,
+        timeout: Duration,
+    ) -> io::Result<()> {
+        let Prepared {
+            sequence,
+            peer,
+            actor,
+            op,
+            ..
+        } = job;
         match op {
             Operation::Unwatch { watch } => {
                 self.registry.unwatch(Peer::new(peer), watch);
                 self.cancel_waiters(peer, Some(watch))?;
-                self.send(Reply::Result { sequence, outcome: Outcome::Unwatched { watch } }, timeout)
+                self.send(
+                    Reply::Result {
+                        sequence,
+                        outcome: Outcome::Unwatched { watch },
+                    },
+                    timeout,
+                )
             }
             Operation::Next { watch, after } => {
                 let same_peer = self.parked.values().filter(|entry| entry.peer == peer);
-                if self.parked.len() >= PARKED || same_peer.clone().count() >= PER_PEER || same_peer.clone().any(|entry| entry.watch == watch) {
-                    return self.send(Reply::Error { sequence, kind: Failure::Busy }, timeout);
+                if self.parked.len() >= PARKED
+                    || same_peer.clone().count() >= PER_PEER
+                    || same_peer.clone().any(|entry| entry.watch == watch)
+                {
+                    return self.send(
+                        Reply::Error {
+                            sequence,
+                            kind: Failure::Busy,
+                        },
+                        timeout,
+                    );
                 }
-                match job::next(database, &mut self.registry, Peer::new(peer), &actor, watch, after)? {
+                match job::next(
+                    database,
+                    &mut self.registry,
+                    Peer::new(peer),
+                    &actor,
+                    sequence,
+                    (watch, after),
+                )? {
                     Next::Current(_) => {
-                        self.parked.insert(sequence, Waiter { peer, actor, watch, after, cutoff: super::super::until(WAIT_TIME)? });
-                        if self.sample.is_none() { self.sample = Some(super::super::until(SAMPLE_TIME)?); }
+                        self.parked.insert(
+                            sequence,
+                            Waiter {
+                                peer,
+                                actor,
+                                watch,
+                                after,
+                                cutoff: super::super::until(WAIT_TIME)?,
+                            },
+                        );
+                        if self.sample.is_none() {
+                            self.sample = Some(super::super::until(SAMPLE_TIME)?);
+                        }
                         self.send(Reply::Parked { sequence }, timeout)
                     }
-                    Next::Ready(outcome) => self.send(Reply::Result { sequence, outcome }, timeout),
+                    Next::Ready(output) => self.queue(output, timeout),
                     Next::Error(kind) => self.send(Reply::Error { sequence, kind }, timeout),
                 }
             }
-            op => self.queue(job::execute(database, &mut self.registry, sequence, Peer::new(peer), &actor, op)?, timeout),
+            op => {
+                let output = job::execute(
+                    database,
+                    &mut self.registry,
+                    sequence,
+                    Peer::new(peer),
+                    &actor,
+                    op,
+                )?;
+                self.queue(output, timeout)
+            }
         }
     }
 
-    fn refresh(&mut self, database: &mut Database, now: Instant, timeout: Duration) -> io::Result<()> {
-        let mut eligible = None;
-        for (&sequence, entry) in &self.parked {
-            if entry.cutoff <= now || self.registry.needs_refresh(Peer::new(entry.peer), entry.watch, entry.after).unwrap_or(true) {
-                eligible = Some(sequence);
-                break;
-            }
-        }
-        let Some(sequence) = eligible else { return Ok(()) };
+    fn needs_refresh(&self, waiter: &Waiter) -> bool {
+        self.registry
+            .needs_refresh(Peer::new(waiter.peer), waiter.watch, waiter.after)
+            .unwrap_or(true)
+    }
+
+    fn refresh(
+        &mut self,
+        database: &mut Database,
+        sequence: NonZeroU64,
+        now: Instant,
+        timeout: Duration,
+    ) -> io::Result<()> {
         let entry = self.parked.get(&sequence).ok_or_else(invalid)?;
-        let reply = match job::next(database, &mut self.registry, Peer::new(entry.peer), &entry.actor, entry.watch, entry.after)? {
-            Next::Current(version) if entry.cutoff <= now => Reply::Result { sequence, outcome: Outcome::Idle { watch: entry.watch, version } },
+        let reply = match job::next(
+            database,
+            &mut self.registry,
+            Peer::new(entry.peer),
+            &entry.actor,
+            sequence,
+            (entry.watch, entry.after),
+        )? {
+            Next::Current(version) if entry.cutoff <= now => Reply::Result {
+                sequence,
+                outcome: Outcome::Idle {
+                    watch: entry.watch,
+                    version,
+                },
+            },
             Next::Current(_) => return Ok(()),
-            Next::Ready(outcome) => Reply::Result { sequence, outcome },
+            Next::Ready(output) => {
+                self.parked.remove(&sequence);
+                return self.queue(output, timeout);
+            }
             Next::Error(kind) => Reply::Error { sequence, kind },
         };
         self.parked.remove(&sequence);
@@ -225,8 +386,21 @@ impl Child {
     }
 
     fn queue(&mut self, output: Output, timeout: Duration) -> io::Result<()> {
-        if self.output.is_some() { return Err(invalid()) }
+        if self.output.is_some() {
+            return Err(invalid());
+        }
         self.output = Some((output, super::super::until(timeout)?));
         Ok(())
     }
+}
+
+fn push_cancelled(
+    control: &mut VecDeque<(NonZeroU64, Failure)>,
+    sequence: NonZeroU64,
+) -> io::Result<()> {
+    if control.len() >= PARKED.saturating_add(1) {
+        return Err(invalid());
+    }
+    control.push_back((sequence, Failure::Cancelled));
+    Ok(())
 }
