@@ -36,6 +36,9 @@ fn read(row: &Row<'_>) -> rusqlite::Result<TableDescription> {
     {
         return Err(function_error("invalid table owner"));
     }
+    // Shown as the service declared it. SQL takes both spellings.
+    let name = TableName::try_from(format!("{}.{}", owner.name.as_ref(), definition.name))
+        .map_err(function_error)?;
     Ok(TableDescription {
         name,
         owner,
@@ -164,7 +167,11 @@ pub(in crate::storage) fn describe(
     name: &TableName,
 ) -> rusqlite::Result<Result<TableDescription, Failure>> {
     Ok(tx
-        .query_row(&format!("{READ} WHERE source = ?1"), [name.as_ref()], read)
+        .query_row(
+            &format!("{READ} WHERE source = ?1"),
+            [name.as_ref().to_ascii_lowercase()],
+            read,
+        )
         .optional()?
         .ok_or(Failure::Unavailable))
 }
@@ -231,15 +238,15 @@ mod tests {
         let sales = owner(&mut db, "sales");
         define(&mut db, &sales, "Order", "Purchases");
         define(&mut db, &sales, "Invoice", "Bills");
-        assert_eq!(names(&mut db, ""), ["sales.invoice", "sales.order"]);
-        assert_eq!(names(&mut db, "purCHASE"), ["sales.order"]);
+        assert_eq!(names(&mut db, ""), ["sales.Invoice", "sales.Order"]);
+        assert_eq!(names(&mut db, "purCHASE"), ["sales.Order"]);
         assert_eq!(
             names(&mut db, "payment dead"),
-            ["sales.invoice", "sales.order"]
+            ["sales.Invoice", "sales.Order"]
         );
         assert!(names(&mut db, "absent").is_empty());
         define(&mut db, &sales, "Order", "Sales orders");
-        assert_eq!(names(&mut db, "sales orders"), ["sales.order"]);
+        assert_eq!(names(&mut db, "sales orders"), ["sales.Order"]);
 
         db.store
             .transaction(Duration::from_secs(8), |tx| {
@@ -279,6 +286,15 @@ mod tests {
                         .and_then(|field| { annotations(field.kind())[1] }),
                     Some("Payment Deadline")
                 );
+                for spelling in ["sales.Order", "sales.ORDER"] {
+                    assert_eq!(describe(tx, &name(spelling))?.unwrap(), order);
+                }
+                assert_eq!(order.name.as_ref(), "sales.Order");
+                let select = sql::Statement {
+                    sql: format!(r#"SELECT id FROM "{}""#, order.name.as_ref()),
+                    params: Vec::new(),
+                };
+                sql::execute_checked(tx, &select, sql::Mode::Execute).unwrap();
                 assert!(matches!(
                     describe(tx, &name("sales.absent"))?,
                     Err(Failure::Unavailable)

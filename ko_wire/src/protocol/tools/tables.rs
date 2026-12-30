@@ -15,15 +15,17 @@ const NESTED_BYTES: usize = super::MAX_FRAME_BYTES - 64 * 1024;
 
 /// The name of a table in SQL: `service.table`. A service with a suffix defines no table.
 fn table_name(s: &str) -> bool {
-    let word = |s: &str, max: usize, first: fn(u8) -> bool| {
-        s.len() <= max
-            && s.bytes().next().is_some_and(first)
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    };
     s.split_once('.').is_some_and(|(service, table)| {
-        word(service, 48, |b| b.is_ascii_lowercase())
-            && word(table, 63, |b| b.is_ascii_lowercase() || b == b'_')
+        let mut service_bytes = service.bytes();
+        let mut table_bytes = table.bytes();
+        service.len() <= 48
+            && service_bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+            && service_bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && table.len() <= 63
+            && table_bytes
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && table_bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
     })
 }
 
@@ -31,7 +33,7 @@ checked!(
     TableName,
     String,
     |s: &String| table_name(s),
-    json_schema!({"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}\\.[a-z_][a-z0-9_]{0,62}$"}),
+    json_schema!({"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}\\.[A-Za-z_][A-Za-z0-9_]{0,62}$"}),
     Debug
 );
 
