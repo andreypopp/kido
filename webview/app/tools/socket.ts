@@ -132,7 +132,7 @@ export class ToolsSocket {
   #blocked = false;
   #phase: Phase = "hello";
   #next = 1;
-  readonly signal = this.#stop.signal;
+  readonly signal: AbortSignal = this.#stop.signal;
   readonly closed: Promise<void>;
 
   constructor(path: SocketPath) {

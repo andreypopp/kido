@@ -157,7 +157,11 @@ export function paneDiscovery(facts: Readonly<PaneFacts>) {
   };
 
   return {
-    async discover(signal?: AbortSignal) {
+    async discover(signal?: AbortSignal): Promise<{
+      socket: ReturnType<typeof socketPath>;
+      hello: Readonly<Hello>;
+      accept(welcome: Welcome): void;
+    }> {
       const deadline = performance.now() + 5000;
       const probe = async (route: "/version" | "/layout") => {
         checkActive();

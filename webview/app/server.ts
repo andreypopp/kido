@@ -14,7 +14,6 @@ import { findOnPath } from "./path.ts";
 import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
 import { RpcError, voicePaths, type Upload } from "./types.ts";
 import type { Voice } from "./voice.ts";
-import type { pageTools } from "./tools/page-server.ts";
 
 const MAX_TARGET = 8192;
 const MAX_BODY = 1024 * 1024;
@@ -78,11 +77,22 @@ function parameters(list: unknown, url: URL, values: number, signal: AbortSignal
 
 export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void; voices: Set<ServerResponse>; stopScope?: "build" };
 
-type PageTools = NonNullable<ReturnType<typeof pageTools>>;
+export interface PageToolsRoute {
+  readonly path: string;
+  document(request: IncomingMessage, html: string): string;
+  request(request: IncomingMessage, response: ServerResponse): Promise<void>;
+  retire(): Promise<void>;
+}
+
+export interface PageTools {
+  readonly ko: string;
+  close(): Promise<void>;
+  build(build: string, previous?: Promise<void>): PageToolsRoute;
+}
 type PageToolsFactory = (env: Readonly<NodeJS.ProcessEnv>, signal: AbortSignal) => PageTools | undefined;
 
 function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, tree?: RpcTree,
-  tools?: ReturnType<PageTools["build"]>) {
+  tools?: PageToolsRoute) {
   const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
   return {
     handle(request: IncomingMessage, response: ServerResponse): boolean {
@@ -109,7 +119,7 @@ export function dispatcher(modules: Record<string, Module>, build: string, idleM
 }
 
 async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree,
-  tools?: ReturnType<PageTools["build"]>) {
+  tools?: PageToolsRoute) {
   const url = new URL(target, "http://localhost");
   if (url.pathname === "/@rpc/@dev") {
     if (!development || request.method !== "GET") { response.writeHead(404).end(); return; }
@@ -667,7 +677,7 @@ export function rpcAdmission() {
   const pending = new Set<() => void>();
   let lifetime: AbortController | undefined;
   return {
-    get signal() {
+    get signal(): AbortSignal {
       lifetime ??= new AbortController();
       if (state === "stopped") lifetime.abort();
       return lifetime.signal;

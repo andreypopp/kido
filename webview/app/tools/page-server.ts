@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { findOnPath } from "../path.ts";
+import type { PageTools, PageToolsRoute } from "../server.ts";
 import { servicePort, type ServicePort } from "./client.ts";
 import { paneClient } from "./pane-client.ts";
 import { pageToolsMarker, pageToolsPath } from "./page-entry.ts";
@@ -17,7 +18,7 @@ function reply(response: ServerResponse, status: number, body: unknown) {
   if (!response.destroyed) response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(body));
 }
 
-export function pageTools(env: Readonly<NodeJS.ProcessEnv>, name: string, signal: AbortSignal) {
+export function pageTools(env: Readonly<NodeJS.ProcessEnv>, name: string, signal: AbortSignal): PageTools | undefined {
   const { KO_SOCKET, KO_PANE, KO_PANE_TOKEN, HOME, XDG_STATE_HOME, PATH } = env;
   if (!KO_SOCKET || !KO_PANE || !KO_PANE_TOKEN || !PATH) return;
   const explicit = findOnPath("ko", PATH.split(delimiter).filter(isAbsolute).join(delimiter));
@@ -39,7 +40,7 @@ export function pageTools(env: Readonly<NodeJS.ProcessEnv>, name: string, signal
   };
 }
 
-export function pageToolsRoute(build: string, pane: string, connect: (signal: AbortSignal) => Promise<ServicePort>, previous?: Promise<void>) {
+export function pageToolsRoute(build: string, pane: string, connect: (signal: AbortSignal) => Promise<ServicePort>, previous?: Promise<void>): PageToolsRoute {
   const key = randomBytes(32);
   const stop = new AbortController();
   const watches = new Map<string, Handle>();
