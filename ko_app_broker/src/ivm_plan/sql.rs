@@ -1,3 +1,5 @@
+use super::{Atom, Comparison, Predicate, Test};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token<'a> {
     Word(&'a str),
@@ -7,8 +9,9 @@ enum Token<'a> {
     Open,
     Close,
     Star,
-    Equal,
-    GreaterOrEqual,
+    Compare(Comparison),
+    Integer(i64),
+    Text(&'a str),
     Param,
     Named(usize),
 }
@@ -32,9 +35,45 @@ fn lex(mut sql: &str) -> Option<Vec<(Token<'_>, &str)>> {
             "(" => (Token::Open, rest),
             ")" => (Token::Close, rest),
             "*" => (Token::Star, rest),
-            "=" => (Token::Equal, rest),
+            "=" => (
+                Token::Compare(Comparison::Equal),
+                rest.strip_prefix('=').unwrap_or(rest),
+            ),
             "?" => (Token::Param, rest),
-            ">" => (Token::GreaterOrEqual, rest.strip_prefix('=')?),
+            "!" => (
+                Token::Compare(Comparison::NotEqual),
+                rest.strip_prefix('=')?,
+            ),
+            ">" => rest
+                .strip_prefix('=')
+                .map_or((Token::Compare(Comparison::Greater), rest), |tail| {
+                    (Token::Compare(Comparison::GreaterOrEqual), tail)
+                }),
+            "<" => {
+                if let Some(tail) = rest.strip_prefix('=') {
+                    (Token::Compare(Comparison::LessOrEqual), tail)
+                } else if let Some(tail) = rest.strip_prefix('>') {
+                    (Token::Compare(Comparison::NotEqual), tail)
+                } else {
+                    (Token::Compare(Comparison::Less), rest)
+                }
+            }
+            "'" => {
+                let (text, tail) = rest.split_once('\'')?;
+                if text.contains('\0') || tail.starts_with('\'') {
+                    return None;
+                }
+                (Token::Text(text), tail)
+            }
+            _ if first == "-" || first == "+" || first.bytes().all(|b| b.is_ascii_digit()) => {
+                let len = rest
+                    .bytes()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count()
+                    .checked_add(1)?;
+                let (integer, tail) = sql.split_at_checked(len)?;
+                (Token::Integer(integer.parse().ok()?), tail)
+            }
             "$" => {
                 let len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
                 let (digits, tail) = rest.split_at_checked(len)?;
@@ -93,7 +132,7 @@ pub(super) struct Column<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Expr<'a> {
     Direct(Column<'a>),
-    Count,
+    Count(Option<Column<'a>>),
     Sum(Column<'a>),
 }
 
@@ -119,18 +158,16 @@ pub(super) struct Join<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Value {
+pub(super) enum Value<'a> {
     Param,
     Named(usize),
-    False,
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(&'a str),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Filter<'a> {
-    pub column: Column<'a>,
-    pub comparison: super::Comparison,
-    pub value: Value,
-}
+pub(super) type Filter<'a> = Predicate<Atom<Column<'a>, Value<'a>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Order<'a> {
@@ -148,6 +185,7 @@ pub(super) struct Select<'a> {
     pub filters: Vec<Filter<'a>>,
     pub group: Vec<Column<'a>>,
     pub order: Vec<Order<'a>>,
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -194,9 +232,15 @@ impl<'a> Parser<'a> {
                     "ON",
                     "WHERE",
                     "AND",
+                    "OR",
+                    "IS",
+                    "NOT",
+                    "IN",
                     "GROUP",
                     "BY",
                     "ORDER",
+                    "LIMIT",
+                    "OFFSET",
                     "ASC",
                     "DESC",
                     "NULLS",
@@ -241,6 +285,83 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn value(&mut self) -> Option<Value<'a>> {
+        match self.current()? {
+            Token::Word(_) if self.keyword("TRUE") => return Some(Value::Bool(true)),
+            Token::Word(_) if self.keyword("FALSE") => return Some(Value::Bool(false)),
+            Token::Word(_) if self.keyword("NULL") => return Some(Value::Null),
+            _ => (),
+        }
+        Some(match self.tokens.next()?.0 {
+            Token::Param => Value::Param,
+            Token::Named(index) => Value::Named(index),
+            Token::Integer(value) => Value::Int(value),
+            Token::Text(value) => Value::Text(value),
+            _ => return None,
+        })
+    }
+
+    fn or(&mut self, depth: usize) -> Option<Filter<'a>> {
+        let first = self.and(depth)?;
+        if !self.keyword("OR") {
+            return Some(first);
+        }
+        let mut terms = vec![first];
+        loop {
+            terms.push(self.and(depth)?);
+            if !self.keyword("OR") {
+                return Some(Predicate::Or(terms));
+            }
+        }
+    }
+
+    fn and(&mut self, depth: usize) -> Option<Filter<'a>> {
+        let first = self.atom(depth)?;
+        if !self.keyword("AND") {
+            return Some(first);
+        }
+        let mut terms = vec![first];
+        loop {
+            terms.push(self.atom(depth)?);
+            if !self.keyword("AND") {
+                return Some(Predicate::And(terms));
+            }
+        }
+    }
+
+    fn atom(&mut self, depth: usize) -> Option<Filter<'a>> {
+        if depth > 16 {
+            return None;
+        }
+        if self.take(Token::Open) {
+            let term = self.or(depth.checked_add(1)?)?;
+            return self.take(Token::Close).then_some(term);
+        }
+        let column = self.column()?;
+        let test = if self.keyword("IS") {
+            let negated = self.keyword("NOT");
+            self.keyword("NULL").then_some(())?;
+            Test::Null { negated }
+        } else if self.keyword("IN") {
+            self.take(Token::Open).then_some(())?;
+            let mut values = Vec::new();
+            loop {
+                values.push(self.value()?);
+                if !self.take(Token::Comma) {
+                    break;
+                }
+            }
+            self.take(Token::Close).then_some(())?;
+            Test::In(values)
+        } else {
+            let Token::Compare(op) = self.tokens.next()?.0 else {
+                return None;
+            };
+            Test::Compare(op, self.value()?)
+        };
+        Some(Predicate::Atom(Atom { column, test }))
+    }
+
     fn source(&mut self) -> Option<Source<'a>> {
         Some(Source {
             name: self.name(true)?,
@@ -266,7 +387,11 @@ impl<'a> Parser<'a> {
             };
             self.take(Token::Open);
             let expr = if count {
-                self.take(Token::Star).then_some(Expr::Count)?
+                Expr::Count(if self.take(Token::Star) {
+                    None
+                } else {
+                    Some(self.column()?)
+                })
             } else {
                 Expr::Sum(self.column()?)
             };
@@ -343,7 +468,7 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
         let source = p.source()?;
         p.keyword("ON").then_some(())?;
         let lhs = p.column()?;
-        p.take(Token::Equal).then_some(())?;
+        p.take(Token::Compare(Comparison::Equal)).then_some(())?;
         let rhs = p.column()?;
         joins.push(Join {
             kind,
@@ -352,39 +477,14 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
             rhs,
         });
     }
-    let mut filters = Vec::new();
-    if p.keyword("WHERE") {
-        loop {
-            let column = p.column()?;
-            let comparison = if p.take(Token::Equal) {
-                super::Comparison::Equal
-            } else if p.take(Token::GreaterOrEqual) {
-                super::Comparison::GreaterOrEqual
-            } else {
-                return None;
-            };
-            let value = match p.current()? {
-                Token::Param => {
-                    p.tokens.next();
-                    Value::Param
-                }
-                Token::Named(index) => {
-                    p.tokens.next();
-                    Value::Named(index)
-                }
-                _ if p.keyword("FALSE") => Value::False,
-                _ => return None,
-            };
-            filters.push(Filter {
-                column,
-                comparison,
-                value,
-            });
-            if !p.keyword("AND") {
-                break;
-            }
+    let filters = if p.keyword("WHERE") {
+        match p.or(0)? {
+            Predicate::And(terms) => terms,
+            term => vec![term],
         }
-    }
+    } else {
+        Vec::new()
+    };
     let mut group = Vec::new();
     if p.keyword("GROUP") {
         p.keyword("BY").then_some(())?;
@@ -405,6 +505,14 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
             }
         }
     }
+    let limit = if p.keyword("LIMIT") {
+        let Token::Integer(limit) = p.tokens.next()?.0 else {
+            return None;
+        };
+        Some(usize::try_from(limit).ok()?)
+    } else {
+        None
+    };
     p.current().is_none().then_some(Select {
         distinct,
         projection,
@@ -413,5 +521,6 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
         filters,
         group,
         order,
+        limit,
     })
 }

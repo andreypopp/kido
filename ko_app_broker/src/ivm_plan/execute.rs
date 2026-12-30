@@ -2,11 +2,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::rc::Rc;
 
-use super::{Column, Comparison, JoinKind, Kind, Operand, ParameterKind, Source, SourceSpec};
+use super::{
+    Atom, Column, Comparison, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
+    SourceSpec, Test,
+};
 use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Ordered};
 
 mod chain;
 mod layout;
+mod multi_group;
+mod prefix;
 use layout::{Layout, Rows, SortKey};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,7 +74,8 @@ impl Default for Limits {
 struct Input {
     pk: usize,
     columns: Vec<(Kind, bool)>,
-    filters: Vec<(usize, Comparison, Value)>,
+    filters: Vec<Atom<usize, Value>>,
+    filter_cost: usize,
 }
 
 impl Input {
@@ -92,15 +98,31 @@ impl Input {
                 return Err(Error::InvalidValue);
             }
         }
-        Ok(self.filters.iter().all(|(index, cmp, rhs)| {
-            row.get(*index).is_some_and(|lhs| {
-                *lhs != Value::Null
-                    && match cmp {
-                        Comparison::Equal => lhs == rhs,
-                        Comparison::GreaterOrEqual => lhs >= rhs,
-                    }
-            })
+        Ok(self.filters.iter().all(|atom| {
+            row.get(atom.column)
+                .is_some_and(|value| atom.test.accepts(value))
         }))
+    }
+}
+
+impl Test<Value> {
+    fn accepts(&self, value: &Value) -> bool {
+        let comparable = |rhs: &Value| *value != Value::Null && *rhs != Value::Null;
+        match self {
+            Self::Compare(op, rhs) => {
+                comparable(rhs)
+                    && match op {
+                        Comparison::Equal => value == rhs,
+                        Comparison::NotEqual => value != rhs,
+                        Comparison::Less => value < rhs,
+                        Comparison::LessOrEqual => value <= rhs,
+                        Comparison::Greater => value > rhs,
+                        Comparison::GreaterOrEqual => value >= rhs,
+                    }
+            }
+            Self::Null { negated } => (*value == Value::Null) != *negated,
+            Self::In(values) => values.iter().any(|rhs| comparable(rhs) && value == rhs),
+        }
     }
 }
 
@@ -121,6 +143,7 @@ pub struct Executable {
     inputs: Vec<Input>,
     layout: Layout,
     joins: Joins,
+    prefix: Option<prefix::Prefix>,
     limits: Limits,
     metadata: usize,
     base: usize,
@@ -154,7 +177,7 @@ impl Executable {
                 .binary_search(&column.index)
                 .ok()
         };
-        let layout = Layout::compile(&plan, slot)?;
+        let mut layout = Layout::compile(&plan, slot)?;
         let mut metadata = 0usize;
         let mut base = 2048usize;
         let mut inputs = Vec::new();
@@ -181,19 +204,45 @@ impl Executable {
                 pk,
                 columns,
                 filters: Vec::new(),
+                filter_cost: 0,
             });
         }
-        for filter in &plan.filters {
-            let value = match filter.value {
-                Operand::Parameter(index) => params.get(index)?.clone(),
-                Operand::Bool(value) => Value::Bool(value),
-            };
-            base = base.checked_add(128)?.checked_add(text_len(&value))?;
-            inputs.get_mut(filter.column.source)?.filters.push((
-                slot(filter.column)?,
-                filter.comparison,
-                value,
-            ));
+        let outer = plan.joins.iter().any(|join| join.kind == JoinKind::Left);
+        for filter in plan.filters {
+            let mut size = 0usize;
+            let filter = filter.map(&mut |atom| {
+                size = size.checked_add(128)?;
+                let test = atom.test.map(|operand| {
+                    let value = match operand {
+                        Operand::Parameter(index) => params.get(index)?.clone(),
+                        Operand::Bool(value) => Value::Bool(value),
+                        Operand::Integer(value) => Value::Integer(value),
+                        Operand::Text(value) => Value::Text(value.into()),
+                        Operand::Null => Value::Null,
+                    };
+                    size = size.checked_add(64)?.checked_add(text_len(&value))?;
+                    Some(value)
+                })?;
+                Some(Atom {
+                    column: Column {
+                        index: slot(atom.column)?,
+                        ..atom.column
+                    },
+                    test,
+                })
+            })?;
+            base = base.checked_add(size)?;
+            match filter {
+                Predicate::Atom(atom) if !outer => {
+                    let input = inputs.get_mut(atom.column.source)?;
+                    input.filter_cost = input.filter_cost.checked_add(size)?;
+                    input.filters.push(Atom {
+                        column: atom.column.index,
+                        test: atom.test,
+                    });
+                }
+                filter => layout.add_filter(filter, size)?,
+            }
         }
         let joins = match plan.joins.as_slice() {
             [] => Joins::None,
@@ -223,12 +272,22 @@ impl Executable {
             metadata = metadata.checked_add(label_charge(name)?)?;
         }
         base = base.checked_add(metadata)?.checked_add(stage_cost)?;
+        let prefix = if let Some(limit) = plan.limit {
+            if limit > limits.result_rows {
+                return None;
+            }
+            base = base.checked_add(limit.checked_mul(192)?)?;
+            Some(prefix::Prefix::new(limit))
+        } else {
+            None
+        };
         Some(Self {
             sources: plan.sources,
             columns,
             inputs,
             layout,
             joins,
+            prefix,
             limits,
             metadata,
             base,
@@ -359,9 +418,21 @@ fn pair_budget(limit: usize, deltas: usize, max_pairs: usize) -> Result<usize, E
     ))
 }
 
+fn allocate_key(next: &mut u64) -> Result<Key, Error> {
+    *next = next.checked_add(1).ok_or(Error::Overflow)?;
+    Key::new(*next).ok_or(Error::Overflow)
+}
+
 impl Live {
     pub fn rows(&self) -> impl Iterator<Item = (Key, &Row)> {
-        self.ordered.iter().map(|(_, (key, row))| (*key, row))
+        let prefix = self.plan.prefix.as_ref();
+        self.ordered
+            .iter()
+            .take(prefix.map_or(usize::MAX, |prefix| prefix.limit))
+            .filter_map(move |(sort, (key, row))| match prefix {
+                Some(prefix) => prefix.key(sort).map(|key| (key, row)),
+                None => Some((*key, row)),
+            })
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -419,6 +490,8 @@ impl Live {
                 .checked_add(256)
                 .and_then(|size| size.checked_add(id.len()))
                 .ok_or(Error::Overflow)?;
+            let spec = self.plan.inputs.get(source).ok_or(Error::InvalidValue)?;
+            spend(&mut delta_space, spec.filter_cost)?;
             let mut available = delta_space;
             spend(&mut available, overdraft)?;
             spend(&mut available, seen_bytes)?;
@@ -428,7 +501,6 @@ impl Live {
             if !seen.insert((source, id.clone())) || (seed && current.is_none()) {
                 return Err(Error::InvalidValue);
             }
-            let spec = self.plan.inputs.get(source).ok_or(Error::InvalidValue)?;
             let cache = self.cache.get_mut(source).ok_or(Error::InvalidValue)?;
             let current = match current {
                 Some(row) if spec.accepts(&id, &row)? => Some(row),
@@ -449,6 +521,9 @@ impl Live {
                     2,
                 )?;
                 spend(&mut delta_space, INPUT_DELTA_BYTES)?;
+                if matches!(self.plan.joins, Joins::Chain(_)) {
+                    chain::charge_input(&mut delta_space, row)?;
+                }
                 if weight == -1 {
                     spend(&mut delta_space, bytes)?;
                 }
@@ -516,6 +591,7 @@ impl Live {
                 &mut retained,
                 self.retained,
                 limits,
+                self.plan.layout.width().ok_or(Error::Overflow)?,
             )?)
         } else {
             None
@@ -538,7 +614,7 @@ impl Live {
         let sink = self.plan.layout.project(
             rows,
             &mut retained,
-            delta_space,
+            &mut delta_space,
             self.plan.stage_cost,
             mode,
         )?;
@@ -564,13 +640,12 @@ impl Live {
             let key = match weight {
                 -1 => {
                     let (key, _) = self.ordered.get(sort).ok_or(Error::InvalidOrderKey)?;
-                    remove.push(*key);
+                    if self.plan.prefix.is_none() {
+                        remove.push(*key);
+                    }
                     *key
                 }
-                1 => {
-                    self.next_key = self.next_key.checked_add(1).ok_or(Error::Overflow)?;
-                    Key::new(self.next_key).ok_or(Error::Overflow)?
-                }
+                1 => allocate_key(&mut self.next_key)?,
                 _ => return Err(Error::InvalidOrderKey),
             };
             ordered.add((sort.clone(), (key, row.clone())), weight)?;
@@ -589,6 +664,15 @@ impl Live {
         self.retained = retained.apply(self.retained, limits.retained_bytes)?;
         let ordered = ordered.finish()?;
         self.ordered.step(&ordered)?;
+        if let Some(prefix) = &mut self.plan.prefix {
+            let edits = prefix.update(
+                &self.ordered,
+                &ordered,
+                &mut self.next_key,
+                &mut delta_space,
+            )?;
+            return Ok((self, edits));
+        }
         let put = if seed {
             Vec::new()
         } else {

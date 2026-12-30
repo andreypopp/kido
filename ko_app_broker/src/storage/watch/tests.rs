@@ -1025,6 +1025,241 @@ fn check_self_join(direct: bool) {
         .unwrap();
 }
 
+fn check_sql_extensions<const N: usize>(queries: [(Statement, WatchPlan); N], updates: &[&[&str]]) {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    let mut clients = queries.each_ref().map(|(query, _)| {
+        Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ))
+    });
+    for commands in std::iter::once(None).chain(updates.iter().copied().map(Some)) {
+        if let Some(commands) = commands {
+            let statements = commands
+                .iter()
+                .map(|sql| statement(sql, vec![]))
+                .collect::<Vec<_>>();
+            let (_, changes, images) = db
+                .capture_write_projected(&service, &mut registry, &statements)
+                .unwrap();
+            registry.commit_projected(changes, images);
+        }
+        db.store
+            .transaction(WAIT, |tx| {
+                for ((query, expected), client) in queries.iter().zip(&mut clients) {
+                    client.apply(
+                        registry
+                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .unwrap(),
+                    );
+                    assert_eq!(
+                        registry.plan(peer(1), client.watch).unwrap(),
+                        *expected,
+                        "{}",
+                        query.sql
+                    );
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn typed_predicates_match_sqlite_including_left_padding() {
+    use WatchPlan::{Incremental, Sqlite};
+    check_sql_extensions(
+        [
+            (
+                statement(
+                    r#"SELECT id FROM "sales.order" WHERE (status IN ('open','CLOSED',NULL) AND amountCents >= +1 AND amountCents <> 100) OR dueAt IS NOT NULL AND amountCents < 400 ORDER BY id"#,
+                    vec![],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT id FROM "sales.order" WHERE status != $2 OR status < $2 AND status <= $2 AND amountCents > $1 ORDER BY id"#,
+                    vec![Scalar::Integer(-1), Scalar::Text("open".into())],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT id FROM "sales.order" WHERE status >= $1 OR dueAt IS NULL ORDER BY id"#,
+                    vec![Scalar::Null],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id WHERE c.id IS NULL OR c.region = 'East' ORDER BY o.id"#,
+                    vec![],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT id FROM "sales.order" WHERE amountCents = '100' ORDER BY id"#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+        ],
+        &[
+            &[
+                r#"UPDATE "sales.customer" SET region='Never'"#,
+                r#"UPDATE "sales.order" SET amountCents=99,status='CLOSED',dueAt=NULL"#,
+            ],
+            &[
+                r#"DELETE FROM "sales.customer""#,
+                r#"UPDATE "sales.order" SET amountCents=100,status='closed'"#,
+            ],
+        ],
+    );
+}
+
+#[test]
+fn multi_aggregate_watches_match_sqlite_through_null_and_empty_groups() {
+    use WatchPlan::{Incremental, Sqlite};
+    check_sql_extensions(
+        [
+            (
+                statement(
+                    r#"SELECT c.region, count(*) AS n, count(*) AS repeat, count(o.dueAt) AS planned, sum(o.amountCents) AS total, sum(o.amountCents) AS again FROM "sales.customer" AS c LEFT JOIN "sales.order" AS o ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+                    vec![],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT count(o.id) AS orders, count(c.id) AS customers, sum(o.amountCents) AS total, sum(p.amountCents) AS other FROM "sales.order" AS o JOIN "sales.order" AS p ON p.customerId=o.customerId LEFT JOIN "sales.customer" AS c ON c.id=o.customerId"#,
+                    vec![],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT count(DISTINCT amountCents) AS sizes FROM "sales.order""#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+        ],
+        &[
+            &[r#"UPDATE "sales.order" SET amountCents=44,dueAt=NULL"#],
+            &[r#"DELETE FROM "sales.order""#],
+            &[r#"DELETE FROM "sales.customer""#],
+        ],
+    );
+}
+
+#[test]
+fn ordered_limit_hides_tail_edits_and_assigns_new_keys_on_reentry() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let write = |db: &mut Database, registry: &mut Registry, sql| {
+        let (_, changes, images) = db
+            .capture_write_projected(&service, registry, &[statement(sql, vec![])])
+            .unwrap();
+        registry.commit_projected(changes, images);
+    };
+    write(
+        &mut db,
+        &mut registry,
+        r#"INSERT INTO "sales.customer" (id,name,region) VALUES
+      ('00000000-0000-4000-8000-000000000001','first','Same'),
+      ('00000000-0000-4000-8000-000000000002','second','Same'),
+      ('00000000-0000-4000-8000-000000000003','tail','Same')"#,
+    );
+    let query = statement(
+        r#"SELECT name FROM "sales.customer" ORDER BY region,id LIMIT 1"#,
+        vec![],
+    );
+    let zero = statement(
+        r#"SELECT name FROM "sales.customer" ORDER BY id LIMIT 0"#,
+        vec![],
+    );
+    let offset = statement(
+        r#"SELECT name FROM "sales.customer" ORDER BY id LIMIT 1 OFFSET 1"#,
+        vec![],
+    );
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let mut empty = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        zero.clone(),
+    ));
+    let mut fallback = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        offset.clone(),
+    ));
+    let first = client.items.first().unwrap().key;
+    let start = client.version;
+    let empty_version = empty.version;
+    let mut seen = BTreeSet::from([first]);
+    for (sql, name) in [
+        (
+            r#"UPDATE "sales.customer" SET region='Z' WHERE name='tail'"#,
+            "first",
+        ),
+        (
+            r#"UPDATE "sales.customer" SET region='A' WHERE name='second'"#,
+            "second",
+        ),
+        (
+            r#"DELETE FROM "sales.customer" WHERE name='second'"#,
+            "first",
+        ),
+        (r#"DELETE FROM "sales.customer" WHERE name='first'"#, "tail"),
+    ] {
+        write(&mut db, &mut registry, sql);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client, plan) in [
+                    (&query, &mut client, WatchPlan::Incremental),
+                    (&zero, &mut empty, WatchPlan::Incremental),
+                    (&offset, &mut fallback, WatchPlan::Sqlite),
+                ] {
+                    client.apply(
+                        registry
+                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .unwrap(),
+                    );
+                    assert_eq!(registry.plan(peer(1), client.watch).unwrap(), plan);
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let item = client.items.first().unwrap();
+        assert_eq!(item.row.0, [Cell::Text { value: name.into() }]);
+        if sql.contains("SET region='Z'") {
+            assert_eq!((client.version, item.key), (start, first));
+        } else {
+            assert!(seen.insert(item.key), "the prefix reused a retired key");
+        }
+        assert_eq!(empty.version, empty_version);
+    }
+}
+
 #[test]
 fn chained_and_left_joins_match_sqlite_on_each_committed_snapshot() {
     let project = Project::new();
@@ -1265,7 +1500,25 @@ fn expanded_primary_keys_force_a_bounded_reset() {
     client.apply(next);
     assert_eq!(registry.stats().key_probes, 0);
     assert_eq!(registry.stats().reseeds, 1);
+    let prefix = statement(
+        r#"SELECT id FROM "sales.customer" ORDER BY id LIMIT 1"#,
+        vec![],
+    );
+    let bounded = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        prefix.clone(),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), bounded.watch).unwrap(),
+        WatchPlan::Sqlite
+    );
     db.store
-        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .transaction(WAIT, |tx| {
+            oracle(tx, &query, &client)?;
+            oracle(tx, &prefix, &bounded)
+        })
         .unwrap();
 }

@@ -78,20 +78,24 @@ impl<K: Ord + Clone, L: Ord + Clone, R: Ord + Clone> Join<K, L, R> {
         right: &Batch<(K, R)>,
         mut max_pairs: usize,
     ) -> Result<Batch<(L, R)>, Error> {
-        self.step_counted(left, right, &mut max_pairs)
+        self.step_with(left, right, |_, _| {
+            max_pairs = max_pairs.checked_sub(1).ok_or(Error::WorkLimit)?;
+            Ok(())
+        })
     }
 
-    pub(crate) fn step_counted(
+    pub(crate) fn step_with(
         &mut self,
         left: &Batch<(K, L)>,
         right: &Batch<(K, R)>,
-        remaining: &mut usize,
+        mut debit: impl FnMut(&L, &R) -> Result<(), Error>,
     ) -> Result<Batch<(L, R)>, Error> {
         let left_updates = stage(&self.left, left)?;
         let right_updates = stage(&self.right, right)?;
         let mut output = BTreeMap::new();
         self.pairs(&left_updates, &right_updates, |l, r, left, right| {
-            emit(&mut output, (l, r), left, right, remaining)
+            debit(l, r)?;
+            emit(&mut output, (l, r), left, right)
         })?;
         let output = narrow(output, |(l, r)| (l.clone(), r.clone()))?;
         apply(&mut self.left, left_updates);
@@ -99,18 +103,23 @@ impl<K: Ord + Clone, L: Ord + Clone, R: Ord + Clone> Join<K, L, R> {
         Ok(output)
     }
 
-    pub(crate) fn step_left_counted(
+    pub(crate) fn step_left_with(
         &mut self,
         left: &Batch<(K, L)>,
         right: &Batch<(K, R)>,
-        remaining: &mut usize,
+        mut debit: impl FnMut(&L, Option<&R>) -> Result<(), Error>,
     ) -> Result<Batch<(L, Option<R>)>, Error> {
         let left_updates = stage(&self.left, left)?;
         let right_updates = stage(&self.right, right)?;
         let mut output = BTreeMap::new();
         self.pairs(&left_updates, &right_updates, |l, r, left, right| {
-            emit(&mut output, (l, Some(r)), left, right, remaining)
+            debit(l, Some(r))?;
+            emit(&mut output, (l, Some(r)), left, right)
         })?;
+        let mut pad = |row, left, right| {
+            debit(row, None)?;
+            emit(&mut output, (row, None), left, right)
+        };
         let keys = left_updates.keys().chain(
             right_updates
                 .keys()
@@ -132,17 +141,17 @@ impl<K: Ord + Clone, L: Ord + Clone, R: Ord + Clone> Join<K, L, R> {
             match (before, after) {
                 (false, false) => {
                     for (&row, change) in left_changes.into_iter().flatten() {
-                        emit(&mut output, (row, None), change.weight, 1, remaining)?;
+                        pad(row, change.weight, 1)?;
                     }
                 }
                 (false, true) => {
                     for (row, &weight) in self.left.get(key).into_iter().flatten() {
-                        emit(&mut output, (row, None), weight, -1, remaining)?;
+                        pad(row, weight, -1)?;
                     }
                 }
                 (true, false) => {
                     for (row, weight) in next_left(self.left.get(key), left_changes) {
-                        emit(&mut output, (row, None), weight, 1, remaining)?;
+                        pad(row, weight, 1)?;
                     }
                 }
                 (true, true) => (),
@@ -206,9 +215,7 @@ fn emit<O: Ord>(
     row: O,
     left: i64,
     right: i64,
-    remaining: &mut usize,
 ) -> Result<(), Error> {
-    *remaining = remaining.checked_sub(1).ok_or(Error::WorkLimit)?;
     let weight = i128::from(left)
         .checked_mul(i128::from(right))
         .ok_or(Error::Overflow)?;

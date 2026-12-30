@@ -107,17 +107,22 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   semicolon are outside the incremental grammar.
 - Use a single `SELECT` with up to four table inputs. Each `JOIN` or
   `INNER JOIN` adds one table. At most one join can be `LEFT JOIN` or
-  `LEFT OUTER JOIN`. A query with a left join and a `WHERE` clause
-  uses SQLite. Each `ON` clause must compare one qualified column from
-  the new table with one from an earlier input, with `=` and the same
-  column kind. Give the inputs different names. A self-join needs aliases.
-- Select columns, `COUNT(*)` or one `SUM` of a nonnegative integer
-  column. Use `AS` for aliases. With grouping, select only group
-  columns and aggregates. A global aggregate needs no order clause.
+  `LEFT OUTER JOIN`. Each `ON` clause must compare one qualified column
+  from the new table with one from an earlier input. Use equality and
+  the same column kind. Give the inputs different names. A self-join
+  needs aliases.
+- Select columns, `COUNT(*)`, `COUNT(column)` or `SUM(column)`. A sum
+  needs a nonnegative integer column. A query can combine several
+  counts and sums. Use `AS` for aliases. With grouping, select only
+  group columns and aggregates. A global aggregate has no order clause.
   `DISTINCT` applies only to a projection without grouping or aggregates.
-- Combine filters with `AND`. Use `column = parameter`,
-  `integer_column >= parameter` or `boolean_column = FALSE`. A bound
-  value must match the column kind. Null and real parameters use SQLite.
+- Combine `WHERE` terms with `AND`, `OR` and up to 16 levels of
+  parentheses. Compare a column to a value with `=`, `==`, `!=`, `<>`,
+  `<`, `<=`, `>` or `>=`. A term can also test `IS NULL`, `IS NOT NULL`
+  or `IN` with a list of values. Use typed parameters, signed decimal
+  integers, single-quoted text without escaped quotes, `TRUE`, `FALSE`
+  or `NULL`. Non-null values must match the column kind. Real values,
+  conversions between kinds and general negation use SQLite.
 - Supply a total order. For one table, include its primary key. For
   joins, include all input primary keys. For a single inner join, the
   primary key of one side suffices when the join uses the primary key
@@ -126,6 +131,10 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   output, order by all group columns and no other columns. For
   `DISTINCT`, the order columns must be exactly the selected columns.
   Order terms can specify direction and null placement.
+- With a total `ORDER BY`, `LIMIT` can be a nonnegative integer
+  constant up to 10,000. A bound limit or an offset uses SQLite. The
+  entire ordered result, including rows outside the visible prefix,
+  must fit the incremental result limits.
 
 These are eligibility conditions, not a second SQL dialect for clients.
 The compiler can decline a query, for example if names are ambiguous,
