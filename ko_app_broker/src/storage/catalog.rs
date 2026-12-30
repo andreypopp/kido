@@ -172,13 +172,9 @@ impl<'a> CatalogWrites<'a> {
                     pragma_value,
                 } => match pragma_name {
                     "foreign_key_list" => true,
-                    "database_list"
-                    | "user_version"
-                    | "foreign_keys"
-                    | "recursive_triggers"
-                    | "ignore_check_constraints"
-                    | "trusted_schema"
-                    | "writable_schema" => pragma_value.is_none(),
+                    "database_list" | "user_version" | "schema_version" | "module_list" => {
+                        pragma_value.is_none()
+                    }
                     _ => false,
                 },
                 _ => false,
