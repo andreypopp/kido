@@ -18,7 +18,7 @@ use crate::storage::{
 };
 
 use super::frame::Output;
-use super::{Failure, Reply, ToolOp, invalid};
+use super::{Failure, Reply, TABLES_TOO_LARGE, ToolOp, invalid};
 
 /// For the SQL of a watch.
 const BUDGET: Duration = Duration::from_secs(2);
@@ -144,9 +144,12 @@ fn kind_of(error: Error) -> Rejection {
         Some(ErrorCode::OperationInterrupted | ErrorCode::AuthorizationForStatementDenied) => {
             Rejection::Job(Failure::Refused)
         }
-        Some(ErrorCode::Unknown | ErrorCode::TypeMismatch | ErrorCode::TooBig) => {
-            Rejection::Job(Failure::Invalid)
-        }
+        Some(
+            ErrorCode::Unknown
+            | ErrorCode::TypeMismatch
+            | ErrorCode::TooBig
+            | ErrorCode::ParameterOutOfRange,
+        ) => Rejection::Job(Failure::Invalid),
         None if matches!(
             error,
             Error::SqlInputError { .. }
@@ -162,17 +165,29 @@ fn kind_of(error: Error) -> Rejection {
 }
 
 fn definition_error(error: Error) -> Rejection {
-    // The one place for a text of `define`: a `sql::Rejection` has none, so the app gets the
-    // fixed text of the kind.
+    let kind = |kind: sql::Rejection| match kind {
+        sql::Rejection::Invalid => Failure::Invalid,
+        sql::Rejection::Conflict => Failure::Conflict,
+    };
     if let Error::UserFunctionError(source) = &error
-        && let Some(kind) = source.downcast_ref::<sql::Rejection>()
+        && let Some(refused) = source.downcast_ref::<sql::Refused>()
     {
-        return Rejection::Job(match kind {
-            sql::Rejection::Invalid => Failure::Invalid,
-            sql::Rejection::Conflict => Failure::Conflict,
-        });
+        let kind = kind(refused.kind);
+        return match Message::try_from(refused.text.clone()) {
+            Ok(text) => Rejection::Statement(kind, text),
+            Err(_) => Rejection::Job(kind),
+        };
     }
-    verified(error)
+    if let Error::UserFunctionError(source) = &error
+        && let Some(&refused) = source.downcast_ref::<sql::Rejection>()
+    {
+        return Rejection::Job(kind(refused));
+    }
+    // A define runs SQL of the app too: the condition of an index.
+    match error.sqlite_error_code() {
+        Some(_) => statement(error),
+        None => verified(error),
+    }
 }
 
 pub(in crate::storage) fn query_error(error: sql::QueryError) -> Rejection {
@@ -183,8 +198,14 @@ pub(in crate::storage) fn query_error(error: sql::QueryError) -> Rejection {
 }
 
 fn watch_error(error: WatchError) -> Rejection {
+    if let WatchError::Full(_) = error {
+        return match Message::try_from(error.to_string()) {
+            Ok(text) => Rejection::Statement(Failure::Busy, text),
+            Err(_) => Rejection::Job(Failure::Busy),
+        };
+    }
     Rejection::Job(match error {
-        WatchError::Limit | WatchError::Busy => Failure::Busy,
+        WatchError::Limit | WatchError::Full(_) | WatchError::Busy => Failure::Busy,
         WatchError::Unknown | WatchError::Future => Failure::Invalid,
         WatchError::Rejected | WatchError::Interrupted => Failure::Refused,
         WatchError::Exhausted => return Rejection::Fatal(invalid()),
@@ -472,6 +493,20 @@ pub(super) fn execute(
     }
 }
 
+/// The one refusal of a read of tables that has a text for the app.
+fn explained(op: &ToolOp) -> io::Result<Option<(Failure, Message)>> {
+    let (kind, text) = match op {
+        ToolOp::Tables { .. } => (Failure::Busy, TABLES_TOO_LARGE.to_owned()),
+        ToolOp::DescribeTable { name } => (
+            Failure::Unavailable,
+            format!("Table \"{}\" does not exist.", name.as_ref()),
+        ),
+        _ => return Ok(None),
+    };
+    let text = Message::try_from(text).map_err(io::Error::other)?;
+    Ok(Some((kind, text)))
+}
+
 pub(super) fn tool(
     database: &mut Database,
     registry: &mut Registry,
@@ -485,15 +520,19 @@ pub(super) fn tool(
     } else {
         TransactionBehavior::Deferred
     };
+    let explained = explained(&op)?;
+    let refuse = |kind| match &explained {
+        Some((explains, text)) if *explains == kind => Rejection::Statement(kind, text.clone()),
+        _ => Rejection::Job(kind),
+    };
     let schema = database.store.schema.transaction();
     let result = database.store.catalog_scoped(behavior, UNLIMITED, |tx| {
         verify(tx, &schema, id, Some(actor))?;
         let deadline = crate::ipc::until(UNLIMITED).map_err(Rejection::Fatal)?;
         let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
             .map_err(verified)?
-            .map_err(Rejection::Job)?;
-        Output::record(&Reply::ToolResult { sequence, outcome })
-            .map_err(|_| Rejection::Job(Failure::Busy))
+            .map_err(refuse)?;
+        Output::record(&Reply::ToolResult { sequence, outcome }).map_err(|_| refuse(Failure::Busy))
     });
     match finish(registry, database.store.cancel.interrupted(), result)? {
         Ok(output) => Ok(output),
@@ -639,6 +678,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::ipc::GUARD;
     use crate::storage::{
         tests::{Project, workloads::consumer::Consumer},
         transactions::{Key, Pool},
@@ -711,8 +751,8 @@ mod tests {
 
     fn reply(mut output: Output) -> Reply {
         let (sender, receiver) = UnixStream::pair().unwrap();
-        receiver.set_read_timeout(Some(BUDGET)).unwrap();
-        sender.set_write_timeout(Some(BUDGET)).unwrap();
+        receiver.set_read_timeout(Some(GUARD)).unwrap();
+        sender.set_write_timeout(Some(GUARD)).unwrap();
         assert!(output.write(&sender).unwrap());
         let mut line = String::new();
         BufReader::new(receiver).read_line(&mut line).unwrap();
@@ -745,7 +785,7 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             format!(
                 r#"{{"type":"define","definition":{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}}}"#
             )
@@ -1026,6 +1066,136 @@ mod tests {
         db.close().unwrap();
     }
 
+    /// The condition of an index is SQL of the app, so no error of it ends the process.
+    #[test]
+    fn a_define_that_fails_in_sqlite_refuses_the_job_and_nothing_more() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let definition = |condition: Option<&str>| {
+            let index = condition.map_or(String::new(), |condition| {
+                format!(
+                    r#","indexes":[{{"unique":false,"on":[{{"field":"text","desc":false}}],"where":"{condition}"}}]"#
+                )
+            });
+            protocol::decode(format!(r#"{{"name":"Item","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{{20}}$"}},"text":{{"type":"string"}}}},"required":["id"]}}{index}}}"#).as_bytes()).unwrap()
+        };
+        let mut run = |db: &mut Database, op| {
+            reply(
+                execute(
+                    db,
+                    &mut registry,
+                    sequence,
+                    peer,
+                    &actor,
+                    op,
+                    &Cancel::new(),
+                )
+                .unwrap(),
+            )
+        };
+        let define = |condition| Operation::Define {
+            definition: definition(condition),
+        };
+        let insert = |n: u32| Operation::Execute {
+            statement: Statement {
+                sql: format!(
+                    r#"INSERT INTO "sales.item" VALUES ('item_00000000{n:012}', '{}')"#,
+                    "x".repeat(60_000)
+                ),
+                params: Vec::new(),
+            },
+        };
+        run(&mut db, define(None));
+        run(&mut db, insert(1));
+        // The texts of a refused define and of a refused row id reach the app.
+        let wrong_id = Operation::Execute {
+            statement: Statement {
+                sql: r#"INSERT INTO "sales.item" (id) VALUES ('other_00000000000000000001')"#
+                    .into(),
+                params: Vec::new(),
+            },
+        };
+        for (op, kind, text) in [
+            (
+                define(Some("nope > 1")),
+                Failure::Invalid,
+                r#"index on text: no such column: nope, in where "nope > 1""#,
+            ),
+            (
+                wrong_id,
+                Failure::Conflict,
+                r#"sales.Item.id: expected an id of "item" (item_ and 20 characters), got one with the prefix "other""#,
+            ),
+        ] {
+            let reply = run(&mut db, op);
+            assert!(
+                matches!(&reply, Reply::Error { kind: of, message: Some(message), .. }
+                    if *of == kind && *message == Message::try_from(text.to_owned()).unwrap()),
+                "{reply:?}"
+            );
+        }
+        let pages = |db: &Database| -> i64 {
+            db.store
+                .connection
+                .pragma_query_value(None, "page_count", |row| row.get(0))
+                .unwrap()
+        };
+        let cases = [
+            (
+                "length(zeroblob(20000000)) > length(text)",
+                Failure::Invalid,
+            ),
+            ("printf('%.1000000000f', 1.0) > text", Failure::Invalid),
+            ("text != ''", Failure::Busy),
+        ];
+        for (n, (condition, expected)) in (2..).zip(cases) {
+            if expected == Failure::Busy {
+                let full = pages(&db);
+                db.store
+                    .connection
+                    .pragma_update(None, "max_page_count", full)
+                    .unwrap();
+            }
+            let refused = run(&mut db, define(Some(condition)));
+            assert!(
+                matches!(&refused, Reply::Error { kind, .. } if *kind == expected),
+                "{condition}: {refused:?}"
+            );
+            assert!(db.store.connection.is_autocommit());
+            db.store
+                .connection
+                .pragma_update(None, "max_page_count", i64::from(u32::MAX - 1))
+                .unwrap();
+            let after = run(&mut db, insert(n));
+            assert!(matches!(after, Reply::Result { .. }), "{after:?}");
+            let indexes: i64 = db
+                .store
+                .connection
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'sales.item:%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(indexes, 0, "{condition}");
+        }
+        db.close().unwrap();
+        project.open().close().unwrap();
+    }
+
     #[test]
     fn writes_alone_compile_a_new_schema_once() {
         let project = Project::new();
@@ -1047,7 +1217,7 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             Operation::Define {
             definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
         }
@@ -1127,7 +1297,7 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             Operation::Define {
             definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
         }
@@ -1212,8 +1382,8 @@ mod tests {
         let sequence = NonZeroU64::MIN;
         let peer = Peer::new(sequence);
         let (sender, receiver) = UnixStream::pair().unwrap();
-        receiver.set_read_timeout(Some(BUDGET)).unwrap();
-        sender.set_write_timeout(Some(BUDGET)).unwrap();
+        receiver.set_read_timeout(Some(GUARD)).unwrap();
+        sender.set_write_timeout(Some(GUARD)).unwrap();
         let mut receiver = BufReader::new(receiver);
         let mut receive = |mut output: Output| {
             assert!(output.write(&sender).unwrap());
@@ -1356,7 +1526,7 @@ mod tests {
             .service;
         let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         db.store
-            .transaction(BUDGET, |tx| sql::define(tx, &actor, &definition))
+            .transaction(GUARD, |tx| sql::define(tx, &actor, &definition))
             .unwrap();
         for write in [
             r#"INSERT INTO "sales.item" VALUES ('item_00000000000000000001')"#,
@@ -1365,7 +1535,7 @@ mod tests {
         ] {
             let result = db
                 .store
-                .catalog_scoped(TransactionBehavior::Immediate, BUDGET, |tx| {
+                .catalog_scoped(TransactionBehavior::Immediate, GUARD, |tx| {
                     tx.execute(write, [])
                 });
             assert!(
@@ -1383,7 +1553,7 @@ mod tests {
         };
         let reset = db
             .store
-            .transaction(BUDGET, |tx| {
+            .transaction(GUARD, |tx| {
                 Ok(registry
                     .watch(tx, &sql::compiled(tx), peer, &actor, statement)
                     .unwrap())
@@ -1441,11 +1611,11 @@ mod tests {
             .unwrap()
             .service;
         let definition = |name: &str| -> sql::Definition {
-            let table = name.to_ascii_lowercase();
+            let table = crate::table_name::row_prefix(name);
             protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap()
         };
         db.store
-            .transaction(BUDGET, |tx| {
+            .transaction(GUARD, |tx| {
                 sql::define(tx, &actor, &definition("Item"))?;
                 sql::define(tx, &actor, &definition("Other"))
             })
@@ -1459,7 +1629,7 @@ mod tests {
         };
         let reset = db
             .store
-            .transaction(BUDGET, |tx| {
+            .transaction(GUARD, |tx| {
                 Ok(registry
                     .watch(tx, &sql::compiled(tx), peer, &actor, query.clone())
                     .unwrap())
@@ -1469,7 +1639,7 @@ mod tests {
         let mut check = |db: &mut Database, registry: &mut Registry, rows: usize, path: &str| {
             let (outcome, expected) = db
                 .store
-                .transaction(BUDGET, |tx| {
+                .transaction(GUARD, |tx| {
                     let next = registry
                         .next(
                             tx,
@@ -1599,7 +1769,7 @@ mod tests {
             params: Vec::new(),
         };
         db.store
-            .transaction(BUDGET, |tx| {
+            .transaction(GUARD, |tx| {
                 sql::define(tx, &actor, &definition)?;
                 let watched = statement(r#"SELECT id FROM "sales.item""#);
                 let peer = Peer::new(NonZeroU64::MIN);

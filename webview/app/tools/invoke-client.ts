@@ -1,14 +1,43 @@
+import { tableAccess, type DataPort } from "./data-access.ts";
 import { toolHandler, type CallContext, type CheckedTools, type Operations, type Options, type Tools } from "./definitions.ts";
 import { invokeCalls, invokeDiscovery, requestInvoke, type InvokePort } from "./invoke-calls.ts";
 import { interruptible } from "./interruptible.ts";
 import type { Service } from "./service-types.ts";
 import type { TxHandle } from "./transaction-wire.ts";
-import { decodeJson, isInvokeEvent, isInvokeOutcome, type InvocationId, type InvokeEvent, type InvokeOperation } from "./invoke-wire.ts";
+import { cut } from "../dashboard-services/errors.ts";
+import { decodeJson, failureBytes, isInvokeEvent, isInvokeOutcome, type InvocationId, type InvokeEvent, type InvokeOperation } from "./invoke-wire.ts";
 import type { transactionClient } from "./transactions.ts";
 
 export { invokeCalls, type InvokePort } from "./invoke-calls.ts";
 
-export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation" | "outside">) {
+/**
+ * The host of the service gets each failure of a tool. It gives the text back without its secrets.
+ * `failure` is there for an error which goes to the log of the host.
+ */
+export type ToolFailure = (tool: string, text: string, failure?: { error: unknown }) => string;
+
+const busy = "The service has too many calls. Try again.";
+
+/** A message has not more characters than this, so that no later step can fail for its length. */
+const rawLength = 64 * 1024;
+
+/** Only the message of an error leaves its handler. Each read of the value can throw. */
+function thrown(error: unknown): { message: string; logged: unknown } {
+  let message: unknown;
+  try { message = typeof error === "string" ? error : (error as { message?: unknown }).message; } catch {}
+  const text = typeof message === "string" && message ? message : "Unknown error.";
+  const short = text.slice(0, rawLength);
+  let logged = error;
+  if (text.length > rawLength) {
+    let stack: unknown;
+    try { stack = (error as { stack?: unknown }).stack; } catch {}
+    logged = { message: short, stack: typeof stack === "string" ? stack.slice(0, rawLength) : undefined };
+  }
+  return { message: short.replaceAll("\r\n", "\n").replace(/[^\P{Cc}\n]|\p{Cf}/gu, " ").toWellFormed(), logged };
+}
+
+export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation" | "outside">,
+  data: DataPort["request"], hook: ToolFailure = (_, text) => text) {
   const lifetime = new AbortController();
   const signal: AbortSignal = AbortSignal.any([port.signal, lifetime.signal]);
   const handlers = new Map<string, NonNullable<ReturnType<typeof toolHandler>>>();
@@ -61,27 +90,24 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
   }
 
   type Return = Extract<InvokeOperation, { type: "return" }>["outcome"];
-  const invalidArguments = Symbol();
-  const invalidResult = Symbol();
+  type Failed = Extract<Return, { type: "failure" }>["kind"];
+  /** `stage` gets the kind which a throw has from here on. */
   async function run(event: Extract<InvokeEvent, { type: "invoke" }>, context: CallContext,
-    reserve: (result: string) => boolean): Promise<Return> {
+    reserve: (result: string) => boolean, stage: (kind: Failed) => void): Promise<Return> {
     const handler = handlers.get(event.name);
     if (!handler) throw new Error("Tool is not registered.");
-    let args;
-    try {
-      args = handler.checkInput(decodeJson(event.args));
-    } catch {
-      throw invalidArguments;
-    }
+    stage("invalid_arguments");
+    const args = handler.checkInput(decodeJson(event.args));
+    stage("failed");
     const value = await handler.run(args, context);
     context.signal.throwIfAborted();
-    try {
-      const { text } = handler.encodeResult(value);
-      if (reserve(text)) return { type: "success", result: text };
-    } catch {
-      // Do not send error details from the handler.
+    stage("invalid_result");
+    const { text } = handler.encodeResult(value);
+    if (!reserve(text)) {
+      throw new Error(Buffer.byteLength(text) > maxBytes ? "The tool result is too large."
+        : "The results of the service that wait are too large. Try again.");
     }
-    throw invalidResult;
+    return { type: "success", result: text };
   }
 
   function fault(): never {
@@ -124,8 +150,21 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
       argBytes += bytes;
     }
     const pending = Promise.resolve().then(async (): Promise<Return> => {
-      if (!admitted) return { type: "failure", kind: "failed" };
+      if (!admitted) return { type: "failure", kind: "failed", message: busy };
+      let kind = "failed" as Failed;
       let started = false;
+      // A failed statement closes the transaction of the caller, and the broker interrupts the call with it:
+      // the error of the handler then has no entry, so the statement gets the one entry of this call.
+      let reported = false;
+      const failed = inherited === undefined ? undefined : (error: Error, stack?: string) => {
+        const { kind } = error as { kind?: string };
+        // These are not failures of the statement. An error without a kind did not come from the broker.
+        if (reported || !kind || kind === "cancelled" || kind === "expired" || kind === "unknown_outcome") return;
+        reported = true;
+        const { message } = thrown(error);
+        try { hook(event.name, message, { error: { message, stack: `Error: ${message}\n${stack?.slice(stack.indexOf("\n") + 1)}` } }); }
+        catch {}
+      };
       const releaseWork = () => {
         handlersInFlight--;
         argBytes -= bytes;
@@ -134,8 +173,9 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
       };
       try {
         scoped.throwIfAborted();
-        const frame = transactions.invocation(invocation, inherited, scoped, "read_only" in event);
-        const context: CallContext = { ...invokeDiscovery(port, frame.context.signal), ...frame.context,
+        const frame = transactions.invocation(invocation, inherited, scoped, "read_only" in event, failed);
+        const context: CallContext = { ...invokeDiscovery(port, frame.context.signal),
+          ...tableAccess({ signal: frame.context.signal, request: data }), ...frame.context,
           caller: Object.freeze({ ...event.caller }) };
         return await frame.finish(() => {
           started = true;
@@ -146,11 +186,16 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
             resultBytes += bytes;
             reserved = bytes;
             return true;
-          }).finally(releaseWork);
+          }, value => { kind = value; }).finally(releaseWork);
         });
       } catch (error) {
-        return { type: "failure", kind: error === invalidArguments ? "invalid_arguments"
-          : error === invalidResult ? "invalid_result" : "failed" };
+        // The log has no error of the caller, and none which an abort causes.
+        const { message, logged } = thrown(error);
+        let text = "Unknown error.";
+        try { text = hook(event.name, message, !reported && kind !== "invalid_arguments" && !scoped.aborted ? { error: logged } : undefined); }
+        catch {}
+        return { type: "failure", kind, message: Buffer.byteLength(text) > failureBytes
+          ? `${cut(text, failureBytes - Buffer.byteLength("…"))}…` : text };
       } finally {
         if (!started) releaseWork();
         finishing = false;

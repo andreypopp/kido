@@ -8,6 +8,7 @@ use ko_wire::protocol::{
 };
 
 use super::*;
+use crate::ipc::GUARD;
 use crate::storage::tests::Project;
 
 const ITEM: &str = "todo_00000000000000000001";
@@ -35,9 +36,7 @@ fn owner(db: &mut Database, name: &str, definition: &str) -> Service {
         .service;
     let definition = decode(definition.as_bytes()).unwrap();
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
-            sql::define(tx, &actor, &definition)
-        })
+        .transaction(GUARD, |tx| sql::define(tx, &actor, &definition))
         .unwrap();
     actor
 }
@@ -261,7 +260,7 @@ fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
             let peer = crate::storage::watch::Peer::new(NonZeroU64::MIN);
             let Ok(_) = db.store.checked_transaction(
                 rusqlite::TransactionBehavior::Deferred,
-                Duration::from_secs(8),
+                GUARD,
                 |tx| {
                     let compiled = sql::compiled(tx);
                     Ok::<_, ()>(
@@ -605,7 +604,9 @@ mod live {
             let mut db = project.open();
             let todo = owner(&mut db, "todo", TODO);
             let calendar = owner(&mut db, "calendar", CALENDAR);
-            let registry = Registry::new(db.id());
+            let mut registry = Registry::new(db.id());
+            // A loaded machine must not end a plan.
+            registry.time_limit(None);
             let pool = Pool::open(&mut db).unwrap();
             let fixture = Self {
                 db,
@@ -664,17 +665,17 @@ mod live {
                 params: Vec::new(),
             };
             let (registry, actor) = (&mut self.registry, &self.calendar);
-            let Ok(reset) = self.db.store.checked_transaction(
-                TransactionBehavior::Deferred,
-                Duration::from_secs(8),
-                |tx| {
-                    Ok::<_, ()>(
-                        registry
-                            .watch(tx, &sql::compiled(tx), peer(), actor, statement)
-                            .unwrap(),
-                    )
-                },
-            ) else {
+            let Ok(reset) =
+                self.db
+                    .store
+                    .checked_transaction(TransactionBehavior::Deferred, GUARD, |tx| {
+                        Ok::<_, ()>(
+                            registry
+                                .watch(tx, &sql::compiled(tx), peer(), actor, statement)
+                                .unwrap(),
+                        )
+                    })
+            else {
                 panic!("cannot watch {sql}")
             };
             let view = View {
@@ -701,30 +702,33 @@ mod live {
                 params: Vec::new(),
             };
             let (registry, client) = (&mut self.registry, &view.client);
-            let Ok((outcome, expected)) = self.db.store.checked_transaction(
-                TransactionBehavior::Deferred,
-                Duration::from_secs(8),
-                |tx| {
-                    let next = registry
-                        .next(
-                            tx,
-                            &sql::compiled(tx),
-                            peer(),
-                            client.watch,
-                            Some(client.version),
-                        )
-                        .unwrap();
-                    let outcome = match next {
-                        Next::Ready(outcome) => outcome,
-                        Next::Current(version) => Outcome::Idle {
-                            watch: client.watch,
-                            version,
-                        },
-                    };
-                    let rows = sql::execute(tx, &statement, sql::Mode::Watch)?;
-                    Ok::<_, rusqlite::Error>((outcome, data::Query::try_from(rows).unwrap().rows))
-                },
-            ) else {
+            let Ok((outcome, expected)) =
+                self.db
+                    .store
+                    .checked_transaction(TransactionBehavior::Deferred, GUARD, |tx| {
+                        let next = registry
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(),
+                                client.watch,
+                                Some(client.version),
+                            )
+                            .unwrap();
+                        let outcome = match next {
+                            Next::Ready(outcome) => outcome,
+                            Next::Current(version) => Outcome::Idle {
+                                watch: client.watch,
+                                version,
+                            },
+                        };
+                        let rows = sql::execute(tx, &statement, sql::Mode::Watch)?;
+                        Ok::<_, rusqlite::Error>((
+                            outcome,
+                            data::Query::try_from(rows).unwrap().rows,
+                        ))
+                    })
+            else {
                 panic!("cannot read {}", view.sql)
             };
             view.client.deliver(outcome.clone()).unwrap();
@@ -911,8 +915,9 @@ mod live {
     }
 
     #[test]
-    fn the_mutation_limit_covers_the_whole_transaction() {
+    fn the_changed_keys_of_all_statements_count_together() {
         let (mut f, mut pool) = Fixture::new();
+        f.registry.time_limit(None);
         let mut slots = pool.slots();
         let mut count = f.watch(COUNT);
         let values = |n| {
@@ -933,7 +938,12 @@ mod live {
             &[(&insert, vec![text(DATE)]), (&insert, vec![text(DATE)])],
         );
         f.refresh(&mut count);
-        assert_eq!(f.registry.stats().reseeds, before.reseeds.saturating_add(1));
+        let after = f.registry.stats();
+        assert_eq!(
+            after.changed_reseeds,
+            before.changed_reseeds.saturating_add(1)
+        );
+        assert_eq!(after.reseeds, before.reseeds);
         assert_eq!(
             count.client.rows(),
             [Row(vec![data::Cell::Integer {
@@ -950,9 +960,7 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(Duration::from_secs(8), |tx| {
-                sql::define(tx, actor, &definition)
-            })
+            .transaction(GUARD, |tx| sql::define(tx, actor, &definition))
             .unwrap();
         f.registry.invalidate();
     }
@@ -970,9 +978,7 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(Duration::from_secs(8), |tx| {
-                sql::define(tx, actor, &definition)
-            })
+            .transaction(GUARD, |tx| sql::define(tx, actor, &definition))
             .unwrap();
         f.registry.invalidate();
         let mut slots = pool.slots();
@@ -1162,8 +1168,9 @@ mod live {
     }
 
     #[test]
-    fn values_over_the_dirty_image_budget_probe_their_keys() {
+    fn large_images_that_fit_need_no_probe() {
         let (mut f, mut pool) = Fixture::new();
+        f.registry.time_limit(None);
         let definition = decode(
             br#"{"name":"note","schema":{"type":"object","additionalProperties":false,
             "properties":{"id":{"type":"string","pattern":"^note_[0-9a-hjkmnp-tv-z]{20}$"},"body":{"type":"string"}},
@@ -1172,9 +1179,7 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(Duration::from_secs(8), |tx| {
-                sql::define(tx, actor, &definition)
-            })
+            .transaction(GUARD, |tx| sql::define(tx, actor, &definition))
             .unwrap();
         let mut slots = pool.slots();
         let mut count =
@@ -1189,8 +1194,7 @@ mod live {
         );
         f.refresh(&mut count);
         let after = f.registry.stats();
-        // The dirty keys hold 1 MiB of images: one value fits.
-        assert_eq!(after.key_probes.saturating_sub(before.key_probes), 19);
+        assert_eq!(after.key_probes, before.key_probes);
         assert_eq!(after.reseeds, before.reseeds);
         assert_eq!(f.plan(&count), WatchPlan::Incremental);
     }

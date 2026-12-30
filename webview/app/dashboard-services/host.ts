@@ -1,15 +1,32 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { addAbortListener } from "node:events";
 import { lstatSync, readdirSync } from "node:fs";
+import type { SourceMap } from "node:module";
 import { join } from "node:path";
 import { checkProject, servicePath, type Approved } from "../dashboard-trust.ts";
+import type { Connect } from "../tools/client.ts";
+import { interruptible } from "../tools/interruptible.ts";
+import { nodeGuard } from "../tools/node-guard.ts";
+import { runDefinition, type Cleanup } from "../tools/service.ts";
 import { evaluate, fingerprint, ServiceInputs } from "./compiler.ts";
+import { errorText, mapped, redact } from "./errors.ts";
+import { ignoreData, logFile, serviceConsole, serviceLog, type Level } from "./log.ts";
 
 type Dispose = () => unknown;
 type Scope = { path: string; signal: AbortSignal; onDispose(fn: Dispose): void };
-type Failure = { kind: "failed"; path: string; error: string };
+type Failure = { kind: "failed"; path: string; error: string; stack?: string };
+export type Row = Failure | { kind: "starting"; path: string; step: string };
 type Edge = {
-  tools(scope: Scope): object;
-  report(failures: readonly Failure[]): void;
+  tools(scope: Scope): { module: object; connect: Connect };
+  report(rows: readonly Row[]): void;
+  /** Never shown in an error. The host adds the secret of each service credential. */
+  secrets?: readonly string[];
+  /** For the build, each cleanup and a start() of a stopped service. */
   timeoutMs?: number;
+  startMs?: number;
+  progressMs?: number;
+  /** Milliseconds on a clock which only goes forward. */
+  now?(): number;
 };
 type Entry = {
   path: string;
@@ -21,39 +38,32 @@ type Generation = {
   inputs: ServiceInputs;
   scope: AbortController;
   disposers: Dispose[];
-  close?: Dispose;
+  since: number;
+  /** Set while the service starts. */
+  step?: string;
+  map?: SourceMap;
+  /** The name of its definition. */
+  name?: string;
+  ready?: true;
+  /** The start: it never rejects, and it is false if the service failed. */
+  run?: Promise<boolean>;
+  close?: Cleanup;
   closing?: Promise<void>;
   cleaned?: true;
+  cleanupError?: unknown;
   failure?: Failure;
+  /** It ended for a cause outside the service, so it starts again. */
+  retry?: true;
+  /** When it starts again. Set after its cleanup. */
+  due?: number;
 };
 
-function failure(path: string, error: unknown): Failure {
-  let message = "Service failed.";
-  try {
-    const detail = error && typeof error === "object" ? (error as { message?: unknown }).message : error;
-    if (typeof detail === "string") message = detail;
-  } catch {}
-  return { kind: "failed", path, error: message.slice(0, 1024).replace(/[\p{Cc}\p{Cf}]/gu, " ") };
-}
-
-function closeMethod(result: unknown): Dispose | undefined {
-  if (result === undefined) return;
-  if (!result || typeof result !== "object") throw new Error("Expected main() to return an object or void.");
-  if (!("close" in result) || result.close === undefined) return;
-  if (typeof result.close !== "function") throw new Error("Expected close to be a function.");
-  const close = result.close;
-  return () => close.call(result);
-}
-
-async function bounded<T>(run: () => T, ms: number, phase: string, signal?: AbortSignal, timedOut?: () => void): Promise<Awaited<T>> {
+async function bounded<T>(run: () => T, ms: number, phase: string, signal?: AbortSignal): Promise<Awaited<T>> {
   signal?.throwIfAborted();
   const deadline = Promise.withResolvers<never>();
   const abort = () => deadline.reject(signal?.reason);
   signal?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(() => {
-    timedOut?.();
-    deadline.reject(new Error(`Service ${phase} timed out.`));
-  }, ms);
+  const timer = setTimeout(() => { deadline.reject(new Error(`Service ${phase} timed out.`)); }, ms);
   try { return await Promise.race([deadline.promise, Promise.resolve().then(run)]); }
   finally {
     clearTimeout(timer);
@@ -61,16 +71,59 @@ async function bounded<T>(run: () => T, ms: number, phase: string, signal?: Abor
   }
 }
 
+// A stop of the host must end before the process stops by itself (closeMs in process.ts).
+const hostStopMs = 3000;
+const firstWaitMs = 1000;
+const longestWaitMs = 30_000;
+// A service which was ready this long waits the shortest time again.
+const stableMs = 60_000;
+
 export function serviceHost(project: Approved, edge: Edge) {
   const directory = join(project.root, ".koapp", "services");
   const deadline = edge.timeoutMs ?? 4000;
+  const startMs = edge.startMs ?? 60_000;
+  const progressMs = edge.progressMs ?? 1000;
+  const now = edge.now ?? (() => performance.now());
+  /** By target: the next wait. It outlives the generations of one file. */
+  const waits = new Map<string, number>();
+  const secrets = new Set(edge.secrets);
+  ignoreData(project);
+  const log = serviceLog(project, secrets);
   const entries = new Map<string, Generation>();
   const retiring = new Set<Generation>();
+  const jobs = new Set<Promise<void>>();
   const quarantined = new Map<string, { target: string; failure: Failure }>();
   const stop = new AbortController();
+  const current = new AsyncLocalStorage<Generation>();
+  let scanFailures = new Map<string, Failure>();
   let scanning: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   let revoked: Failure | undefined;
+  let stopping = false;
+
+  function failure(path: string, error: unknown, gen?: Generation, prefix?: string): Failure {
+    const bundle = gen?.map && { script: gen.entry.target, map: gen.map };
+    return { kind: "failed", path, ...errorText(error, { root: project.root, secrets, bundle }, prefix) };
+  }
+
+  function note(level: Level, gen: Generation | undefined, text: string) {
+    log.write(level, gen ? logFile(gen.entry.path) : "-", gen?.name ?? "-", text);
+  }
+
+  /** The head of a stack, before its frames, mostly says what the error text already says. */
+  function described({ error, stack }: Failure): string {
+    if (!stack) return error;
+    const lines = stack.split("\n");
+    const at = lines.findIndex(line => line.startsWith("    at "));
+    const frames = at < 0 ? [] : lines.slice(at);
+    const message = lines.slice(0, at < 0 ? lines.length : at).join(" ").replace(/^\w+(?: \[\w+\])?: /, "");
+    return [error, ...(error.includes(message) ? frames : lines)].join("\n");
+  }
+
+  /** The entry for an error of the code of a service, also for one which shows no row. */
+  function logError(gen: Generation, text: string, error: unknown) {
+    note("error", gen, described(failure(gen.entry.path, error, gen, `${text}: `)));
+  }
 
   function check() {
     if (revoked) throw new Error(revoked.error);
@@ -105,11 +158,23 @@ export function serviceHost(project: Approved, edge: Edge) {
     return found;
   }
 
+  function abort(gen: Generation) {
+    current.run(gen, () => gen.scope.abort());
+  }
+
   function clean(gen: Generation): Promise<void> {
     return gen.closing ??= Promise.resolve().then(async () => {
-      gen.scope.abort();
+      abort(gen);
+      await gen.run;
+      if (gen.ready) note("info", gen, "stop");
       try {
-        if (gen.close) await bounded(gen.close, deadline, "close");
+        const { close } = gen;
+        // A cleanup which throws has ended, so it stops nothing. Its error is known here.
+        if (close) await current.run(gen, () => bounded(() => Promise.resolve().then(close)
+          .catch(error => {
+            gen.cleanupError = error ?? true;
+            logError(gen, "cleanup", error);
+          }), deadline, "close"));
       } finally {
         await bounded(async () => {
           const results = await Promise.allSettled(gen.disposers.splice(0).map(fn => Promise.resolve().then(fn)));
@@ -120,17 +185,16 @@ export function serviceHost(project: Approved, edge: Edge) {
     }).finally(() => { gen.cleaned = true; });
   }
 
-  function quarantine(entry: Entry, error: unknown) {
+  function quarantine(gen: Generation, error: unknown) {
+    const { entry } = gen;
+    const row = failure(entry.path, error, gen, "Start the dashboard again. ");
+    note("error", gen, described(row));
     if (stop.signal.aborted) return;
     if (!quarantined.has(entry.path) && quarantined.size >= 256) {
       revoked = failure(directory, "Too many services did not stop safely. Start the dashboard again.");
       return;
     }
-    const detail = failure(entry.path, error);
-    quarantined.set(entry.path, {
-      target: entry.target,
-      failure: { ...detail, error: `Start the dashboard again. ${detail.error}`.slice(0, 1024) },
-    });
+    quarantined.set(entry.path, { target: entry.target, failure: row });
   }
 
   function blocked(entry: Entry): boolean {
@@ -141,51 +205,159 @@ export function serviceHost(project: Approved, edge: Edge) {
     entries.delete(gen.entry.target);
     retiring.add(gen);
     try { await clean(gen); }
-    catch (error) { quarantine(gen.entry, error); }
+    catch (error) { quarantine(gen, error); }
     finally { retiring.delete(gen); }
   }
 
-  async function start(entry: Entry, previous?: ServiceInputs) {
-    const inputs = new ServiceInputs(project, entry, previous);
-    const gen: Generation = { entry, inputs, scope: new AbortController(), disposers: [] };
-    entries.set(entry.target, gen);
+  function lost(gen: Generation, signal: AbortSignal): Failure {
+    gen.retry = true;
+    const reason = String((signal.reason as { message?: unknown } | undefined)?.message ?? signal.reason);
+    const error = new Error(`Connection lost: ${reason.replace(/\.$/, "")}. The service starts again.`);
+    error.stack = "";
+    const row = failure(gen.entry.path, error);
+    note("warn", gen, row.error);
+    return row;
+  }
+
+  function schedule(gen: Generation) {
+    if (!gen.retry) return;
+    const { target } = gen.entry;
+    const wait = waits.get(target) ?? firstWaitMs;
+    waits.set(target, Math.min(wait * 2, longestWaitMs));
+    gen.due = now() + wait;
+  }
+
+  function track(work: Promise<void>) {
+    const job = work.then(publish).finally(() => { jobs.delete(job); });
+    jobs.add(job);
+  }
+
+  async function execute(gen: Generation): Promise<boolean> {
+    const { entry, inputs } = gen;
     const signal = AbortSignal.any([stop.signal, gen.scope.signal]);
-    let startup: Promise<unknown> | undefined;
-    let startupTimedOut = false;
+    /** A start() which did not end in time. */
+    let late: Promise<Cleanup | undefined> | undefined;
+    let connection: AbortSignal | undefined;
+
+    async function start(work: () => Promise<Cleanup | undefined>) {
+      signal.throwIfAborted();
+      gen.step = "Run start()";
+      // Promise callbacks run where they are registered: outside each transact() callback.
+      const run = nodeGuard.outside(() => Promise.resolve().then(work));
+      const expired = Promise.withResolvers<never>();
+      const expire = (ms: number, text: string) => setTimeout(() => {
+        late = run;
+        expired.reject(new Error(text));
+      }, ms);
+      let timer = expire(startMs, `start(): did not end in ${startMs / 1000} seconds.`);
+      const shorten = () => {
+        clearTimeout(timer);
+        timer = signal.aborted
+          ? expire(stopping ? Math.min(deadline, hostStopMs) : deadline, "start(): did not end after the service stopped.")
+          : expire(deadline, "start(): did not end after its connection ended.");
+      };
+      signal.addEventListener("abort", shorten, { once: true });
+      connection?.addEventListener("abort", shorten, { once: true });
+      if (connection?.aborted) shorten();
+      try { gen.close = await Promise.race([expired.promise, run]); }
+      finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", shorten);
+        connection?.removeEventListener("abort", shorten);
+      }
+    }
+
     try {
       check();
-      const script = await bounded(() => inputs.compile(signal), deadline, "build", signal);
+      gen.step = "Build";
+      const { script, map } = await bounded(() => inputs.compile(signal), deadline, "build", signal);
+      gen.map = map;
       signal.throwIfAborted();
-      const tools = edge.tools({
+      const { module, connect } = edge.tools({
         path: entry.target, signal,
         onDispose(fn) {
           signal.throwIfAborted();
           gen.disposers.push(fn);
         },
       });
-      const result = await bounded(() => {
-        signal.throwIfAborted();
-        check();
-        inputs.check();
-        const main = evaluate(script, entry.target, tools);
-        startup = Promise.resolve(main());
-        return startup;
-      }, deadline, "startup", signal, () => { startupTimedOut = true; });
+      check();
+      inputs.check();
+      const definition = evaluate(script, entry.target, module, serviceConsole((level, text) => {
+        // console.error(error) is the usual line of a log: its frames are positions of the bundle.
+        note(level, gen, text.includes(entry.target) ? mapped(text, project.root, { script: entry.target, map }) : text);
+      }));
+      const step = <T>(label: string, work: () => Promise<T>) => {
+        gen.step = label;
+        return interruptible(signal, work);
+      };
+      const { name, title, description } = definition;
+      gen.name = name;
+      const service = await step("Connect", () => connect(name, {
+        title, description, signal, onSecret: secret => { secrets.add(secret); },
+        onToolFailure(tool, text, failure) {
+          if (failure) logError(gen, `Tool "${tool}"`, failure.error);
+          return redact(text, secrets);
+        },
+      }));
+      connection = service.signal;
+      await runDefinition(definition, service, signal, { step, start });
       signal.throwIfAborted();
-      gen.close = closeMethod(result);
+      const ready = now();
+      gen.ready = true;
+      note("info", gen, "ready");
+      addAbortListener(service.signal, () => {
+        if (gen.scope.signal.aborted || stop.signal.aborted) return;
+        if (now() - ready >= stableMs) waits.delete(entry.target);
+        gen.failure = lost(gen, service.signal);
+        track(clean(gen).then(() => schedule(gen), error => quarantine(gen, error)));
+        publish();
+      });
+      return true;
     } catch (error) {
-      try {
-        inputs.failed();
-        if (startup && (startupTimedOut || stop.signal.aborted)) {
-          gen.scope.abort();
-          quarantine(entry, error);
-          void startup.then(result => closeMethod(result)?.()).catch(() => {});
-        } else if (!stop.signal.aborted) gen.failure = failure(entry.path, error);
-      } finally {
-        try { await clean(gen); }
-        catch (error) { quarantine(entry, error); }
+      inputs.failed();
+      if (late) {
+        quarantine(gen, error);
+        void late.then(cleanup => cleanup?.()).catch(() => {});
+      } else if (!signal.aborted) {
+        if (connection?.aborted) gen.failure = lost(gen, connection);
+        else {
+          gen.failure = failure(entry.path, error, gen);
+          note("error", gen, described(gen.failure));
+          if (gen.step === "Connect") gen.retry = true;
+        }
+      }
+      return false;
+    } finally {
+      gen.step = undefined;
+    }
+  }
+
+  function launch(entry: Entry, previous?: ServiceInputs) {
+    const inputs = new ServiceInputs(project, entry, previous);
+    const gen: Generation = { entry, inputs, scope: new AbortController(), disposers: [], since: now() };
+    entries.set(entry.target, gen);
+    note("info", gen, "start");
+    gen.run = current.run(gen, () => execute(gen));
+    track(gen.run.then(async started => {
+      if (!started) await clean(gen).then(() => schedule(gen), error => quarantine(gen, error));
+    }));
+  }
+
+  function publish() {
+    if (stop.signal.aborted) return;
+    const rows = new Map<string, Row>(scanFailures);
+    for (const gen of entries.values()) {
+      const { path } = gen.entry;
+      if (gen.failure) rows.set(path, gen.failure);
+      else if (gen.step !== undefined && now() - gen.since >= progressMs) {
+        // The step names a table, so it can hold any text.
+        rows.set(path, { kind: "starting", path, step: errorText(gen.step, { root: project.root, secrets }).error });
       }
     }
+    for (const item of quarantined.values()) rows.set(item.failure.path, item.failure);
+    if (revoked) rows.set(revoked.path, revoked);
+    if (log.problem && !rows.has(directory)) rows.set(directory, { kind: "failed", path: directory, error: log.problem });
+    edge.report([...rows.values()].sort((a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1));
   }
 
   async function sweep() {
@@ -211,29 +383,45 @@ export function serviceHost(project: Approved, edge: Edge) {
         catch { changed = !stop.signal.aborted; }
       }
       if (changed && !stop.signal.aborted) {
+        waits.delete(path);
+      }
+      if ((changed || gen.due !== undefined && now() >= gen.due) && !stop.signal.aborted) {
         previous.set(path, gen.inputs);
         await retire(gen);
       }
     }));
     if (stop.signal.aborted) return;
-    await Promise.all([...found.values()].filter(entry => !entries.has(entry.target) && !blocked(entry))
-      .map(entry => start(entry, previous.get(entry.target))));
-    if (stop.signal.aborted) return;
+    for (const entry of found.values()) {
+      if (!entries.has(entry.target) && !blocked(entry)) launch(entry, previous.get(entry.target));
+    }
     try { check(); }
     catch (error) {
       failures.set(directory, revoked ?? failure(directory, error));
       await Promise.all([...entries.values()].map(retire));
     }
-    if (!stop.signal.aborted) {
-      for (const gen of entries.values()) if (gen.failure) failures.set(gen.failure.path, gen.failure);
-      for (const item of quarantined.values()) failures.set(item.failure.path, item.failure);
-      if (revoked) failures.set(revoked.path, revoked);
-      edge.report([...failures.values()].sort((a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1));
+    // A failure of the discovery comes with each scan, and gets one entry.
+    for (const [path, row] of failures) {
+      if (scanFailures.get(path)?.error === row.error) continue;
+      log.write("error", path === directory ? "-" : logFile(path), "-", described(row));
     }
+    scanFailures = failures;
+    publish();
   }
 
   return {
     get revoked(): boolean { return revoked !== undefined; },
+    /** The row for an error which no service code caught. */
+    fatal(error: unknown): Failure {
+      const gen = current.getStore();
+      const row = failure(gen?.entry.path ?? directory, error, gen, "Uncaught error, all services stopped: ");
+      note("error", gen, described(row));
+      return row;
+    },
+    /** Waits for the starts which run now. */
+    async idle(): Promise<void> {
+      await Promise.allSettled([...jobs]);
+      await log.flush();
+    },
     scan(): Promise<void> {
       if (stop.signal.aborted) return Promise.resolve();
       return scanning ??= Promise.resolve().then(() => stop.signal.aborted ? undefined : sweep()).finally(() => { scanning = undefined; });
@@ -241,10 +429,15 @@ export function serviceHost(project: Approved, edge: Edge) {
     close(): Promise<void> {
       if (closing) return closing;
       const active = [...entries.values(), ...retiring].filter(gen => !gen.cleaned);
+      stopping = true;
       closing = Promise.resolve().then(async () => {
         const results = await Promise.allSettled([...active.map(clean), scanning]);
-        if (results.some(result => result.status === "rejected")) throw new Error("Service host cleanup failed.");
+        await log.close();
+        if (results.some(result => result.status === "rejected") || active.some(gen => gen.cleanupError !== undefined)) {
+          throw new Error("Service host cleanup failed.");
+        }
       });
+      for (const gen of active) abort(gen);
       stop.abort();
       return closing;
     },

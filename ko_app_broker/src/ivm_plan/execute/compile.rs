@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use super::multi_group::{self, Finish, Groups};
 use super::sort::Sort;
 use super::{
-    Aggregation, Aggregator, Change, Consumer, Executable, Field, Filters, Form, Input, Limits,
-    Live, Node, Operator, Projection, Stream, Value, bind_test, chain, label_charge, prefix,
+    Aggregation, Aggregator, Change, Consumer, Executable, Failure, Field, Filters, Form, Input,
+    Limits, Live, Node, Operator, Projection, Stream, Value, bind_test, chain, label_charge,
+    prefix,
 };
 use crate::ivm::{self, BatchMode, Distinct, Group, JoinIndex, Ordered};
 use crate::ivm_plan::logical::{self, Metric};
@@ -297,7 +299,7 @@ impl Executable {
                 return None;
             }
             if schemas.insert(source.schema) {
-                metadata = metadata.checked_add(label_charge(&spec.name)?)?;
+                metadata = metadata.checked_add(label_charge(spec.name.as_str())?)?;
             }
             let columns = source
                 .required
@@ -491,10 +493,6 @@ impl Executable {
                 },
             };
             let (limit, offset) = (get(window.limit)?, get(window.offset)?);
-            if limit > limits.result_rows || offset > limits.result_rows {
-                return None;
-            }
-            base = base.checked_add(limit.checked_mul(192)?)?;
             Some(prefix::Prefix::new(limit, offset))
         } else {
             None
@@ -505,7 +503,11 @@ impl Executable {
             approximate,
             nodes,
             prefix,
+            ties: plan.sink.ties,
+            unwindowed: crate::ivm_plan::syntax::unwindowed(sql),
+            last_key: 0,
             limits,
+            deadline: None,
             metadata,
             base,
             sink_cost,
@@ -526,27 +528,127 @@ impl Executable {
         &self.approximate
     }
 
+    /// The sources in the order in which a seed in portions should read them:
+    /// first those that a join looks up by their primary key.
+    pub fn seed_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.sources.len()).collect();
+        order.sort_by_key(|&source| !self.is_looked_up(source));
+        order
+    }
+
+    fn is_looked_up(&self, source: usize) -> bool {
+        let Some(Operator::Scan { input, form }) =
+            self.nodes.get(source).map(|node| &node.operator)
+        else {
+            return false;
+        };
+        match form {
+            Form::Rows => false,
+            Form::Keyed(at) => *at == input.pk,
+            Form::Chain => self.nodes.iter().any(|node| match &node.operator {
+                Operator::ChainJoin { stages } => source
+                    .checked_sub(1)
+                    .and_then(|stage| stages.get(stage))
+                    .is_some_and(|stage| stage.key() == input.pk),
+                _ => false,
+            }),
+        }
+    }
+
+    /// Starts a seed that takes the rows in portions.
+    pub fn seeding(self) -> Result<Seed, Failure> {
+        if self.base > self.limits.retained_bytes {
+            return Err(Failure::Memory);
+        }
+        if self.metadata > self.limits.result_bytes {
+            return Err(Failure::Value(ivm::Error::WorkLimit));
+        }
+        Ok(Seed {
+            fed: false,
+            work: 0,
+            live: Live {
+                cache: (0..self.sources.len()).map(|_| BTreeMap::new()).collect(),
+                streams: self.nodes.iter().map(|_| Stream::Empty).collect(),
+                ordered: Ordered::new(),
+                next_key: self.last_key,
+                result_rows: 0,
+                result_bytes: self.metadata,
+                retained: self.base,
+                work: 0,
+                plan: self,
+            },
+        })
+    }
+
+    /// A plan that takes over a view gives no row a key that the view had.
+    pub fn set_last_key(&mut self, key: u64) {
+        self.last_key = key;
+    }
+
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
     pub fn seed(
         self,
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
     ) -> Result<Live, ivm::Error> {
-        if self.base > self.limits.retained_bytes || self.metadata > self.limits.result_bytes {
-            return Err(ivm::Error::WorkLimit);
+        self.seeding()
+            .and_then(|seed| seed.portion(changes))
+            .and_then(Seed::finish)
+            .map_err(Failure::into_ivm)
+    }
+}
+
+/// A seed that has a part of the rows. It owns all its state and publishes
+/// nothing before [`Seed::finish`], so it can be dropped between two portions.
+#[derive(Debug)]
+pub struct Seed {
+    live: Live,
+    /// A global aggregate gets its row from a portion, also from an empty one.
+    fed: bool,
+    /// The work of all portions.
+    work: usize,
+}
+
+impl Seed {
+    /// Takes more rows, with the work limits of one step.
+    pub fn portion(
+        self,
+        changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
+    ) -> Result<Self, Failure> {
+        let (live, _) = self.live.apply(changes, true, BatchMode::Tree)?;
+        Ok(Self {
+            work: self.work.saturating_add(live.work),
+            live,
+            fed: true,
+        })
+    }
+
+    /// The work of all portions so far.
+    pub fn work(&self) -> usize {
+        self.work
+    }
+
+    /// Reads the window and checks the result limits, which a part of the rows
+    /// can exceed.
+    pub fn finish(self) -> Result<Live, Failure> {
+        let fed = if self.fed { self } else { self.portion([])? };
+        let mut live = fed.live;
+        live.work = fed.work;
+        if let Some(prefix) = &mut live.plan.prefix {
+            let mut scratch = live.plan.limits.scratch_bytes;
+            prefix.walk(&live.ordered, &mut live.next_key, &mut scratch)?;
+            live.retained = live.retained.saturating_add(prefix.retained_bytes()?);
+            if live.retained > live.plan.limits.retained_bytes {
+                return Err(Failure::Memory);
+            }
+            live.work = live
+                .work
+                .saturating_add(live.plan.limits.scratch_bytes.saturating_sub(scratch));
         }
-        let live = Live {
-            cache: (0..self.sources.len()).map(|_| BTreeMap::new()).collect(),
-            streams: self.nodes.iter().map(|_| Stream::Empty).collect(),
-            ordered: Ordered::new(),
-            next_key: 0,
-            input_rows: 0,
-            result_rows: 0,
-            result_bytes: self.metadata,
-            retained: self.base,
-            plan: self,
-        };
-        match live.apply(changes, true, BatchMode::Tree) {
-            Ok((live, _)) => Ok(live),
-            Err(error) => Err(error.into_ivm()),
-        }
+        live.check_result()
+            .map_err(|_| Failure::Value(ivm::Error::WorkLimit))?;
+        Ok(live)
     }
 }

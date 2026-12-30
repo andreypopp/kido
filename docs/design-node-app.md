@@ -537,12 +537,12 @@ opens the database and protect them until it closes it.
 
 ## The hosted tools client
 
-`webview/app/tools/client.ts` supplies `ko:app/tools` to one generation
-of a service module. The host gives the client a private binding. A
-module cannot select an endpoint through this API. Each call to
-`enrollAndConnect` opens a new connection to the bound Unix socket,
-even for a name that already has a connection. The client does not
-start a broker or look for one in the working directory.
+`webview/app/tools/client.ts` supplies `ko:app/data` to one generation
+of a service module, and a connect function to its host. The binding is
+private to the host. A module cannot select an endpoint and cannot
+connect by itself: it exports a definition, and the host opens one
+connection for it. The client does not start a broker or look for one in
+the working directory.
 
 Use the host grant for the handshake. Check the instance, session and
 database against the binding before reading or creating credentials.
@@ -551,9 +551,9 @@ authentication. Check both the name and the permanent ID in the
 authentication reply. Send metadata only when the caller supplied it.
 An empty string and an absent field have different meanings.
 
-The caller must call `ready()` explicitly. Both `ready()` and
-`listServices()` accept an optional `{ signal }`. A service list keeps
-one entry per connection and the UTC timestamp from the broker. The
+The host calls `ready()`. It and `listServices()` accept an optional
+`{ signal }`. A service list keeps one entry per connection and the UTC
+timestamp from the broker. The
 service signal reports the end of the connection. The signal that a caller
 supplies to an operation applies only to that operation. The host's
 scope covers the whole connection, including startup ("Dashboard
@@ -562,9 +562,10 @@ a socket can cancel a caller's wait while credential publication is
 still in progress. Cleanup waits for both the socket and the pending
 credential work before the host can start a replacement.
 
-Each authenticated service gets one data client. Call `define`,
-`execute`, `executeBatch` and `watch` directly on the service. They
-use the same connection as `ready()` and `listServices()`. The
+Each authenticated service gets one data client on the same connection.
+The host calls its `define` for the `tables` of the definition. The
+service that `start()` gets has `execute`, `executeBatch` and `watch`, but
+not `define`, `register`, `ready` or `close`: the host owns these. The
 service cannot supply a different connection or a watch token.
 See [Service data](design-ivm-data.md) for the value types, query
 results and watch iterator. A service module has its own JavaScript
@@ -572,7 +573,7 @@ realm. Before validation the host copies the schema for `define`
 from plain records and arrays. It does not call schema accessors.
 
 To make several operations atomic, use `service.transact(async tx => …)`.
-Inside that callback use `tx.execute`, `tx.call` or `tx.client<T>`.
+Inside that callback use `tx.execute`, `tx.call` or `tx.client`.
 The service itself refuses work there, because it would wait for the lock
 that its own caller holds.
 The SDK sends a transaction handle only on a scoped SQL statement or
@@ -580,40 +581,59 @@ tool call. It does not expose the handle value to service code. See
 [Transaction callbacks](design-ivm-data.md#transaction-callbacks).
 
 The same authenticated connection carries tool calls in both directions.
-Import `tool` and the schema builders from `ko:app/tools`. Register
-handlers with `service.register(tools)` before calling `service.ready()`.
-Use `service.search()`, `service.describe(name)`, `service.call(name, args)`
-or `service.client<T>(serviceName)` to use another service's tools. A
+Import `service`, `tool` and the schema builders from `ko:app/data`. The
+host registers the `tools` of the definition in one batch before it
+reports readiness. Use `search()`, `describe(name)`, `call(name, args)`
+or `client<typeof todo>("todo")` to use another service's tools, where
+`todo` is the default export that `import type` gives. The type checks
+the name too. A
 caller does not need to announce readiness to make a call. Search and
 description include tools whose providers are offline. A call needs a
 ready provider. A handler can use these methods on its context to call
 another service. The new call uses the handler's service identity.
 See “Service tool definitions and calls” below.
 
+Use `service.tables(query)` and `service.describeTable(name)` to find the
+tables of all services ([The table catalog](design-ivm-data.md#the-table-catalog)).
+
 `webview/app/tools/socket.ts` keeps the handshake, enrollment and
 authentication in sequence. The handshake deadline includes the time
-to connect. After authentication the calls can overlap. While a
-watch opens or stays active, one of the 32 operation slots stays
-available for cleanup. Up to 16 watches can wait for cleanup. The
-client keeps separate space for one cancellation per operation.
-Up to eight ordinary slots can hold outbound tool calls. The limit
-for ordinary outgoing data is 32 MiB per connection. It includes
-queued requests, sent requests that still need a reply and bytes
-that Node has not yet written. Of that amount 64 KiB stays available
-for control messages and cleanup.
-A full client refuses another ordinary operation without closing the
-connection. Tool returns have eight separate slots. Each return has
+to connect. After authentication the calls can overlap.
+
+A request waits in the client when the connection has enough open work.
+It does not fail for the number or the bytes of the requests before it.
+An aborted request that still waits sends nothing. The kinds of request
+wait for different things:
+
+- **The common window** holds data requests outside a transaction, the
+  start of a transaction, `define`, `watch`, `register` and `ready`. The
+  client sends 32 of them and 8 MiB at a time, or one larger request, in
+  the order of the calls. A larger window needs flow control for the
+  results: a client that does not read for a short time could otherwise
+  overflow the broker's output.
+- **`listServices`, `search`, `describe`, `tables` and `describeTable`** have
+  a window of their own. A transaction callback can use them while the writes in the common window
+  wait for that same transaction.
+- **Statements and tool calls of a transaction, and its commit,** wait
+  only for the earlier requests of the same handle. One is open at a time,
+  because the broker refuses a second one. A tool that the transaction
+  calls gets a handle of its own. A rollback does not wait: the client
+  rejects the requests of the handle that it did not send.
+- **Everything else** goes at once: `next` of each watch, a cancel, a tool
+  return and a tool call outside a transaction. Such a call does not wait
+  in a queue, because its own caller can hold the place that it needs.
+
+The broker accepts far more open requests than the client sends. Its
+limit stops only a faulty client.
+
+A connection has up to 16 watches and eight open tool calls; one more is
+refused as busy and leaves the connection usable. Tool returns have eight
+separate slots. Each return has
 room for a 1 MiB JSON result, the extra escaping of that text inside
-the frame and 1024 bytes for the envelope. A return does not wait for
-an ordinary slot or use the space for watch cleanup. If all return
+the frame and 1024 bytes for the envelope. If all return
 slots are full, a completed handler waits within the invocation and
 result byte limits. An interrupt can still suppress that return until
 the port accepts it.
-
-Transactions use ordinary request IDs and slots. Keep capacity to
-commit or roll back even when other work fills the connection. A
-watch can need cleanup at the same time. Neither kind of cleanup can
-use a tool return slot.
 
 The writer assigns increasing request IDs in transmission order.
 The reader matches each reply by ID and expected type. It can receive
@@ -629,8 +649,8 @@ locally and does not prevent a list on the same connection.
 An error from the broker has the
 broker's `message` and its `kind`. The message of a statement error has
 the text of SQLite or of the broker's check, and it can be only about
-the app's own statement. A storage fault has a fixed text, and so does
-the caller of a nested tool. The page gets the same message. A function
+the app's own statement. A storage fault has a fixed text. The
+page gets the same message. A function
 that the authorizer refuses gives `refused`. A rejected watch gives the
 same kind as `execute`: `invalid` or `refused`.
 
@@ -640,8 +660,8 @@ keeps the operation's slot until it receives both the original reply
 and `cancel_ack`, in either order. The acknowledgement does not mean
 that the operation had no effect.
 
-For `listServices()` and a pending `next` on an existing watch,
-cancellation rejects the request immediately. The client still checks
+For `listServices()`, `search`, `describe`, `tables`, `describeTable` and a
+pending `next` on an existing watch, cancellation rejects the request immediately. The client still checks
 the late reply. For `ready()`, tool calls, `define`, `execute` and `executeBatch`,
 the original reply decides the result. A successful write stays
 successful after cancellation. If the connection ends before the
@@ -693,8 +713,9 @@ under the same contract. Only the contract goes to the broker.
 connection. It does not open a second connection. The broker supplies
 the caller identity separately from the arguments. Validate arguments
 before running the handler. Validate the result after JSON conversion,
-so the schema checks what the caller will receive. Do not send the
-handler's exception text to the caller.
+so the schema checks what the caller will receive. If the handler throws,
+the caller gets the message of the error, without the secrets of the host
+and without the stack.
 
 Omit optional fields that have no value. For example, call
 `calendar.schedule({ title, startsAt })` without `tripId`. The SDK
@@ -733,7 +754,7 @@ uncooperative service code.
 A handler can use `ctx.execute` and `ctx.transact`. If the caller used a
 transaction, the handler joins it. Otherwise each `ctx.transact` is a
 transaction of its own, and commits when its callback ends. For example, a todo handler can schedule an event
-through `tx.client<Calendar>("calendar")` and then insert the todo with
+through `tx.client<typeof calendar>("calendar")` and then insert the todo with
 `tx.execute`. A failure in the insert rolls back both writes. The
 calendar handler sees the todo service as its caller, not the original
 caller of the todo tool.
@@ -822,7 +843,9 @@ fails, the caller closes the connection.
 The first accepted welcome fixes the database. Later
 attempts name that database in the handshake. Each attempt can accept
 one welcome. Concurrent attempts must agree. A database mismatch
-rejects only that attempt. A failed operation does not trigger a retry
+rejects only that attempt. A missing socket, or a stale one that refuses
+the connection, gives `NoBrokerError`: no dashboard runs in the session.
+A failed operation does not trigger a retry
 or permit another binding. The broker still checks the pane token and
 live membership ("Local tools transport").
 
@@ -856,7 +879,7 @@ wait for the socket and any credential writes to finish.
 
 ## Page tools
 
-A value import from `ko:app/tools` in the browser graph selects the
+A value import from `ko:app/data` in the browser graph selects the
 page client. This works for an ordinary app and for a dashboard app
 with only a page. It does not let the latter import a `"use server"`
 module. A type import alone does not select the client. A build without
@@ -925,18 +948,47 @@ the same file start only one service.
 make one CommonJS bundle per entry. Each start gets a new Node VM
 context. This separates globals and module state, not privileges. The
 services share the process, thread and Node built-ins. The host supplies
-`ko:app/tools` for that start only. It must release the connections of
+`ko:app/data` for that start only. It must release the connections of
 that start even if the service fails before it can return them. The SDK
 must register cleanup with the scope before it starts an asynchronous
 connection. Cleanup must cover a pending connection as well as an open
 one. The SDK must not start work after the scope aborts.
 
-A service exports `main()` and takes no arguments. It can return an
-object with `close()` for its own cleanup. It must not wait for shutdown.
-The end of the scan means that startup has finished or failed. It does
-not mean that a service has a connection or accepts calls. Only the
-broker can report that. The host reports load failures by path. A
-failure in one module does not prevent other modules from starting.
+A service module has one default export, the result of
+`service(name, { title, description, tables, tools, start })` from
+`webview/app/tools/service.ts`. `service()` only checks and records the
+definition; it opens nothing. The host then does these steps:
+
+1. Build and evaluate the module.
+2. Connect with the name of the definition.
+3. Define the tables in their order. A table is a schema, or a schema
+   with `indexes` and `unique`. These lists are the complete set: a table
+   without them loses its earlier indexes.
+4. Register all tools in one batch.
+5. Run `start(service, signal)`, if there is one.
+6. Report readiness.
+
+`start()` runs before readiness, so no tool call arrives before it ends,
+and its tools can use what it prepared. A service whose `start()` fails
+does not become ready. The cost is that `start()` must not wait for
+another service, because that one can wait for this one. Longer work goes
+on after `start()`. It returns a function that ends this work. The signal
+aborts when the service stops or loses its connection, and then the host
+calls that function. The connection is closed by then.
+
+Each step can fail, and each failure closes the connection. The host
+reports it by the path of the module, with the name of the table or tool
+in the text. A failure in one module does not prevent other modules from
+starting. Only the broker can report that a service has a connection or
+accepts calls.
+
+A scan starts services but does not wait for them, so a long start does
+not hold back an edit of another file. A start that takes longer than one
+second gives a row with its present step.
+
+A service that loses its connection starts again by itself, after one
+second and then after longer waits up to 30 seconds. An error of its own
+code does not start it again. An edit does.
 
 The compiler reads each source through its approved canonical path.
 This includes package sources and `file:` imports. Esbuild can consult
@@ -952,11 +1004,21 @@ The host watches the files of the bundle, not every possible import
 candidate. If a new file can take precedence over a file that still
 exists, edit the importing module to force a new build.
 A change to the project identity or the approved external directory
-stops all services and requires a new launch. A startup timeout or a
-failure to finish cleanup leaves resource ownership in doubt. The host
-then blocks both the entry and its target until restart. A late return
-from `main()` gets cleanup, not a second start. The deadlines limit
-asynchronous work only. The supervisor must stop a service process
+stops all services and requires a new launch. A `start()` or a cleanup
+that does not end in its time leaves resource ownership in doubt. The host
+then blocks both the entry and its target until restart. If `start()`
+ends late, the host still calls its cleanup function.
+A cleanup function that throws does not block the entry, because it has
+ended. The usual cause is a statement on the closed connection. To close
+a watch there is not an error: the watch ended with its connection.
+
+The build and each cleanup have four seconds, and `start()` has 60. After
+a stop or an edit, a running `start()` has four seconds to end, or three
+when the whole host stops. There is no deadline for the connection, the
+tables and the tools, because an index on a large table takes long and
+the broker still works on it. No code of the service runs in these steps,
+so a stop only closes the connection and never blocks the entry. The
+deadlines limit asynchronous work only. The supervisor must stop a service process
 that blocks its JavaScript thread.
 
 ## Service host process
@@ -981,8 +1043,56 @@ It does not mean that any service is ready. `report` replaces the set
 of load failures after the first scan and after each change. An empty
 set clears previous failures. If the set is too large for one message,
 the host keeps whole entries and reports that it omitted others.
-A report must not include the grant or the text of an exception from
-a service. Only the broker can report live connections and readiness.
+An error has its own text and stack, because the service belongs to the
+user of this dashboard. `webview/app/dashboard-services/errors.ts` maps
+the positions of the stack to the sources of the bundle. It removes the
+host grant and the credentials of the services from the complete text
+before it cuts it: 1024 bytes and one line for the error, 4096 bytes and
+20 lines for the stack. Node, the supervisor and the dashboard page host
+accept the same characters, which `report-cases.json` in that directory
+tests. A text that only one side accepts would end the service host. The
+text goes only to the Services view, not to other services or agents.
+
+An uncaught error of a service ends the whole host. The host sends one
+`fatal` message with the path of the service that caused it. It finds
+that service through `AsyncLocalStorage`, because the value can have no
+stack. The write has half a second and cannot delay the end further.
+Only the broker can report live connections and readiness.
+
+### The log of the services
+
+Each service has its own `console`, also for its packages and for
+`node:console`. Its output goes to `.koapp/logs/services.log`, together
+with entries of the host: start, ready, stop, a lost connection and each
+error with its stack. The file is the only store, so it still has the
+reason after an uncaught error ended the host. `process.stdout.write` and
+the output of child processes do not go there. They go nowhere.
+
+`webview/app/dashboard-services/log.ts` is the only writer. An entry is
+one line with the time, the level, the file name of the service, its name
+and the text. Further lines of the text start with four spaces, so a text
+cannot look like another entry. The text has no control characters and
+no secrets of the host, and at most 16 KiB. At 5 MiB the file becomes
+`services.log.1`, and the one before it goes away. A service never waits
+for the disk. If more than 1 MiB waits, the host drops entries and writes
+their number.
+
+The project directory can belong to someone else's repository. Each write
+and each read checks that `.koapp/logs` is a directory and the same one
+after the open. It does not follow a link at the name of the file, and it
+accepts only a regular file of this user with one name. If a check fails,
+the services run without the log, and the Services view shows the reason.
+
+The page host reads the last 200 entries of the selected service from the
+file, at most 256 KiB from its end, once a second while the row is
+selected. The supervisor and the broker do not take part. One very
+talkative service can push the entries of the others out of this range.
+
+At its start the service host also writes `.koapp/.gitignore` for the
+database and the logs, only if that file does not exist. The approval of
+a project does not depend on the log or on this file.
+
+### Scans, heartbeats and the end
 
 The host schedules each scan after the last one finishes. It sends
 `alive` once a second independently of the scans. A blocked write
@@ -1002,6 +1112,10 @@ failure. The process cannot ask for approval or
 restart itself.
 
 ## Dashboard app discovery
+
+The page asks the host for the list every two seconds, so a new, changed
+or removed app shows without a restart. If a read fails, the page keeps
+the last list and shows the reason until the next good read.
 
 After approval, `listApps` in `webview/app/dashboard-apps.ts` checks
 project identity before and after it scans the immediate entries of
@@ -1040,7 +1154,7 @@ authorize a later launch.
 ## Open a dashboard app
 
 `appView` in `webview/app/dashboard-launch.ts` keeps the listed IDs
-and their kinds for one view. The browser sends only an ID to `open`.
+and their kinds from the last list. The browser sends only an ID to `open`.
 The adapter checks that ID against the view, then scans the project
 again. The ID and kind must still match. The adapter takes the name
 from the new list and checks the project and entry paths again. For a
@@ -1487,13 +1601,14 @@ The broker allows ten seconds between heartbeats. It can detect a
 blocked JavaScript thread even during the first scan. A scan has no
 separate deadline. Each report replaces all load failures, including
 when there are none. The supervisor accepts only relative service paths
-and the fixed messages in `webview/app/dashboard-services/control.ts`.
-It does not send exception text to the page. Only the tools listener can report
-which services have authenticated and which accept calls.
+and checks the length and the characters of each text. Only the tools
+listener can report which services have authenticated and which accept
+calls.
 
 If the host fails, the supervisor revokes its grant, closes its
 connections and replaces its reports with one failure for
-`.koapp/services`: “Service host stopped.” The supervisor does not
+`.koapp/services`: “Service host stopped.” The failure of a
+`fatal` message stays next to it. The supervisor does not
 restart it. Other panes can still use the broker. The dashboard can
 still open apps while the service host stops. To stop the host, close the
 write side of the private socket. Keep the read side open during
@@ -2079,11 +2194,11 @@ supervisor must try to take work when storage capacity becomes
 available. An incomplete frame or a blocked write alone does not
 cause an immediate wake.
 
-The broker limits ordinary requests and cancellations separately.
 `ko_app_broker/src/tools.rs` and `ko_app_broker/src/tools/peer.rs`
-set the queue limits and deadlines. The broker reserves one ordinary
-slot for each possible live peer. Thus a group of blocked peers cannot
-take the last slot of another peer. A reply counts against the limit
+set the queue limits and deadlines. The limit of open requests is for
+each connection, so one connection cannot use the places of another.
+While the replies to cancellations have no room, the broker does not read
+the next frame of that connection. A reply counts against the limit
 until the writer finishes it. The writer finishes each frame before
 it starts another. Separate input and output budgets
 reserve room for small frames from other peers and for cancellation
@@ -2189,10 +2304,16 @@ The definitions catalog is part of the database format. The owner
 creates it with the identity and service catalog, never on a later
 open. Only an enrolled service with a simple name can define a table.
 A name with a suffix is not a separate SQL namespace. A table name is
-one quoted identifier, with the service name and the lower-case local
-name separated by a period. A repeat of the same definition succeeds.
-A different definition cannot replace the table. Creation of the table,
-its checks and its catalog entry is one transaction.
+one quoted identifier, with the service name and the local name as
+declared, separated by a period, for example `"todo.Todo"`. SQL takes
+any spelling of the ASCII letters. The schema, the error texts and
+`koapp_definitions.source` keep the declared one. A `define` of a name
+that differs only in case is a conflict, and the text names the existing
+table. In the broker, `TableName` compares names without ASCII case; the
+schema gives the declared spelling for a name from outside. A repeat of
+the same definition succeeds. A different definition cannot replace the
+table. Creation of the table, its checks and its catalog entry is one
+transaction.
 
 `ko_app_broker/src/storage/sql/schema.rs` generates strict tables from
 closed object schemas. Storage compares the physical schema with the
@@ -2232,8 +2353,9 @@ has the name `service.table.field`, so that the SQLite error names the
 column.
 
 The DDL does not contain annotations. A repeated `define` that differs
-only in `title` or `description` updates the stored definition. Any
-other difference is a conflict. An identical `define` compares in a read
+only in `title`, `description` or the index list updates the stored
+definition. A difference in the columns is a conflict, also with another
+index list. An identical `define` compares in a read
 transaction and writes nothing, so it does not wait for the write lock
 and it does not invalidate the watches.
 
@@ -2302,7 +2424,7 @@ value as a parameter.
 
 A row id is `<table>_` and 20 characters of lower-case Crockford base32,
 for example `todo_01jgc3k9x2v7m4q8t5wz`. The prefix is the table name in
-lower case, without the service. The 20 characters are 100 bits: 48 bits
+lower case, without the service, also for a table `Todo`. The 20 characters are 100 bits: 48 bits
 of Unix milliseconds and then 52 random bits. Thus the text order of the
 ids of one table is the order of their creation, and new rows go to the
 end of the primary key index.
@@ -2328,12 +2450,72 @@ without an id makes a new row with a new id. With `OR REPLACE`, an
 explicit NULL id also gets a new id, in `INSERT` and in `UPDATE`,
 because SQLite replaces the NULL with the default.
 
+### Indexes
+
+The third argument of `define` gives the secondary indexes of a table:
+
+```ts
+await service.define("Order", order, {
+  indexes: [["customerId", "dueAt desc"], { on: ["dueAt"], where: "done = 0" }],
+  unique: [["number"], { on: ["number"], where: "deletedAt IS NULL" }],
+});
+```
+
+An entry is a list of field names, each with an optional ` asc` or
+` desc`, or `{ on, where }` for a partial index. The two lists are the
+complete set: `define` creates what is missing and drops all other
+secondary indexes, so a `define` without lists drops them all. The SDK
+refuses an unknown field, a repeated field in an entry and a repeated
+entry. The definition holds the indexes in one canonical order, so
+another order of the lists changes nothing. The name of an index is
+`service.table:` and 16 hex digits of the SHA-256 of its entry, and
+open compares its DDL as it compares the table DDL.
+
+A `where` is SQL of the app. It is the last part of one `CREATE INDEX`,
+which runs under an authorizer that allows only this index, the fields
+of its table and the scalar SQL functions of SQLite itself. It refuses
+the `koapp_*`, `fts5_*` and `sqlite_*` functions, `to_timestamp`,
+`to_uuid`, the date functions and each function whose value depends on
+more than its arguments. A condition that fails on a row, such as one
+that makes a value that is too large, makes `define` invalid. SQLite
+refuses subqueries, parameters
+and other tables. The broker also refuses a text that the stored DDL
+does not keep, such as one with a final `;`. A refused text is invalid,
+and a unique index over duplicate rows is a conflict. In both cases
+nothing changes.
+
+A change of the lists is one transaction that holds the write lock, so
+all writes and watch steps of all apps wait for it. On a table of
+1,000,000 rows (release build, a loaded Mac), an index on two fields
+took 2.0 s, a unique index on one text 1.0 s and a partial index over a
+tenth of the rows 55 ms; a drop took at most 45 ms. A change invalidates
+the watches, which then send a new result. Two running versions of an
+app with different lists change the indexes at each start.
+
+An index helps a query that selects few rows by its first fields, that
+sorts by them, or that reads only its fields. SQLite has no statistics
+here, so it can take a poor index for a join: prefer few indexes that
+match the queries. A `date-time` field sorts by its text, which is the
+time order only when all values have the same offset and form.
+
+A refused `define` gives the app a text with its kind, such as
+`index on title: no such column: nope, in where "nope > 1"`. The text can
+have names and conditions of the app, and no values of rows: for an error
+of a row while an index is built, it has only the name of the SQLite
+error code.
+
 ### What open checks
 
 Open checks the database identity, the format (`user_version`), the
 catalog, and the table definitions against `sqlite_schema`. It runs
 `PRAGMA integrity_check` on the four `koapp_*` tables and their indexes
-only. SQLite recovers the WAL. The cost of the checks grows with the number of
+only. Another `user_version`, a stored definition that is JSON but does
+not compile, or table or index DDL that differs from the definitions gives
+the error that another version of koapp made the database, with the files
+to move or delete. SQLite errors of a damaged file and a definition that
+is not JSON give the text for damaged data. Damage that leaves valid JSON
+or changes the text of a table or index can still look like another
+version. SQLite recovers the WAL. The cost of the checks grows with the number of
 tables, services and tools, not with the number of rows, so open has no
 deadline of its own. SQLite reads the whole WAL to recover it. The
 start deadline of the supervisor (10 s for the complete start) still
@@ -2535,10 +2717,34 @@ increasing sequence as ordinary requests and cancellations.
 
 A return can cross an interrupt. A late, duplicate or wrong-provider
 return gets `refused` without ending that connection or changing the
-call result. An invalid argument report maps to `invalid`. A handler
-failure, an invalid result or cancellation after dispatch can leave
-side effects. The caller gets `unknown_outcome`, not exception text
-or a promise that nothing changed.
+call result.
+
+The reply to a call that failed in the provider is the `invoke` outcome
+`failed` with a kind and a message of at most 8 KiB. The client throws it
+as an error with that message:
+
+- `invalid`: the tool name or the arguments are wrong. The handler did not
+  run. An `invalid` error of the handler's own SQL is not this kind.
+- `failed`: the handler threw, or its result does not fit its schema. It
+  can have committed before that, so this kind does not say that nothing
+  was saved. Do not repeat a write only because of it. A provider with too
+  many calls gives this kind too, with a message that says so. So does a
+  statement of the handler that ends a transaction of the caller, with a
+  fixed text: the text of a nested statement is not for the owner. It goes
+  to the log of the handler's own service, once for each call.
+- `unknown_outcome`: the provider, the connection or the reply was lost,
+  or the call was cancelled after its dispatch.
+
+The message keeps its line breaks. The host removes its secrets before it
+cuts the text. The stack never goes to the caller. The host writes it to
+the log of the services, also for an invalid result, but not for invalid
+arguments.
+
+An optional field of a table reads back as null, but the schema `opt()`
+does not allow null. At the border of a tool, for arguments and results,
+the SDK drops a null whose key is not required and whose schema does not
+allow null. It goes through objects, arrays and `nullable()`, not through
+other unions. It does not change the object of the handler.
 
 Use a `transaction` request to begin, commit or roll back. The reply
 has the same request ID. The optional `tx` field on a transport frame

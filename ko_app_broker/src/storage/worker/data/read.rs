@@ -42,12 +42,9 @@ pub(in crate::storage::worker) enum Read {
     Ended(Output),
     /// The statement writes: the job goes to the storage thread.
     Writes(Work),
-    /// The thread that only classifies found no write, so the job waits for a reader.
-    /// `reads`: each statement only reads; `false` after an error in a prepare.
-    Classified {
-        work: Work,
-        reads: bool,
-    },
+    /// The thread that only classifies found no write, or a statement with an error, so
+    /// the job waits for a reader.
+    Classified(Work),
     Fatal(io::Error),
 }
 
@@ -73,6 +70,8 @@ type Reading = Arc<Mutex<Vec<NonZeroU64>>>;
 
 /// The read threads of the storage process. Each result calls `wake`.
 pub(in crate::storage::worker) struct Readers {
+    /// The compiled schemas, whose verdicts say where a job starts.
+    schema: sql::SchemaStore,
     threads: Threads<Read>,
     /// One thread above the maximum, which only prepares statements.
     spare: Threads<Read>,
@@ -107,6 +106,7 @@ impl Readers {
             Threads::new(open, Arc::clone(wake), maximum, IDLE)
         };
         let (threads, spare) = (open(&wake, maximum), open(&wake, 1));
+        let verdicts = schema.clone();
         let classify = {
             let (files, schema) = (Arc::clone(&files), schema.clone());
             move |db: &mut Connection, cancel: &Cancel, work| {
@@ -123,6 +123,7 @@ impl Readers {
             run(db, cancel, (&files, &schema, database), only_reads, work)
         };
         Self {
+            schema: verdicts,
             threads,
             spare,
             run: Arc::new(run),
@@ -136,12 +137,13 @@ impl Readers {
 
     /// For a test that runs no read.
     #[cfg(test)]
-    pub(in crate::storage::worker) fn unused(wake: Arc<Wake>) -> Self {
+    pub(in crate::storage::worker) fn unused(wake: Arc<Wake>, schema: sql::SchemaStore) -> Self {
         let threads = || {
             let open = || Err(io::ErrorKind::Unsupported.into());
             Threads::new(open, Arc::clone(&wake), 4, IDLE)
         };
         Self {
+            schema,
             threads: threads(),
             spare: threads(),
             run: Arc::new(|_, _, _, _| Read::Fatal(invalid())),
@@ -151,6 +153,10 @@ impl Readers {
             reading: Arc::default(),
             wake,
         }
+    }
+
+    pub(in crate::storage::worker) fn readonly(&self, sql: &str) -> Option<bool> {
+        self.schema.readonly(sql)
     }
 
     pub(in crate::storage::worker) fn maximum(&self) -> usize {
@@ -298,7 +304,7 @@ fn classify(
         let (statements, batch) = statements(&op)?;
         let query = sql::QueryContext::with(tx, compiled)
             .map_err(|error| job::query_error(sql::QueryError::Storage(error)))?;
-        match query.only_reads(&statements, batch) {
+        match query.only_reads(&statements, batch, cancel) {
             Ok(reads) => Ok(Some(reads)),
             // The run of the job on a reader gives the error.
             Err(sql::QueryError::Statement(_)) => Ok(None),
@@ -313,10 +319,7 @@ fn classify(
     };
     match found {
         Ok(Some(false)) => Read::Writes(work),
-        Ok(reads) => Read::Classified {
-            work,
-            reads: reads.is_some(),
-        },
+        Ok(_) => Read::Classified(work),
         Err(rejection) => failed(sequence, rejection),
     }
 }
@@ -388,7 +391,7 @@ fn held(
             TxOp::Execute { actor, statement } => {
                 let tx = resumed(db).map_err(job::storage)?;
                 let outcome = cancel::run(&tx, cancel, || {
-                    query_held(&tx, schema, database, &actor, statement)
+                    query_held(&tx, cancel, schema, database, &actor, statement)
                 })
                 .map_err(job::storage)?;
                 if cancel.interrupted() && !matches!(outcome, Err(Rejection::Fatal(_))) {
@@ -426,6 +429,7 @@ fn held(
 
 fn query_held(
     tx: &Transaction<'_>,
+    cancel: &Cancel,
     schema: &sql::SchemaStore,
     database: Uuid,
     actor: &Service,
@@ -439,7 +443,8 @@ fn query_held(
     let query = sql::QueryContext::with(tx, &compiled)
         .map_err(|error| job::query_error(sql::QueryError::Storage(error)))?;
     let mut wrote = false;
-    let rows = query.run_prepared(std::slice::from_ref(&statement), true, &mut |readonly| {
+    let statements = std::slice::from_ref(&statement);
+    let rows = query.run_prepared(statements, true, cancel, &mut |readonly| {
         if readonly {
             return Ok(());
         }
@@ -523,7 +528,7 @@ fn query(
     }
     let outcome = on_reader(db, cancel, database, actor, |tx, compiled| {
         let (statements, batch) = statements(op)?;
-        match read_only(tx, compiled, &statements, batch, only_reads) {
+        match read_only(tx, cancel, compiled, &statements, batch, only_reads) {
             Ok(rows) if batch => job::batch(rows).map(Some),
             Ok(rows) => job::executed(rows).map(Some),
             Err(error) => writes(error),
@@ -540,6 +545,7 @@ fn query(
 /// job before its first step.
 fn read_only(
     tx: &Transaction<'_>,
+    cancel: &Cancel,
     compiled: &sql::Compiled,
     statements: &[sql::Statement],
     batch: bool,
@@ -547,7 +553,7 @@ fn read_only(
 ) -> Result<Vec<sql::QueryResult>, sql::QueryError> {
     let mut unknown = statements.len();
     let query = sql::QueryContext::with(tx, compiled).map_err(sql::QueryError::Storage)?;
-    query.run_prepared(statements, batch, &mut |readonly| {
+    query.run_prepared(statements, batch, cancel, &mut |readonly| {
         if !readonly {
             let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY);
             return Err(rusqlite::Error::SqliteFailure(code, None));

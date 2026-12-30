@@ -126,6 +126,20 @@ pub(super) struct Query<'a> {
     pub having: Vec<Filter<'a>>,
     pub order: Vec<Order<'a>>,
     pub bounds: Option<Bounds<'a>>,
+    /// The bytes of each bound, in the order of the text.
+    pub bound_spans: Vec<Span>,
+}
+
+/// SQLite's limit on the depth of an expression.
+const MAX_DEPTH: usize = 1_000;
+
+/// The one term, or the terms joined.
+fn one<T>(mut terms: Vec<T>, join: fn(Vec<T>) -> T) -> Option<T> {
+    if terms.len() == 1 {
+        terms.pop()
+    } else {
+        Some(join(terms))
+    }
 }
 
 #[derive(Debug)]
@@ -312,7 +326,7 @@ impl<'a> Parser<'a> {
             } else {
                 return Some(joins);
             };
-            if !self.keyword("JOIN") || joins.len() >= 3 {
+            if !self.keyword("JOIN") {
                 return None;
             }
             let table = self.table()?;
@@ -331,44 +345,41 @@ impl<'a> Parser<'a> {
         if !self.keyword(keyword) {
             return Some(Vec::new());
         }
-        Some(match self.or(0)? {
+        Some(match self.or()? {
             Predicate::And(terms) => terms,
             term => vec![term],
         })
     }
 
-    fn or(&mut self, depth: usize) -> Option<Filter<'a>> {
-        let mut terms = vec![self.and(depth)?];
-        while self.keyword("OR") {
-            terms.push(self.and(depth)?);
-        }
-        if terms.len() == 1 {
-            terms.pop()
-        } else {
-            Some(Predicate::Or(terms))
+    /// Reads with a stack of its own, so that no depth overflows the thread's.
+    fn or(&mut self) -> Option<Filter<'a>> {
+        let mut outer = Vec::new();
+        let (mut any, mut all) = (Vec::new(), Vec::new());
+        loop {
+            while self.take(Token::Open) {
+                if outer.len() >= MAX_DEPTH {
+                    return None;
+                }
+                outer.push((std::mem::take(&mut any), std::mem::take(&mut all)));
+            }
+            all.push(self.atom()?);
+            while !self.keyword("AND") {
+                any.push(one(std::mem::take(&mut all), Predicate::And)?);
+                if self.keyword("OR") {
+                    break;
+                }
+                let inner = one(std::mem::take(&mut any), Predicate::Or)?;
+                let Some(group) = outer.pop() else {
+                    return Some(inner);
+                };
+                self.take(Token::Close).then_some(())?;
+                (any, all) = group;
+                all.push(inner);
+            }
         }
     }
 
-    fn and(&mut self, depth: usize) -> Option<Filter<'a>> {
-        let mut terms = vec![self.atom(depth)?];
-        while self.keyword("AND") {
-            terms.push(self.atom(depth)?);
-        }
-        if terms.len() == 1 {
-            terms.pop()
-        } else {
-            Some(Predicate::And(terms))
-        }
-    }
-
-    fn atom(&mut self, depth: usize) -> Option<Filter<'a>> {
-        if depth > 16 {
-            return None;
-        }
-        if self.take(Token::Open) {
-            let inner = self.or(depth.checked_add(1)?)?;
-            return self.take(Token::Close).then_some(inner);
-        }
+    fn atom(&mut self) -> Option<Filter<'a>> {
         let column = self.term()?;
         let test = if self.keyword("IS") {
             let negated = self.keyword("NOT");
@@ -416,18 +427,28 @@ impl<'a> Parser<'a> {
         self.list(one)
     }
 
-    fn bounds(&mut self) -> Option<Option<Bounds<'a>>> {
+    fn bounds(&mut self, spans: &mut Vec<Span>) -> Option<Option<Bounds<'a>>> {
         if !self.keyword("LIMIT") {
             return Some(None);
         }
-        let first = self.literal()?;
+        let first = self.bound(spans)?;
         Some(Some(if self.keyword("OFFSET") {
-            Bounds::LimitOffset(first, self.literal()?)
+            Bounds::LimitOffset(first, self.bound(spans)?)
         } else if self.take(Token::Comma) {
-            Bounds::OffsetLimit(first, self.literal()?)
+            Bounds::OffsetLimit(first, self.bound(spans)?)
         } else {
             Bounds::Limit(first)
         }))
+    }
+
+    fn bound(&mut self, spans: &mut Vec<Span>) -> Option<Literal<'a>> {
+        let start = self.tokens.as_slice().first()?.1.start;
+        let literal = self.literal()?;
+        spans.push(Span {
+            start,
+            end: self.end,
+        });
+        Some(literal)
     }
 }
 
@@ -440,7 +461,8 @@ pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
     let distinct = p.keyword("DISTINCT");
     let items = p.list(Parser::item)?;
     p.keyword("FROM").then_some(())?;
-    let query = Query {
+    let mut bound_spans = Vec::new();
+    let mut query = Query {
         distinct,
         items,
         from: p.table()?,
@@ -449,10 +471,30 @@ pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
         group: p.by("GROUP", Parser::name)?,
         having: p.predicate("HAVING")?,
         order: p.by("ORDER", Parser::order)?,
-        bounds: p.bounds()?,
+        bounds: p.bounds(&mut bound_spans)?,
+        bound_spans: Vec::new(),
     };
+    query.bound_spans = bound_spans;
     p.take(Token::Semicolon);
     p.current().is_none().then_some(query)
+}
+
+/// `sql` with the same parameters and a window that shows every row, or `None`
+/// if it has no window.
+pub(super) fn unwindowed(sql: &str) -> Option<String> {
+    let query = parse(sql)?;
+    let (limit, offset) = ("-1-0*", "0*");
+    let forms = match query.bounds? {
+        Bounds::Limit(_) => [limit, offset],
+        Bounds::LimitOffset(..) => [limit, offset],
+        Bounds::OffsetLimit(..) => [offset, limit],
+    };
+    let mut text = sql.to_owned();
+    for (span, form) in query.bound_spans.iter().zip(forms).rev() {
+        let value = sql.get(span.start..span.end)?;
+        text.replace_range(span.start..span.end, &format!("{form}({value})"));
+    }
+    Some(text)
 }
 
 #[cfg(test)]

@@ -37,6 +37,10 @@ fn args() -> Args {
     Args::try_from(r#"{"n":1}"#.to_owned()).unwrap()
 }
 
+fn text(value: &str) -> ko_wire::protocol::tools::invoke::FailureText {
+    value.to_owned().try_into().unwrap()
+}
+
 fn success() -> Completion {
     Completion::Success {
         result: ResultText::try_from("42".to_owned()).unwrap(),
@@ -152,12 +156,13 @@ fn only_the_dispatched_generation_can_complete_the_call() {
             3,
             &id('b'),
             Completion::Failure {
-                kind: FailureKind::Failed
+                kind: FailureKind::Failed,
+                message: text("broke"),
             }
         ),
         Ok((
             Outcome::Returned {},
-            failed(22, Error::Provider(FailureKind::Failed)),
+            failed(22, Error::Provider(FailureKind::Failed, text("broke"))),
         ))
     );
     router.mint = || Ok(id('c'));
@@ -401,12 +406,16 @@ fn reciprocal_calls_keep_separate_immediate_callers_and_lifetimes() {
             1,
             &id('b'),
             Completion::Failure {
-                kind: FailureKind::Cancelled
+                kind: FailureKind::InvalidResult,
+                message: text("bad result"),
             }
         ),
         Ok((
             Outcome::Returned {},
-            failed(2, Error::Provider(FailureKind::Cancelled)),
+            failed(
+                2,
+                Error::Provider(FailureKind::InvalidResult, text("bad result"))
+            ),
         ))
     );
 }

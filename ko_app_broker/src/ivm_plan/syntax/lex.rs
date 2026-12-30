@@ -25,7 +25,7 @@ pub(super) enum Token<'a> {
 }
 
 pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
-    if text.len() > 8192 || text.contains('\0') {
+    if text.contains('\0') {
         return None;
     }
     let mut sql = text;
@@ -43,9 +43,6 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
         let Some((first, rest)) = sql.split_at_checked(1) else {
             return sql.is_empty().then_some(tokens);
         };
-        if tokens.len() == 512 {
-            return None;
-        }
         let compare = |op, tail| (Token::Compare(op), tail);
         let (token, tail) = match first {
             "," => (Token::Comma, rest),

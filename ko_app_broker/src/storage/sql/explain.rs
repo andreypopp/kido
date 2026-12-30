@@ -1,5 +1,6 @@
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use crate::TableName;
 use std::collections::BTreeMap;
 
 use rusqlite::hooks::AuthAction;
@@ -8,7 +9,7 @@ use rusqlite::{Error, ErrorCode, ffi};
 use super::{check, schema};
 
 /// The limit of the wire type `Message`.
-const BYTES: usize = 1_024;
+pub(super) const BYTES: usize = 1_024;
 const TOKEN_CHARS: usize = 64;
 
 /// `error` with the text for the app as its message, and with a code which keeps its kind.
@@ -62,7 +63,7 @@ pub(in crate::storage) fn numbered(error: Error, number: usize) -> Error {
 
 /// `error` with the text of [`check::refusal`] if it is a `CHECK` which refused a row id.
 /// Call it before anything else runs on the thread of the statement.
-pub(super) fn refused_id(error: Error, tables: &BTreeMap<String, schema::Table>) -> Error {
+pub(super) fn refused_id(error: Error, tables: &BTreeMap<TableName, schema::Table>) -> Error {
     match error {
         Error::SqliteFailure(code, Some(message))
             if code.extended_code == ffi::SQLITE_CONSTRAINT_CHECK =>
@@ -124,8 +125,8 @@ fn statement(error: &Error, sql: &str, denied: Option<&str>) -> String {
     text
 }
 
-/// The bytes of the longest number of a statement, `statement 32: `.
-const NUMBER: usize = 14;
+/// The bytes of the longest number of a statement, `statement 18446744073709551615: `.
+const NUMBER: usize = 32;
 
 /// The text for a table which an app cannot use.
 pub(in crate::storage) fn unavailable(table: &str) -> String {
@@ -235,7 +236,7 @@ fn token(rest: &str) -> String {
     token.chars().take(TOKEN_CHARS).collect()
 }
 
-fn clip(text: &str, bytes: usize) -> String {
+pub(super) fn clip(text: &str, bytes: usize) -> String {
     let mut clipped = String::new();
     for c in text.chars() {
         let c = if c.is_control() { ' ' } else { c };
@@ -359,7 +360,7 @@ mod tests {
         let db = database();
         let sql = format!("SELECT `{}` FROM \"sales.item\"", "é".repeat(2_000));
         let error = db.prepare(&sql).map(drop).unwrap_err();
-        let text = numbered(explained(error, &sql, None), 32).to_string();
+        let text = numbered(explained(error, &sql, None), usize::MAX).to_string();
         assert!(text.len() <= BYTES, "{}", text.len());
         assert!(text.ends_with("éé\")"), "{text}");
     }

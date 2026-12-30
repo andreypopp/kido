@@ -1,4 +1,4 @@
-import type { DashboardSnapshot } from '../dashboard-types.ts';
+import type { DashboardSnapshot, LogEntry } from '../dashboard-types.ts';
 import { mount } from './view.tsx';
 
 const live = {
@@ -37,8 +37,12 @@ const presets = {
   filterNeighbors: { services: { kind: 'live', rows: [live.rows[0], live.rows[1], { ...live.rows[3], description: 'Schedule tasks.' }] } },
   sameNames: { services: { kind: 'live', rows: [live.rows[0], live.rows[4], sameName, { ...live.rows[3], tools: Array.from({ length: 10000 }, (_, i) => `todo.task${i}`) }] } },
   movedFocus: { services: { kind: 'live', rows: [...Array.from({ length: 30 }, (_, i) => ({ ...live.rows[1], key: `client-${i}`, name: `client-${i}` })), ...live.rows] } },
+  appsAdded: { apps: [{ id: 'agenda', kind: 'directory', name: 'Agenda', description: '' }, ...initial.apps] },
+  appsUnread: { issues: [{ id: '.koapp/apps', message: 'Cannot list the apps directory.' }] },
   issues: { issues: [{ id: 'broken.ts', message: 'Cannot read entry: <example>' }] },
   emptyServices: { services: { kind: 'live', rows: [] } },
+  stacked: { services: { kind: 'live', rows: [live.rows[0], { kind: 'failed', path: '/Users/user/Workspace/agenda/.koapp/services/todo.ts', error: 'start(): no such column: dueTO', stack: 'Error: start(): no such column: dueTO\n    at Object.start (.koapp/services/todo.ts:42:19)\n    at runDefinition (/usr/local/share/ko/webview/app/tools/service.ts:131:35)' }, { kind: 'starting', path: '/Users/user/Workspace/agenda/.koapp/services/mail.ts', step: 'Define table "Message" and its indexes' }] } },
+  mailFailed: { services: { kind: 'live', rows: [live.rows[0], { kind: 'failed', path: '/Users/user/Workspace/agenda/.koapp/services/todo.ts', error: 'start(): no such column: dueTO', stack: 'Error: start(): no such column: dueTO\n    at Object.start (.koapp/services/todo.ts:42:19)\n    at runDefinition (/usr/local/share/ko/webview/app/tools/service.ts:131:35)' }, { kind: 'failed', path: '/Users/user/Workspace/agenda/.koapp/services/mail.ts', error: 'start(): boom', stack: 'Error: boom\n    at a\n    at b\n    at c\n    at d\n    at e' }] } },
   onlyFailure: { services: { kind: 'live', rows: [live.rows[2]] } },
   longFailure: { services: { kind: 'live', rows: [{ ...live.rows[2], error: longError }] } },
   longerFailures: { services: { kind: 'live', rows: [{ ...live.rows[2], error: `${longError}\nCaused by a missing import.` }, { ...live.rows[2], path: '/project/.koapp/services/another.ts', error: longError }] } },
@@ -50,9 +54,27 @@ const presets = {
   removeFirstCalendar: { services: { kind: 'live', rows: live.rows.slice(1) } },
   removeLastCalendar: { services: { kind: 'live', rows: live.rows.slice(1, -1) } },
 } satisfies Record<string, Partial<DashboardSnapshot>>;
+const at = (second: number) => Date.UTC(2025, 11, 29, 10, 23, second);
+let log: LogEntry[] = [];
+const sample: LogEntry[] = [
+  { time: at(1), level: 'info', file: 'todo.ts', text: 'start' },
+  { time: at(2), level: 'debug', file: 'todo.ts', text: 'opening <b>not markup</b>' },
+  { time: at(3), level: 'info', file: 'todo.ts', text: '┌─────────┬────────┐\n│ (index) │ title  │\n├─────────┼────────┤\n│ 0       │ \'milk\' │\n└─────────┴────────┘' },
+  { time: at(4), level: 'warn', file: 'todo.ts', text: 'Connection lost: Service connection closed. The service starts again.' },
+  { time: at(5), level: 'error', file: 'todo.ts', text: 'start(): no such column: dueTO\n    at Object.start (.koapp/services/todo.ts:42:19)' },
+];
+const logs = {
+  none: [],
+  sample,
+  long: [...sample, { time: at(6), level: 'info', file: 'todo.ts', text: 'word '.repeat(600) + 'x'.repeat(300) }],
+  more: [...sample, { time: at(7), level: 'info', file: 'todo.ts', text: 'one more line' }],
+  full: Array.from({ length: 200 }, (_, i) => ({ time: at(1), level: 'info' as const, file: 'todo.ts', text: `line ${i}` })),
+  moved: Array.from({ length: 200 }, (_, i) => ({ time: at(1), level: 'info' as const, file: 'todo.ts', text: `line ${i + 5}` })),
+} satisfies Record<string, LogEntry[]>;
 const opened: string[] = [];
 let rejectLaunch: ((error: Error) => void) | undefined;
 const dashboard = mount(document.querySelector<HTMLElement>('#root')!, {
+  async logs() { return log; },
   async launch(id) {
     opened.push(id);
     if (id === 'todo.ts') await new Promise<void>((_, reject) => { rejectLaunch = reject; });
@@ -63,6 +85,7 @@ Object.assign(window, {
     opened,
     rejectLaunch: () => rejectLaunch?.(new Error('Cannot open this app: <example>')),
     update: (name: keyof typeof presets) => dashboard.update({ ...initial, ...presets[name] }),
+    log: (name: keyof typeof logs) => { log = logs[name]; },
   },
 });
 dashboard.update(initial);

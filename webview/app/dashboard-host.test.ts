@@ -1,3 +1,4 @@
+import { appsFeed } from "./dashboard/apps-feed.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -109,6 +110,8 @@ const serviceRow = {
   description: "Track tasks.", connected_at: "2025-03-19T13:15:00.000Z", ready: false, tools: ["todo.list"],
 };
 const failure = { kind: "failed", path: ".koapp/services/tasks.ts", error: "Cannot load the service." };
+const stacked = { ...failure, stack: "Error: x\n    at .koapp/services/tasks.ts:1:1" };
+const starting = { kind: "starting", path: ".koapp/services/mail.ts", step: "Connect" };
 const feed = { type: "services", rows: [serviceRow], failures: [failure] };
 
 async function live(t: TestContext, deadlines?: Parameters<typeof supervisor>[2]) {
@@ -126,7 +129,7 @@ test("service snapshots use the larger bound and preserve producer order and dup
   const request = once(peer, "data");
   const reading = edge.services();
   assert.equal((await request)[0].toString(), serviceRequest);
-  const bytes = Buffer.from(line({ ...feed, rows, failures: [failure, { ...failure, error: "Service failed." }] }));
+  const bytes = Buffer.from(line({ ...feed, rows, failures: [stacked, starting] }));
   assert.ok(bytes.length > 65536);
   peer.write(bytes.subarray(0, 511));
   peer.write(bytes.subarray(511, 65536));
@@ -134,7 +137,7 @@ test("service snapshots use the larger bound and preserve producer order and dup
   assert.deepEqual(await reading, { kind: "live", rows: [
     ...rows.map(row => ({ kind: row.ready ? "ready" : "connected", key: row.connection, id: row.id,
       name: row.name, title: row.title, description: row.description, connectedAt: Date.parse(row.connected_at), tools: row.tools })),
-    failure, { ...failure, error: "Service failed." },
+    stacked, starting,
   ] });
   const oversize = edge.services();
   peer.write(line({ type: "services_unavailable" }));
@@ -210,7 +213,7 @@ test("invalid service replies end authorization", async t => {
 test("service reads behind an open and opens behind a read each reserve one turn", async t => {
   const { peer, edge } = await live(t);
   const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
-    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal),
+    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), open: (_id, signal) => edge.open(body, signal),
   });
   const signal = new AbortController().signal;
   const first = once(peer, "data");
@@ -257,7 +260,7 @@ test("service reads behind an open and opens behind a read each reserve one turn
 test("a reserved read dispatches only if it still has subscribers", async t => {
   const { peer, edge } = await live(t);
   const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
-    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal),
+    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), open: (_id, signal) => edge.open(body, signal),
   });
   const signal = new AbortController().signal;
   for (const keepSubscriber of [true, false]) {
@@ -327,4 +330,70 @@ test("dashboard ends a partial reply within its deadline", async t => {
   await request;
   peer.write('{"type":"opened"');
   await assert.rejects(opened, /authorization ended/);
+});
+
+test("the log call takes one target and reads one at a time", async t => {
+  const { edge } = await live(t);
+  const gate = Promise.withResolvers<[]>();
+  const asked: unknown[] = [];
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), open: (_id, signal) => edge.open(body, signal),
+  }, target => { asked.push(target); return asked.length === 1 ? gate.promise : Promise.reject(new Error("PRIVATE")); });
+  const signal = new AbortController().signal;
+  for (const target of [null, "a", {}, { file: 1 }, { file: "a", name: "b" }]) {
+    await assert.rejects(calls.logs.run(target, signal), /Cannot read the log/);
+  }
+  const first = calls.logs.run({ file: "a.ts" }, signal);
+  const second = assert.rejects(calls.logs.run({ name: "a" }, signal), /^Error: Cannot read the log\.$/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked.length, 1);
+  gate.resolve([]);
+  assert.deepEqual(await first, []);
+  await second;
+  assert.deepEqual(asked, [{ file: "a.ts" }, { name: "a" }]);
+});
+
+test("the apps call reads one list at a time and gives the reason of a failed read", async t => {
+  const { edge } = await live(t);
+  const gate = Promise.withResolvers<{ apps: []; issues: [] }>();
+  let reads = 0;
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal),
+    list: () => ++reads === 1 ? gate.promise : Promise.reject(new Error("Cannot list the apps directory.")),
+  });
+  const both = [calls.apps.run(), calls.apps.run()];
+  gate.resolve({ apps: [], issues: [] });
+  assert.deepEqual(await Promise.all(both), [{ apps: [], issues: [] }, { apps: [], issues: [] }]);
+  assert.equal(reads, 1);
+  assert.deepEqual(await calls.apps.run(), { error: "Cannot list the apps directory." });
+});
+
+test("the page shows a new apps list only when it differs, and keeps the last one over a failed read", () => {
+  const app = { kind: "file", id: "a.ts", name: "a", description: "" } as const;
+  const issue = { id: "b.ts", message: "Invalid app entry." };
+  const next = appsFeed({ apps: [app], issues: [issue] });
+  assert.equal(next({ apps: [app], issues: [issue] }), undefined);
+  const added = { apps: [app, { ...app, id: "c.ts", name: "c" }], issues: [] };
+  assert.deepEqual(next(added), added);
+  const changed = { apps: [{ ...app, name: "renamed" }], issues: [] };
+  assert.deepEqual(next(changed), changed);
+  const failed = { apps: changed.apps, issues: [{ id: ".koapp/apps", message: "No access." }] };
+  assert.deepEqual(next({ error: "No access." }), failed);
+  assert.equal(next({ error: "No access." }), undefined);
+  assert.deepEqual(next(changed), changed);
+  assert.deepEqual(next({ apps: [], issues: [] }), { apps: [], issues: [] });
+});
+
+test("the snapshot gives the apps of the last good list", async t => {
+  const { edge } = await live(t);
+  const app = { kind: "file", id: "a.ts", name: "a", description: "" } as const;
+  const lists = [Promise.resolve({ apps: [app], issues: [] }), Promise.reject(new Error("No access."))];
+  lists[1]!.catch(() => {});
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal), list: () => lists.shift()!,
+  });
+  for (let n = 0; n < 2; n++) {
+    await calls.apps.run();
+    assert.deepEqual((await calls.snapshot.run()).apps, [app]);
+  }
 });

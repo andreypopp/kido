@@ -1,6 +1,7 @@
 // Test data is computed with constants, which cannot overflow.
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use crate::ivm_plan::tests::assert_modulo_ties;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -248,7 +249,7 @@ fn sqlite(value: &Value) -> types::Value {
     }
 }
 
-fn database(data: &Data) -> Connection {
+pub(super) fn database(data: &Data) -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         r#"
@@ -272,7 +273,7 @@ fn database(data: &Data) -> Connection {
     db
 }
 
-fn assert_sqlite(db: &Connection, sql: &str, params: &[Value], rows: &[(Key, Row)]) {
+pub(super) fn assert_sqlite(db: &Connection, sql: &str, params: &[Value], rows: &[(Key, Row)]) {
     let mut statement = db.prepare_cached(sql).unwrap();
     let width = statement.column_count();
     // SQLite numbers `$n` by appearance, the planner by `n`.
@@ -318,7 +319,7 @@ fn name(error: crate::ivm::Error) -> &'static str {
 }
 
 /// Applies the keyed edits of one step as a client does.
-fn apply(client: &mut Vec<(Key, Row)>, edits: Edits) {
+pub(super) fn apply(client: &mut Vec<(Key, Row)>, edits: Edits) {
     client.retain(|(key, _)| !edits.remove.contains(key));
     for put in edits.put {
         client.retain(|(key, _)| *key != put.key);
@@ -426,7 +427,7 @@ fn compare(
         let actual = rows(&mut live.rows());
         assert_eq!(client, actual, "{} step {at}", context());
         if let Some(databases) = oracle {
-            assert_sqlite(&databases[at], sql, params, &actual);
+            assert_modulo_ties(&databases[at], sql, params, &live);
         }
     }
     let last = &rest.last().unwrap_or(first).0;
@@ -1033,6 +1034,7 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
         sink: Sink {
             names: vec!["id".into()],
             order: Vec::new(),
+            ties: 0,
             window: None,
         },
     };
@@ -1285,172 +1287,66 @@ fn an_average_follows_the_count_of_values_under_the_same_sum() {
 fn each_limit_stops_the_trace_at_its_exact_value() {
     let states = trace(5, 16, 4, 12, 8);
     type Set = fn(&mut Limits, usize);
-    let fields: [Set; 7] = [
-        |limits, n| limits.input_rows = n,
+    let fields: [Set; 5] = [
         |limits, n| limits.retained_bytes = n,
         |limits, n| limits.scratch_bytes = n,
-        |limits, n| limits.max_pairs = n,
         |limits, n| limits.result_rows = n,
         |limits, n| limits.result_cells = n,
         |limits, n| limits.result_bytes = n,
     ];
     // In the order of the fields. Zero means that no value stops the statement.
-    let cases: [(&str, [(usize, usize); 7]); 13] = [
+    let cases: [(&str, [(usize, usize); 5]); 13] = [
         (
             r#"SELECT id FROM "sales.order" WHERE status='a' ORDER BY id"#,
-            [
-                (13, 11),
-                (17373, 8),
-                (31074, 11),
-                (0, 0),
-                (6, 8),
-                (6, 8),
-                (706, 8),
-            ],
+            [(9435, 8), (27844, 11), (6, 8), (6, 8), (706, 8)],
         ),
         (
             r#"SELECT id, dueAt FROM "sales.order" WHERE done=true OR status='b' ORDER BY dueAt, id"#,
-            [
-                (14, 7),
-                (28343, 7),
-                (61202, 11),
-                (0, 0),
-                (8, 0),
-                (16, 0),
-                (1284, 1),
-            ],
+            [(13849, 7), (52784, 11), (8, 0), (16, 0), (1284, 1)],
         ),
         (
             r#"SELECT o.id, c.name FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id ORDER BY o.id"#,
-            [
-                (16, 1),
-                (30036, 9),
-                (48435, 11),
-                (7, 11),
-                (10, 9),
-                (20, 9),
-                (1694, 9),
-            ],
+            [(16178, 9), (40650, 11), (10, 9), (20, 9), (1694, 9)],
         ),
         (
             r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id LEFT JOIN "sales.order" AS p ON p.id=o.id ORDER BY o.id, c.id, p.id"#,
-            [
-                (30, 7),
-                (47274, 9),
-                (104606, 11),
-                (14, 11),
-                (10, 9),
-                (10, 9),
-                (1198, 9),
-            ],
+            [(34094, 9), (99044, 11), (10, 9), (10, 9), (1198, 9)],
         ),
         (
             r#"SELECT status, sum(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
-            [
-                (14, 7),
-                (24894, 7),
-                (34549, 11),
-                (0, 0),
-                (3, 0),
-                (6, 0),
-                (600, 0),
-            ],
+            [(13831, 7), (26151, 11), (3, 0), (6, 0), (600, 0)],
         ),
         (
             r#"SELECT status, min(dueAt), max(dueAt), count(amountCents) FROM "sales.order" GROUP BY status HAVING count(*)>1 ORDER BY status"#,
-            [
-                (14, 7),
-                (31566, 7),
-                (41533, 11),
-                (0, 0),
-                (3, 0),
-                (12, 0),
-                (1060, 0),
-            ],
+            [(20469, 7), (33115, 11), (3, 0), (12, 0), (1060, 0)],
         ),
         (
             r#"SELECT count(*), sum(amountCents) FROM "sales.order""#,
-            [
-                (14, 7),
-                (20676, 7),
-                (22531, 11),
-                (0, 0),
-                (1, 0),
-                (2, 0),
-                (402, 0),
-            ],
+            [(10974, 7), (14146, 11), (1, 0), (2, 0), (402, 0)],
         ),
         (
             r#"SELECT DISTINCT status FROM "sales.order" ORDER BY status"#,
-            [
-                (14, 7),
-                (23132, 7),
-                (74269, 11),
-                (0, 0),
-                (3, 0),
-                (3, 0),
-                (376, 0),
-            ],
+            [(12069, 7), (65871, 11), (3, 0), (3, 0), (376, 0)],
         ),
         (
             r#"SELECT id FROM "sales.order" ORDER BY dueAt, id LIMIT 3 OFFSET 2"#,
-            [
-                (14, 7),
-                (32304, 7),
-                (77995, 11),
-                (0, 0),
-                (14, 7),
-                (14, 7),
-                (1458, 7),
-            ],
+            [(13774, 7), (69590, 11), (3, 0), (3, 0), (142, 0)],
         ),
         (
             r#"SELECT region, avg(score), sum(score) FROM "sales.customer" GROUP BY region ORDER BY region"#,
-            [
-                (4, 0),
-                (15604, 0),
-                (14734, 3),
-                (0, 0),
-                (2, 0),
-                (6, 0),
-                (684, 10),
-            ],
+            [(11664, 0), (14176, 0), (2, 0), (6, 0), (684, 10)],
         ),
         (
             r#"SELECT c.region, count(*) AS n, sum(o.amountCents) AS cents FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
-            [
-                (16, 1),
-                (25566, 1),
-                (20947, 11),
-                (7, 11),
-                (2, 0),
-                (6, 0),
-                (692, 0),
-            ],
+            [(17978, 1), (13774, 2), (2, 0), (6, 0), (692, 0)],
         ),
         (
             r#"SELECT a.status, count(*), sum(b.amountCents) FROM "sales.order" AS a JOIN "sales.order" AS b ON a.id=b.id GROUP BY a.status ORDER BY a.status"#,
-            [
-                (28, 7),
-                (36812, 7),
-                (42584, 11),
-                (18, 5),
-                (3, 0),
-                (9, 0),
-                (788, 0),
-            ],
+            [(29851, 7), (27049, 11), (3, 0), (9, 0), (788, 0)],
         ),
         (
             r#"SELECT a.id, b.status FROM "sales.order" AS a JOIN "sales.order" AS b ON a.id=b.id ORDER BY a.id, b.id"#,
-            [
-                (28, 7),
-                (44082, 7),
-                (94848, 11),
-                (13, 11),
-                (14, 7),
-                (28, 7),
-                (2058, 7),
-            ],
+            [(29648, 7), (79313, 11), (14, 7), (28, 7), (2058, 7)],
         ),
     ];
     for (sql, thresholds) in cases {

@@ -1,21 +1,28 @@
+use crate::TableName;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::ivm_plan::{SourceSpec, execute::Row};
 
-use super::{Scalar, TableChanges, incremental::value, projected::Layout};
+use crate::storage::sql::RowChange;
 
-const MAX_KEYS: usize = 10_000;
-const MAX_KEY_BYTES: usize = 1024 * 1024;
-const MAX_IMAGE_BYTES: usize = 1024 * 1024;
+use super::{Scalar, TableChanges, incremental::value, projected::Layout};
 
 #[derive(Debug, Default)]
 pub(super) struct DirtyKeys {
-    sources: BTreeMap<String, BTreeSet<String>>,
+    sources: BTreeMap<TableName, BTreeSet<String>>,
     count: usize,
     key_bytes: usize,
     images: BTreeMap<usize, BTreeMap<Rc<str>, Image>>,
     image_bytes: usize,
+}
+
+/// What a commit can add to a view.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Staging {
+    pub(super) keys: usize,
+    /// Of the same bytes, those that images can use.
+    pub(super) images: usize,
 }
 
 #[derive(Debug)]
@@ -27,14 +34,25 @@ pub(super) struct Image {
 impl DirtyKeys {
     pub(super) fn stage(
         &mut self,
-        sources: &BTreeSet<String>,
+        sources: &BTreeSet<TableName>,
         slots: &[SourceSpec],
-        changes: &BTreeMap<String, TableChanges>,
-        layouts: &BTreeMap<&str, Layout<'_>>,
-        available: usize,
-        work: &mut usize,
+        changes: &BTreeMap<TableName, TableChanges>,
+        layouts: &BTreeMap<&TableName, Layout<'_>>,
+        staging: Staging,
     ) -> bool {
-        let room = available.saturating_add(self.retained_bytes());
+        // A change that leaves the recorded columns as they were is no change
+        // of a view whose columns they all are.
+        let covers = |source: &TableName| {
+            layouts.get(source).is_some_and(|layout| {
+                slots
+                    .iter()
+                    .filter(|spec| spec.name == *source)
+                    .all(|spec| layout.positions(spec).is_some())
+            })
+        };
+        let held = self.retained_bytes();
+        let room = staging.keys.saturating_add(held);
+        let image_room = staging.images.saturating_add(held);
         for (source, table) in changes
             .iter()
             .filter(|(source, _)| sources.contains(*source))
@@ -42,7 +60,11 @@ impl DirtyKeys {
             let TableChanges::Keys { keys, .. } = table else {
                 continue;
             };
-            for id in keys.keys() {
+            let covered = covers(source);
+            for (id, change) in keys {
+                if covered && *change == RowChange::Unchanged {
+                    continue;
+                }
                 if !self.insert(source, id, room.saturating_sub(self.retained_bytes())) {
                     if self.images.is_empty() {
                         return false;
@@ -59,11 +81,15 @@ impl DirtyKeys {
             let Some(TableChanges::Keys { keys, .. }) = changes.get(&spec.name) else {
                 continue;
             };
-            let layout = layouts.get(spec.name.as_str()).and_then(|layout| {
-                *work = work.checked_sub(spec.columns.len().saturating_mul(64))?;
-                Some((layout, layout.positions(spec)?))
-            });
-            for id in keys.keys() {
+            let layout = layouts
+                .get(&spec.name)
+                .and_then(|layout| Some((layout, layout.positions(spec)?)));
+            let covered = covers(&spec.name);
+            for (id, change) in keys {
+                // An earlier state of the key stays as it is.
+                if covered && *change == RowChange::Unchanged {
+                    continue;
+                }
                 if let Some(old) = self
                     .images
                     .get_mut(&slot)
@@ -74,7 +100,7 @@ impl DirtyKeys {
                 let Some((layout, positions)) = &layout else {
                     continue;
                 };
-                let Some(row) = layout.row(id, work) else {
+                let Some(row) = layout.row(id) else {
                     continue;
                 };
                 let Some(bytes) = positions.iter().try_fold(
@@ -91,13 +117,9 @@ impl DirtyKeys {
                 ) else {
                     continue;
                 };
-                if bytes > room.saturating_sub(self.retained_bytes())
-                    || bytes > MAX_IMAGE_BYTES.saturating_sub(self.image_bytes)
-                    || bytes > *work
-                {
+                if bytes > image_room.saturating_sub(self.retained_bytes()) {
                     continue;
                 }
-                *work = work.saturating_sub(bytes);
                 let current = match row {
                     None => None,
                     Some(row) => {
@@ -124,28 +146,25 @@ impl DirtyKeys {
         true
     }
 
-    fn insert(&mut self, source: &str, key: &str, available: usize) -> bool {
+    fn insert(&mut self, source: &TableName, key: &str, available: usize) -> bool {
         let source_keys = self.sources.get_mut(source);
         if source_keys.as_ref().is_some_and(|keys| keys.contains(key)) {
             return true;
         }
         let source_bytes = if source_keys.is_none() {
-            128_usize.saturating_add(source.len())
+            128_usize.saturating_add(source.as_str().len())
         } else {
             0
         };
         let bytes = source_bytes.saturating_add(64).saturating_add(key.len());
-        if self.count >= MAX_KEYS
-            || bytes > available
-            || self.key_bytes.saturating_add(bytes) > MAX_KEY_BYTES
-        {
+        if bytes > available {
             return false;
         }
         if let Some(keys) = source_keys {
             keys.insert(key.to_owned());
         } else {
             self.sources
-                .insert(source.to_owned(), BTreeSet::from([key.to_owned()]));
+                .insert(source.clone(), BTreeSet::from([key.to_owned()]));
         }
         self.count = self.count.saturating_add(1);
         self.key_bytes = self.key_bytes.saturating_add(bytes);
@@ -156,16 +175,21 @@ impl DirtyKeys {
         self.key_bytes.saturating_add(self.image_bytes)
     }
 
-    pub(super) fn get(&self, source: &str) -> Option<&BTreeSet<String>> {
+    pub(super) fn get(&self, source: &TableName) -> Option<&BTreeSet<String>> {
         self.sources.get(source)
     }
 
-    pub(super) fn needs_probe(&self, slot: usize, source: &str) -> bool {
+    pub(super) fn needs_probe(&self, slot: usize, source: &TableName) -> bool {
         self.get(source).map_or(0, BTreeSet::len) != self.images.get(&slot).map_or(0, BTreeMap::len)
     }
 
     pub(super) fn image(&self, slot: usize, id: &str) -> Option<(&Rc<str>, &Image)> {
         self.images.get(&slot)?.get_key_value(id)
+    }
+
+    /// The number of changed keys.
+    pub(super) fn count(&self) -> usize {
+        self.count
     }
 
     pub(super) fn batch_mode(&self) -> crate::ivm::BatchMode {

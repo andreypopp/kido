@@ -1,5 +1,6 @@
 import { call, TransportError } from '../client.ts';
-import type { DashboardSnapshot } from '../dashboard-types.ts';
+import type { AppList, DashboardSnapshot, LogEntry, LogTarget } from '../dashboard-types.ts';
+import { appsFeed } from './apps-feed.ts';
 import { mount } from './view.tsx';
 
 type Services = DashboardSnapshot['services'];
@@ -7,27 +8,56 @@ const root = document.querySelector<HTMLElement>('#root')!;
 const snapshot = call('dashboard', 'snapshot', { reload: false });
 const open = call('dashboard', 'open', { reload: false });
 const readServices = call('dashboard', 'services', { reload: false });
+const readLogs = call('dashboard', 'logs', { reload: false });
+const readApps = call('dashboard', 'apps', { reload: false });
 const life = new AbortController();
 const disconnected = { kind: 'disconnected', reason: 'The service feed is not available.' } satisfies Services;
 const reconnecting = { kind: 'reconnecting', reason: disconnected.reason } satisfies Services;
 let dashboard: ReturnType<typeof mount> | undefined;
 let next: ReturnType<typeof setTimeout> | undefined;
+let nextApps: ReturnType<typeof setTimeout> | undefined;
 window.addEventListener('pagehide', () => {
   life.abort();
   clearTimeout(next);
+  clearTimeout(nextApps);
   dashboard?.dispose();
 }, { once: true });
+
+/** The host serves this page no more. */
+function gone(error: unknown) {
+  return error instanceof TransportError && error.cause.type === 'failed' && (error.cause.status === 404 || error.cause.status === 409);
+}
 
 void snapshot(life.signal).then(value => {
   if (life.signal.aborted) return;
   const initial = value as DashboardSnapshot;
-  dashboard = mount(root, { async launch(id) { await open(id, life.signal); } });
+  dashboard = mount(root, {
+    async launch(id) { await open(id, life.signal); },
+    async logs(target: LogTarget, signal) { return await readLogs(target, AbortSignal.any([signal, life.signal])) as LogEntry[]; },
+  });
   let current = initial.services;
+  let inventory: Pick<DashboardSnapshot, 'apps' | 'issues'> = initial;
   function update(services: Services) {
     current = services;
-    dashboard?.update({ ...initial, services });
+    dashboard?.update({ ...initial, ...inventory, services });
   }
   update(current);
+
+  const feed = appsFeed(initial);
+  async function pollApps() {
+    try {
+      const list = feed(await readApps(AbortSignal.any([life.signal, AbortSignal.timeout(19000)])) as AppList);
+      if (list && !life.signal.aborted) {
+        inventory = list;
+        update(current);
+      }
+    } catch (error) {
+      // Else the service feed shows that the host does not answer.
+      if (gone(error)) return;
+    }
+    if (!life.signal.aborted) nextApps = setTimeout(() => { void pollApps(); }, 2000);
+  }
+  nextApps = setTimeout(() => { void pollApps(); }, 2000);
 
   async function poll() {
     if (life.signal.aborted) return;
@@ -44,7 +74,7 @@ void snapshot(life.signal).then(value => {
       update(services);
     } catch (error) {
       if (life.signal.aborted) return;
-      if (error instanceof TransportError && error.cause.type === 'failed' && (error.cause.status === 404 || error.cause.status === 409)) {
+      if (gone(error)) {
         update({ kind: 'unavailable', reason: 'This dashboard no longer has a service feed.' });
         return;
       }

@@ -209,10 +209,6 @@ Storage errors and deadlines are never a reason for a requery.
 - Refuse an unknown table, table function, aggregate or window function.
   The columns that the authorizer reports must be a subset of the columns
   that the resolver used. This check does not see swapped aliases.
-- Compare the first result in groups of equal sort keys. If only a group
-  at the edge of a window differs, run the query without an effective
-  window: replace a limit `v` with `-1-0*(v)` and an offset `v` with
-  `0*(v)`. The complete result must then agree.
 - Columns that depend on a real `SUM`, `AVG` or `TOTAL` have a tolerance
   in that comparison. All other values are exact.
 - A `LIMIT` in a derived table can make another valid cut. Compare the

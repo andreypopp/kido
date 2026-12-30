@@ -180,8 +180,8 @@ pub(super) struct Query {
 /// removes reasons here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Reason {
-    NoTotalOrder,
-    LimitWithoutOrder,
+    /// `DISTINCT` with a term of `ORDER BY` that is not selected.
+    DistinctOrder,
     Form(Shape),
 }
 
@@ -258,10 +258,11 @@ impl Query {
     pub(super) fn expected(&self) -> Expected {
         if let Some(form) = &self.form {
             Expected::Sqlite(Reason::Form(form.shape))
-        } else if !self.total() {
-            Expected::Sqlite(Reason::NoTotalOrder)
-        } else if self.window.is_some() && self.order.is_empty() {
-            Expected::Sqlite(Reason::LimitWithoutOrder)
+        } else if self.distinct && {
+            let outputs = self.outputs();
+            self.order.iter().any(|o| !outputs.contains(&o.term))
+        } {
+            Expected::Sqlite(Reason::DistinctOrder)
         } else {
             Expected::Incremental
         }
@@ -303,6 +304,29 @@ impl Query {
         text.finish()
     }
 
+    /// The columns that tell tied rows of a plan apart, as the registry design
+    /// says under "Tied rows". The outputs of `DISTINCT` are its cells.
+    fn hidden(&self) -> Vec<Column> {
+        if self.grouped() {
+            self.group.clone()
+        } else if self.distinct {
+            Vec::new()
+        } else {
+            (0..=self.joins.len())
+                .map(|input| Column { input, field: ID })
+                .collect()
+        }
+    }
+
+    /// `full` with the hidden values after the values of ORDER BY. Only for a
+    /// query without a form.
+    pub(super) fn identity(&self) -> Statement {
+        let mut text = Text::new(self);
+        text.hidden = true;
+        text.body(true);
+        text.finish()
+    }
+
     /// The statement without the window, with the values of ORDER BY as more
     /// columns at the end.
     pub(super) fn full(&self) -> Statement {
@@ -316,6 +340,7 @@ struct Text<'a> {
     query: &'a Query,
     sql: String,
     params: Vec<Scalar>,
+    hidden: bool,
 }
 
 impl<'a> Text<'a> {
@@ -324,6 +349,7 @@ impl<'a> Text<'a> {
             query,
             sql: String::new(),
             params: Vec::new(),
+            hidden: false,
         }
     }
 
@@ -451,6 +477,13 @@ impl<'a> Text<'a> {
                 self.sql.push_str(", ");
                 self.term(order.term);
                 write!(self.sql, " AS o{at}").unwrap();
+            }
+        }
+        if self.hidden {
+            for (at, column) in query.hidden().into_iter().enumerate() {
+                self.sql.push_str(", ");
+                self.column(column);
+                write!(self.sql, " AS h{at}").unwrap();
             }
         }
         self.sql.push_str(" FROM ");

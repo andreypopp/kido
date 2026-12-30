@@ -24,6 +24,7 @@ pub(super) const SERVICES_DDL: &str = "CREATE TABLE koapp_services (
     description TEXT NOT NULL
 ) STRICT";
 
+mod tables;
 mod tools;
 pub(super) use tools::{TOOLS_DDL, tool_operation};
 
@@ -373,6 +374,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::storage::INCOMPATIBLE;
     use crate::storage::tests::Project;
     use std::fs;
 
@@ -537,7 +539,7 @@ mod tests {
                 "UPDATE koapp_tools SET name = 'other.Run'",
                 "invalid database data",
             ),
-            ("PRAGMA user_version=3", "unknown database format"),
+            ("PRAGMA user_version=3", INCOMPATIBLE),
         ] {
             let project = Project::new();
             let mut db = project.open();
@@ -568,7 +570,19 @@ mod tests {
             .execute_batch("DROP TABLE koapp_services; PRAGMA user_version=1")
             .unwrap();
         db.close().unwrap();
-        assert_reopen_refused(&project, "unknown database format");
+        assert_reopen_refused(&project, INCOMPATIBLE);
+    }
+
+    #[test]
+    fn refuses_format_four_and_leaves_the_files() {
+        let project = Project::new();
+        let db = project.open();
+        db.store
+            .connection
+            .pragma_update(None, "user_version", 4)
+            .unwrap();
+        db.close().unwrap();
+        assert_reopen_refused(&project, INCOMPATIBLE);
     }
 
     #[test]

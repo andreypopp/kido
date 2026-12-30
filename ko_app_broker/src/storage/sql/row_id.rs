@@ -1,6 +1,7 @@
 //! Row ids: `<table>_` and 100 bits as 20 characters of Crockford base32. The bits are 48 of
 //! Unix milliseconds and 52 random ones. `webview/app/row-id.ts` is the same generator.
 
+use crate::table_name::row_prefix;
 use std::{
     fs::File,
     io::Read,
@@ -49,7 +50,7 @@ fn text(bits: u128) -> String {
 }
 
 /// The table whose row id `pattern` is.
-pub(super) fn table(pattern: &str) -> Option<&str> {
+pub(in crate::storage) fn table(pattern: &str) -> Option<&str> {
     let name = pattern.strip_prefix('^')?.strip_suffix(PATTERN_TAIL)?;
     (identifier(name) && !name.bytes().any(|b| b.is_ascii_uppercase())).then_some(name)
 }
@@ -82,7 +83,7 @@ pub(in crate::storage) fn register(db: &Connection, entropy: Arc<File>) -> rusql
             .and_then(|time| u64::try_from(time.as_millis()).ok())
             .unwrap_or(0);
         let bits = generate(&LAST, milliseconds, u64::from_le_bytes(random)).ok_or_else(failed)?;
-        Ok(format!("{}_{}", name.to_ascii_lowercase(), text(bits)))
+        Ok(format!("{}_{}", row_prefix(name), text(bits)))
     })
 }
 

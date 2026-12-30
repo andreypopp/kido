@@ -54,7 +54,7 @@ impl<'a> Scopes<'a> {
         let mut matching = specs
             .iter()
             .enumerate()
-            .filter(|(_, spec)| spec.name.eq_ignore_ascii_case(table.name));
+            .filter(|(_, spec)| spec.name.is(table.name));
         let (schema, spec) = matching.next()?;
         let key = spec.columns.get(spec.primary_key)?;
         let name = table.alias.unwrap_or(table.name);
@@ -276,7 +276,9 @@ fn predicates<C>(
 
 fn window(bounds: Option<&Bounds<'_>>, binder: &mut Binder<'_>) -> Option<Option<Window>> {
     let mut value = |literal| match literal {
-        Literal::Integer(value) => Some(WindowValue::Constant(usize::try_from(value).ok()?)),
+        // No result has more rows than `usize` counts.
+        Literal::Integer(value) => (value >= 0)
+            .then(|| WindowValue::Constant(usize::try_from(value).unwrap_or(usize::MAX))),
         Literal::Marker(marker) => {
             let (index, kind) = binder.bind(marker)?;
             (kind == ParameterKind::Integer).then_some(WindowValue::Parameter(index))
@@ -518,7 +520,9 @@ fn block<'a>(
         order,
         window,
     };
-    (block.total()? && (block.window.is_none() || !block.order.is_empty())).then_some(block)
+    // DISTINCT has no column to order by but the selected ones.
+    let selected = |(expr, ..): &(Expr, bool, bool)| block.outputs.exprs.contains(expr);
+    (!block.distinct || block.order.iter().all(selected)).then_some(block)
 }
 
 /// Where each column of the sources is in a row of the joins.
@@ -561,6 +565,27 @@ fn filter(
 
 fn build(mut block: Block<'_>) -> Option<Plan> {
     let grouped = block.grouped();
+    // What gives each row one place, after the order of the statement.
+    let mut hidden: Vec<Expr> = if block.total()? {
+        Vec::new()
+    } else if block.distinct {
+        block.outputs.exprs.clone()
+    } else if !block.group.is_empty() {
+        block
+            .group
+            .iter()
+            .map(|&column| Expr::Column(column))
+            .collect()
+    } else {
+        let keys = block.scopes.0.iter().enumerate().map(|(source, scope)| {
+            Expr::Column(Column {
+                source,
+                index: scope.spec.primary_key,
+            })
+        });
+        keys.collect()
+    };
+    hidden.retain(|expr| !block.order.iter().any(|(ordered, ..)| ordered == expr));
     for scope in &mut block.scopes.0 {
         scope.required.sort_unstable();
     }
@@ -586,6 +611,7 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
         sink: Sink {
             names: block.outputs.names,
             order: Vec::new(),
+            ties: block.order.len(),
             window: block.window,
         },
     };
@@ -655,7 +681,9 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
     let order_columns = block
         .order
         .iter()
-        .map(|&(expr, ..)| position(expr))
+        .map(|&(expr, ..)| expr)
+        .chain(hidden.iter().copied())
+        .map(&mut position)
         .collect::<Option<Vec<_>>>()?;
     let having = block
         .having
@@ -687,7 +715,12 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
             });
         }
     }
-    for (&column, &(_, descending, nulls_first)) in order_columns.iter().zip(&block.order) {
+    let directions = block
+        .order
+        .iter()
+        .map(|&(_, descending, nulls_first)| (descending, nulls_first))
+        .chain(std::iter::repeat((false, true)));
+    for (&column, (descending, nulls_first)) in order_columns.iter().zip(directions) {
         let column = match columns.iter().position(|&shown| shown == column) {
             Some(index) => index,
             None => {

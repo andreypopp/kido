@@ -909,7 +909,7 @@ const SUMS_BYTES: usize = 5 * (size_of::<(Id, Sum)>() + 24);
 
 fn specs() -> [SourceSpec; 2] {
     let spec = |name: &str, columns: [(&str, Kind); 3], extra: Option<(&str, Kind)>| SourceSpec {
-        name: name.to_owned(),
+        name: name.into(),
         primary_key: 0,
         columns: columns
             .into_iter()
@@ -945,10 +945,8 @@ fn specs() -> [SourceSpec; 2] {
 
 fn raised() -> Limits {
     Limits {
-        input_rows: 10_000_000,
         retained_bytes: 64 << 30,
         scratch_bytes: 64 << 30,
-        max_pairs: 10_000_000,
         result_rows: 10_000_000,
         result_cells: 100_000_000,
         result_bytes: 64 << 30,
@@ -1762,29 +1760,6 @@ impl Book {
     }
 }
 
-fn refuses(world: &World, case: Option<&Case>) -> Option<Error> {
-    let (inputs, live) = match plan_seed(world, PLAN_GROUP_SQL, Limits::default()) {
-        Ok(seeded) => seeded,
-        Err(error) => return Some(error),
-    };
-    let case = case?;
-    live.step(plan_changes(&inputs, case, 0)).err()
-}
-
-/// The largest value in `low..high` that `accepts`.
-fn last(mut low: usize, mut high: usize, accepts: impl Fn(usize) -> bool) -> usize {
-    while high.saturating_sub(low) > 1 {
-        let middle = low.midpoint(high);
-        say!("# probe {middle}");
-        if accepts(middle) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    low
-}
-
 #[test]
 #[ignore = "release benchmark"]
 fn release_hot_tenth_benchmark() {
@@ -1881,38 +1856,6 @@ fn release_hot_tenth_benchmark() {
         let stats = Stats::of(series.get(2..).unwrap());
         say!("split size={size} part={part} {stats}");
     }
-}
-
-#[test]
-#[ignore = "release benchmark"]
-fn release_default_limits() {
-    size(0);
-    let orders = last(1_000, 400_000, |orders| {
-        refuses(&tenth(orders), None).is_none()
-    });
-    let next = orders.saturating_add(1);
-    say!(
-        "defaults tenth-shape seed accepts orders={orders}, at {next}: {:?}; hot step there: {:?}",
-        refuses(&tenth(next), None),
-        refuses(&tenth(orders), Some(&hot_case(&tenth(orders))))
-    );
-    let world = |hot: usize| {
-        let mut random = Random(3);
-        let mut world = World::default();
-        let at = world.customer(&mut random, hot, 1);
-        world.fill(&mut random, 200_000_usize.saturating_sub(hot), 5, 1);
-        let case = Case::customer(&world, "hot".to_owned(), at);
-        (world, case)
-    };
-    let hot = last(1_000, 200_000, |hot| {
-        let (world, case) = world(hot);
-        refuses(&world, Some(&case)).is_none()
-    });
-    let (world, case) = world(hot.saturating_add(1));
-    say!(
-        "defaults 200000 orders: step accepts a customer of {hot} orders, above: {:?}",
-        refuses(&world, Some(&case))
-    );
 }
 
 #[test]

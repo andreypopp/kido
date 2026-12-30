@@ -1,21 +1,28 @@
+import { UnsafeIntegerError } from "./data-values.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dataAccess } from "./data-access.ts";
 import { dataClient, type DataPort, type SqlScalar, type SqlStatement } from "./data-client.ts";
-import { MAX_BATCH, MAX_PARAMS, type DataOperation, type DataResult } from "./data-wire.ts";
+import { MAX_PARAMS, type DataOperation, type DataResult } from "./data-wire.ts";
 import { id, nullable, num, obj, opt } from "./definitions.ts";
 
 type Reset = Extract<DataResult, { type: "reset" }>;
 const reset: Reset = { type: "reset", watch: "1", version: "1", columns: ["n"],
   items: [{ key: "1", row: [{ type: "integer", value: "1" }] }] };
 
-function fake(request: DataPort["request"]) {
+function recorded(request: DataPort["request"]) {
   const lifetime = new AbortController();
   const calls: DataOperation[] = [];
-  const client = dataClient({ signal: lifetime.signal, request(op, signal) {
+  const port: DataPort = { signal: lifetime.signal, request(op, signal) {
     calls.push(op);
     return request(op, signal);
-  } });
-  return { client, calls, lifetime };
+  } };
+  return { port, calls, lifetime };
+}
+
+function fake(request: DataPort["request"]) {
+  const { port, calls, lifetime } = recorded(request);
+  return { client: dataClient(port), calls, lifetime };
 }
 
 test("maps SQL scalars without rounding and validates batch correspondence", async () => {
@@ -32,8 +39,10 @@ test("maps SQL scalars without rounding and validates batch correspondence", asy
     { type: "integer", value: "1" }, { type: "real", value: "3fe0000000000000" },
     { type: "real", value: "8000000000000000" },
   ] } }]);
-  assert.deepEqual(result, { rows: [{ ["__proto__"]: -0, big: 1e20 }], rowCount: 1 });
-  for (const number of [NaN, Infinity, -Infinity]) await assert.rejects(service.execute("select", [number]), RangeError);
+  assert.deepEqual(result, { columns: ["__proto__", "big"], rows: [{ ["__proto__"]: -0, big: 1e20 }], rowCount: 1 });
+  // Not an UnsafeIntegerError, which says that the statement ran.
+  for (const number of [NaN, Infinity, -Infinity]) await assert.rejects(service.execute("select", [number]),
+    error => error instanceof RangeError && !(error instanceof UnsafeIntegerError));
   assert.equal(calls.length, 1);
   await service.execute("select", [2 ** 53, 1e300]);
   assert.deepEqual(calls[1], { type: "execute", statement: { sql: "select", params: [
@@ -55,14 +64,27 @@ test("sends a number outside the safe integer range as a real with its bits", as
 test("rejects oversized, sparse and null inputs before dispatch", async () => {
   const { client, calls } = fake(async () => { throw new Error("Unexpected dispatch"); });
   const params = new Array<SqlScalar>(MAX_PARAMS + 1);
-  const batch = new Array<SqlStatement>(MAX_BATCH + 1);
-  for (const array of [params, batch]) Object.defineProperty(array, 0, { get() { throw new Error("Unexpected read"); } });
+  Object.defineProperty(params, 0, { get() { throw new Error("Unexpected read"); } });
   await assert.rejects(client.execute("select", params), TypeError);
-  await assert.rejects(client.executeBatch(batch), TypeError);
   await assert.rejects(client.execute("select", new Array<SqlScalar>(1)), TypeError);
   await assert.rejects(client.executeBatch(new Array<SqlStatement>(1)), TypeError);
   await assert.rejects(client.execute("select", null as unknown as SqlScalar[]), TypeError);
   assert.equal(calls.length, 0);
+});
+
+test("a batch too large to send fails with its size and the limit", async () => {
+  const { client, calls } = fake(async op => ({ type: "batch",
+    results: op.type === "execute_batch" ? op.statements.map(() => ({ columns: [], rows: [], row_count: "0" })) : [] }));
+  const many = (count: number, sql: string, params: readonly SqlScalar[] = []) =>
+    client.executeBatch(Array.from({ length: count }, () => ({ sql, params })));
+  assert.equal((await many(1000, "select")).length, 1000);
+  await assert.rejects(many(10, "select ?", ["x".repeat(953_000)]),
+    { kind: "invalid", message: "the batch has 9.1 MiB; the limit is 8 MiB. Split it." });
+  // Each control character is six bytes of JSON.
+  await assert.rejects(many(3, "select ?", ["\0".repeat(950_000)]),
+    { kind: "invalid", message: "the batch has 16.4 MiB as a message; the limit is 15.9 MiB. Split it." });
+  assert.equal(calls.length, 1);
+  assert.equal((await many(1, "select")).length, 1);
 });
 
 test("rejects unsafe integer outputs and affected counts", async () => {
@@ -221,7 +243,7 @@ test("failed cleanup is sanitized, not retried, and retains a live slot", async 
   for (const reject of [true, false]) {
     const caller = new AbortController();
     let nextToken = 0;
-    const { client, calls } = fake(async (op, signal) => {
+    const { port, calls } = recorded(async (op, signal) => {
       if (op.type === "watch") return { ...reset, watch: String(++nextToken) };
       assert.equal(op.type, "unwatch");
       assert.ok(signal);
@@ -231,6 +253,7 @@ test("failed cleanup is sanitized, not retried, and retains a live slot", async 
       if (reject) throw new Error("Private transport text.");
       return { type: "unwatched", watch: "99" };
     });
+    const client = dataAccess(port, 3);
     const first = client.watch("select", [], { signal: caller.signal });
     const iterator = first[Symbol.asyncIterator]();
     await iterator.next();
@@ -243,22 +266,23 @@ test("failed cleanup is sanitized, not retried, and retains a live slot", async 
       return true;
     });
     assert.equal(first.close(), closing);
-    const others = Array.from({ length: 15 }, () => client.watch("select"));
+    const others = Array.from({ length: 2 }, () => client.watch("select"));
     await Promise.all(others.map(watch => watch[Symbol.asyncIterator]().next()));
     await assert.rejects(client.watch("overflow")[Symbol.asyncIterator]().next(), /Too many/);
     await Promise.all(others.map(watch => watch.close()));
     assert.equal(calls.filter(op => op.type === "unwatch" && op.watch === "1").length, 1);
-    assert.equal(calls.filter(op => op.type === "watch").length, 16);
+    assert.equal(calls.filter(op => op.type === "watch").length, 3);
   }
 });
 
 test("limits starting watches and releases a slot on teardown", async () => {
   const reply = Promise.withResolvers<DataResult>();
-  const { client, calls } = fake(async op => op.type === "watch" ? reply.promise : { type: "unwatched", watch: "1" });
-  const watches = Array.from({ length: 16 }, () => client.watch("select"));
+  const { port, calls } = recorded(async op => op.type === "watch" ? reply.promise : { type: "unwatched", watch: "1" });
+  const client = dataAccess(port, 3);
+  const watches = Array.from({ length: 3 }, () => client.watch("select"));
   const pending = watches.map(watch => watch[Symbol.asyncIterator]().next());
   await assert.rejects(client.watch("overflow")[Symbol.asyncIterator]().next(), /Too many/);
-  assert.equal(calls.length, 16);
+  assert.equal(calls.length, 3);
   const closing = watches[0]!.close();
   reply.resolve(reset);
   assert.deepEqual(await pending[0], { done: true, value: undefined });
@@ -300,4 +324,10 @@ test("returns real and negative integer cells as numbers", async () => {
   const watch = client.watch("select");
   assert.deepEqual(await watch[Symbol.asyncIterator]().next(), { done: false, value: [expected] });
   await watch.close();
+});
+
+test("define refuses an option that it does not know before it sends", async () => {
+  const client = dataClient({ signal: new AbortController().signal, request: () => assert.fail("sent") });
+  await assert.rejects(client.define("table", obj({ id: id("table") }), { index: [["id"]] } as never),
+    { name: "TypeError", message: 'Unknown define option "index". The options are signal, indexes, unique.' });
 });

@@ -205,31 +205,97 @@ hello --owner Ada
 
 The last line needs `~/.local/bin` on `PATH`.
 
+## Write a dashboard service
+
+A service is a file in `.koapp/services` with one default export:
+
+```ts
+// .koapp/services/todo.ts
+import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/data";
+
+const todo = obj({ id: id("Todo"), title: str({ minLength: 1 }), done: bool() });
+type Todo = Static<typeof todo>;
+
+const list = tool({
+  description: "List all todo items. Show open items first.",
+  input: obj({}),
+  output: arr(todo),
+  async run(_args, ctx) {
+    return (await ctx.execute<Todo>(`SELECT * FROM "todo.Todo" ORDER BY done, id`)).rows;
+  },
+});
+
+export default service("todo", {
+  title: "Todo",
+  description: "List todo items.",
+  tables: { Todo: { schema: todo, indexes: [["done"]] } },
+  tools: { list },
+});
+```
+
+- The key in `tables` is the table name in `id("Todo")`. SQL uses
+  `"service.table"` with that name, in any case of its letters. A table
+  without indexes can be only its schema.
+- `indexes` and `unique` are the complete set of the table. A table
+  without them loses its earlier indexes.
+- `start(service, signal)` is optional. It runs after the tables exist
+  and before other code can call the tools. It has 60 seconds. For longer
+  work, begin the work, do not await it, and return a function that ends
+  it. Do not wait for another service in `start()`.
+- The connection is closed when that function runs, so it cannot use the
+  database. It can close a watch. It has four seconds. If it does not end,
+  the service cannot start again until you start the dashboard again.
+- Catch the errors of work that goes on. An uncaught one stops all
+  services of the dashboard.
+- The Services view shows each error with its stack, and the output of
+  `console` with its time and level. The same text is in
+  `.koapp/logs/services.log`. Output of `process.stdout.write` and of
+  child processes goes nowhere.
+- The dashboard creates `.koapp/.gitignore` for the database and the logs
+  if there is none. Commit `.koapp/services` and `.koapp/apps`.
+- If a tool throws, its caller gets an error with the same message and the
+  kind `failed`. The stack is only in the Services view. Changes that the
+  tool committed before stay saved. If the SQL of the tool fails in a
+  transaction of the caller, the message is only `A statement in the
+  transaction failed.` The error of the SQL is in the log of the service of
+  the tool.
+- `opt()` accepts a missing key, not null. A tool drops a null under an
+  `opt()` key from its arguments and its result, so a row of a table with
+  an optional field is a valid result. In other code the row has null. For
+  a table field that can be empty, `nullable()` says it better.
+- Use `oneOf(["open", "done"])` for a field with a fixed set of values.
+- Another service calls these tools with
+  `tx.client<typeof todo>("todo")`, after
+  `import type todo from "./todo.ts"`. If two services use each other's
+  tools, TypeScript needs the return type of one `run`.
+
 ## Call dashboard services from a page
 
-Use `ko:app/tools` in a host pane with a dashboard in the same session.
+Use `ko:app/data` in a host pane with a dashboard in the same session.
 This works in an ordinary app and in a single-file dashboard app. No
 server module or npm package is necessary. A browser start, including
 `--ko-browser`, cannot use this connection.
 
-For example, if the `todo` service exports its `TodoClient` type and a
-`list` tool, a page can use that type without loading the service:
+For example, a page can call the `list` tool of the `todo` service with
+the types of that service. `import type` does not load the service:
 
 ```ts
 // .koapp/apps/today.ts
-import { client } from "ko:app/tools";
-import type { TodoClient } from "../services/todo.ts";
+import { client } from "ko:app/data";
+import type todo from "../services/todo.ts";
 
-const todos = client<TodoClient>("todo");
+const todos = client<typeof todo>("todo");
 const rows = await todos.list();
 document.querySelector("#root")!.textContent = rows.map(row => row.title).join(", ");
 ```
 
 - Use `search`, `describe` and `call` for tools whose names you get at
-  run time. `client<T>` uses the same calls with your declared types.
+  run time. `client` uses the same calls with the types of the service.
 - Use `execute` or `executeBatch` to read or change data. Pass SQL
-  parameters separately from the statement. A result has `rows` and
-  `rowCount`.
+  parameters separately from the statement. A result has `columns`, `rows`
+  and `rowCount`.
+- Use `tables(query)` to find the tables of all services by name, title or
+  description, and `describeTable(name)` for the schema of one table.
 - Use `watch` to read snapshots of a query with `for await`. Close the
   watch when you no longer need it.
 - Use `transact(async tx => { ... })` to commit SQL and tool calls
@@ -242,6 +308,11 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
   `transact`. If the callback runs no statement for ten seconds while
   another app waits to write, the transaction ends with an error of the
   kind `expired`, and nothing is saved.
+- Before the first `await` of the callback, an `execute` or `call` that is
+  not of `tx` fails at once. After an `await` a page cannot notice it. A
+  read then does not see the changes of the transaction. A write waits for
+  the transaction itself until that expires, and can then succeed although
+  the transaction saved nothing.
 - To read several results from one state of the database, use
   `transact(async tx => { ... }, { readOnly: true })`. It blocks nobody and
   cannot write.
@@ -251,8 +322,16 @@ caller of the tool used a transaction, the handler joins it, and the
 caller commits.
 
 The first operation opens a connection. The page cannot publish tools
-or define tables. If a call loses its reply, do not assume that it had
-no effect. The runtime does not repeat it.
+or define tables.
+
+An error has a `kind` (the type `ErrorKind`). For a call of a tool:
+
+- `invalid`: the name or the arguments are wrong. The tool did not run.
+- `failed`: the tool threw or gave an invalid result. The message is the
+  one of the tool. It can have saved changes before that, so do not repeat
+  a write only because of this kind.
+- `unknown_outcome`: the reply was lost. Do not assume that the call had
+  no effect. The runtime does not repeat it.
 
 ## Server functions
 

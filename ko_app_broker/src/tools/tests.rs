@@ -1,5 +1,5 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -12,6 +12,7 @@ use ko_wire::protocol::tools::FrameLimit;
 
 use super::peer::ACTIVE;
 use super::*;
+use crate::ipc::GUARD;
 use crate::lease::{
     Stream,
     tests::{LAYOUT, WELCOME},
@@ -99,7 +100,7 @@ impl Harness {
     }
 
     fn until(&mut self, condition: impl Fn(&Tools) -> bool) {
-        let deadline = Instant::now().checked_add(Duration::from_secs(2)).unwrap();
+        let deadline = Instant::now().checked_add(GUARD).unwrap();
         while !condition(&self.tools) {
             assert!(Instant::now() < deadline);
             self.tick();
@@ -108,9 +109,8 @@ impl Harness {
 
     fn connect(&mut self) -> UnixStream {
         let peer = UnixStream::connect(&self.path).unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        peer.set_write_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        peer.set_read_timeout(Some(GUARD)).unwrap();
+        peer.set_write_timeout(Some(GUARD)).unwrap();
         self.tick();
         peer
     }
@@ -820,42 +820,6 @@ fn buffered_control_frames_resume_without_socket_readiness() {
 }
 
 #[test]
-fn a_saturated_shared_pool_preserves_the_first_request_and_control_per_peer() {
-    let mut h = Harness::new();
-    let meta = metadata("a", 1, "A");
-    let mut clients = Vec::new();
-    for _ in 0..6 {
-        let peer = h.direct();
-        h.welcome(&peer);
-        h.authenticate(&peer, &meta);
-        clients.push(peer);
-    }
-    let client = clients.last().unwrap();
-    let mut shared = SHARED_ACTIVE;
-    for server in h.tools.peers.iter_mut().take(5) {
-        let count = shared.min(ACTIVE - 1);
-        shared -= count;
-        for value in 2..=(count as u32 + 2) {
-            server.admit(id(value), LiveOp::List).unwrap();
-        }
-    }
-    assert_eq!(shared, 0);
-    send(client, Request::Ready { id: id(2) });
-    send(
-        client,
-        Request::Cancel {
-            id: id(3),
-            target: id(1),
-        },
-    );
-    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 3)));
-    let mut reader = BufReader::new(client);
-    for expected in [Reply::CancelAck { id: id(3) }, Reply::Ready { id: id(2) }] {
-        assert_eq!(mux_reply(&mut reader), expected);
-    }
-}
-
-#[test]
 fn repeated_ready_fails_only_that_operation() {
     let mut h = Harness::new();
     let meta = metadata("a", 1, "A");
@@ -922,49 +886,64 @@ fn mux_count_overflow_drops_only_the_offender() {
     let survivor = h.direct();
     h.welcome(&survivor);
     h.authenticate(&survivor, &meta);
-    for controls in [false, true] {
-        let mut peer = h.direct();
-        h.welcome(&peer);
-        h.authenticate(&peer, &meta);
-        let request = |value| {
-            if controls {
-                Request::Cancel {
-                    id: id(value),
-                    target: id(1),
-                }
-            } else {
-                Request::ListServices { id: id(value) }
-            }
-        };
-        let frames: Vec<_> = (2..=ACTIVE as u32 + 1)
-            .flat_map(|value| request(value).encode(FrameLimit::Established).unwrap())
-            .collect();
-        peer.write_all(&frames).unwrap();
-        h.tick();
-        let Stream::Live(lease) = &h.observer else {
-            panic!("expected lease")
-        };
-        for _ in 1..ACTIVE.div_ceil(TURN_FRAMES) {
-            h.tools.advance(lease, &Events::default()).unwrap();
-        }
-        assert_eq!(
-            h.tools
-                .peers
-                .iter()
-                .map(|peer| if controls {
-                    peer.controls()
-                } else {
-                    peer.ordinary()
-                })
-                .max(),
-            Some(ACTIVE)
-        );
-        send(&peer, request(ACTIVE as u32 + 2));
-        h.until(|tools| tools.peers.len() == 1);
-        assert_eq!(h.line(&peer), Vec::<u8>::new());
+    let peer = h.direct();
+    h.welcome(&peer);
+    h.authenticate(&peer, &meta);
+    let server = h.tools.peers.last_mut().unwrap();
+    for value in 2..=ACTIVE as u32 + 1 {
+        server.admit(id(value), LiveOp::List).unwrap();
     }
+    send(
+        &peer,
+        Request::ListServices {
+            id: id(ACTIVE as u32 + 2),
+        },
+    );
+    h.until(|tools| tools.peers.len() == 1);
     send(&survivor, Request::Ready { id: id(2) });
     assert_eq!(h.reply(&survivor), Reply::Ready { id: id(2) });
+}
+
+#[test]
+fn many_cancels_wait_in_the_socket_for_a_slow_reader() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    let mut peer = h.direct();
+    h.welcome(&peer);
+    h.authenticate(&peer, &meta);
+    peer.set_nonblocking(true).unwrap();
+    let cancels: Vec<_> = (2..1_002)
+        .map(|value| Request::Cancel {
+            id: id(value),
+            target: id(1),
+        })
+        .flat_map(|request| request.encode(FrameLimit::Established).unwrap())
+        .collect();
+    let mut sent = 0;
+    let mut tick = |h: &mut Harness, mut peer: &UnixStream| {
+        if let Some(rest) = cancels.get(sent..).filter(|rest| !rest.is_empty()) {
+            sent += peer.write(rest).unwrap_or(0);
+        }
+        h.tick();
+    };
+    // Nothing is read, so the replies fill the socket and then their room.
+    for _ in 0..500 {
+        tick(&mut h, &peer);
+    }
+    assert_eq!(h.tools.peers.len(), 1);
+    let mut replies = Vec::new();
+    let mut buffer = [0; 4096];
+    for _ in 0..10_000 {
+        match peer.read(&mut buffer) {
+            Ok(count) => replies.extend_from_slice(&buffer[..count]),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock),
+        }
+        if replies.iter().filter(|&&byte| byte == b'\n').count() == 1_000 {
+            break;
+        }
+        tick(&mut h, &peer);
+    }
+    assert_eq!(replies.iter().filter(|&&byte| byte == b'\n').count(), 1_000);
 }
 
 #[test]
@@ -1085,7 +1064,7 @@ fn only_a_socket_without_a_listener_is_abandoned() {
     // The broker's listener can close after its link to the storage process.
     let dying = UnixListener::bind(&path).unwrap();
     std::thread::scope(|scope| {
-        let removal = scope.spawn(|| remove(Duration::from_secs(5)));
+        let removal = scope.spawn(|| remove(GUARD));
         drop(dying.accept().unwrap());
         drop(dying);
         removal.join().unwrap().unwrap();

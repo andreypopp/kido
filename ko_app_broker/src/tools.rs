@@ -33,7 +33,6 @@ use socket::Socket;
 const PRE_AUTH_PEERS: usize = 32;
 const LIVE_PEERS: usize = 128;
 const PROOFS: usize = 4;
-const SHARED_ACTIVE: usize = 256 - LIVE_PEERS;
 const TURN_FRAMES: usize = 8;
 const SPILL_BYTES: usize = 2 * FRAME_BYTES - (PRE_AUTH_PEERS + LIVE_PEERS) * PRE_AUTH_BYTES;
 
@@ -829,11 +828,6 @@ impl Tools {
         budget: usize,
     ) -> io::Result<()> {
         let mut allowance = if read { IO_BYTES } else { 0 };
-        let shared = self
-            .peers
-            .iter()
-            .map(|peer| self.ordinary(peer).saturating_sub(1))
-            .sum::<usize>();
         for _ in 0..TURN_FRAMES {
             let Some((request, bytes)) = peer.read_live(budget, &mut allowance)? else {
                 break;
@@ -858,6 +852,22 @@ impl Tools {
                 },
                 Request::Transaction { op, .. } => LiveOp::Transaction {
                     op: transaction::Request::Control(op),
+                    bytes,
+                },
+                Request::Data {
+                    op: ko_wire::protocol::tools::data::Operation::Tables { query },
+                    ..
+                } => LiveOp::Data {
+                    op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::Tables { query })),
+                    bytes,
+                },
+                Request::Data {
+                    op: ko_wire::protocol::tools::data::Operation::DescribeTable { name },
+                    ..
+                } => LiveOp::Data {
+                    op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::DescribeTable {
+                        name,
+                    })),
                     bytes,
                 },
                 Request::Data { op, .. } => LiveOp::Data {
@@ -913,11 +923,7 @@ impl Tools {
                 }
                 _ => return self.reject(peer, id, ErrorKind::Invalid),
             };
-            let own = self.ordinary(peer);
-            if own >= peer::ACTIVE {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            if own > 0 && shared.saturating_add(own.saturating_sub(1)) >= SHARED_ACTIVE {
+            if self.ordinary(peer) >= peer::ACTIVE {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             peer.admit(id, op)?;

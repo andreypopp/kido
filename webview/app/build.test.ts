@@ -37,9 +37,9 @@ test("page tools builds only the consumer API and checks types from real service
   const serviceFixtures = fileURLToPath(new URL("../../ko_e2e/tests/e2e/dashboard_fixtures/", import.meta.url));
   await Promise.all(["todo.ts", "calendar.ts"].map(file => cp(join(serviceFixtures, file), join(dir, file))));
   const input = { root: dir, entry: page, runtime: "source", dir: join(dir, "slot"), pageOnly: true, inputs: new Set<string>() } as const;
-  const source = `import { client, execute } from 'ko:app/tools';
-import type { TodoClient } from './todo.ts';
-const todo = client<TodoClient>('todo');
+  const source = `import { client, execute } from 'ko:app/data';
+import type service from './todo.ts';
+const todo = client<typeof service>('todo');
 document.onclick = () => { void todo.add({ title: 'test' }); void execute('SELECT 1'); };
 `;
   await writeFile(page, source);
@@ -49,7 +49,7 @@ document.onclick = () => { void todo.add({ title: 'test' }); void execute('SELEC
   const identity = (code: string) => /page:[a-f0-9]{64}/.exec(code)?.[0];
   const name = identity(graph.code);
   assert.ok(name);
-  assert.doesNotMatch(graph.script, /KO_PANE_TOKEN|enrollAndConnect|Add a todo item/);
+  assert.doesNotMatch(graph.script, /KO_PANE_TOKEN|todo\.Todo|Add a todo item/);
   assert.deepEqual(await checkApp(input, graph), []);
   await writeFile(page, source.replace("title: 'test'", "title: 42"));
   const rebuilt = await buildApp(input);
@@ -57,12 +57,26 @@ document.onclick = () => { void todo.add({ title: 'test' }); void execute('SELEC
   const wrong = await checkApp(input, rebuilt);
   assert.ok(wrong.some(item => item.location.includes("page.ts") && item.message.includes("not assignable to type 'string'")), JSON.stringify(wrong));
 
-  await writeFile(page, `import type { TodoClient } from './todo.ts'; import type { Options } from 'ko:app/tools';
-export type Inputs = [TodoClient, Options]; document.body.textContent = 'type only';`);
+  await writeFile(page, `import type service from './todo.ts'; import type { ClientOf, Options } from 'ko:app/data';
+export type Inputs = [ClientOf<typeof service>, Options]; document.body.textContent = 'type only';`);
   const typesOnly = await buildApp(input);
   assert.equal(typesOnly.pageTools, false);
   assert.equal(identity(typesOnly.code), undefined);
   assert.ok(typesOnly.serverInputs.every(({ path }) => !path.includes("/tools/")));
+  await writeFile(page, `import type service from './todo.ts';
+import type { CallContext, CheckedTools, Cleanup, ClientOf, ConnectedService, Contract, ErrorKind, IndexEntry, Json, JsonObject,
+  JsonSchema, Operations, Options, RunningService, Schema, ServiceDefinition, ServiceError, ServiceIdentity, SqlResult, SqlRow,
+  SqlScalar, SqlStatement, SqlWatch, Start, Static, Table, TableEntry, Tool, ToolName, ToolSummary, Tools, Transaction,
+  TransactionContext, TransactOptions,
+  Index, TableContract, TableOperations, TableSummary } from 'ko:app/data';
+export type Named = [CallContext, CheckedTools<Tools>, Cleanup, ClientOf<typeof service>, ConnectedService, Contract, ErrorKind,
+  IndexEntry, Json, JsonObject, JsonSchema, Operations, Options, RunningService, Schema<Json>, ServiceDefinition, ServiceError,
+  ServiceIdentity, SqlResult, SqlRow, SqlScalar, SqlStatement, SqlWatch, Start, Static<Schema<Json>>, Table, TableEntry,
+  Tool<Schema<JsonObject>, Schema<Json>>, ToolName, ToolSummary, Tools, Transaction, TransactionContext, TransactOptions,
+  Index, TableContract, TableOperations, TableSummary];
+export const kinds: ErrorKind[] = ['failed', 'invalid', 'expired'];
+export function kindOf(error: ServiceError): ErrorKind { return error.kind; }`);
+  assert.deepEqual(await checkApp(input, await buildApp(input)), []);
   const ordinary = join(dir, "ordinary.ts");
   await writeFile(ordinary, `${source}\nimport { read } from './rpc.ts';\nvoid read();`);
   await writeFile(join(dir, "rpc.ts"), `"use server"; export async function read() { return 1; }`);
@@ -73,12 +87,22 @@ export type Inputs = [TodoClient, Options]; document.body.textContent = 'type on
   assert.deepEqual(both.modules.map(module => module.id), ["rpc"]);
   assert.deepEqual(await checkApp(ordinaryOptions, both), []);
   for (const text of [
-    `import { tool } from 'ko:app/tools'; document.title = String(tool);`,
-    `import * as tools from 'ko:app/tools'; document.title = String(tools.tool);`,
+    `import { tool } from 'ko:app/data'; document.title = String(tool);`,
+    `import * as tools from 'ko:app/data'; document.title = String(tools.tool);`,
   ]) {
     await writeFile(page, text);
     await assert.rejects(buildApp(input), /tool.*(export|undefined)|(?:export|undefined).*tool/i);
   }
+  const renamed = /page\.ts:2:\d+:[^]*"ko:app\/tools" is now "ko:app\/data"\./;
+  await writeFile(page, `\nimport { client } from 'ko:app/tools'; document.title = String(client);`);
+  await assert.rejects(buildApp(input), renamed);
+  await writeFile(page, `import { read } from './old.ts'; void read();`);
+  await writeFile(join(dir, "old.ts"), `"use server";\nimport { tool } from 'ko:app/tools'; export async function read() { return String(tool); }`);
+  await assert.rejects(buildApp({ ...ordinaryOptions, entry: page }), /old\.ts:2:\d+:[^]*"ko:app\/tools" is now "ko:app\/data"\./);
+  await writeFile(page, `\nimport type { Options } from 'ko:app/tools'; document.title = String(1 as unknown as Options);`);
+  const typed = await checkApp(input, await buildApp(input));
+  assert.deepEqual(typed.map(({ message }) => message), ['"ko:app/tools" is now "ko:app/data".']);
+  assert.match(typed[0]!.location, /page\.ts\(2,/);
 });
 
 test("check and build accept an app behind a symlinked directory", async t => {

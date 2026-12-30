@@ -22,8 +22,9 @@ subscriber leaves. Admit at most 16 subscriptions per peer and 128 per
 registry. This is separate from the temporary work budget for the
 active plan.
 
-The views and the open recordings of changes share one memory budget
-of 256 MiB (`ko_app_broker/src/storage/sql/capture/allowance.rs`).
+The views and the open recordings of changes share one memory budget:
+an eighth of the memory of the host or of its cgroup, but at least 64
+MiB (`ko_app_broker/src/storage/sql/capture/allowance.rs`).
 A part of it, 1/16 but at least 16 MiB, is only for recordings. Without
 this part, views that fill the budget would make each recording lose
 its keys, and each commit would rebuild the views. A recording can use
@@ -80,9 +81,13 @@ row and the new snapshot supplies the final row. A missing row is a
 deletion. A move needs both keys. A self-join needs the changes at both
 logical inputs. If the keys exceed the budget, discard the list and
 rebuild instead. If a commit reports that all rows of a table can have
-changed, rebuild only the views that read this table. Each incremental view can keep up to 10,000 dirty keys
-and 1 MiB of key data, subject to the registry budget. A slow reader
-does not need a log of commits.
+changed, rebuild only the views that read this table. The memory budget
+is the only limit on the keys. They can exceed the limit for views by
+1/64, so that a plan at that limit does not lose its state with each
+small commit. A slow reader does not need a log of commits.
+
+If more than 4,096 keys changed, and more than a third of the rows that
+the plan holds, seed the plan again instead of a step.
 
 ## Capturing projected rows
 
@@ -113,10 +118,9 @@ For each key, distinguish a missing image, a known deletion and a row
 that contains SQL nulls. A later change replaces the earlier image,
 even when only a key is available. If an image is missing, incompatible
 or too large, read the current row by key in the next snapshot. If key
-coverage is uncertain, rebuild instead. Keep at most 1 MiB of projected
-rows per view and charge them against the registry budget as well.
-Limit the work to stage images across views to an 8 MiB allowance per
-commit. If a dirty input lacks an image, probe only that key for the
+coverage is uncertain, rebuild instead. Charge the projected rows
+against the registry budget. If they do not fit, drop them before any
+key. If a dirty input lacks an image, probe only that key for the
 logical input that needs it. Keep the valid images for other keys.
 Charge each view only for the values it retains, not for the wider
 projection that other views need.
@@ -189,10 +193,9 @@ the step.
 
 The compiler accepts a subset of SQL:
 
-- Use at most 8,192 bytes and 512 tokens. Use ASCII identifiers and
-  double quotes around a dotted table name. A query can include `--`
+- Use ASCII identifiers and double quotes around a dotted table name. A query can include `--`
   line comments, `/* ... */` block comments and a trailing semicolon.
-- Use a single `SELECT` with up to four table inputs. Each `JOIN` or
+- Use a single `SELECT`. Each `JOIN` or
   `INNER JOIN` adds one table. At most one join can be `LEFT JOIN` or
   `LEFT OUTER JOIN`. Each `ON` clause must compare one qualified column
   from the new table with one from an earlier input. Use equality and
@@ -210,8 +213,8 @@ The compiler accepts a subset of SQL:
   grouping, select only group columns and aggregates. A global aggregate
   has at most one row. `DISTINCT` applies only to a projection without
   grouping or aggregates.
-- Combine `WHERE` terms with `AND`, `OR` and up to 16 levels of
-  parentheses. Compare a column to a value with `=`, `==`, `!=`, `<>`,
+- Combine `WHERE` terms with `AND`, `OR` and up to 1,000 levels of
+  parentheses, which is the limit of SQLite. Compare a column to a value with `=`, `==`, `!=`, `<>`,
   `<`, `<=`, `>` or `>=`. A term can also test `IS NULL`, `IS NOT NULL`
   or `IN` with a list of values. Use typed parameters, signed decimal
   numbers, single-quoted text, `TRUE`, `FALSE` or `NULL`. Write two
@@ -230,32 +233,31 @@ The compiler accepts a subset of SQL:
   maximum has the kind of its column. If a name is both a source column
   and the alias of a different output, the query uses SQLite. Groups
   that `HAVING` hides still count against the state limits.
-- Supply a total order. For one table, include its primary key. For
-  joins, include all input primary keys. For a single inner join, the
-  primary key of one side suffices when the join uses the primary key
-  on the other side. For a single left join, the left primary key
-  suffices when the right join column is its primary key. For grouped
-  output, include all group columns. The order can also use aggregates
-  or their aliases, and an aggregate need not be in the output. For
-  `DISTINCT`, the order columns must be exactly the selected columns.
-  Order terms can specify direction and null placement.
-- With a total `ORDER BY`, use `LIMIT` with an optional `OFFSET`.
-  Supply integers from 0 to 10,000 as constants or parameters. In
-  `LIMIT offset, count`, the offset comes first. Bind `?` parameters
-  in the order they occur: `WHERE`, `HAVING`, then the window. The
-  entire ordered result, including the rows before and after the
-  visible window, must fit the incremental result limits.
+- `ORDER BY` can use source columns, group columns, aggregates and
+  their aliases. An aggregate need not be in the output. Terms can
+  specify direction and null placement. For `DISTINCT`, each order
+  column must be a selected column. The order need not be total, and a
+  query needs no `ORDER BY`. [Tied rows](#tied-rows) tells which rows
+  the plan then shows.
+- Use `LIMIT` with an optional `OFFSET`. Supply integers from 0 as
+  constants or parameters. In `LIMIT offset, count`, the offset comes
+  first. Bind `?` parameters in the order they occur: `WHERE`,
+  `HAVING`, then the window. The plan keeps the entire ordered result
+  in the watch memory. The limits of a result count only the visible
+  rows.
 
 These are eligibility conditions, not a second SQL dialect for clients.
 The compiler can decline a query, for example if names are ambiguous,
-the database encoding is not UTF-8, or the seed exceeds a work limit.
+or the database encoding is not UTF-8.
 The worker does not infer a plan from an example query or accept a
 client request to force one.
 
 An unsupported plan uses the shared SQLite result. Rerun the query on a
 relevant change and compare the rows before publishing a new version.
 If incremental processing fails, discard the plan and use SQLite on the
-same snapshot. This includes a `REAL` value of negative zero in any
+same snapshot. [Seeds, work and the return to a plan](#seeds-work-and-the-return-to-a-plan)
+says when the view gets a plan again. A failure can come from a value,
+for example a `REAL` value of negative zero in any
 source column of the plan, because the engine tells it from zero and SQL
 does not. It also includes a value of 2^960 or more, positive or
 negative, in a sum, an average or a total of `REAL` values. Below that
@@ -272,13 +274,107 @@ subscription that the caller did not receive. Handle a `WatchError` as a
 failed operation, not a successful transaction with an error as its
 return value.
 
+## Tied rows
+
+Rows are tied if all terms of `ORDER BY` are equal. SQL gives them no
+order, so each order is a valid result, also at an edge of a window.
+Without `ORDER BY`, all rows are tied.
+
+If the order is not total, the compiler adds hidden last terms, in
+ascending order:
+
+| Query | Hidden terms |
+| --- | --- |
+| Projection | The primary keys of all inputs |
+| Grouping | The group columns |
+| `DISTINCT` | The selected columns |
+
+Each row thus has one place, which does not depend on the order of the
+seed. The hidden terms are part of the identity of a row, but not of the
+output. A change to a tied row outside the window changes nothing for
+the client and gives no new version.
+
+The plan and SQLite can show different tied rows. Compare the first
+result of a plan as follows, and use SQLite if it fails:
+
+1. The numbers of visible rows must be equal.
+2. A tie group that the window shows completely must have the same rows,
+   with the same number of each, at the same positions.
+3. An edge of the window can cut a tie group. If its visible rows
+   differ, run the authorized statement without its window on the same
+   snapshot. Each visible row of the plan must be a different row of
+   that group. Read the rows one by one without the limits of a result,
+   and stop as soon as each row is found.
+4. If this fails and a sum of `REAL` values decides the place of a row
+   or whether `HAVING` shows it, compare again with the tolerance for
+   such sums. `WatchStats::near_ties` counts only this case.
+
+To remove the window, replace a limit `v` with `-1-0*(v)` and an offset
+`v` with `0*(v)`, so that the parameters stay the same.
+
+When a view changes between a plan and SQLite, it can show other tied
+rows. An application that needs a certain order must add a unique column
+to `ORDER BY`.
+
+## Seeds, work and the return to a plan
+
+A plan has no limit on the number of rows that it reads or joins. Its
+limits are memory, work and time.
+
+A seed takes the rows in portions of at most 4,096 rows or 1 MiB. The
+rows can come in any order. If a join looks up one side by its primary
+key, that side comes first. Otherwise a late row could join a very large
+number of rows in one portion. A seed publishes nothing and checks no
+result limit before its last portion.
+
+A ledger estimates the work of each portion and step. A portion can use
+the watch memory. If it used more than 64 MiB, the next portion has half
+as many rows. A step can use four times the work of its seed, scaled by
+the present number of rows, because a change of all rows costs about
+twice a seed. Each limit is at least 64 MiB, and that of a step is at
+most the watch memory.
+
+A rebuild and a refresh have 1 second, which includes the SQLite query
+of a rebuild. A refresh whose step fails shares this time with its
+rebuild. The storage worker ends a watch job after 2 seconds, and then
+all views lose their state. A plan that needs more time must thus
+stop before. `Registry` runs on the only thread that can write, so a
+long seed also makes other writes wait.
+
+`ko_app_broker/src/storage/watch/fallback.rs` decides when a view on
+SQLite tries a plan again:
+
+| Reason for SQLite | Next plan |
+| --- | --- |
+| The query is not supported, or the first result differs | After a schema change, or for a new view |
+| Not enough memory | When the view can have a quarter more than the plan had |
+| An error of a value, or too much time or work in a seed | After requeries that together took twice the time of the seed. Each failure doubles this. |
+
+If a step needs too much work, seed again in the same refresh, but only
+once. If it occurs again before 64 steps succeeded, the third row of the
+table applies. Otherwise a key with very many matches would cause a seed
+for each commit. A storage
+error or an interrupted read is never a reason for a requery.
+
+A view can lose its state because of data, for example after a commit
+with too many changed keys or an unknown outcome. It then keeps the
+number of failures, the steps since a seed for work, and the wait time
+on SQLite. Only a new schema version clears them.
+
 ## Delivery
 
 Keep at most one patch per shared view. A reader at its base version
 can remove the old keys and then insert the new rows in final order.
 Each insertion names its immediate predecessor, or the head of the
 result. A change to row identities matters even if the display values
-are equal. A rebuild that replaces the identity map requires a reset.
+are equal. A new seed replaces all identities. It thus always gives a new
+version and a reset, even if the visible rows are the same.
+
+A plan never gives a row a key that the view had before, also after a
+new seed or a time on SQLite. While the view uses SQLite, the key of a
+row is its position, so the same key can name another row in the next
+version. An application that keeps state for a row must thus use the
+row's own id, not the key.
 
 A reader with no version or a gap gets the complete result. A future
 version is invalid. If the version is current, the caller can wait
@@ -293,7 +389,8 @@ SQLite queries on the same workload. There is no plan selector in the
 wire protocol. Check `Registry::plan` for the subscription after each
 refresh before reporting an incremental measurement. `Registry::stats`
 counts shared seeds, refreshes, direct input rows, key probes, SQLite
-queries, recovery seeds and generated resets. Direct inputs include
+queries, recovery seeds, generated resets, seed portions, and the
+views that went to SQLite for each reason. Direct inputs include
 known deletions and count each logical slot of a self-join. The registry
 also reports the current retained bytes. A second subscriber can receive
 a reset without a second seed.

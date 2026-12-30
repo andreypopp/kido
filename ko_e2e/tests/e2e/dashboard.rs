@@ -319,35 +319,34 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     let broken = services.join("broken.ts");
     let close = project.join("tasks-closed");
     let source = r#"
-        import { enrollAndConnect } from 'ko:app/tools';
+        import { service } from 'ko:app/data';
         import { existsSync, writeFileSync } from 'node:fs';
         import { env } from 'node:process';
-        export async function main() {
+        import { setTimeout as delay } from 'node:timers/promises';
+        export default service('tasks', { title: 'Tasks', async start(self, signal) {
           if ('KO_SOCKET' in env || 'KO_PANE' in env || 'KO_PANE_TOKEN' in env) {
             writeFileSync('unexpected-owner-credentials', 'present');
             throw new Error('Unexpected owner credentials.');
           }
-          const service = await enrollAndConnect('tasks', { title: 'Tasks' });
+          const deadline = performance.now() + 5000;
+          while (!existsSync('tasks-ready')) {
+            if (performance.now() >= deadline) throw new Error('Gate timed out.');
+            await delay(10, undefined, { signal });
+          }
           void (async () => {
-            const deadline = performance.now() + 5000;
-            while (!existsSync('tasks-ready')) {
-              if (service.signal.aborted || performance.now() >= deadline) return;
-              await new Promise(resolve => setTimeout(resolve, 10));
+            for (;;) {
+              const rows = await self.listServices();
+              const seen = JSON.stringify([rows, await self.search('')]);
+              if (seen.includes(['PRIVATE', 'SERVICE'].join(' '))) writeFileSync('failure-leaked', 'leaked');
+              if (rows.some(row => row.id === self.identity.id && row.name === 'tasks' && row.ready)) break;
+              await delay(10, undefined, { signal });
             }
-            if (service.signal.aborted) return;
-            const [, rows] = await Promise.all([service.ready(), service.listServices()]);
-            if (rows.some(row => row.id === service.identity.id && row.name === 'tasks')) {
-              writeFileSync('tasks-listed', 'listed');
-            }
+            writeFileSync('tasks-listed', 'listed');
           })().catch(() => {});
-          return { close() { writeFileSync('tasks-closed', 'closed'); } };
-        }
+          return () => writeFileSync('tasks-closed', 'closed');
+        } });
     "#;
-    fs::write(
-        &broken,
-        "export function main() { throw new Error('PRIVATE SERVICE DETAIL'); }",
-    )
-    .unwrap();
+    fs::write(&broken, "throw new Error('PRIVATE SERVICE DETAIL');").unwrap();
     fs::write(&tasks, source).unwrap();
     poll_detailed(
         "authenticated service and safe load failure",
@@ -355,14 +354,17 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
         || {
             assert!(!project.join("unexpected-owner-credentials").exists());
             let rows = feed(&build);
-            let failure = json!({
-                "kind": "failed", "path": ".koapp/services/broken.ts",
-                "error": "Service could not start or stop."
-            });
             if rows
                 .iter()
                 .any(|row| row["name"] == "tasks" && row["kind"] == "connected")
-                && rows.contains(&failure)
+                && rows.iter().any(|row| {
+                    row["kind"] == "failed"
+                        && row["path"] == ".koapp/services/broken.ts"
+                        && row["error"] == "PRIVATE SERVICE DETAIL"
+                        && row["stack"]
+                            .as_str()
+                            .is_some_and(|stack| stack.contains(".koapp/services/broken.ts:1:"))
+                })
             {
                 Ok(())
             } else {
@@ -386,8 +388,19 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     poll("service lists itself alongside readiness", || {
         project.join("tasks-listed").exists()
     });
-    fs::write(&broken, "export function main() {}").unwrap();
+    assert!(!project.join("failure-leaked").exists());
+    fs::write(
+        &broken,
+        "import { service } from 'ko:app/data'; export default service('fixed');",
+    )
+    .unwrap();
     poll("fixed module clears the load failure", || {
+        let rows = feed(&build);
+        rows.iter().all(|row| row["kind"] == "ready")
+            && rows.iter().any(|row| row["name"] == "fixed")
+    });
+    fs::remove_file(&broken).unwrap();
+    poll("removed module leaves the feed", || {
         feed(&build) == [first.clone()]
     });
     fs::write(
@@ -825,11 +838,8 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     fs::write(
         services.join("hosted.ts"),
         r#"
-        import { enrollAndConnect } from 'ko:app/tools';
-        export async function main() {
-          const service = await enrollAndConnect('hosted');
-          await service.ready();
-        }
+        import { service } from 'ko:app/data';
+        export default service('hosted');
     "#,
     )
     .unwrap();
@@ -852,14 +862,15 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
         import {{ writeFileSync }} from 'node:fs';
         import {{ createConnection }} from 'node:net';
         import {{ once }} from 'node:events';
-        export async function main() {{
+        import {{ service }} from 'ko:app/data';
+        export default service('stall', {{ async start() {{
           const socket = createConnection({});
           await once(socket, 'connect');
           writeFileSync('stall-entered', 'entered');
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20_000);
           writeFileSync('stall-returned', 'returned');
           socket.destroy();
-        }}
+        }} }});
     "#,
             json!(witness_path)
         ),
@@ -1292,7 +1303,11 @@ struct HostedDashboard<'a> {
 
 impl<'a> HostedDashboard<'a> {
     fn start(server: &'a Server, project: &Path) -> Self {
-        let made = dashboard_pane(server, project, None, dashboard_args());
+        Self::start_in_session(server, project, None)
+    }
+
+    fn start_in_session(server: &'a Server, project: &Path, session: Option<&Value>) -> Self {
+        let made = dashboard_pane(server, project, session, dashboard_args());
         let owner = made["pane"].as_str().unwrap();
         let lock = session_lock(&instance(server), &made["session"]);
         let mut client = server.ws("/client");
@@ -1359,6 +1374,51 @@ impl<'a> HostedDashboard<'a> {
     }
 }
 
+const KOA_WAIT: (Duration, Duration) = (Duration::from_secs(60), Duration::from_millis(100));
+
+#[test]
+fn dashboard_data_is_there_for_koa_in_the_same_session() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("sales.ts"),
+        include_str!("dashboard_fixtures/sales.ts"),
+    )
+    .unwrap();
+    let koa = Path::new(env!("CARGO_MANIFEST_DIR")).join("../koa");
+    let script = r#"node --experimental-import-text testdata/dashboard-pane.ts; printf 'KOA-DONE=%s\n' "$?"; exec cat"#;
+    let made = crate::panes::post(
+        &s,
+        None,
+        "/panes",
+        &json!({"cwd": koa, "command":{"type":"argv", "argv":["/bin/sh", "-c", script]}}),
+    );
+    let pane = made["pane"].as_str().unwrap();
+    let screen = |wanted: &str| {
+        poll_for(wanted, KOA_WAIT, || {
+            let screen = s.screen(pane);
+            assert!(
+                !screen.contains("KOA-DONE=") || screen.contains("KOA-DONE=0"),
+                "{screen}"
+            );
+            screen.contains(wanted)
+        });
+    };
+    screen("KOA-WAITS");
+    let dashboard = HostedDashboard::start_in_session(&s, &project, Some(&made["session"]));
+    poll_for("the sales service", KOA_WAIT, || {
+        dashboard
+            .services()
+            .iter()
+            .any(|row| row["kind"] == "ready" && row["title"] == "Sales")
+    });
+    s.text(pane, "go\n");
+    screen("KOA-DONE=0");
+    dashboard.stop();
+}
+
 #[test]
 fn dashboard_storage_cleans_up_after_a_killed_broker() {
     let s = hosted_dashboard_server();
@@ -1369,18 +1429,16 @@ fn dashboard_storage_cleans_up_after_a_killed_broker() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { enrollAndConnect, id, obj, str } from "ko:app/tools";
-        export async function main() {
-          const service = await enrollAndConnect("ledger");
-          await service.define("entry", obj({ id: id("entry"), note: str() }));
+        import { id, obj, service, str } from "ko:app/data";
+        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, async start(self) {
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
-          await service.execute(insert, ["committed"]);
-          void service.transact(async tx => {
+          await self.execute(insert, ["committed"]);
+          void self.transact(async tx => {
             await tx.execute(insert, ["open"]);
             writeFileSync("transaction-open", "");
             await new Promise(() => {});
           }).catch(() => {});
-        }
+        } });
     "#,
     )
     .unwrap();
@@ -1421,48 +1479,54 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
     let services = project.join(".koapp/services");
     fs::create_dir_all(&services).unwrap();
     fs::write(
+        services.join("clerk.ts"),
+        r#"
+        import { obj, service, str, tool } from "ko:app/data";
+        export default service("clerk", { tools: { bad: tool({ description: "Fail in SQL.", input: obj({}), output: str(),
+          run: (_args, ctx) => ctx.transact(async tx => { await tx.execute("SELECT * FROM missing"); return "no"; }) }) } });
+    "#,
+    )
+    .unwrap();
+    fs::write(
         services.join("ledger.ts"),
         r#"
         import assert from "node:assert/strict";
         import { writeFileSync } from "node:fs";
-        import { enrollAndConnect, id, obj, str, tool } from "ko:app/tools";
-        export async function main() {
-          const ledger = await enrollAndConnect("ledger");
-          const clerk = await enrollAndConnect("clerk");
-          const row = obj({ id: id("entry"), note: str() });
-          await ledger.define("entry", row);
-          await clerk.register({ bad: tool({ description: "Fail in SQL.", input: obj({}), output: str(),
-            run: (_args, ctx) => ctx.transact(async tx => { await tx.execute("SELECT * FROM missing"); return "no"; }) }) });
-          await clerk.ready();
-          await ledger.ready();
+        import { setTimeout as delay } from "node:timers/promises";
+        import { id, obj, service, str, type RunningService } from "ko:app/data";
+        async function run(self: RunningService) {
+          while ((await self.listServices()).filter(row => row.ready).length < 2) await delay(10);
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           const check = async () => {
-            await assert.rejects(ledger.execute(`SELECT nope FROM "ledger.entry"`),
+            await assert.rejects(self.execute(`SELECT nope FROM "ledger.entry"`),
               { kind: "invalid", message: `no such column: nope (line 1, column 8, near "nope")` });
-            // A nested tool: the caller gets the kind, not the text of another service's SQL.
-            await assert.rejects(ledger.transact(tx => tx.call("clerk.bad", {})),
-              { kind: "invalid", message: "Invalid request" });
-            // The caller catches the error of the nested tool: the commit reports the close.
-            await assert.rejects(ledger.transact(async tx => {
+            // A nested tool: it ran, so the call failed. The text of its SQL is not for the caller.
+            await assert.rejects(self.transact(tx => tx.call("clerk.bad", {})),
+              { kind: "failed", message: "A statement in the transaction failed." });
+            // The caller catches the error of the nested tool: transact() still fails with it.
+            await assert.rejects(self.transact(async tx => {
               await tx.execute(insert, ["nested"]);
-              await assert.rejects(tx.call("clerk.bad", {}), { kind: "invalid" });
-            }), { kind: "invalid" });
+              await assert.rejects(tx.call("clerk.bad", {}), { kind: "failed" });
+            }), { kind: "failed" });
             let first: unknown;
-            await assert.rejects(ledger.transact(async tx => {
+            await assert.rejects(self.transact(async tx => {
               try { await tx.call("clerk.bad", {}); } catch (error) { first = error; throw error; }
             }), error => error === first);
-            await assert.rejects(ledger.transact(async tx => {
+            await assert.rejects(self.transact(async tx => {
               const stop = new AbortController();
               const pending = tx.execute(insert, ["aborted"], { signal: stop.signal });
               stop.abort();
               await assert.rejects(pending, { name: "AbortError" });
             }));
-            await ledger.transact(async tx => { await tx.execute(insert, ["after"]); });
-            return (await ledger.execute(`SELECT note FROM "ledger.entry"`)).rows;
+            await self.transact(async tx => { await tx.execute(insert, ["after"]); });
+            return (await self.execute(`SELECT note FROM "ledger.entry"`)).rows;
           };
-          void check().then(rows => writeFileSync("done", JSON.stringify(rows)),
-            error => writeFileSync("done", String(error.stack)));
+          return check();
         }
+        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, start(self) {
+          void run(self).then(rows => writeFileSync("done", JSON.stringify(rows)),
+            error => writeFileSync("done", String(error.stack)));
+        } });
     "#,
     )
     .unwrap();
@@ -1473,6 +1537,53 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
     assert_eq!(
         fs::read_to_string(project.join("done")).unwrap(),
         r#"[{"note":"after"}]"#
+    );
+    // The author of clerk.bad finds the reason in its log, once for each of the three calls.
+    let log = fs::read_to_string(project.join(".koapp/logs/services.log")).unwrap();
+    let entry = r#"error clerk.ts clerk  Tool "bad": no such table: missing"#;
+    assert_eq!(log.matches(entry).count(), 3, "{log}");
+    assert_eq!(log.matches(r#"Tool "bad""#).count(), 3, "{log}");
+    assert!(log.contains(".koapp/services/clerk.ts:4:"), "{log}");
+    dashboard.stop();
+}
+
+#[test]
+fn dashboard_concurrent_requests_wait_in_the_service() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("ledger.ts"),
+        r#"
+        import { writeFileSync } from "node:fs";
+        import { id, obj, service, str, type RunningService } from "ko:app/data";
+        function work(ledger: RunningService) {
+          const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
+          const count = `SELECT count(*) AS n FROM "ledger.entry"`;
+          const run = async () => {
+            await Promise.all(Array.from({ length: 400 }, (_, i) =>
+              ledger.execute(i % 2 ? count : insert, i % 2 ? [] : ["one"])));
+            await ledger.executeBatch(Array.from({ length: 200 }, () => ({ sql: insert, params: ["batch"] })));
+            await Promise.all(Array.from({ length: 100 }, () => ledger.transact(async tx => {
+              await Promise.all([tx.execute(insert, ["a"]), tx.execute(insert, ["b"])]);
+            })));
+            return (await ledger.execute(count)).rows;
+          };
+          void run().then(rows => writeFileSync("done", JSON.stringify(rows)),
+            error => writeFileSync("done", String(error.stack)));
+        }
+        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, start: work });
+    "#,
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("the concurrent requests", || {
+        fs::read_to_string(project.join("done")).is_ok_and(|report| !report.is_empty())
+    });
+    assert_eq!(
+        fs::read_to_string(project.join("done")).unwrap(),
+        r#"[{"n":600}]"#
     );
     dashboard.stop();
 }
@@ -1498,13 +1609,14 @@ fn dashboard_service_host_does_not_outlive_a_killed_broker() {
                 r#"
                 import {{ spawn }} from "node:child_process";
                 import {{ renameSync, writeFileSync }} from "node:fs";
-                export function main() {{
+                import {{ service }} from "ko:app/data";
+                export default service("parent", {{ start() {{
                   const child = spawn("/usr/bin/perl", ["-e",
                     'pipe(my $read, my $write) or die; alarm 20; sysread($read, my $byte, 1)'], {{ stdio: "ignore" }});
                   writeFileSync("pids-new", JSON.stringify([process.pid, child.pid]));
                   renameSync("pids-new", "pids");
                   {main_thread}
-                }}
+                }} }});
             "#
             ),
         )
@@ -1568,36 +1680,28 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
             marker(name).is_file()
         });
     };
-    let rows = |generation: &str, primary: &str, replica: &str| {
-        let mut providers = Vec::new();
+    let row = |generation: &str, kind: &str| {
+        let mut provider = Value::Null;
         poll_detailed(
-            "caller ready and both provider connections registered",
+            "caller and provider registered",
             (Duration::from_secs(5), Duration::from_millis(50)),
             || {
                 check_errors();
                 let feed = dashboard.services();
                 assert!(!feed.iter().any(|row| row["kind"] == "failed"), "{feed:?}");
-                providers = [
-                    (
-                        primary,
-                        json!(["provider.bad", "provider.hold", "provider.route"]),
-                    ),
-                    (replica, json!(["provider.route"])),
-                ]
-                .into_iter()
-                .filter_map(|(kind, tools)| {
-                    feed.iter()
-                        .find(|row| {
-                            row["name"] == "provider"
-                                && row["title"] == generation
-                                && row["kind"] == kind
-                                && row["tools"] == tools
-                        })
-                        .cloned()
-                })
-                .collect();
-                if feed.len() == 3
-                    && providers.len() == 2
+                provider = feed
+                    .iter()
+                    .find(|row| {
+                        row["name"] == "provider"
+                            && row["title"] == generation
+                            && row["kind"] == kind
+                            && row["tools"]
+                                == json!(["provider.bad", "provider.hold", "provider.route"])
+                    })
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if feed.len() == 2
+                    && !provider.is_null()
                     && feed.iter().any(|row| {
                         row["name"] == "caller"
                             && row["kind"] == "ready"
@@ -1610,50 +1714,49 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
                 }
             },
         );
-        assert_eq!(providers[0]["id"], providers[1]["id"]);
-        assert_ne!(providers[0]["key"], providers[1]["key"]);
-        providers
+        provider
     };
 
-    let first = rows("first", "connected", "connected");
+    let first = row("first", "connected");
     release("probe");
     wait("probe-done");
     release("first-ready");
-    assert_eq!(
-        rows("first", "ready", "connected")[0]["key"],
-        first[0]["key"]
-    );
+    assert_eq!(row("first", "ready")["key"], first["key"]);
     release("exercise");
     wait("cancel-entered");
     release("cancel");
     wait("cancel-done");
 
     wait("reload-entered");
-    let replacement = project.join("replacement.ts");
-    fs::write(&replacement, source.replace("'first';", "'second';")).unwrap();
-    fs::rename(replacement, provider).unwrap();
+    let edit = |source: &str| {
+        let replacement = project.join("replacement.ts");
+        fs::write(&replacement, source).unwrap();
+        fs::rename(replacement, &provider).unwrap();
+    };
+    edit("throw new Error('offline');");
     wait("reload-done");
-    wait("provider-offline");
-    poll("provider connections retired", || {
+    poll("provider connection retired", || {
         check_errors();
-        dashboard
-            .services()
-            .iter()
-            .all(|row| row["name"] != "provider")
+        let feed = dashboard.services();
+        feed.iter().all(|row| row["name"] != "provider")
+            && feed
+                .iter()
+                .any(|row| row["kind"] == "failed" && row["error"] == "offline")
     });
     release("probe-reloaded");
     wait("probe-reloaded-done");
-    release("provider-reconnect");
-    let second = rows("second", "connected", "connected");
-    for (old, new) in first.iter().zip(&second) {
-        assert_eq!(old["id"], new["id"]);
-        assert_ne!(old["key"], new["key"]);
-    }
+    edit(&source.replace("'first';", "'second';"));
+    poll("the fixed provider clears the failure", || {
+        dashboard
+            .services()
+            .iter()
+            .all(|row| row["kind"] != "failed")
+    });
+    let second = row("second", "connected");
+    assert_eq!(first["id"], second["id"]);
+    assert_ne!(first["key"], second["key"]);
     release("second-ready");
-    assert_eq!(
-        rows("second", "connected", "ready")[1]["key"],
-        second[1]["key"]
-    );
+    assert_eq!(row("second", "ready")["key"], second["key"]);
     release("exercise-reloaded");
     wait("done");
 
@@ -1681,9 +1784,9 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     fs::write(
         apps.join("notes.ts"),
         r#"
-        import { client, execute } from 'ko:app/tools';
-        import type { TodoClient } from '../services/todo.ts';
-        const todo = client<TodoClient>('todo');
+        import { client, execute } from 'ko:app/data';
+        import type service from '../services/todo.ts';
+        const todo = client<typeof service>('todo');
         document.body.onclick = async () => {
           await todo.add({ title: 'From the page' });
           await execute('SELECT 1');
@@ -1776,7 +1879,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     assert_eq!(page_services.len(), 1, "{rows:?}");
     assert_eq!(page_services[0]["kind"], "connected");
     assert_eq!(todo["createdBy"], page_services[0]["id"]);
-    let watch = rpc(2, &owner, &build, json!({"lane":"data","op":{"type":"watch","statement":{"sql":"SELECT id, done FROM \"todo.todo\" ORDER BY id", "params":[]}}})).1;
+    let watch = rpc(2, &owner, &build, json!({"lane":"data","op":{"type":"watch","statement":{"sql":"SELECT id, done FROM \"todo.Todo\" ORDER BY id", "params":[]}}})).1;
     assert_eq!(watch["type"], "reset");
     assert_eq!(
         watch["items"][0]["row"][1],
@@ -1795,7 +1898,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     )
     .1;
     assert_eq!(begun["type"], "begun");
-    let update = rpc(4, &owner, &build, json!({"lane":"data","tx":begun["tx"],"op":{"type":"execute","statement":{"sql":"UPDATE \"todo.todo\" SET done = TRUE", "params":[]}}})).1;
+    let update = rpc(4, &owner, &build, json!({"lane":"data","tx":begun["tx"],"op":{"type":"execute","statement":{"sql":"UPDATE \"todo.Todo\" SET done = TRUE", "params":[]}}})).1;
     assert_eq!(update["type"], "executed");
     assert_eq!(
         rpc(
@@ -1817,20 +1920,20 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         page_patch["put"][0]["row"][1],
         json!({"type":"bool","value":true})
     );
-    let result = rpc(6, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT done FROM \"todo.todo\"", "params":[]}}})).1;
+    let result = rpc(6, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT done FROM \"todo.Todo\"", "params":[]}}})).1;
     assert_eq!(
         result["result"]["rows"][0][0],
         json!({"type":"bool","value":true})
     );
-    let wrong = rpc(12, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT nope FROM \"todo.todo\"", "params":[]}}})).1;
+    let wrong = rpc(12, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT nope FROM \"todo.Todo\"", "params":[]}}})).1;
     assert_eq!(
         wrong,
         json!({"error":"invalid","message":"no such column: nope (line 1, column 8, near \"nope\")"})
     );
-    let foreign = rpc(13, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"INSERT INTO \"todo.todo\" (id, title, done, \"createdBy\") VALUES ('event_00000000000000000001', 'a', FALSE, 'b')", "params":[]}}})).1;
+    let foreign = rpc(13, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"INSERT INTO \"todo.Todo\" (id, title, done, \"createdBy\") VALUES ('event_00000000000000000001', 'a', FALSE, 'b')", "params":[]}}})).1;
     assert_eq!(
         foreign,
-        json!({"error":"conflict","message":"todo.todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
+        json!({"error":"conflict","message":"todo.Todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
     );
     let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
     assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");
@@ -1838,12 +1941,17 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     assert_eq!(nested_patch["type"], "patch", "{nested_patch}");
     assert_eq!(nested_patch["put"].as_array().unwrap().len(), 1);
     assert_eq!(rpc(11, &owner, &build, unwatch).1["type"], "unwatched");
+    let missing = json!({"lane":"invoke","op":{"type":"call","name":"todo.complete","args":"{\"id\":\"todo_00000000000000000001\"}"}});
+    assert_eq!(
+        rpc(14, &owner, &build, missing).1,
+        json!({"type":"failed","kind":"failed","message":"Todo item not found."})
+    );
     s.delete(&format!("/panes/{pane}")).ok();
     dashboard.stop();
 }
 
 #[test]
-fn dashboard_hosted_nested_transactions_match_kodb() {
+fn dashboard_hosted_nested_transactions() {
     let s = hosted_dashboard_server();
     let project = s.scratch.join("project");
     let services = project.join(".koapp/services");
@@ -1910,7 +2018,7 @@ fn dashboard_hosted_nested_transactions_match_kodb() {
     assert_eq!(read_record(&mut observer)["type"], "authenticated");
     writeln!(observer.get_mut(), "{}", json!({"type":"ready","id":5})).unwrap();
     assert_eq!(read_record(&mut observer)["type"], "ready");
-    let query = r#"SELECT todo.id, todo.title, event.title AS event FROM "todo.todo" AS todo JOIN "calendar.event" AS event ON todo."eventId" = event.id ORDER BY todo.id, event.id"#;
+    let query = r#"SELECT todo.id, todo.title, event.title AS event FROM "todo.Todo" AS todo JOIN "calendar.Event" AS event ON todo."eventId" = event.id ORDER BY todo.id, event.id"#;
     let op = json!({"type":"watch","statement":{"sql":query,"params":[]}});
     let request = json!({"type":"data","id":6,"op":op});
     writeln!(observer.get_mut(), "{request}").unwrap();
@@ -1988,6 +2096,56 @@ fn dashboard_hosted_nested_transactions_match_kodb() {
     assert_eq!(
         *sql,
         json!({"scheduledEventId":sql["scheduledEventId"],"todos":2,"events":1,"kind":"conflict"})
+    );
+    dashboard.stop();
+}
+
+#[test]
+fn dashboard_services_view_reads_the_output_of_a_service() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("printer.ts"),
+        r#"
+        import { service } from "ko:app/data";
+        export default service("printing", { start() {
+          console.log("one\ntwo");
+          console.error("broken");
+        } });
+    "#,
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    let entries = |target: &str| {
+        let (status, body) = s.exchange(
+            "POST",
+            &format!("{}@rpc/dashboard/logs", dashboard.base),
+            &dashboard.headers,
+            format!("[{target}]").as_bytes(),
+        );
+        assert_eq!(status, 200);
+        serde_json::from_slice::<Vec<Value>>(&body)
+            .unwrap()
+            .iter()
+            .map(|entry| format!("{} {} {}", entry["level"], entry["file"], entry["text"]))
+            .collect::<Vec<_>>()
+    };
+    let by_name = r#"{"name":"printing"}"#;
+    poll("the service is ready", || entries(by_name).len() == 4);
+    let expected = [
+        r#""info" "printer.ts" "start""#,
+        r#""info" "printer.ts" "one\ntwo""#,
+        r#""error" "printer.ts" "broken""#,
+        r#""info" "printer.ts" "ready""#,
+    ];
+    assert_eq!(entries(by_name), expected);
+    assert_eq!(entries(r#"{"file":"printer.ts"}"#), expected);
+    assert!(entries(r#"{"name":"other"}"#).is_empty());
+    assert_eq!(
+        fs::read_to_string(project.join(".koapp/.gitignore")).unwrap(),
+        "/db\n/db-wal\n/db-shm\n/logs/\n"
     );
     dashboard.stop();
 }

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::admission::tests::wait_for_session_lock;
+use crate::ipc::GUARD;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
@@ -79,14 +80,11 @@ pub(super) fn start_worker(
 ) -> (UnixStream, UnixStream, JoinHandle<io::Result<()>>) {
     let (client, stream) = UnixStream::pair().unwrap();
     let (data, worker_data) = UnixStream::pair().unwrap();
-    data.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let startup = Duration::from_secs(2);
-    client
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    client.set_write_timeout(Some(startup)).unwrap();
+    data.set_read_timeout(Some(GUARD)).unwrap();
+    client.set_read_timeout(Some(GUARD)).unwrap();
+    client.set_write_timeout(Some(GUARD)).unwrap();
     let worker = thread::spawn(move || {
-        worker::run(stream, session_lock, worker_data, startup, record_timeout)
+        worker::run(stream, session_lock, worker_data, GUARD, record_timeout)
     });
     (client, data, worker)
 }
@@ -227,22 +225,14 @@ fn worker_rejects_invalid_bootstrap_without_opening_storage() {
         (open.clone(), io::ErrorKind::UnexpectedEof),
     ] {
         let (mut client, stream) = UnixStream::pair().unwrap();
-        client
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        client.set_write_timeout(Some(GUARD)).unwrap();
         client.write_all(record.as_bytes()).unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         let (_data, worker_data) = UnixStream::pair().unwrap();
         assert_eq!(
-            worker::run(
-                stream,
-                project.session_lock(),
-                worker_data,
-                Duration::from_secs(2),
-                Duration::from_secs(2)
-            )
-            .unwrap_err()
-            .kind(),
+            worker::run(stream, project.session_lock(), worker_data, GUARD, GUARD)
+                .unwrap_err()
+                .kind(),
             error
         );
         assert!(!project.state().exists());
@@ -307,7 +297,7 @@ fn rejects_unrelated_sqlite_corruption_and_bad_metadata() {
     let before = fs::read(&path).unwrap();
     assert_eq!(
         Database::open(&project.target()).unwrap_err().to_string(),
-        "unknown database format"
+        INCOMPATIBLE
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     fs::remove_file(&path).unwrap();
@@ -387,7 +377,7 @@ fn refuses_unsafe_main_file_and_each_sidecar() {
     let start = Instant::now();
     loop {
         match child.try_wait().unwrap() {
-            Waited::Running if start.elapsed() < Duration::from_secs(5) => std::thread::yield_now(),
+            Waited::Running if start.elapsed() < GUARD => std::thread::yield_now(),
             done => {
                 assert_eq!(done, Waited::Ended(Exit::Exited(0)));
                 break;
@@ -486,7 +476,7 @@ fn locks_one_project_until_close_or_drop() {
         ))
         .unwrap();
     });
-    let (error, other_id) = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (error, other_id) = receive.recv_timeout(GUARD).unwrap();
     assert_eq!(error, io::ErrorKind::WouldBlock);
     assert!(first.id() != other_id);
     worker.join().unwrap();
@@ -501,10 +491,7 @@ fn transactions_rollback_timeout_and_recover_committed_wal() {
     let project = Project::new();
     let mut db = project.open();
     let id = db.id();
-    let run = |db: &mut Database, sql| {
-        db.store
-            .transaction(Duration::from_secs(8), |tx| tx.execute_batch(sql))
-    };
+    let run = |db: &mut Database, sql| db.store.transaction(GUARD, |tx| tx.execute_batch(sql));
     run(
         &mut db,
         "CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1)",
@@ -519,7 +506,7 @@ fn transactions_rollback_timeout_and_recover_committed_wal() {
     );
     assert_eq!(
         db.store
-            .transaction(Duration::from_secs(8), |tx| {
+            .transaction(GUARD, |tx| {
                 tx.execute_batch("INSERT INTO items VALUES (4)")?;
                 Err::<(), _>(rusqlite::Error::InvalidQuery)
             })
@@ -564,7 +551,7 @@ fn changes_during_transaction_roll_back_and_stop_work() {
     let project = Project::new();
     let mut db = project.open();
     let path = project.state().join("db-journal");
-    let result = db.store.transaction(Duration::from_secs(8), |tx| {
+    let result = db.store.transaction(GUARD, |tx| {
         tx.execute_batch("CREATE TABLE unwanted (id INTEGER)")?;
         private_file(&path, b"replacement");
         Ok(())
@@ -661,7 +648,7 @@ fn connection_settings_and_scalar_functions() {
         16 * 1024 * 1024
     );
     let (uuid, timestamp, nullable): (String, String, i64) = c.query_row(
-        "SELECT kodb_uuid(gen_random_uuid()), kodb_timestamp('2025-01-02T03:04:05.123456789+02:30'), kodb_uuid(NULL) IS NULL AND kodb_timestamp(NULL) IS NULL",
+        "SELECT to_uuid(gen_random_uuid()), to_timestamp('2025-01-02T03:04:05.123456789+02:30'), to_uuid(NULL) IS NULL AND to_timestamp(NULL) IS NULL",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     ).unwrap();
     assert_eq!(
@@ -671,9 +658,9 @@ fn connection_settings_and_scalar_functions() {
     assert_eq!(timestamp, "2025-01-02T00:34:05.123456Z");
     assert_eq!(nullable, 1);
     for (name, value) in [
-        ("kodb_uuid", "invalid"),
-        ("kodb_timestamp", "0001-01-01T00:00:00+01:00"),
-        ("kodb_timestamp", "2025-01-01t00:00:00z"),
+        ("to_uuid", "invalid"),
+        ("to_timestamp", "0001-01-01T00:00:00+01:00"),
+        ("to_timestamp", "2025-01-01t00:00:00z"),
     ] {
         assert!(
             c.query_row(&format!("SELECT {name}(?1)"), [value], |row| row
@@ -682,14 +669,14 @@ fn connection_settings_and_scalar_functions() {
         );
     }
     let flags: Vec<(String, bool, bool)> = c.prepare(
-        "SELECT name, flags & 2097152 != 0, flags & 2048 != 0 FROM pragma_function_list WHERE name IN ('gen_random_uuid', 'kodb_timestamp', 'kodb_uuid') ORDER BY name",
+        "SELECT name, flags & 2097152 != 0, flags & 2048 != 0 FROM pragma_function_list WHERE name IN ('gen_random_uuid', 'to_timestamp', 'to_uuid') ORDER BY name",
     ).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     assert_eq!(
         flags,
         [
             ("gen_random_uuid".into(), true, false),
-            ("kodb_timestamp".into(), true, true),
-            ("kodb_uuid".into(), true, true)
+            ("to_timestamp".into(), true, true),
+            ("to_uuid".into(), true, true)
         ]
     );
     db.close().unwrap();

@@ -242,7 +242,7 @@ impl DataLink {
     pub fn submit(&mut self, peer: PeerHandle, op: Operation) -> io::Result<Receipt> {
         let actor = self.peers.get(&peer).ok_or_else(invalid)?.clone();
         op.validate().map_err(|_| invalid())?;
-        let expected = Expected::from(&op);
+        let expected = Expected::of(&op).ok_or_else(invalid)?;
         self.stage(JobKind::Data(peer, expected), |sequence| Request::Prepare {
             sequence,
             peer: peer.1,
@@ -257,6 +257,8 @@ impl DataLink {
             ToolOp::Register { .. } => ToolExpected::Register,
             ToolOp::Search { .. } => ToolExpected::Search,
             ToolOp::Describe { name } => ToolExpected::Describe(name.clone()),
+            ToolOp::Tables { .. } => ToolExpected::Tables,
+            ToolOp::DescribeTable { name } => ToolExpected::DescribeTable(name.clone()),
         };
         self.stage(JobKind::Tool(peer, expected), |sequence| {
             Request::PrepareTool {
@@ -844,13 +846,19 @@ enum ToolExpected {
     Register,
     Search,
     Describe(ko_wire::protocol::tools::ToolName),
+    Tables,
+    DescribeTable(ko_wire::protocol::tools::tables::TableName),
 }
 
 impl ToolExpected {
     fn matches(&self, result: &ToolResult) -> bool {
         match (self, result) {
             (Self::Register, ToolResult::Registered {})
-            | (Self::Search, ToolResult::Found { .. }) => true,
+            | (Self::Search, ToolResult::Found { .. })
+            | (Self::Tables, ToolResult::Tables { .. }) => true,
+            (Self::DescribeTable(name), ToolResult::Table { table }) => {
+                crate::TableName::from(name.as_ref().as_str()).is(table.name.as_ref())
+            }
             (Self::Describe(name), ToolResult::Described { contract }) => name == &contract.name,
             _ => false,
         }
@@ -890,9 +898,10 @@ enum Expected {
     Unwatch(Watch),
 }
 
-impl From<&Operation> for Expected {
-    fn from(op: &Operation) -> Self {
-        match op {
+impl Expected {
+    /// `None` for a read of tables: it goes with `submit_tool`.
+    fn of(op: &Operation) -> Option<Self> {
+        Some(match op {
             Operation::Define { .. } => Self::Define,
             Operation::Execute { .. } => Self::Execute,
             Operation::ExecuteBatch { statements } => Self::Batch(statements.len()),
@@ -902,11 +911,10 @@ impl From<&Operation> for Expected {
                 after: *after,
             },
             Operation::Unwatch { watch } => Self::Unwatch(*watch),
-        }
+            Operation::Tables { .. } | Operation::DescribeTable { .. } => return None,
+        })
     }
-}
 
-impl Expected {
     fn matches(&self, outcome: &Outcome) -> bool {
         match (self, outcome) {
             (Self::Define, Outcome::Defined {})

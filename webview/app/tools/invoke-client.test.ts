@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
-import { arr, bool, nullable, obj, opt, str, tool, type ClientOf } from "./definitions.ts";
+import { type CallContext, arr, bool, nullable, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient, invokeCalls, type InvokePort } from "./invoke-client.ts";
 import { transactionClient } from "./transactions.ts";
 import { decodeJson, type InvokeEvent, type InvokeOperation, type InvokeOutcome } from "./invoke-wire.ts";
@@ -20,13 +20,14 @@ const calendar = {
     async run(args, ctx) { return { ...args, id: caller.id, createdBy: ctx.caller.id }; } }),
   list: tool({ description: "List events.", input: obj({}), output: arr(event), async run() { return []; } }),
 };
-type Calendar = ClientOf<typeof calendar>;
+type Calendar = typeof calendar;
 
 function invocation(n: number, name: string, args: object = {}): Extract<InvokeEvent, { type: "invoke" }> {
   return { type: "invoke", invocation: n.toString(16).padStart(32, "0"), caller, name, args: JSON.stringify(args) };
 }
 
-function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined) {
+function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined,
+  hook?: Parameters<typeof invocationClient>[3], statement?: () => Promise<never>) {
   const controller = new AbortController();
   const requests: InvokeOperation[] = [];
   const port: InvokePort = { signal: controller.signal, async request(op, signal) {
@@ -45,9 +46,9 @@ function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promi
     signal: port.signal,
     async request() { throw new Error("Unexpected transaction request."); },
     operations(signal, current) {
-      return { ...invokeCalls(port, signal, current), async execute() { throw new Error("Unexpected data request."); } };
+      return { ...invokeCalls(port, signal, current), execute: statement ?? (async () => { throw new Error("Unexpected data request."); }) };
     },
-  }));
+  }), async () => { throw new Error("Unexpected data request."); }, hook);
   return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
 }
 
@@ -123,13 +124,13 @@ test("Check arguments and the exact serialized result across VM contexts", async
   await setImmediate();
   const outcomes = f.returns().sort((a, b) => a.invocation.localeCompare(b.invocation)).map(op => op.outcome);
   assert.deepEqual(outcomes, [
-    { type: "failure", kind: "invalid_arguments" },
+    { type: "failure", kind: "invalid_arguments", message: "Invalid tool arguments at /caller: unknown field" },
     { type: "success", result: JSON.stringify({ ...foreign, id: caller.id, createdBy: caller.name }) },
-    { type: "failure", kind: "invalid_result" },
-    { type: "failure", kind: "invalid_result" },
-    { type: "failure", kind: "failed" },
-    { type: "failure", kind: "invalid_arguments" },
-    { type: "failure", kind: "failed" },
+    { type: "failure", kind: "invalid_result", message: "invalid invocation JSON" },
+    { type: "failure", kind: "invalid_result", message: "Invalid tool result at /: expected format date-time" },
+    { type: "failure", kind: "failed", message: "private" },
+    { type: "failure", kind: "invalid_arguments", message: "Invalid tool arguments at /id: expected format uuid" },
+    { type: "failure", kind: "failed", message: "Tool is not registered." },
   ]);
   await f.close();
 });
@@ -155,8 +156,8 @@ test("Omit optional fields without accepting explicit undefined", async () => {
   await setImmediate();
   assert.deepEqual(f.returns().sort((a, b) => a.invocation.localeCompare(b.invocation)).map(op => op.outcome), [
     { type: "success", result: '{"nested":{}}' },
-    { type: "failure", kind: "invalid_result" },
-    { type: "failure", kind: "invalid_result" },
+    { type: "failure", kind: "invalid_result", message: "invalid invocation JSON" },
+    { type: "failure", kind: "invalid_result", message: "invalid invocation JSON" },
   ]);
   await f.close();
 });
@@ -274,7 +275,7 @@ test("Keep interrupted handlers charged and drain a dispatched return", async ()
   f.receive(overflow);
   await setImmediate();
   assert.equal(runs, 32);
-  assert.deepEqual(f.returns(), [{ type: "return", invocation: overflow.invocation, outcome: { type: "failure", kind: "failed" } }]);
+  assert.deepEqual(f.returns(), [{ type: "return", invocation: overflow.invocation, outcome: { type: "failure", kind: "failed", message: "The service has too many calls. Try again." } }]);
   f.receive({ type: "interrupt", invocation: overflow.invocation });
   returned.resolve({ type: "returned" });
   late.resolve("late");
@@ -353,13 +354,13 @@ test("Reject excess argument and result bytes and recover after draining", async
   await f.ready(async () => {});
   for (let i = 1; i <= 9; i++) f.receive(invocation(i, "large", { payload }));
   await setImmediate();
-  assert.deepEqual(f.returns().map(op => op.outcome), [{ type: "failure", kind: "failed" }]);
+  assert.deepEqual(f.returns().map(op => op.outcome), [{ type: "failure", kind: "failed", message: "The service has too many calls. Try again." }]);
   finish.resolve();
   await setImmediate();
   assert.equal(f.returns().filter(op => op.outcome.type === "success").length, 8);
   f.receive(invocation(10, "result"));
   await setImmediate();
-  assert.deepEqual(f.returns().at(-1)?.outcome, { type: "failure", kind: "invalid_result" });
+  assert.deepEqual(f.returns().at(-1)?.outcome, { type: "failure", kind: "invalid_result", message: "The results of the service that wait are too large. Try again." });
   drain.resolve({ type: "returned" });
   await setImmediate();
   f.receive(invocation(11, "large", { payload }));
@@ -386,3 +387,194 @@ async function checkTypes(f: ReturnType<typeof fixture>) {
   tool({ description: "Wrong type.", input: obj({}), output: str(), async run() { return 1; } });
 }
 void checkTypes;
+
+test("the error of a handler is its message, made fit to send", async () => {
+  const hooked: [string, string, unknown][] = [];
+  const thrown: Record<string, unknown> = {
+    breaks: new Error("a\r\nb\nc\u0001d\te\u200bf \ud800"),
+    text: "a thrown string",
+    empty: { message: "" },
+    number: 7,
+    getter: { get message(): string { throw new Error("PRIVATE"); } },
+    own: Object.assign(new Error("Invalid SQL."), { kind: "invalid" }),
+    lost: Object.assign(new Error("Lost."), { kind: "unknown_outcome" }),
+    long: new Error(`${"é".repeat(4092)}SECRET-VALUE`),
+    hidden: new Error("key SECRET-VALUE"),
+  };
+  const f = fixture(undefined, (tool, text, failure) => {
+    hooked.push([tool, text, failure?.error]);
+    return text.replaceAll("SECRET-VALUE", "[redacted]");
+  });
+  const names = Object.keys(thrown);
+  await f.service.register(Object.fromEntries(names.map(name => [name,
+    tool({ description: name, input: obj({}), output: str(), async run(): Promise<string> { throw thrown[name]; } })])));
+  await f.ready(async () => {});
+  for (const [i, name] of names.entries()) f.receive(invocation(i + 1, name));
+  await setImmediate();
+  const sent = f.returns().sort((a, b) => a.invocation.localeCompare(b.invocation)).map(op => op.outcome);
+  const messages = sent.map(outcome => {
+    assert(outcome.type === "failure" && outcome.kind === "failed");
+    return outcome.message;
+  });
+  assert.deepEqual(messages.slice(0, 7), ["a\nb\nc d e f \ufffd", "a thrown string", "Unknown error.", "Unknown error.", "Unknown error.", "Invalid SQL.", "Lost."]);
+  // The secret goes before the cut: no part of it stays.
+  assert.equal(messages[7], `${"é".repeat(4092)}[reda…`);
+  assert(Buffer.byteLength(messages[7]!) <= 8192);
+  assert.equal(messages[8], "key [redacted]");
+  assert.equal(hooked.length, names.length);
+  for (const [i, name] of names.entries()) assert.equal(hooked[i]![2], thrown[name]);
+  await f.close();
+});
+
+test("the hook logs no error for invalid arguments or an abort, and it logs an invalid result", async () => {
+  const hooked: [string, boolean][] = [];
+  const f = fixture(undefined, (tool, text, failure) => { hooked.push([tool, failure !== undefined]); return text; });
+  const started = Promise.withResolvers<void>();
+  let saved = 0;
+  await f.service.register({
+    saves: tool({ description: "", input: obj({ id }), output: str(), async run() { saved++; return 7 as unknown as string; } }),
+    waits: tool({ description: "", input: obj({}), output: str(), async run(_, { signal }) {
+      started.resolve();
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      return "";
+    } }),
+  });
+  await f.ready(async () => {});
+  f.receive(invocation(1, "saves", {}));
+  f.receive(invocation(2, "saves", { id: caller.id }));
+  f.receive(invocation(3, "waits"));
+  await started.promise;
+  f.receive({ type: "interrupt", invocation: invocation(3, "waits").invocation });
+  await setImmediate();
+  assert.deepEqual(hooked.sort(), [["saves", false], ["saves", true], ["waits", false]]);
+  // An invalid result comes after the handler saved.
+  assert.equal(saved, 1);
+  await f.close();
+});
+
+test("a failed call throws its message, and only a check of the call gives invalid", async () => {
+  for (const [kind, expected] of [["invalid_arguments", "invalid"], ["invalid_result", "failed"], ["failed", "failed"]] as const) {
+    const f = fixture(async op => ({ type: "failed", kind, message: `No ${op.type}.` }));
+    for (const call of [() => f.service.call("calendar.list", {}), () => f.service.client<Calendar>("calendar").list()]) {
+      await assert.rejects(call(), { name: "Error", message: "No call.", kind: expected });
+    }
+    await assert.rejects(f.service.search(), /Invalid tools reply\./);
+    await f.close();
+  }
+});
+
+test("a name from a variable can call a tool, and a bad name says which one", async () => {
+  const f = fixture(() => undefined);
+  const name: string = "calendar";
+  for (const [run, message] of [
+    [() => f.service.call(name, {}), 'Invalid tool name "calendar".'],
+    [() => f.service.describe(name), 'Invalid tool name "calendar".'],
+    [() => f.service.call("x".repeat(500), {}), `Invalid tool name "${"x".repeat(80)}…".`],
+  ] as const) await assert.rejects(run(), { message, kind: "invalid" });
+  assert.equal(f.requests.length, 0);
+  await f.close();
+});
+
+test("a very long thrown string is shortened for the hook and the reply", async () => {
+  const hooked: number[] = [];
+  const f = fixture(undefined, (_, text, failure) => {
+    hooked.push(text.length, (failure!.error as { message: string }).message.length);
+    return text;
+  });
+  await f.service.register({ long: tool({ description: "", input: obj({}), output: str(), async run(): Promise<string> {
+    throw "x".repeat(1_000_000);
+  } }) });
+  await f.ready(async () => {});
+  f.receive(invocation(1, "long"));
+  await setImmediate();
+  assert.deepEqual(hooked, [65536, 65536]);
+  assert.deepEqual(f.returns().map(op => op.outcome), [{ type: "failure", kind: "failed", message: `${"x".repeat(8189)}…` }]);
+  await f.close();
+});
+
+test("a hook which throws leaves the connection, and the reply says nothing", async () => {
+  const f = fixture(undefined, () => { throw new Error("no log"); });
+  await f.service.register({ bad: tool({ description: "", input: obj({}), output: str(), async run(): Promise<string> {
+    throw new Error("PRIVATE");
+  } }) });
+  await f.ready(async () => {});
+  f.receive(invocation(1, "bad"));
+  await setImmediate();
+  assert.deepEqual(f.returns()[0]!.outcome, { type: "failure", kind: "failed", message: "Unknown error." });
+  // The connection goes on: the next call gets its reply too.
+  f.receive(invocation(2, "bad"));
+  await setImmediate();
+  assert.equal(f.returns().length, 2);
+  await f.close();
+});
+
+/** A tool which runs one statement in the transaction of its caller, and the log entries of its client. */
+async function statementFixture(t: { after(fn: () => unknown): void }, statement: () => Promise<never>,
+  run: (ctx: CallContext) => Promise<string> = ctx => ctx.transact(async tx => { await tx.execute("x"); return "no"; })) {
+  const entries: string[] = [];
+  const stacks: string[] = [];
+  const f = fixture(undefined, (tool, text, failure) => {
+    if (failure) {
+      entries.push(`${tool}: ${text}`);
+      stacks.push((failure.error as Error).stack ?? "");
+    }
+    return text;
+  }, statement);
+  t.after(f.close);
+  await f.service.register({ bad: tool({ description: "", input: obj({}), output: str(), run: (_, ctx) => run(ctx) }) });
+  await f.ready(async () => {});
+  return { ...f, entries, stacks };
+}
+const statementError = (kind: string) => Object.assign(new Error("no such column: nope"), { kind });
+const interrupt = (n: number) => ({ type: "interrupt" as const, invocation: invocation(n, "bad").invocation });
+const inherited = "c".repeat(32);
+
+test("a failed statement in the transaction of the caller gives one log entry, in both orders", async t => {
+  const runs: ((ctx: CallContext) => Promise<string>)[] = [
+    ctx => ctx.transact(async tx => { await tx.execute("x"); return "no"; }),
+    async ctx => { await ctx.execute("x"); return "no"; },
+    async ctx => { try { await ctx.execute("x"); } catch {} return "caught"; },
+    async ctx => { try { await ctx.execute("x"); } catch { throw new Error("wrapped"); } return "no"; },
+  ];
+  for (const run of runs) {
+    for (const interruptFirst of [false, true]) {
+      const reply = Promise.withResolvers<never>(), sent = Promise.withResolvers<void>();
+      const f = await statementFixture(t, () => { sent.resolve(); return reply.promise; }, run);
+      f.receive(invocation(1, "bad"), inherited);
+      await sent.promise;
+      // The two arrive in one read of the socket.
+      if (interruptFirst) f.receive(interrupt(1));
+      reply.reject(statementError("invalid"));
+      if (!interruptFirst) {
+        queueMicrotask(() => f.receive(interrupt(1)));
+      }
+      await setImmediate();
+      assert.deepEqual(f.entries, ["bad: no such column: nope"], `${run} ${interruptFirst}`);
+      assert.match(f.stacks[0]!, /invoke-client\.test\.ts/);
+    }
+  }
+});
+
+test("an end of a statement which is not its own failure gives no log entry", async t => {
+  const ends = [statementError("cancelled"), statementError("expired"), statementError("unknown_outcome"),
+    new DOMException("aborted", "AbortError")];
+  for (const error of ends) {
+    const reply = Promise.withResolvers<never>(), sent = Promise.withResolvers<void>();
+    const f = await statementFixture(t, () => { sent.resolve(); return reply.promise; });
+    f.receive(invocation(1, "bad"), inherited);
+    await sent.promise;
+    f.receive(interrupt(1));
+    reply.reject(error);
+    await setImmediate();
+    assert.deepEqual(f.entries, [], error.message);
+  }
+});
+
+test("a statement which the tool catches in its own transaction gives no log entry", async t => {
+  const f = await statementFixture(t, async () => { throw statementError("invalid"); },
+    async ctx => { try { await ctx.execute("x"); } catch {} return "done"; });
+  f.receive(invocation(1, "bad"));
+  await setImmediate();
+  assert.deepEqual(f.returns().map(op => op.outcome.type), ["success"]);
+  assert.deepEqual(f.entries, []);
+});

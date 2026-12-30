@@ -81,8 +81,12 @@ IDs, deadlines and cancellation. The adapter does not retry writes. After
 dispatch, the result from the port takes precedence over a later abort.
 An abort does not prove that a write failed to commit.
 
-`execute` returns rows and a numeric `rowCount`. A batch returns one
-result per statement, in order. Each row has an own property for each
+`execute` returns `columns`, `rows` and a numeric `rowCount`. `columns` has
+the names in the order of the statement, also when there are no rows. It
+is empty for a write without `RETURNING`. A batch returns one
+result per statement, in order. It has no limit of the number of
+statements, only of its bytes; a larger one fails before the client sends
+it, with the size in the error. Each row has an own property for each
 column, even for a name such as `__proto__`. The SDK accepts only null,
 boolean, text and finite numbers as parameters. It sends a safe integer
 as an integer, and negative zero and any other finite number as a real.
@@ -118,7 +122,7 @@ range, although pi-schema accepts larger ones.
 
 `ORDER BY` sorts the stored text of a `date-time`. Offsets, lower-case
 letters or different numbers of fraction digits can thus sort out of
-time order. The column keeps the text as written. `kodb_timestamp($1)`
+time order. The column keeps the text as written. `to_timestamp($1)`
 on the write gives UTC text with six fraction digits, which sorts by
 time. It refuses some texts that the column accepts: a lower-case `t` or
 `z`, and a time before year 0001 or after year 9999 in UTC. It accepts a
@@ -148,6 +152,39 @@ reserve capacity for cleanup and bound its duration. Only an
 live connection. If the port cannot confirm removal, it must end
 that connection.
 
+## The table catalog
+
+`tables(query?)` finds the tables of all services, and `describeTable(name)`
+gives one of them. A service, a tool handler and a page can use both. They
+answer when the owner of a table is not connected. They do not wait for the
+write lock, so a transaction callback can use them too. There is one
+exception, also for `search` and `describe`: do not use them in a callback
+while a `register()` of the same connection waits. The registration waits
+for the lock of the callback, and the broker holds back later requests
+until it ends. The time limit of a silent transaction then ends the
+transaction.
+
+The query is one literal text. It matches the name, the title or the
+description of a table or of one of its fields, without regard to case. An
+empty query matches all tables. A match returns the table with all its
+fields and a short type for each, for example `string(date-time) | null`, or
+`string(id:order)` for the id of a row in a table `order`. The description
+has the complete schema as the service defined it.
+
+Both show a table name as its service declared it, for example
+`sales.Order`. SQL and `describeTable` accept another case of the letters. A
+name without a table is `unavailable`. A list that does not fit into one
+reply is `busy`, with a text that asks for a narrower query.
+
+`ko_app_broker/src/storage/catalog/tables.rs` reads the stored definitions.
+The compiled schema has no titles and descriptions, because their change
+runs no DDL. The private tables of the broker have no stored definition, so
+these reads cannot show them. The reads take the path of the tool search
+and check the compiled schema against the same snapshot first.
+
+A title or a description is a text of an app. A program that gives it to a
+model must keep it as data.
+
 ## Transaction callbacks
 
 `webview/app/tools/transactions.ts` manages callback lifetimes. The
@@ -156,6 +193,12 @@ callback gets a `Transaction` handle. It cannot commit, define a
 table or start a watch through that handle. When the callback returns,
 the handle expires. A client made from the handle expires with it.
 An abort stops the wait even if the callback does not stop.
+
+`tx.execute` and `tx.call` of one transaction run one after the other, also
+if the callback starts several at once. When the callback returns, the
+owner waits for each one that the callback did not await, and then
+commits. If one fails, the whole transaction fails with the first error,
+also if the callback caught it or did not await it.
 
 A tool joins the transaction of its caller if there is one, and the
 outermost owner commits. Otherwise each `context.transact` starts a
@@ -182,8 +225,13 @@ form. Such a write would wait for the lock that its own caller holds.
 `webview/app/tools/node-guard.ts` keeps this state in one
 `AsyncLocalStorage` for all services of the process. The state closes
 before the commit or rollback, so later work of the same code is accepted.
-A tool handler starts outside of each callback. A page has no such guard;
-there a silent transaction ends with `expired`.
+A tool handler starts outside of each callback.
+
+A page has no `AsyncLocalStorage`. Its guard covers only the part of the
+callback before its first `await`. An outer write after that waits until
+the broker ends the silent transaction with `expired`. If an outer call
+waited for as long as this limit, the text of the error says so. An
+unrelated call that took this long gives the same text.
 
 The invocation adapter gives the handler only `context`. It keeps
 `finish` private and calls it once. A participant cannot commit the

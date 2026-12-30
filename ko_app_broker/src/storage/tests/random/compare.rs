@@ -1,7 +1,10 @@
 //! Whether the rows of a client are a result of the query, with any order among
 //! rows that ORDER BY does not tell apart.
 
-use std::num::NonZeroU64;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 
 use ko_wire::protocol::tools::data::{Cell, Item, Outcome, Version, Watch};
 use rusqlite::Transaction;
@@ -254,6 +257,192 @@ pub(super) fn remember(client: &Client, full: &[Keyed], query: &Query) -> Held {
         .collect()
 }
 
+/// A row of the whole result: its values of ORDER BY, its visible cells and its
+/// hidden values, each as text.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Identity {
+    sort: String,
+    cells: String,
+    hidden: String,
+}
+
+/// The whole result with the identity of each row, from a query of our own.
+pub(super) fn identities(tx: &Transaction<'_>, query: &Query) -> Result<Vec<Identity>, Failure> {
+    let result = sql::execute(tx, &query.identity(), sql::Mode::Watch)
+        .map_err(|error| invalid(format!("identity: {error}")))?;
+    let (outputs, sorted) = (query.outputs().len(), query.order.len());
+    result
+        .rows
+        .iter()
+        .map(|row| {
+            let row = cells(row).ok_or_else(|| invalid("identity: a value has no cell"))?;
+            Ok(Identity {
+                cells: format!("{:?}", &row[..outputs]),
+                sort: format!("{:?}", &row[outputs..outputs + sorted]),
+                hidden: format!("{:?}", &row[outputs + sorted..]),
+            })
+        })
+        .collect()
+}
+
+/// One version as a client has it: the whole result, the offset of its window,
+/// and the key and cells of each visible row.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Shown {
+    full: Vec<Identity>,
+    offset: usize,
+    rows: Vec<(NonZeroU64, String)>,
+}
+
+impl Shown {
+    pub(super) fn new(client: &Client, full: Vec<Identity>, query: &Query) -> Self {
+        let rows = client
+            .items
+            .iter()
+            .map(|item| (item.key.into(), format!("{:?}", item.row.0)))
+            .collect();
+        Self {
+            offset: bounds(query).offset.min(full.len()),
+            full,
+            rows,
+        }
+    }
+
+    /// The key of each visible row with its set of equal rows: the values of
+    /// ORDER BY at its position and its cells.
+    fn keys(&self) -> impl Iterator<Item = (NonZeroU64, (&str, &str))> {
+        self.rows.iter().enumerate().map(|(at, (key, cells))| {
+            let sort = self.full[self.offset + at].sort.as_str();
+            (*key, (sort, cells.as_str()))
+        })
+    }
+
+    /// Each group of equal values of ORDER BY that the window touches: its
+    /// visible positions and its identities.
+    fn window(&self) -> Vec<(&str, usize, usize, Vec<&Identity>)> {
+        let end = self.offset + self.rows.len();
+        let mut groups = Vec::new();
+        let mut at = 0;
+        while at < self.full.len() {
+            let sort = self.full[at].sort.as_str();
+            let next = at
+                + self.full[at..]
+                    .iter()
+                    .take_while(|row| row.sort == sort)
+                    .count();
+            let (from, to) = (at.max(self.offset), next.min(end));
+            if from < to {
+                let mut rows: Vec<&Identity> = self.full[at..next].iter().collect();
+                rows.sort();
+                groups.push((sort, from, to, rows));
+            }
+            at = next;
+        }
+        groups
+    }
+
+    fn hidden_of(&self, set: (&str, &str)) -> Vec<&str> {
+        self.full
+            .iter()
+            .filter(|row| (row.sort.as_str(), row.cells.as_str()) == set)
+            .map(|row| row.hidden.as_str())
+            .collect()
+    }
+}
+
+/// The keys that a view has had.
+#[derive(Debug, Default)]
+pub(super) struct History {
+    all: BTreeSet<NonZeroU64>,
+}
+
+impl History {
+    pub(super) fn record(&mut self, shown: &Shown) {
+        self.all.extend(shown.rows.iter().map(|row| row.0));
+    }
+
+    /// The keys of the first version of a new seed: each is above all before.
+    pub(super) fn seeded(&self, after: &Shown) -> Result<(), (Kind, String)> {
+        let highest = self.all.last();
+        match after.rows.iter().find(|row| Some(&row.0) <= highest) {
+            Some((key, cells)) => Err((
+                Kind::Keys,
+                format!("a new seed gives {cells} the key {key}, not above {highest:?}"),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Two versions of one plan. `unchanged` says that there was no new one.
+    pub(super) fn follows(
+        &self,
+        before: &Shown,
+        after: &Shown,
+        unchanged: bool,
+    ) -> Result<(), (Kind, String)> {
+        if !unchanged && before.window() == after.window() {
+            return Err((
+                Kind::Version,
+                "a new version, and no visible identity changed".to_owned(),
+            ));
+        }
+        let old: BTreeMap<_, _> = before.keys().collect();
+        let mut kept: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for (key, set) in after.keys() {
+            match old.get(&key) {
+                Some(&had) if had == set => *kept.entry(set).or_default() += 1,
+                Some(had) => {
+                    return Err((
+                        Kind::Keys,
+                        format!("key {key} went from {had:?} to {set:?}"),
+                    ));
+                }
+                None if self.all.contains(&key) => {
+                    return Err((Kind::Keys, format!("key {key} of {set:?} was used before")));
+                }
+                None => {}
+            }
+        }
+        // Rows that keep their key keep their order.
+        let now: BTreeSet<_> = after.rows.iter().map(|row| row.0).collect();
+        let was: Vec<_> = before.rows.iter().map(|row| row.0).collect();
+        let stays = was.iter().filter(|key| now.contains(key));
+        if !stays.eq(after
+            .rows
+            .iter()
+            .map(|row| &row.0)
+            .filter(|key| old.contains_key(key)))
+        {
+            return Err((Kind::Keys, "kept rows changed their order".to_owned()));
+        }
+        let sets: BTreeSet<_> = before.keys().chain(after.keys()).map(|row| row.1).collect();
+        for set in sets {
+            let (was, is) = (before.hidden_of(set), after.hidden_of(set));
+            let seen = |shown: &Shown| shown.keys().filter(|row| row.1 == set).count();
+            let (seen_before, seen_after) = (seen(before), seen(after));
+            let mut left = is.clone();
+            let common = was
+                .iter()
+                .filter(|hidden| {
+                    let found = left.iter().position(|other| other == *hidden);
+                    found.map(|at| left.swap_remove(at)).is_some()
+                })
+                .count();
+            let out_of_sight = (was.len() - seen_before) + (is.len() - seen_after);
+            let low = common.saturating_sub(out_of_sight);
+            let high = common.min(seen_before).min(seen_after);
+            let count = kept.get(&set).copied().unwrap_or(0);
+            if count < low || count > high {
+                return Err((
+                    Kind::Keys,
+                    format!("{set:?} keeps {count} keys, between {low} and {high} rows stay"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +465,78 @@ mod tests {
     fn all(client: &[i64], offset: usize, limit: Option<usize>) -> bool {
         let client: Vec<Row> = client.iter().map(|&n| int(n)).collect();
         check(&client, &full(), Bounds { offset, limit }).is_ok()
+    }
+
+    /// Rows of one sort value with the cells `x`; `keys` are of the window.
+    fn shown(hidden: &[u8], offset: usize, keys: &[u64]) -> Shown {
+        Shown {
+            full: hidden
+                .iter()
+                .map(|n| Identity {
+                    sort: "s".to_owned(),
+                    cells: "x".to_owned(),
+                    hidden: n.to_string(),
+                })
+                .collect(),
+            offset,
+            rows: keys
+                .iter()
+                .map(|&key| (NonZeroU64::new(key).unwrap(), "x".to_owned()))
+                .collect(),
+        }
+    }
+
+    fn follows(before: &Shown, after: &Shown, unchanged: bool) -> Option<Kind> {
+        let mut history = History::default();
+        history.record(&shown(&[9], 0, &[9]));
+        history.record(before);
+        history.follows(before, after, unchanged).err().map(|e| e.0)
+    }
+
+    #[test]
+    fn a_tied_row_that_stays_keeps_its_key() {
+        let before = shown(&[1, 2], 0, &[1, 2]);
+        let after = shown(&[1, 3], 0, &[1, 3]);
+        assert_eq!(follows(&before, &after, false), None);
+        for keys in [[3, 4], [1, 2]] {
+            let after = shown(&[1, 3], 0, &keys);
+            assert_eq!(
+                follows(&before, &after, false),
+                Some(Kind::Keys),
+                "{keys:?}"
+            );
+        }
+        assert_eq!(
+            follows(&before, &shown(&[1, 2], 0, &[2, 1]), true),
+            Some(Kind::Keys)
+        );
+    }
+
+    #[test]
+    fn a_key_is_not_used_again() {
+        let before = shown(&[1], 0, &[1]);
+        assert_eq!(
+            follows(&before, &shown(&[2], 0, &[9]), false),
+            Some(Kind::Keys)
+        );
+        let mut history = History::default();
+        history.record(&shown(&[1, 2], 0, &[4, 7]));
+        assert!(history.seeded(&shown(&[1], 0, &[8])).is_ok());
+        assert!(history.seeded(&shown(&[1], 0, &[7])).is_err());
+    }
+
+    #[test]
+    fn a_version_follows_the_visible_identities() {
+        // The rows 1 and 2 of a group of three are visible.
+        let before = shown(&[1, 2, 3], 0, &[1, 2]);
+        assert_eq!(follows(&before, &before, true), None);
+        assert_eq!(follows(&before, &before, false), Some(Kind::Version));
+        // Row 3, out of sight, is now row 4: the cut group can show others.
+        let after = shown(&[1, 2, 4], 0, &[2, 5]);
+        assert_eq!(follows(&before, &after, false), None);
+        // Three rows of which two are visible keep at most two keys, at least one.
+        let after = shown(&[1, 2, 3], 1, &[5, 6]);
+        assert_eq!(follows(&before, &after, false), Some(Kind::Keys));
     }
 
     #[test]

@@ -9,14 +9,18 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{MAX_FRAME_BYTES, present};
+use super::{
+    MAX_FRAME_BYTES,
+    invoke::Query as TableQuery,
+    present,
+    tables::{TableDescription, TableName, TableSummaries},
+};
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
 const MAX_COLUMNS: usize = 128;
 const MAX_ROWS: usize = 10_000;
 const MAX_CELLS: usize = 250_000;
-const MAX_BATCH: usize = 32;
 const RESULT_BYTES: usize = 8 * MIB;
 const BATCH_INPUT_BYTES: usize = 8 * MIB;
 const MAX_PARAMS: usize = 256;
@@ -550,6 +554,33 @@ pub struct ObjectSchema {
 pub struct Definition {
     pub name: String,
     pub schema: ObjectSchema,
+    /// The complete set of secondary indexes, strictly ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<Index>,
+}
+
+/// The order of the fields is the canonical order of a list of indexes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Index {
+    pub unique: bool,
+    pub on: Vec<IndexColumn>,
+    /// The condition of a partial index, as SQL.
+    #[serde(
+        rename = "where",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    pub condition: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndexColumn {
+    pub field: String,
+    pub desc: bool,
 }
 
 impl Definition {
@@ -569,6 +600,19 @@ impl Definition {
                 .required
                 .iter()
                 .all(|name| schema.properties.contains_key(name))
+            && self.indexes.is_sorted_by(|a, b| a < b)
+            && self.indexes.iter().all(|index| {
+                !index.on.is_empty()
+                    && unique(index.on.iter().map(|column| &column.field))
+                    && index
+                        .on
+                        .iter()
+                        .all(|column| schema.properties.contains_key(&column.field))
+                    && index
+                        .condition
+                        .as_ref()
+                        .is_none_or(|text| !text.is_empty() && !text.contains('\0'))
+            })
             && compact_fits(self, 32 * KIB)
     }
 }
@@ -653,7 +697,6 @@ fn unique<T: Eq + std::hash::Hash>(mut entries: impl Iterator<Item = T>) -> bool
 
 fn batch_fits<T>(entries: &[T], mut budget: usize, charge: impl Fn(&T) -> Option<usize>) -> bool {
     !entries.is_empty()
-        && entries.len() <= MAX_BATCH
         && entries.iter().all(|entry| {
             let Some(left) = charge(entry).and_then(|charge| budget.checked_sub(charge)) else {
                 return false;
@@ -734,7 +777,6 @@ data_enum!(Operation, "Operation" {
     Define { definition: Definition },
     Execute { statement: Statement },
     ExecuteBatch {
-        #[serde(deserialize_with = "bounded::<_, _, MAX_BATCH>")]
         statements: Vec<Statement>,
     },
     Watch { statement: Statement },
@@ -745,6 +787,8 @@ data_enum!(Operation, "Operation" {
         after: Option<Version>,
     },
     Unwatch { watch: Watch },
+    Tables { query: TableQuery },
+    DescribeTable { name: TableName },
 });
 
 impl Operation {
@@ -755,7 +799,10 @@ impl Operation {
             Self::ExecuteBatch { statements } => {
                 batch_fits(statements, BATCH_INPUT_BYTES, Statement::charge)
             }
-            Self::Next { .. } | Self::Unwatch { .. } => true,
+            Self::Next { .. }
+            | Self::Unwatch { .. }
+            | Self::Tables { .. }
+            | Self::DescribeTable { .. } => true,
         }
     }
 
@@ -770,6 +817,11 @@ impl Operation {
                 Outcome::Reset { .. } | Outcome::Patch { .. } | Outcome::Idle { .. }
             ),
             Self::Unwatch { .. } => matches!(outcome, Outcome::Unwatched { .. }),
+            Self::Tables { .. } => matches!(outcome, Outcome::Tables { .. }),
+            Self::DescribeTable { name } => matches!(
+                outcome,
+                Outcome::Table { table } if name.as_ref().eq_ignore_ascii_case(table.name.as_ref())
+            ),
         }
     }
 }
@@ -778,7 +830,6 @@ data_enum!(Outcome, "Outcome" {
     Defined {},
     Executed { result: Query },
     Batch {
-        #[serde(deserialize_with = "bounded::<_, _, MAX_BATCH>")]
         results: Vec<Query>,
     },
     Reset {
@@ -800,12 +851,18 @@ data_enum!(Outcome, "Outcome" {
     },
     Idle { watch: Watch, version: Version },
     Unwatched { watch: Watch },
+    Tables { tables: TableSummaries },
+    Table { table: Box<TableDescription> },
 });
 
 impl Outcome {
     fn valid(&self) -> bool {
         match self {
-            Self::Defined {} | Self::Idle { .. } | Self::Unwatched { .. } => true,
+            Self::Defined {}
+            | Self::Idle { .. }
+            | Self::Unwatched { .. }
+            | Self::Tables { .. }
+            | Self::Table { .. } => true,
             Self::Executed { result } => result.charge().is_some(),
             Self::Batch { results } => batch_fits(results, RESULT_BYTES, Query::charge),
             Self::Reset { columns, items, .. } => {

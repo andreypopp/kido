@@ -1,21 +1,27 @@
-import { compiles, FORMATS, type Field, type FieldType, type TableSchema } from "./table-schema.ts";
+import { compareIndex, compiles, FORMATS, type Field, type FieldType, type Index, type TableSchema } from "./table-schema.ts";
+import { isService } from "./invoke-wire.ts";
+import { isTableName, isTableSummaries, type TableSummary } from "./table-wire.ts";
+import type { Service } from "./wire.ts";
 
 export type Cell = { type: "null" } | { type: "bool"; value: boolean }
   | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string };
-export type Definition = { name: string; schema: TableSchema };
+export type Definition = { name: string; schema: TableSchema; indexes?: Index[] };
 export type Statement = { sql: string; params: Cell[] };
 export type Query = { columns: string[]; rows: Cell[][]; row_count: string };
+export type TableDescription = { name: string; owner: Service; definition: Definition };
 type Item = { key: string; row: Cell[] };
 type Put = Item & { after?: string };
 export type DataOperation = { type: "define"; definition: Definition }
   | { type: "execute"; statement: Statement } | { type: "watch"; statement: Statement }
   | { type: "execute_batch"; statements: Statement[] }
-  | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string };
+  | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string }
+  | { type: "tables"; query: string } | { type: "describe_table"; name: string };
 export type DataResult = { type: "defined" } | { type: "executed"; result: Query }
   | { type: "batch"; results: Query[] }
   | { type: "reset"; watch: string; version: string; columns: string[]; items: Item[] }
   | { type: "patch"; watch: string; from: string; to: string; remove: string[]; put: Put[] }
-  | { type: "idle"; watch: string; version: string } | { type: "unwatched"; watch: string };
+  | { type: "idle"; watch: string; version: string } | { type: "unwatched"; watch: string }
+  | { type: "tables"; tables: TableSummary[] } | { type: "table"; table: TableDescription };
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -27,10 +33,9 @@ const RESULT_BYTES = 8 * MIB;
 const BATCH_INPUT_BYTES = 8 * MIB;
 const MAX_COLUMNS = 128;
 const MAX_ROWS = 10000;
+const QUERY_BYTES = 4096;
 const MAX_CELLS = 250000;
-export const MAX_BATCH = 32;
 export const MAX_PARAMS = 256;
-export const MAX_WATCHES = 16;
 const text = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
 const id = (value: unknown): value is string => text(value) && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(value);
 const decimal = (value: unknown): value is string => text(value) && /^(?:0|[1-9][0-9]{0,19})$/u.test(value);
@@ -95,27 +100,44 @@ function field(value: unknown): value is Field {
   if (!record(value) || !shape(value, ["anyOf"]) || !Array.isArray(value.anyOf) || value.anyOf.length !== 2) return false;
   return fieldType(value.anyOf[0]) && nullType(value.anyOf[1]);
 }
+function index(value: unknown, fields: object): value is Index {
+  if (!record(value) || !shape(value, ["unique", "on"], ["where"]) || typeof value.unique !== "boolean") return false;
+  const on = value.on;
+  if (!Array.isArray(on) || on.length === 0 || !on.every(column => record(column) && shape(column, ["field", "desc"])
+    && text(column.field) && Object.hasOwn(fields, column.field) && typeof column.desc === "boolean")) return false;
+  const where = value.where;
+  return new Set(on.map(column => column.field)).size === on.length
+    && (!Object.hasOwn(value, "where") || text(where) && where !== "" && !where.includes("\0"));
+}
 function definition(value: unknown): value is Definition {
-  if (!record(value) || !shape(value, ["name", "schema"]) || !id(value.name)) return false;
+  if (!record(value) || !shape(value, ["name", "schema"], ["indexes"]) || !id(value.name)) return false;
   const schema = value.schema;
   if (!record(schema) || !shape(schema, ["type", "properties", "required", "additionalProperties"], ["title", "description"])
     || !annotated(schema) || schema.type !== "object" || schema.additionalProperties !== false
     || !record(schema.properties) || !array(schema.required, MAX_COLUMNS, id) || !unique(schema.required)) return false;
   const entries = Object.entries(schema.properties);
   const properties = schema.properties;
+  const indexes = Object.hasOwn(value, "indexes") ? value.indexes : [];
+  if (!Array.isArray(indexes) || !indexes.every((entry): entry is Index => index(entry, properties))
+    || indexes.some((entry, at) => at > 0 && compareIndex(indexes[at - 1] as Index, entry) >= 0)) return false;
   return entries.length > 0 && entries.length <= MAX_COLUMNS && entries.every(([name, value]) => id(name) && field(value))
     && schema.required.every(name => Object.hasOwn(properties, name)) && compact(value) <= 32 * KIB;
+}
+
+export function isTableDescription(value: unknown): value is TableDescription {
+  return record(value) && shape(value, ["name", "owner", "definition"]) && isTableName(value.name)
+    && isService(value.owner) && definition(value.definition);
 }
 
 function statementCharge(value: unknown): number | undefined {
   if (!record(value) || !shape(value, ["sql", "params"]) || !text(value.sql)) return;
   const sql = bytes(value.sql);
   if (sql > 64 * KIB || !array(value.params, MAX_PARAMS, cell)) return;
-  const params = value.params.reduce((total, cell) => total + 16 + textBytes(cell), 0);
-  if (params <= MIB) return 32 + sql + params;
+  const total = charge(sql, value.params);
+  if (total - 32 - sql <= MIB) return total;
 }
 function batchFits(value: unknown, budget: number, charge: (entry: unknown) => number | undefined): boolean {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_BATCH) return false;
+  if (!Array.isArray(value) || value.length === 0) return false;
   for (const entry of value) {
     const cost = charge(entry);
     if (cost === undefined || cost > budget) return false;
@@ -124,6 +146,15 @@ function batchFits(value: unknown, budget: number, charge: (entry: unknown) => n
   return true;
 }
 const textBytes = (cell: Cell): number => cell.type === "text" ? bytes(cell.value) : 0;
+const charge = (sql: number, params: Cell[]) => params.reduce((total, cell) => total + 16 + textBytes(cell), 32 + sql);
+const mib = (size: number) => (Math.ceil(size / MIB * 10) / 10).toFixed(1);
+/** Why the batch is too large to send, if it is. */
+export function batchExcess(statements: Statement[]): string | undefined {
+  const total = statements.reduce((sum, { sql, params }) => sum + charge(bytes(sql), params), 0);
+  if (total > BATCH_INPUT_BYTES) return `the batch has ${mib(total)} MiB; the limit is 8 MiB. Split it.`;
+  const size = compact({ type: "execute_batch", statements });
+  if (size > DATA_BYTES) return `the batch has ${mib(size)} MiB as a message; the limit is 15.9 MiB. Split it.`;
+}
 function columnCharge(value: unknown): { width: number; charge: number } | undefined {
   if (!array(value, MAX_COLUMNS, text) || !unique(value)) return;
   let charge = 0;
@@ -166,6 +197,8 @@ function operationShape(value: unknown): value is DataOperation {
     case "next": return shape(value, ["type", "watch"], ["after"]) && isDataToken(value.watch)
       && (!Object.hasOwn(value, "after") || isDataToken(value.after));
     case "unwatch": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
+    case "tables": return shape(value, ["type", "query"]) && text(value.query) && bytes(value.query) <= QUERY_BYTES;
+    case "describe_table": return shape(value, ["type", "name"]) && isTableName(value.name);
     default: return false;
   }
 }
@@ -204,6 +237,8 @@ function resultShape(value: unknown): value is DataResult {
     }
     case "idle": return shape(value, ["type", "watch", "version"]) && isDataToken(value.watch) && isDataToken(value.version);
     case "unwatched": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
+    case "tables": return shape(value, ["type", "tables"]) && isTableSummaries(value.tables);
+    case "table": return shape(value, ["type", "table"]) && isTableDescription(value.table);
     default: return false;
   }
 }
@@ -216,13 +251,18 @@ export function isDataResult(value: unknown): value is DataResult {
   return resultShape(value) && compact(value) <= DATA_BYTES;
 }
 
-export function matchesData(operationType: DataOperation["type"], result: DataResult): boolean {
-  switch (operationType) {
+type Sent = { type: Exclude<DataOperation["type"], "describe_table"> } | { type: "describe_table"; name: string };
+
+export function matchesData(operation: Sent, result: DataResult): boolean {
+  switch (operation.type) {
     case "define": return result.type === "defined";
     case "execute": return result.type === "executed";
     case "execute_batch": return result.type === "batch";
     case "watch": return result.type === "reset";
     case "next": return result.type === "reset" || result.type === "patch" || result.type === "idle";
     case "unwatch": return result.type === "unwatched";
+    case "tables": return result.type === "tables";
+    // Table names are ASCII.
+    case "describe_table": return result.type === "table" && result.table.name.toLowerCase() === operation.name.toLowerCase();
   }
 }

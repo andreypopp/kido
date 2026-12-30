@@ -1,5 +1,5 @@
 use super::data::DataReply;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -8,22 +8,26 @@ use std::time::{Duration, Instant};
 use ko_sys::event::{Interest, Token};
 use ko_wire::ids::PaneId;
 use ko_wire::protocol::tools::{
-    ClientHello, ErrorKind, FrameLimit, Reply, Request, RequestId, ServerHello, Service,
-    ServiceRowFields, data::Operation, invoke, transaction,
+    ClientHello, ErrorKind, FrameLimit, Message, Reply, Request, RequestId, ServerHello, Service,
+    ServiceRowFields, data, data::Operation, invoke, transaction,
 };
 
 use super::{Call, DataCall, PeerKey, Proof, Ticket, data::DataOp, message};
 use crate::invocations::RegistrationBatch;
 use crate::lease::{Lease, Membership};
+use crate::storage::data::TABLES_TOO_LARGE;
 use crate::storage::data::ToolResult;
 
 pub(super) const PRE_AUTH_BYTES: usize = FrameLimit::PreAuth.bytes();
 pub(super) const FRAME_BYTES: usize = FrameLimit::Established.bytes();
 pub(super) const IO_BYTES: usize = 64 * 1024;
-pub(super) const ACTIVE: usize = 32;
+/// The open requests of one connection. It only stops a faulty client: the SDK sends fewer.
+pub(super) const ACTIVE: usize = 16_384;
 use super::transaction::Request as TxRequest;
 
 const CONTROL_BYTES: usize = 8 * 1024;
+/// The room for the replies which one frame can cause. A frame waits in the socket without it.
+const CONTROL_ROOM: usize = 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
@@ -89,6 +93,8 @@ pub(super) struct Peer {
     scanned: usize,
     partial: Option<Instant>,
     pending: VecDeque<Pending>,
+    /// The bytes of the frames in `pending`.
+    pending_bytes: usize,
     output: VecDeque<Output>,
     data: Option<DataPeer>,
     pub(super) key: Option<PeerKey>,
@@ -155,6 +161,17 @@ pub(super) enum Credit {
     RefusedReturn,
 }
 
+impl LiveOp {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Data { bytes, .. }
+            | Self::Invoke { bytes, .. }
+            | Self::Transaction { bytes, .. } => *bytes,
+            Self::Ready | Self::List => 0,
+        }
+    }
+}
+
 impl OutputKind {
     fn reserved(self) -> bool {
         matches!(self, Self::Cancelled | Self::Ack | Self::Invocation(_))
@@ -201,6 +218,7 @@ impl Peer {
             scanned: 0,
             partial: None,
             pending: VecDeque::new(),
+            pending_bytes: 0,
             output: VecDeque::new(),
             data: None,
             key: None,
@@ -231,7 +249,7 @@ impl Peer {
 
     pub(super) fn interest(&self) -> Interest {
         Interest::of(
-            !matches!(self.phase, Phase::Closed | Phase::ClosingLive),
+            !matches!(self.phase, Phase::Closed | Phase::ClosingLive) && self.reading(),
             !self.output.is_empty(),
         )
     }
@@ -257,6 +275,7 @@ impl Peer {
 
     pub(super) fn buffered(&self) -> bool {
         self.mux()
+            && self.reading()
             && self
                 .input
                 .get(self.scanned..)
@@ -318,7 +337,7 @@ impl Peer {
     /// The first queued request of an open transaction which `admits` takes and which has no
     /// earlier request of its transaction before it.
     pub(super) fn passing(&self, admits: impl Fn(&LiveOp) -> bool) -> Option<usize> {
-        let mut held = Vec::new();
+        let mut held = BTreeSet::new();
         for (index, job) in self.pending.iter().enumerate() {
             let tx = match &job.op {
                 LiveOp::Transaction { op, .. } => match op {
@@ -332,11 +351,11 @@ impl Peer {
                 LiveOp::Invoke { tx: Some(tx), .. } => tx,
                 _ => continue,
             };
-            if !held.contains(&tx) {
+            if !held.contains(tx.as_ref()) {
                 if admits(&job.op) {
                     return Some(index);
                 }
-                held.push(tx);
+                held.insert(tx.as_ref());
             }
         }
         None
@@ -348,7 +367,18 @@ impl Peer {
     }
 
     pub(super) fn take_at(&mut self, index: usize) -> Option<(RequestId, LiveOp)> {
-        self.pending.remove(index).map(|job| (job.id, job.op))
+        self.remove_pending(index).map(|job| (job.id, job.op))
+    }
+
+    fn remove_pending(&mut self, index: usize) -> Option<Pending> {
+        let job = self.pending.remove(index)?;
+        self.pending_bytes = self.pending_bytes.saturating_sub(job.op.bytes());
+        Some(job)
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.pending_bytes = 0;
     }
 
     pub(super) fn queued(&self, id: &RequestId) -> Option<&LiveOp> {
@@ -396,6 +426,7 @@ impl Peer {
             self.consumed = 0;
         }
         // A request waits for as long as its work takes, also for the write lock.
+        self.pending_bytes = self.pending_bytes.saturating_add(op.bytes());
         self.pending.push_back(Pending { id, op });
         Ok(())
     }
@@ -410,6 +441,10 @@ impl Peer {
         let Phase::Live(row) = &self.phase else {
             return None;
         };
+        let actor = Service {
+            id: row.id.clone(),
+            name: row.name.clone(),
+        };
         let Pending {
             op: LiveOp::Data { .. },
             ..
@@ -421,7 +456,7 @@ impl Peer {
             id,
             op: LiveOp::Data { op, .. },
             ..
-        } = self.pending.pop_front()?
+        } = self.remove_pending(0)?
         else {
             return None;
         };
@@ -442,10 +477,7 @@ impl Peer {
         Some(DataCall {
             ticket,
             peer: key,
-            actor: Service {
-                id: row.id.clone(),
-                name: row.name.clone(),
-            },
+            actor,
             op: *op,
         })
     }
@@ -517,7 +549,7 @@ impl Peer {
     pub(super) fn complete_tool(
         &mut self,
         ticket: Ticket,
-        result: Result<ToolResult, ErrorKind>,
+        result: Result<ToolResult, (ErrorKind, Option<Message>)>,
         room: usize,
     ) -> io::Result<Option<RegistrationBatch<PeerKey>>> {
         let job = self.take_completed(ticket)?;
@@ -525,27 +557,42 @@ impl Peer {
             return Err(io::ErrorKind::InvalidData.into());
         };
         let mut batch = None;
+        let listed = matches!(result, Ok(ToolResult::Tables { .. }));
+        let invoked = |outcome| Reply::Invoke {
+            id: job.id.clone(),
+            outcome,
+        };
+        let data = |outcome| Reply::Data {
+            id: job.id.clone(),
+            outcome,
+        };
         let outcome = match result {
             Ok(ToolResult::Registered {}) if job.cancel != Cancel::None => {
-                Err(ErrorKind::Cancelled)
+                Err((ErrorKind::Cancelled, None))
             }
             Ok(ToolResult::Registered {}) => {
                 batch = Some(reservation.ok_or(io::ErrorKind::InvalidData)?);
-                Ok(invoke::Outcome::Registered {})
+                Ok(invoked(invoke::Outcome::Registered {}))
             }
-            Ok(ToolResult::Found { tools }) => Ok(invoke::Outcome::Found { tools }),
-            Ok(ToolResult::Described { contract }) => Ok(invoke::Outcome::Described { contract }),
-            Err(kind) => Err(kind),
+            Ok(ToolResult::Found { tools }) => Ok(invoked(invoke::Outcome::Found { tools })),
+            Ok(ToolResult::Described { contract }) => {
+                Ok(invoked(invoke::Outcome::Described { contract }))
+            }
+            Ok(ToolResult::Tables { tables }) => Ok(data(data::Outcome::Tables { tables })),
+            Ok(ToolResult::Table { table }) => Ok(data(data::Outcome::Table {
+                table: Box::new(table),
+            })),
+            Err(refused) => Err(refused),
         };
         let reply = match outcome {
-            Ok(outcome) => Reply::Invoke {
-                id: job.id.clone(),
-                outcome,
-            },
-            Err(kind) => Reply::Error {
+            Ok(reply) => reply,
+            Err((kind, text)) => Reply::Error {
                 id: job.id.clone(),
                 kind,
-                message: message(kind)?,
+                message: match text {
+                    Some(text) => text,
+                    None => message(kind)?,
+                },
             },
         };
         match self.data_reply(&reply, room) {
@@ -555,7 +602,12 @@ impl Peer {
                     &Reply::Error {
                         id: job.id,
                         kind,
-                        message: message(kind)?,
+                        message: if listed {
+                            Message::try_from(TABLES_TOO_LARGE.to_owned())
+                                .map_err(io::Error::other)?
+                        } else {
+                            message(kind)?
+                        },
                     },
                     room,
                 )?;
@@ -600,7 +652,7 @@ impl Peer {
     }
 
     pub(super) fn close_after_reply(&mut self) {
-        self.pending.clear();
+        self.clear_pending();
         self.phase = if self.phase.established() {
             Phase::ClosingLive
         } else {
@@ -614,9 +666,6 @@ impl Peer {
     }
 
     pub(super) fn cancel(&mut self, id: RequestId, target: RequestId) -> io::Result<()> {
-        if self.controls() >= ACTIVE {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
         if let Some(index) = self.pending.iter().position(|job| job.id == target) {
             let kind = ErrorKind::Cancelled;
             self.queue_control(
@@ -627,7 +676,7 @@ impl Peer {
                 },
                 OutputKind::Cancelled,
             )?;
-            self.pending.remove(index);
+            self.remove_pending(index);
         } else if let Some(job) = self
             .data
             .as_mut()
@@ -639,6 +688,7 @@ impl Peer {
         self.queue_control(&Reply::CancelAck { id }, OutputKind::Ack)
     }
 
+    #[cfg(test)]
     pub(super) fn controls(&self) -> usize {
         self.output
             .iter()
@@ -653,7 +703,7 @@ impl Peer {
     }
 
     pub(super) fn queued_input_fits(&self, budget: usize) -> bool {
-        self.input_bytes() <= budget && self.pending_bytes() <= budget.saturating_sub(CONTROL_BYTES)
+        self.input_bytes() <= budget && self.pending_bytes <= budget.saturating_sub(CONTROL_BYTES)
     }
 
     fn limit(&self) -> FrameLimit {
@@ -665,19 +715,7 @@ impl Peer {
     }
 
     pub(super) fn input_bytes(&self) -> usize {
-        self.input.capacity().saturating_add(self.pending_bytes())
-    }
-
-    fn pending_bytes(&self) -> usize {
-        self.pending
-            .iter()
-            .map(|job| match job.op {
-                LiveOp::Data { bytes, .. }
-                | LiveOp::Invoke { bytes, .. }
-                | LiveOp::Transaction { bytes, .. } => bytes,
-                LiveOp::Ready | LiveOp::List => 0,
-            })
-            .sum()
+        self.input.capacity().saturating_add(self.pending_bytes)
     }
 
     pub(super) fn output_charge(&self) -> usize {
@@ -692,7 +730,7 @@ impl Peer {
     pub(super) fn revoke(&mut self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
         self.output.clear();
-        self.pending.clear();
+        self.clear_pending();
         self.input = Vec::new();
         self.phase = Phase::Closed;
     }
@@ -749,7 +787,10 @@ impl Peer {
         budget: usize,
         allowance: &mut usize,
     ) -> io::Result<Option<(Request, usize)>> {
-        let max = FRAME_BYTES.min(budget.saturating_sub(self.pending_bytes()));
+        if !self.reading() {
+            return Ok(None);
+        }
+        let max = FRAME_BYTES.min(budget.saturating_sub(self.pending_bytes));
         loop {
             let tail = self
                 .input
@@ -877,15 +918,22 @@ impl Peer {
         self.queue_reply(frame, budget, OutputKind::Invocation(credit))
     }
 
-    fn queue_control(&mut self, frame: &Reply, kind: OutputKind) -> io::Result<()> {
-        let room = CONTROL_BYTES.saturating_sub(
+    fn control_room(&self) -> usize {
+        CONTROL_BYTES.saturating_sub(
             self.output
                 .iter()
                 .filter(|out| matches!(out.kind, OutputKind::Ack | OutputKind::Cancelled))
                 .map(|out| out.bytes.capacity())
                 .sum(),
-        );
-        self.queue_reply(frame, room, kind)
+        )
+    }
+
+    fn reading(&self) -> bool {
+        self.control_room() >= CONTROL_ROOM
+    }
+
+    fn queue_control(&mut self, frame: &Reply, kind: OutputKind) -> io::Result<()> {
+        self.queue_reply(frame, self.control_room(), kind)
     }
 
     fn queue(&mut self, mut bytes: Vec<u8>, budget: usize, kind: OutputKind) -> io::Result<()> {

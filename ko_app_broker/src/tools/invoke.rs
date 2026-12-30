@@ -3,7 +3,7 @@ use std::io;
 
 use ko_wire::protocol::tools::{
     ErrorKind, Reply, RequestId, Service, ToolName,
-    invoke::{Args, Completion, Event, FailureKind, InvocationId, Operation, Outcome},
+    invoke::{Args, Completion, Event, FailureKind, FailureText, InvocationId, Operation, Outcome},
     transaction::Handle,
 };
 
@@ -433,12 +433,32 @@ impl Tools {
                         .parent
                         .as_ref()
                         .filter(|_| matches!(outcome, Err(Error::UnknownOutcome)))
-                        .and_then(|handle| self.tx.engine.call_close(call.caller, handle));
+                        .and_then(|handle| {
+                            let kind = self.tx.engine.call_close(call.caller, handle)?;
+                            Some((kind, self.tx.engine.text(call.caller, handle)))
+                        });
                     let reply = match close {
-                        Some(kind) => message(kind).map(|message| Reply::Error {
+                        Some((
+                            kind @ (ErrorKind::Expired
+                            | ErrorKind::Cancelled
+                            | ErrorKind::UnknownOutcome),
+                            _,
+                        )) => message(kind).map(|message| Reply::Error {
                             id: call.id,
                             kind,
                             message,
+                        }),
+                        // The handler ran, so the call failed: `invalid` would deny that.
+                        Some((_, text)) => Ok(Reply::Invoke {
+                            id: call.id,
+                            outcome: Outcome::Failed {
+                                kind: FailureKind::Failed,
+                                message: failure_text(
+                                    text.map_or("A statement in the transaction failed.", |text| {
+                                        text.as_ref()
+                                    }),
+                                ),
+                            },
                         }),
                         None => invocation_reply(call.id, outcome),
                     };
@@ -534,22 +554,28 @@ impl Tools {
 
 pub(super) fn error_kind(error: Error) -> ErrorKind {
     match error {
-        Error::Invalid | Error::Provider(FailureKind::InvalidArguments) => ErrorKind::Invalid,
+        Error::Invalid | Error::Provider(FailureKind::InvalidArguments, _) => ErrorKind::Invalid,
         Error::Conflict => ErrorKind::Conflict,
         Error::Busy => ErrorKind::Busy,
         Error::Unavailable => ErrorKind::Unavailable,
         Error::Refused => ErrorKind::Refused,
         Error::Cancelled => ErrorKind::Cancelled,
-        Error::UnknownOutcome
-        | Error::Provider(
-            FailureKind::Failed | FailureKind::InvalidResult | FailureKind::Cancelled,
-        ) => ErrorKind::UnknownOutcome,
+        Error::UnknownOutcome | Error::Provider(..) => ErrorKind::UnknownOutcome,
     }
+}
+
+#[expect(clippy::expect_used, reason = "the text of a statement is shorter")]
+fn failure_text(text: &str) -> FailureText {
+    text.to_owned().try_into().expect("a failure text")
 }
 
 fn invocation_reply(id: RequestId, outcome: Result<Outcome, Error>) -> io::Result<Reply> {
     Ok(match outcome {
         Ok(outcome) => Reply::Invoke { id, outcome },
+        Err(Error::Provider(kind, message)) => Reply::Invoke {
+            id,
+            outcome: Outcome::Failed { kind, message },
+        },
         Err(error) => {
             let kind = error_kind(error);
             Reply::Error {

@@ -8,10 +8,12 @@ import { webview, type Webview } from "../index.ts";
 import type { components } from "../ko-api.d.ts";
 import { appView, wireId } from "./dashboard-launch.ts";
 import type { Approved } from "./dashboard-trust.ts";
-import type { DashboardSnapshot } from "./dashboard-types.ts";
+import type { AppList, DashboardSnapshot, LogEntry, LogTarget } from "./dashboard-types.ts";
+import { readLog } from "./dashboard-services/log.ts";
 import { renderDashboard } from "./dashboard/document.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
 import { isServiceRow } from "./tools/wire.ts";
+import { errorBytes, stackBytes, stackLines } from "./dashboard-services/errors.ts";
 
 type NewWindow = components["schemas"]["NewWindow"];
 type Placement = components["schemas"]["Placement"];
@@ -49,6 +51,18 @@ function init(value: unknown): value is Init {
     && directory(project) && (external === undefined || record(external) && fields(external, "root", "device", "inode") && directory(external));
 }
 
+const controls = /[\p{Cc}\p{Cf}]/u;
+
+export function isErrorLine(value: unknown): value is string {
+  return typeof value === "string" && !!value && value.isWellFormed() && !controls.test(value)
+    && Buffer.byteLength(value) <= errorBytes;
+}
+
+export function isStack(value: unknown): value is string {
+  return typeof value === "string" && !!value && value.isWellFormed() && !controls.test(value.replaceAll("\n", ""))
+    && value.split("\n").length <= stackLines && Buffer.byteLength(value) <= stackBytes;
+}
+
 function serviceSnapshot(value: Record<string, unknown>): Services | undefined {
   const directory = ".koapp/services";
   if (value.type === "services_unavailable" && fields(value, "type")) {
@@ -63,15 +77,19 @@ function serviceSnapshot(value: Record<string, unknown>): Services | undefined {
     title: row.title, description: row.description, connectedAt: Date.parse(row.connected_at), tools: row.tools,
   }));
   for (const failure of value.failures) {
-    if (!record(failure) || !fields(failure, "kind", "path", "error") || failure.kind !== "failed"
-      || typeof failure.path !== "string" || !failure.path.isWellFormed() || /[\p{Cc}\p{Cf}]/u.test(failure.path)
-      || typeof failure.error !== "string" || !failure.error || Buffer.byteLength(failure.error) > 1024
-      || !failure.error.isWellFormed() || /[\p{Cc}\p{Cf}]/u.test(failure.error)) return;
+    if (!record(failure) || typeof failure.path !== "string" || !failure.path.isWellFormed() || controls.test(failure.path)) return;
     if (failure.path !== directory) {
       const name = failure.path.slice(directory.length + 1);
       if (!failure.path.startsWith(`${directory}/`) || !name || name === "." || name === ".." || name.length > 512 || name.includes("/")) return;
     }
-    rows.push({ kind: "failed", path: failure.path, error: failure.error });
+    const { path, stack } = failure;
+    if (failure.kind === "starting" && fields(failure, "kind", "path", "step") && isErrorLine(failure.step)) {
+      rows.push({ kind: "starting", path, step: failure.step });
+    } else if (failure.kind === "failed" && isErrorLine(failure.error)
+      && fields(failure, "kind", "path", "error", ...(stack === undefined ? [] : ["stack"]))
+      && (stack === undefined || isStack(stack))) {
+      rows.push({ kind: "failed", path, error: failure.error, ...(stack !== undefined && { stack: stack as string }) });
+    } else return;
   }
   if (Buffer.byteLength(JSON.stringify({ type: "report", failures: value.failures })) + 1 > limit) return;
   return { kind: "live", rows };
@@ -167,11 +185,29 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
   };
 }
 
-export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: DashboardSnapshot, inventory: Awaited<ReturnType<typeof appView>>) {
+function logTarget(value: unknown): value is LogTarget {
+  return record(value) && (fields(value, "file") && typeof value.file === "string"
+    || fields(value, "name") && typeof value.name === "string");
+}
+
+export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: DashboardSnapshot, inventory: Awaited<ReturnType<typeof appView>>,
+  entries: (target: LogTarget) => Promise<LogEntry[]> = async () => []) {
+  let logRead: Promise<unknown> = Promise.resolve();
   let opening: Promise<void> | undefined;
   let reading: { reply: Promise<Services>; subscribe(signal: AbortSignal): void } | undefined;
+  let listing: Promise<AppList> | undefined;
+  // A page which loads again starts with the last good list.
+  let current = snapshot;
   return {
-    snapshot: { values: 0, uploads: false, async run() { return snapshot; } },
+    snapshot: { values: 0, uploads: false, async run() { return current; } },
+    apps: { values: 0, uploads: false, run(): Promise<AppList> {
+      return listing ??= inventory.list()
+        .then(({ apps, issues }): AppList => {
+          current = { ...current, apps, issues };
+          return { apps, issues };
+        }, (error: Error): AppList => ({ error: error.message }))
+        .finally(() => { listing = undefined; });
+    } },
     services: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<Services> {
       signal.throwIfAborted();
       if (!reading) {
@@ -195,6 +231,17 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
       }
       reading.subscribe(signal);
       return reading.reply;
+    } },
+    logs: { values: 1, uploads: false, async run(target: unknown, signal: AbortSignal): Promise<LogEntry[]> {
+      if (!logTarget(target)) throw new Error("Cannot read the log.");
+      // One read at a time.
+      const reply = logRead.then(() => {
+        signal.throwIfAborted();
+        edge.signal.throwIfAborted();
+        return entries(target);
+      });
+      logRead = reply.catch(() => {});
+      return reply.catch(() => { throw new Error("Cannot read the log."); });
     } },
     open: { values: 1, uploads: false, async run(id: string, signal: AbortSignal) {
       if (opening) throw new Error("An app is already opening.");
@@ -234,7 +281,7 @@ async function host() {
     edge.signal.throwIfAborted();
     const admission = rpcAdmission();
     edge.signal.addEventListener("abort", admission.stop, { once: true });
-    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: dashboardCalls(edge, snapshot, inventory) } },
+    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: dashboardCalls(edge, snapshot, inventory, target => readLog(project, target)) } },
       build, undefined, { admission, bindCall() {}, restarting: () => false, end: edge.stop, voices: new Set(), stopScope: "build" });
     const server = createServer((request, response) => {
       response.setHeader("Cache-Control", "no-store");

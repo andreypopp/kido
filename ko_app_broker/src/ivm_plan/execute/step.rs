@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use super::sort::{Rows, SortKey, charge_groups, sum_value};
 use super::{
-    Aggregation, Aggregator, Change, Column, Consumer, Delta, Edits, Field, Filters, Form,
-    INPUT_DELTA_BYTES, JOIN_STAGE_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, Sorted,
-    StepError, Stream, Value, allocate_key, chain, charge, spend, text_len,
+    Aggregation, Aggregator, CACHE_ROW_BYTES, Change, Clock, Column, Consumer, Delta, Edits,
+    Failure, Field, Filters, Form, INDEX_KEY_BYTES, INDEX_ROW_BYTES, INPUT_DELTA_BYTES,
+    JOIN_STAGE_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, SINK_ROW_BYTES, Sorted,
+    Stream, Value, allocate_key, chain, charge, spend, text_len,
 };
 use crate::ivm::{self, Batch, BatchBuilder, BatchMode, JoinIndex, JoinSide, Snapshot, join_sides};
 
@@ -27,21 +29,32 @@ fn mark(_: Part) {}
 use clock::mark;
 
 /// Every charge of one step. A node charges before it does the work.
-struct Ledger {
-    scratch: usize,
-    retained: Delta,
-    used: usize,
-    limits: Limits,
+pub(super) struct Ledger {
+    pub(super) scratch: usize,
+    pub(super) retained: Delta,
+    pub(super) used: usize,
+    pub(super) limits: Limits,
+    pub(super) clock: Clock,
 }
 
 impl Ledger {
     fn spend(&mut self, cost: usize) -> Result<(), ivm::Error> {
+        self.clock.tick()?;
         spend(&mut self.scratch, cost)
     }
 
     /// The retained bytes if the step ended now, without the limit.
-    fn working(&self) -> Result<usize, ivm::Error> {
+    fn working(&mut self) -> Result<usize, ivm::Error> {
         self.retained.apply(self.used, usize::MAX)
+    }
+
+    /// Fails when the change needs the rows that are over the retained limit.
+    fn spend_overdraft(
+        &mut self,
+        available: &mut usize,
+        overdraft: usize,
+    ) -> Result<(), ivm::Error> {
+        spend(available, overdraft).inspect_err(|_| self.retained.full |= overdraft > 0)
     }
 }
 
@@ -97,6 +110,36 @@ impl JoinSide<Value, Row, ivm::Error> for Advanced<'_> {
     }
 }
 
+/// Applies a delta to an index and charges the keys that it adds or removes.
+fn apply_keys(
+    index: &mut JoinIndex<Value, Row>,
+    delta: &Batch<(Value, Row)>,
+    retained: &mut Delta,
+) -> Result<(), ivm::Error> {
+    let holds = |index: &mut JoinIndex<Value, Row>, key: &Value| {
+        index.read(key, &mut |_, _| Err(())).is_err()
+    };
+    // A key can appear only if its weights sum to more than zero, and vanish
+    // only if they sum to less: an update that keeps its key needs no lookup.
+    let mut keys: Vec<(&Value, i64)> = Vec::new();
+    for ((key, _), weight) in delta.iter() {
+        match keys.last_mut() {
+            Some((last, sum)) if *last == key => {
+                *sum = sum.checked_add(weight).ok_or(ivm::Error::Overflow)?;
+            }
+            _ => keys.push((key, weight)),
+        }
+    }
+    keys.retain(|&(key, sum)| sum < 0 || sum > 0 && !holds(index, key));
+    index.apply_delta(delta)?;
+    for (key, sum) in keys {
+        if sum > 0 || !holds(index, key) {
+            retained.record(sum.signum(), charge([key], INDEX_KEY_BYTES, 1)?)?;
+        }
+    }
+    Ok(())
+}
+
 /// The change of a pair join, pair by pair. A pair can come in parts with
 /// opposite weights.
 struct Joined<'a> {
@@ -120,17 +163,15 @@ impl Feed for Joined<'_> {
             .checked_mul(JOIN_STAGE_BYTES)
             .ok_or(ivm::Error::Overflow)?;
         spend(&mut space, stage)?;
-        let mut pairs = ledger.limits.max_pairs;
         // An error from here on leaves a part of the change in the indexes; the
         // step drops them.
-        self.left.apply_delta(left)?;
+        apply_keys(self.left, left, &mut ledger.retained)?;
         let advanced = &mut Advanced(self.left);
         join_sides(left, right, advanced, self.right, |l, r, weight| {
-            pairs = pairs.checked_sub(1).ok_or(ivm::Error::WorkLimit)?;
             let weight = i64::try_from(weight).map_err(|_| ivm::Error::Overflow)?;
             visit(Rows::Pair(l, r), weight, ledger)
         })?;
-        self.right.apply_delta(right)?;
+        apply_keys(self.right, right, &mut ledger.retained)?;
         let released = self
             .rows
             .checked_mul(INPUT_DELTA_BYTES)
@@ -338,6 +379,24 @@ fn node_mode<T>(step: BatchMode, entries: impl Iterator<Item = T>) -> BatchMode 
 }
 
 impl Live {
+    /// The result limits are those of the wire, so they count the rows that
+    /// are visible. The wire itself checks the bytes of a window.
+    pub(super) fn check_result(&self) -> Result<(), ivm::Error> {
+        let limits = self.plan.limits;
+        let prefix = self.plan.prefix.as_ref();
+        let rows = prefix.map_or(self.result_rows, |prefix| prefix.shows(self.result_rows));
+        let cells = rows
+            .checked_mul(self.plan.columns.len())
+            .ok_or(ivm::Error::Overflow)?;
+        if rows > limits.result_rows
+            || cells > limits.result_cells
+            || prefix.is_none() && self.result_bytes > limits.result_bytes
+        {
+            return Err(ivm::Error::WorkLimit);
+        }
+        Ok(())
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = (Key, &Row)> {
         let prefix = self.plan.prefix.as_ref();
         self.ordered
@@ -354,6 +413,54 @@ impl Live {
         self.retained
     }
 
+    /// The highest row key that the plan has given.
+    pub fn last_key(&self) -> u64 {
+        self.next_key
+    }
+
+    /// All rows in their order, the hidden ones also, each with whether the
+    /// statement's order does not tell it from the row before it.
+    pub fn tied_rows(&self) -> impl Iterator<Item = (bool, &[Value])> {
+        let mut previous: Option<&SortKey> = None;
+        self.ordered.iter().map(move |(sort, (_, row))| {
+            let tied = previous.is_some_and(|previous| previous.ties(sort, self.plan.ties));
+            previous = Some(sort);
+            (tied, &**row)
+        })
+    }
+
+    /// The offset and the limit.
+    pub fn window(&self) -> (usize, usize) {
+        let prefix = self.plan.prefix.as_ref();
+        prefix.map_or((0, usize::MAX), |prefix| (prefix.offset, prefix.limit))
+    }
+
+    pub fn unwindowed(&self) -> Option<&str> {
+        self.plan.unwindowed.as_deref()
+    }
+
+    /// The rows that the plan holds of its sources.
+    pub fn source_rows(&self) -> usize {
+        self.cache.iter().map(|rows| rows.len()).sum()
+    }
+
+    /// The work of the last step or portion, in the units of the scratch limit.
+    pub fn work(&self) -> usize {
+        self.work
+    }
+
+    /// The limits of the steps from now on.
+    pub fn set_limits(
+        &mut self,
+        retained_bytes: usize,
+        scratch_bytes: usize,
+        deadline: Option<Instant>,
+    ) {
+        self.plan.deadline = deadline;
+        self.plan.limits.retained_bytes = retained_bytes;
+        self.plan.limits.scratch_bytes = scratch_bytes;
+    }
+
     pub fn step(
         self,
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
@@ -361,13 +468,21 @@ impl Live {
         self.step_with_mode(changes, BatchMode::Tree)
     }
 
+    /// A step that names the reason of its failure.
+    pub(crate) fn try_step(
+        self,
+        changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
+        mode: BatchMode,
+    ) -> Result<(Self, Edits), Failure> {
+        self.apply(changes, false, mode)
+    }
+
     pub(crate) fn step_with_mode(
         self,
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
         mode: BatchMode,
     ) -> Result<(Self, Edits), ivm::Error> {
-        self.apply(changes, false, mode)
-            .map_err(StepError::into_ivm)
+        self.apply(changes, false, mode).map_err(Failure::into_ivm)
     }
 
     /// Runs one step. Any error drops the whole state.
@@ -376,40 +491,61 @@ impl Live {
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
         seed: bool,
         mode: BatchMode,
-    ) -> Result<(Self, Edits), StepError> {
+    ) -> Result<(Self, Edits), Failure> {
         let limits = self.plan.limits;
         let mut ledger = Ledger {
             scratch: limits.scratch_bytes,
             retained: Delta::default(),
             used: self.retained,
             limits,
+            clock: Clock::new(self.plan.deadline),
         };
-        let (join_deltas, inputs) = self.scan(changes, seed, mode, &mut ledger)?;
-        let input_rows = inputs.apply(self.input_rows, limits.input_rows)?;
+        match self.operate(changes, seed, mode, &mut ledger) {
+            Ok(edits) => {
+                // A part of the rows of a seed can show rows that the whole
+                // does not, so a seed checks its result when it has all rows.
+                if !seed {
+                    self.check_result()
+                        .map_err(|_| Failure::Value(ivm::Error::WorkLimit))?;
+                }
+                self.work = limits.scratch_bytes.saturating_sub(ledger.scratch);
+                Ok((self, edits))
+            }
+            Err(_) if ledger.clock.passed => Err(Failure::Time),
+            Err(_) if ledger.retained.full => Err(Failure::Memory),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn operate(
+        &mut self,
+        changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
+        seed: bool,
+        mode: BatchMode,
+        ledger: &mut Ledger,
+    ) -> Result<Edits, ivm::Error> {
+        let join_deltas = self.scan(changes, seed, mode, ledger)?;
         mark(Part::Scan);
-        self.run(&mut ledger, join_deltas, seed, mode)?;
+        self.run(ledger, join_deltas, seed, mode)?;
         let delta = match self.streams.last_mut().map(std::mem::take) {
             Some(Stream::Sorted(delta)) => delta,
             Some(Stream::Empty) => Batch::new(),
-            _ => return Err(ivm::Error::InvalidValue.into()),
+            _ => return Err(ivm::Error::InvalidValue),
         };
-        self.input_rows = input_rows;
-        let edits = self.sink(&delta, &mut ledger, seed, mode)?;
-        Ok((self, edits))
+        self.sink(&delta, ledger, seed, mode)
     }
 
     /// Moves the rows of the changed ids through the scans into their streams.
-    /// Returns the number of rows that reach a pair join, and the row counts.
+    /// Returns the number of rows that reach a pair join.
     fn scan(
         &mut self,
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
         seed: bool,
         mode: BatchMode,
         ledger: &mut Ledger,
-    ) -> Result<(usize, Delta), ivm::Error> {
+    ) -> Result<usize, ivm::Error> {
         let limits = ledger.limits;
         let (nodes, cache, streams) = (&self.plan.nodes, &mut self.cache, &mut self.streams);
-        let mut input_rows = Delta::default();
         for (node, stream) in nodes.iter().zip(streams.iter_mut()) {
             if let Operator::Scan { form, .. } = &node.operator {
                 *stream = match form {
@@ -442,11 +578,8 @@ impl Live {
             };
             ledger.spend(spec.filter_cost)?;
             let mut available = ledger.scratch;
-            spend(&mut available, overdraft)?;
+            ledger.spend_overdraft(&mut available, overdraft)?;
             spend(&mut available, seen_bytes)?;
-            if seen.len() >= limits.input_rows {
-                return Err(ivm::Error::WorkLimit);
-            }
             if !seen.insert((source, id.clone())) || (seed && current.is_none()) {
                 return Err(ivm::Error::InvalidValue);
             }
@@ -465,11 +598,20 @@ impl Live {
                 .map(|row| (row, -1))
                 .chain(current.iter().map(|row| (row, 1)))
             {
-                let bytes = charge(
-                    row.iter(),
-                    768usize.checked_add(id.len()).ok_or(ivm::Error::Overflow)?,
-                    2,
-                )?;
+                // A pair join charges its keys when it has them. A chain does
+                // not show its keys, so each of its rows pays for one.
+                let index = match form {
+                    Form::Rows => 0,
+                    Form::Keyed(_) => INDEX_ROW_BYTES,
+                    Form::Chain => INDEX_KEY_BYTES
+                        .checked_add(INDEX_ROW_BYTES)
+                        .ok_or(ivm::Error::Overflow)?,
+                };
+                let fixed = CACHE_ROW_BYTES
+                    .checked_add(index)
+                    .and_then(|bytes| bytes.checked_add(id.len()))
+                    .ok_or(ivm::Error::Overflow)?;
+                let bytes = charge(row.iter(), fixed, 1)?;
                 ledger.spend(INPUT_DELTA_BYTES)?;
                 if matches!(form, Form::Chain) {
                     chain::charge_input(&mut ledger.scratch, row)?;
@@ -477,13 +619,12 @@ impl Live {
                 if weight == -1 {
                     ledger.spend(bytes)?;
                 }
-                input_rows.record(weight, 1)?;
                 ledger.retained.record(weight, bytes)?;
                 let working = ledger.working()?;
                 let mut available = ledger.scratch;
                 spend(&mut available, seen_bytes)?;
                 overdraft = working.saturating_sub(limits.retained_bytes);
-                spend(&mut available, overdraft)?;
+                ledger.spend_overdraft(&mut available, overdraft)?;
                 match (&mut *stream, form) {
                     (Stream::Collect(rows), _) => rows.add(row.clone(), weight)?,
                     (Stream::Rows(rows), _) => rows.add(row.clone(), weight)?,
@@ -510,7 +651,9 @@ impl Live {
                 cache.insert(id, row);
             }
         }
-        ledger.spend(overdraft)?;
+        let mut scratch = ledger.scratch;
+        ledger.spend_overdraft(&mut scratch, overdraft)?;
+        ledger.scratch = scratch;
         for stream in streams {
             if matches!(stream, Stream::Collect(_))
                 && let Stream::Collect(rows) = std::mem::take(stream)
@@ -518,7 +661,7 @@ impl Live {
                 *stream = Stream::Rows(rows.finish()?);
             }
         }
-        Ok((join_deltas, input_rows))
+        Ok(join_deltas)
     }
 
     /// Runs the nodes after the scans, in order.
@@ -561,15 +704,7 @@ impl Live {
                             _ => Err(ivm::Error::InvalidValue),
                         })
                         .collect::<Result<Vec<_>, _>>()?;
-                    Stream::Tuples(chain::step(
-                        stages,
-                        rows,
-                        &mut ledger.scratch,
-                        &mut ledger.retained,
-                        ledger.used,
-                        ledger.limits,
-                        self.plan.width,
-                    )?)
+                    Stream::Tuples(chain::step(stages, rows, ledger, self.plan.width)?)
                 }
                 Operator::Aggregate(aggregation) => {
                     let input = input.first_mut().map(std::mem::take).unwrap_or_default();
@@ -657,7 +792,7 @@ impl Live {
             result_bytes.record(weight, charge(row.iter(), 32, 6)?)?;
             ledger.retained.record(
                 weight,
-                charge(row.iter(), 768, 2)?
+                charge(row.iter(), SINK_ROW_BYTES, 1)?
                     .checked_add(sort.retained_bytes()?)
                     .ok_or(ivm::Error::Overflow)?,
             )?;
@@ -674,16 +809,8 @@ impl Live {
             };
             ordered.add((sort.clone(), (key, row.clone())), weight)?;
         }
-        self.result_rows = result_rows.apply(self.result_rows, limits.result_rows)?;
-        if self
-            .result_rows
-            .checked_mul(self.plan.columns.len())
-            .ok_or(ivm::Error::Overflow)?
-            > limits.result_cells
-        {
-            return Err(ivm::Error::WorkLimit);
-        }
-        self.result_bytes = result_bytes.apply(self.result_bytes, limits.result_bytes)?;
+        self.result_rows = result_rows.apply(self.result_rows, usize::MAX)?;
+        self.result_bytes = result_bytes.apply(self.result_bytes, usize::MAX)?;
         self.retained = ledger
             .retained
             .apply(self.retained, limits.retained_bytes)?;
@@ -691,13 +818,30 @@ impl Live {
         mark(Part::Sink);
         self.ordered.step(&ordered)?;
         mark(Part::Ordered);
+        // A seed walks its window once, when it has all rows.
+        if seed && self.plan.prefix.is_some() {
+            return Ok(Edits {
+                remove: Vec::new(),
+                put: Vec::new(),
+            });
+        }
         if let Some(prefix) = &mut self.plan.prefix {
-            return prefix.update(
+            let before = prefix.retained_bytes()?;
+            let edits = prefix.update(
                 &self.ordered,
                 &ordered,
                 &mut self.next_key,
                 &mut ledger.scratch,
-            );
+            )?;
+            let mut keys = Delta {
+                remove: before,
+                add: prefix.retained_bytes()?,
+                full: false,
+            };
+            self.retained = keys
+                .apply(self.retained, limits.retained_bytes)
+                .inspect_err(|_| ledger.retained.full = true)?;
+            return Ok(edits);
         }
         let put = if seed {
             Vec::new()

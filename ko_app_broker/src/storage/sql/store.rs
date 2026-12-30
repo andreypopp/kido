@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -16,19 +17,26 @@ pub(in crate::storage) struct SchemaVersion(i64);
 #[derive(Debug)]
 pub(super) struct Schema {
     /// The definitions have no title and no description.
-    pub(super) tables: BTreeMap<String, schema::Table>,
-    /// Each table and view of `main` and `temp` and each virtual table module, in lower
-    /// case, except the JSON table functions and the `pragma_` modules. A security check
-    /// depends on this set being complete:
-    /// the authorizer takes an empty read of another name for a read of a CTE.
+    pub(super) tables: BTreeMap<TableName, schema::Table>,
+    /// Each table and view of `main` and `temp` and each virtual table module, except the
+    /// JSON table functions and the `pragma_` modules. A security check depends on this set
+    /// being complete: the authorizer takes an empty read of another name for a read of a CTE.
     /// SQLite registers those at their first use on a connection, so each reader decides
     /// on them by name before it looks here. The set is then the same on each connection.
-    pub(super) non_ctes: BTreeSet<String>,
+    pub(super) non_ctes: BTreeSet<TableName>,
     /// The table of each b-tree of `main`, by root page. The program check trusts it,
     /// so a wrong entry is a security fault.
-    pub(super) roots: BTreeMap<i64, String>,
+    pub(super) roots: BTreeMap<i64, TableName>,
     /// What the program check found, which dies with this schema.
     pub(super) verdicts: Verdicts,
+}
+
+impl Schema {
+    /// The declared spelling of the defined table `name`, which can come from outside.
+    pub(super) fn table(&self, name: &TableName) -> Option<&TableName> {
+        let (declared, _) = self.tables.get_key_value(name)?;
+        Some(declared)
+    }
 }
 
 #[derive(Debug)]
@@ -74,10 +82,12 @@ impl Versions {
         }
     }
 
-    fn insert(&mut self, compiled: Arc<Compiled>) -> Arc<Compiled> {
+    /// Also returns the entry that it does not keep, for the caller to drop without the lock.
+    fn insert(&mut self, compiled: Arc<Compiled>) -> (Arc<Compiled>, Option<Arc<Compiled>>) {
         if let Some(stored) = self.get(compiled.version) {
-            return stored;
+            return (stored, Some(compiled));
         }
+        let mut replaced = None;
         match &self.newest {
             Some(newest) if newest.version > compiled.version => {
                 self.older
@@ -87,11 +97,12 @@ impl Versions {
                 if let Some(previous) = self.newest.replace(compiled.clone()) {
                     self.older
                         .insert(previous.version, Arc::downgrade(&previous));
+                    replaced = Some(previous);
                 }
             }
         }
         self.older.retain(|_, weak| weak.strong_count() > 0);
-        compiled
+        (compiled, replaced)
     }
 }
 
@@ -112,6 +123,12 @@ impl SchemaStore {
             no_ddl: true,
             ..self.transaction()
         }
+    }
+
+    /// Whether the text only read when it last ran with the newest schema.
+    pub(in crate::storage) fn readonly(&self, sql: &str) -> Option<bool> {
+        let newest = self.lock().ok()?.newest.clone()?;
+        newest.schema.verdicts.readonly(sql)
     }
 
     fn get(&self, version: SchemaVersion) -> rusqlite::Result<Option<Arc<Compiled>>> {
@@ -135,6 +152,7 @@ pub(in crate::storage) struct SchemaTx {
 }
 
 impl SchemaTx {
+    /// Work that continues in a later transaction, such as a seed, must load again there.
     pub(in crate::storage) fn load(&self, tx: &Transaction<'_>) -> rusqlite::Result<Arc<Compiled>> {
         let result = self.compiled(tx);
         // An interrupt is from a cancel or a time limit, not from the schema.
@@ -164,6 +182,12 @@ impl SchemaTx {
             .prepare_cached("PRAGMA main.schema_version")?
             .query_one([], |row| row.get(0))
             .map(SchemaVersion)?;
+        // SQLite compares the schema cookie only when a statement runs (`OP_Transaction`), not in
+        // `PRAGMA schema_version` and not at prepare. Without this, the check of a program could
+        // read one from before a change of the indexes, and `run_statement`, which reads the
+        // column names before the first step, would give a wrong result after a change of columns.
+        tx.prepare_cached("SELECT 1 FROM main.sqlite_schema WHERE 0")?
+            .exists([])?;
         if self.ddl.get() {
             return Compiled::read(tx, version);
         }
@@ -175,6 +199,8 @@ impl SchemaTx {
         if !self.no_ddl && tx.transaction_state(Some("main"))? == TransactionState::Write {
             return Ok(compiled);
         }
-        Ok(self.store.lock()?.insert(compiled))
+        let (stored, replaced) = self.store.lock()?.insert(compiled);
+        drop(replaced);
+        Ok(stored)
     }
 }

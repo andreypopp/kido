@@ -1,16 +1,19 @@
 import { addAbortListener } from "node:events";
 import { isAbsolute } from "node:path";
 import { credential } from "./credentials.ts";
+import { tableAccess } from "./data-access.ts";
 import { dataClient, dataExecute } from "./data-client.ts";
 import { refuseInside } from "./guard.ts";
 import { nodeGuard as guard } from "./node-guard.ts";
-import { arr, bool, id, int, lit, newId, nullable, num, obj, opt, str, tool } from "./definitions.ts";
-import { invocationClient, invokeCalls } from "./invoke-client.ts";
+import { arr, bool, id, int, lit, newId, nullable, union, oneOf, num, obj, opt, str, tool } from "./definitions.ts";
+import { invocationClient, invokeCalls, type ToolFailure } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
-import { outerOperations, transactionClient } from "./transactions.ts";
+import { outerData, outerOperations, transactionClient } from "./transactions.ts";
+import { service as defineService } from "./service.ts";
 import { isServiceName, type Reply, type Service as Identity } from "./wire.ts";
 import type { Service } from "./service-types.ts";
 
+export type { Index, TableContract, TableSummary } from "./data-access.ts";
 export type { ConnectedService, Service } from "./service-types.ts";
 
 type Binding = {
@@ -23,9 +26,11 @@ type Binding = {
 };
 type Scope = { signal: AbortSignal; onDispose(fn: () => Promise<void>): void };
 type Options = { signal?: AbortSignal };
-type ConnectOptions = Options & { title?: string; description?: string };
-export async function connectService(link: ToolsSocket, { stateHome, database, name, title, description }: {
-  stateHome: string; database: string; name: string; title?: string; description?: string;
+type ConnectOptions = Options & { title?: string; description?: string; onSecret(secret: string): void; onToolFailure?: ToolFailure };
+export type Connect = (name: string, options: ConnectOptions) => Promise<Service>;
+export async function connectService(link: ToolsSocket, { stateHome, database, name, title, description, onSecret, onToolFailure }: {
+  stateHome: string; database: string; name: string; title?: string; description?: string; onSecret?(secret: string): void;
+  onToolFailure?: ToolFailure;
 }, track: (acquisition: Promise<unknown>) => void): Promise<Service> {
   link.signal.throwIfAborted();
   const stopped = Promise.withResolvers<never>();
@@ -34,17 +39,19 @@ export async function connectService(link: ToolsSocket, { stateHome, database, n
   const acquire = credential({
     stateHome, database, name, signal: link.signal,
     async enroll(name, secret) {
+      onSecret?.(secret);
       const { service } = await link.request({ type: "enroll", name, secret, ...metadata });
       return service;
     },
   });
   track(acquire);
   const saved = await Promise.race([stopped.promise, acquire]);
+  onSecret?.(saved.secret);
   const { service } = await link.request({ type: "auth", credential: saved, ...metadata });
   if (service.id !== saved.service.id || service.name !== saved.service.name) {
     throw new Error("Invalid service authentication identity.");
   }
-  return authenticatedService(link, service);
+  return authenticatedService(link, service, onToolFailure);
 }
 
 export type ServicePort = Pick<ToolsSocket, "signal" | "close" | "data" | "invoke" | "transaction">;
@@ -53,7 +60,7 @@ export const servicePort = (service: Service) => ports.get(service)!;
 
 export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "closed" | "bindEvents"> & {
     request(op: { type: "ready" | "list_services" }, signal?: AbortSignal): Promise<Reply>;
-  }, service: Identity): Service {
+  }, service: Identity, onToolFailure?: ToolFailure): Service {
   link.signal.throwIfAborted();
   const data = link.data.bind(link);
   const invoke = { signal: link.signal, returnSlots: RETURN_SLOTS, request: link.invoke.bind(link) };
@@ -62,7 +69,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
       return { execute: dataExecute({ signal, request: data }, current), ...invokeCalls(invoke, signal, current) };
     },
   });
-  const invokes = invocationClient(invoke, transactions);
+  const invokes = invocationClient(invoke, transactions, data, onToolFailure);
   const retire = () => { if (!link.signal.aborted) void link.close(); };
   if (invokes.signal.aborted) retire();
   else {
@@ -80,19 +87,13 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
     identity: Object.freeze(service),
     signal: link.signal,
     ...invokes.service,
+    ...tableAccess({ signal: link.signal, request: data }),
     ...outerOperations(guard, { execute, call: invokes.service.call }),
     async define(...args) {
       before();
       return define(...args);
     },
-    async executeBatch(...args) {
-      refuseInside(guard, "Use tx.execute for each statement inside transact().");
-      return executeBatch(...args);
-    },
-    watch(...args) {
-      refuseInside(guard, "Start a watch outside of transact().");
-      return watch(...args);
-    },
+    ...outerData(guard, { executeBatch, watch }),
     async register(tools) {
       before();
       return invokes.service.register(tools);
@@ -116,11 +117,12 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
   return authenticated;
 }
 
-export function hostTools(binding: Readonly<Binding>, scope: Scope):
-  Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable">
-  & Pick<typeof import("./definitions.ts"), "id" | "newId"> & {
-    enrollAndConnect(name: string, options?: ConnectOptions): Promise<Service>;
-  } {
+export function hostTools(binding: Readonly<Binding>, scope: Scope): {
+  /** What a service module gets as ko:app/data. */
+  module: Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable" | "union" | "oneOf" | "id" | "newId">
+    & { service: typeof defineService };
+  connect: Connect;
+} {
   const { socket, stateHome, instance, session, database, grant } = binding;
   const path = socketPath(socket);
   if (typeof stateHome !== "string" || !isAbsolute(stateHome) || stateHome.includes("\0")) {
@@ -146,9 +148,8 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope):
   }
 
   return {
-    tool, obj, str, int, num, bool, arr, opt, lit, nullable,
-    id, newId,
-    async enrollAndConnect(name: string, { title, description, signal }: ConnectOptions = {}): Promise<Service> {
+    module: { tool, obj, str, int, num, bool, arr, opt, lit, nullable, union, oneOf, id, newId, service: defineService },
+    async connect(name, { title, description, signal, onSecret, onToolFailure }) {
       refuseInside(guard, "Do this before transact().");
       if (disposing || lifetime.aborted) throw new Error("Service host scope closed.");
       checkSignal(signal);
@@ -162,7 +163,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope):
         if (welcome.instance !== instance || welcome.session !== session || welcome.database !== database) {
           throw new Error("Service broker welcome does not match the host binding.");
         }
-        return await connectService(link, { stateHome, database: welcome.database, name, title, description }, acquire => {
+        return await connectService(link, { stateHome, database: welcome.database, name, title, description, onSecret, onToolFailure }, acquire => {
           acquisitions.add(acquire);
           const remove = () => { acquisitions.delete(acquire); };
           void acquire.then(remove, remove);

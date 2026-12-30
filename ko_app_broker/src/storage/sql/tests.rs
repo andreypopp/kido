@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::TableName;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::ErrorKind,
@@ -13,13 +14,16 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::*;
-use super::{Compiled, SchemaStore, define_in, verdicts};
+use super::{Compiled, QueryContext, SchemaStore, define_in, verdicts};
+use crate::ipc::GUARD;
 use crate::ivm_plan::SourceSpec;
 use crate::storage::{
     Database,
+    cancel::Cancel,
     tests::Project,
     watch::{Peer, Registry},
 };
+use ko_wire::protocol::tools::data::{Index, IndexColumn};
 
 type Rows = BTreeMap<String, Option<Vec<Scalar>>>;
 
@@ -30,7 +34,7 @@ fn images(changes: &Changes, table: &str) -> (SourceSpec, Rows) {
     let TableChanges::Keys {
         recorded: Some(recorded),
         keys,
-    } = &tables[table]
+    } = &tables[&table.into()]
     else {
         panic!("expected images of {table}");
     };
@@ -53,7 +57,7 @@ fn watched_item(project: &Project) -> (Database, Service, Registry, Peer) {
     let mut registry = Registry::new(db.id());
     let peer = Peer::new(std::num::NonZeroU64::MIN);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             registry
                 .watch(
                     tx,
@@ -77,7 +81,7 @@ fn default_capture_drops_images_then_triggers_as_watches_leave() {
     let project = Project::new();
     let (mut db, actor, mut registry, incremental_peer) = watched_item(&project);
     let peer = Peer::new(std::num::NonZeroU64::MAX);
-    let budget = Duration::from_secs(8);
+    let budget = GUARD;
     let Outcome::Reset { watch, version, .. } = db
         .store
         .transaction(budget, |tx| {
@@ -137,7 +141,7 @@ fn default_capture_drops_images_then_triggers_as_watches_leave() {
     assert!(matches!(
         &changes,
         Changes::Tables(tables)
-            if matches!(tables["sales.item"], TableChanges::Keys { recorded: None, .. })
+            if matches!(tables[&"sales.item".into()], TableChanges::Keys { recorded: None, .. })
     ));
     registry.commit(changes);
     let Next::Ready(Outcome::Reset { items, .. }) = db
@@ -218,7 +222,7 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
     );
     registry.commit(changes);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             registry
                 .watch(
                     tx,
@@ -234,7 +238,7 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
     let (_, changes) = write(
         &mut db,
         &mut registry,
-        &[r#"UPDATE "sales.item" SET label=NULL"#],
+        &[r#"UPDATE "sales.item" SET label='set'"#],
     )
     .unwrap();
     assert_eq!(
@@ -242,7 +246,7 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
         Some(vec![
             Scalar::Boolean(false),
             Scalar::Text(B.into()),
-            Scalar::Null
+            Scalar::Text("set".into())
         ])
     );
     registry.commit(changes);
@@ -269,7 +273,7 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
         let (mut db, actor, mut registry, peer) = watched_item(&project);
         let layout = |db: &mut Database| {
             db.store
-                .transaction(Duration::from_secs(8), |tx| {
+                .transaction(GUARD, |tx| {
                     let mut query = tx.prepare(
                         "SELECT name FROM temp.sqlite_schema WHERE type='trigger' ORDER BY name",
                     )?;
@@ -300,7 +304,7 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
             vec![],
         )];
         let rejected = db.sealed_write(
-            Duration::from_secs(8),
+            GUARD,
             &actor,
             &mut registry,
             (CapturePlan::Keys(strategy), Some(Write::Batch(&spoof))),
@@ -312,7 +316,7 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
         );
         let update = [statement(r#"UPDATE "sales.item" SET done=1"#, vec![])];
         let rejected = db.sealed_write(
-            Duration::from_secs(8),
+            GUARD,
             &actor,
             &mut registry,
             (CapturePlan::Keys(strategy), Some(Write::Batch(&update))),
@@ -327,7 +331,7 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
         ));
         assert_eq!(
             db.store
-                .transaction(Duration::from_secs(8), |tx| {
+                .transaction(GUARD, |tx| {
                     execute(
                         tx,
                         &statement(r#"SELECT done FROM "sales.item""#, vec![]),
@@ -338,19 +342,17 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
                 .rows,
             [vec![Scalar::Boolean(false)]]
         );
-        let tampered = db.store.transaction(Duration::from_secs(8), |tx| {
+        let tampered = db.store.transaction(GUARD, |tx| {
             tx.execute_batch(&format!(r#"DROP TRIGGER temp."{accessor}""#))
         });
         assert_eq!(tampered.unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(layout(&mut db), original);
         let def = item_named("Other");
-        let aborted =
-            db.store
-                .checked_capture_transaction(Duration::from_secs(8), |tx, capture| {
-                    capture.uninstall(tx)?;
-                    define(tx, &actor, &def)?;
-                    Err::<(), _>(crate::storage::function_error("abort definition"))
-                });
+        let aborted = db.store.checked_capture_transaction(GUARD, |tx, capture| {
+            capture.uninstall(tx)?;
+            define(tx, &actor, &def)?;
+            Err::<(), _>(crate::storage::function_error("abort definition"))
+        });
         assert!(matches!(
             aborted,
             Err(crate::storage::TxnFailure::Rejected(_))
@@ -358,7 +360,7 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
         assert_eq!(layout(&mut db), original);
         assert!(
             db.store
-                .checked_capture_transaction(Duration::from_secs(8), |tx, capture| {
+                .checked_capture_transaction(GUARD, |tx, capture| {
                     capture.uninstall(tx)?;
                     define(tx, &actor, &def)
                 })
@@ -439,7 +441,7 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
         }
         let preserved = db
             .store
-            .transaction(Duration::from_secs(8), |tx| {
+            .transaction(GUARD, |tx| {
                 execute(
                     tx,
                     &statement(r#"SELECT id,done FROM "sales.item" ORDER BY rowid"#, vec![]),
@@ -477,7 +479,7 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
         registry.commit(changes);
         let count = db
             .store
-            .transaction(Duration::from_secs(8), |tx| {
+            .transaction(GUARD, |tx| {
                 execute(
                     tx,
                     &statement(r#"SELECT id,amount FROM "sales.item""#, vec![]),
@@ -511,7 +513,7 @@ fn of(table: &str, id: &str) -> String {
 
 /// `ITEM` under another table name.
 fn item_named(name: &str) -> Definition {
-    let pattern = format!("^{}_", name.to_ascii_lowercase());
+    let pattern = format!("^{}_", crate::table_name::row_prefix(name));
     let json = ITEM.replace("\"Item\"", &format!("\"{name}\""));
     decode(json.replace("^item_", &pattern).as_bytes()).unwrap()
 }
@@ -533,7 +535,7 @@ fn item(project: &Project) -> (Database, Service, Definition) {
     let service = owner(&mut db, "sales");
     let def = decode(ITEM.as_bytes()).unwrap();
     db.store
-        .transaction(Duration::from_secs(8), |tx| define(tx, &service, &def))
+        .transaction(GUARD, |tx| define(tx, &service, &def))
         .unwrap();
     (db, service, def)
 }
@@ -580,7 +582,7 @@ fn schema_is_closed_persistent_and_owned() {
     let (mut db, service, def) = item(&project);
     let suffixed = owner(&mut db, "sales:team");
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             let mut reordered = def.clone();
             reordered.schema.required.reverse();
             let changes = tx.total_changes();
@@ -588,7 +590,7 @@ fn schema_is_closed_persistent_and_owned() {
             assert_eq!(tx.total_changes(), changes);
             assert_eq!(
                 active_definitions(tx)?.into_keys().collect::<Vec<_>>(),
-                ["sales.item"]
+                [TableName::from("sales.item")]
             );
             for invalid in [
                 ITEM.replace("Item", "item"),
@@ -614,7 +616,7 @@ fn schema_is_closed_persistent_and_owned() {
     db.close().unwrap();
     let mut db = project.open();
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             assert_eq!(
                 exec(tx, r#"SELECT id FROM "sales.item""#)?.rows,
                 [vec![Scalar::Text(A.into())]]
@@ -685,7 +687,7 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
     )
     .unwrap();
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             let definition = decode(RULE.as_bytes()).unwrap();
             define(tx, &service, &definition)?;
             exec(
@@ -703,7 +705,8 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
                 define(tx, &service, &bound.unwrap())
                     .unwrap_err()
                     .to_string(),
-                "SQL request conflicts with stored data"
+                "table \"sales.rule\" exists: field \"size\" has another type or constraint; \
+                 a change of columns is not supported yet"
             );
             Ok(())
         })
@@ -711,10 +714,10 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
     db.close().unwrap();
     let mut db = project.open();
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             let mut stored = described.clone();
             stored.schema.required.sort();
-            assert_eq!(active_definitions(tx)?["sales.rule"], stored);
+            assert_eq!(active_definitions(tx)?[&"sales.rule".into()], stored);
             check(tx);
             Ok(())
         })
@@ -747,7 +750,7 @@ fn rejects_modified_schema_at_reopen_and_execution() {
         db.store.connection.execute_batch(ddl).unwrap();
         assert_eq!(
             db.store
-                .transaction(Duration::from_secs(8), |tx| exec(tx, "SELECT 1"))
+                .transaction(GUARD, |tx| exec(tx, "SELECT 1"))
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidData,
@@ -771,9 +774,7 @@ fn open_does_not_check_the_stored_rows() {
     ] {
         let project = Project::new();
         let (mut db, _, _) = item(&project);
-        db.store
-            .transaction(Duration::from_secs(8), |tx| insert(tx, A))
-            .unwrap();
+        db.store.transaction(GUARD, |tx| insert(tx, A)).unwrap();
         db.store
             .connection
             .execute_batch(&format!(
@@ -784,7 +785,7 @@ fn open_does_not_check_the_stored_rows() {
             .unwrap();
         db.close().unwrap();
         let mut db = project.open();
-        let read = db.store.transaction(Duration::from_secs(8), |tx| {
+        let read = db.store.transaction(GUARD, |tx| {
             exec(tx, &format!(r#"SELECT {column} FROM "sales.item""#))
         });
         match stored {
@@ -799,7 +800,7 @@ fn checks_access_statement_shape_and_parameters() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             tx.execute("CREATE TABLE other (id TEXT)", [])?;
             for denied in [
                 "PRAGMA recursive_triggers=OFF",
@@ -906,7 +907,7 @@ fn checks_access_statement_shape_and_parameters() {
 fn checks_types_constraints_and_returning() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
-    db.store.transaction(Duration::from_secs(8), |tx| {
+    db.store.transaction(GUARD, |tx| {
         for (id, done, amount, label) in [
             ("bad", "1", "10", "'ok'"), (A, "2", "10", "'ok'"), (A, "1", "-9007199254740992", "'ok'"),
             (A, "1", "9007199254740992", "'ok'"), (A, "1", "1.5", "'ok'"),
@@ -941,7 +942,7 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
     let (mut db, _, def) = item(&project);
     let prefixed = owner(&mut db, "koapp_capture_sales");
     let pragma = owner(&mut db, "pragma_sales");
-    let changes = db.store.transaction(Duration::from_secs(8), |tx| {
+    let changes = db.store.transaction(GUARD, |tx| {
         define(tx, &pragma, &def)?;
         define(tx, &prefixed, &item_named("Item_Insert"))?;
         for (source, id) in [("koapp_capture_sales.item_insert", of("item_insert", A)), ("pragma_sales.item", A.to_owned())] {
@@ -982,7 +983,7 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
     );
     let empty = db
         .store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             begin_capture(tx)?;
             finish_capture(tx)
         })
@@ -996,13 +997,13 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
 fn unfinished_capture_prevents_commit() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
-    let result = db.store.transaction(Duration::from_secs(8), |tx| {
+    let result = db.store.transaction(GUARD, |tx| {
         begin_capture(tx)?;
         insert(tx, A)
     });
     assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             assert_eq!(
                 exec(tx, r#"SELECT count(*) FROM "sales.item""#)?.rows,
                 [vec![Scalar::Integer(0)]]
@@ -1019,7 +1020,7 @@ fn unfinished_capture_prevents_commit() {
 fn capture_overflow_is_bounded_even_if_keys_repeat() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
-    let changes = db.store.transaction(Duration::from_secs(8), |tx| {
+    let changes = db.store.transaction(GUARD, |tx| {
         begin_capture(tx)?;
         exec(tx, r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10100)
             INSERT OR REPLACE INTO "sales.item" (id,done,amount) SELECT 'item_0000000000000000000a',1,i FROM n"#)?;
@@ -1034,16 +1035,14 @@ fn capture_overflow_is_bounded_even_if_keys_repeat() {
 fn errors_roll_back_batch_partial_fail_and_returning_conversion() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
-    db.store
-        .transaction(Duration::from_secs(8), |tx| insert(tx, A))
-        .unwrap();
+    db.store.transaction(GUARD, |tx| insert(tx, A)).unwrap();
     for sql in [
         format!(
             r#"INSERT OR FAIL INTO "sales.item" (id,done,amount) VALUES ('{B}',0,1),('{A}',0,1)"#
         ),
         format!(r#"UPDATE "sales.item" SET id='{B}' WHERE id='{A}' RETURNING x'01'"#),
     ] {
-        let result = db.store.transaction(Duration::from_secs(8), |tx| {
+        let result = db.store.transaction(GUARD, |tx| {
             begin_capture(tx)?;
             execute_batch(
                 tx,
@@ -1056,7 +1055,7 @@ fn errors_roll_back_batch_partial_fail_and_returning_conversion() {
         });
         assert!(result.is_err());
         db.store
-            .transaction(Duration::from_secs(8), |tx| {
+            .transaction(GUARD, |tx| {
                 begin_capture(tx)?;
                 assert_eq!(finish_capture(tx)?.key_sets(), BTreeMap::new());
                 assert_eq!(
@@ -1074,7 +1073,7 @@ fn errors_roll_back_batch_partial_fail_and_returning_conversion() {
 fn bounds_individual_and_batch_results() {
     let project = Project::new();
     let mut db = project.open();
-    db.store.transaction(Duration::from_secs(8), |tx| {
+    db.store.transaction(GUARD, |tx| {
         let repeat = |n| format!("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<{n}) SELECT $1 AS text FROM n");
         let text = Scalar::Text("a".repeat(128 * 1024));
         let too_many = statement(&repeat(11), vec![text.clone()]);
@@ -1083,9 +1082,54 @@ fn bounds_individual_and_batch_results() {
         let job = statement(&repeat(6), vec![text]);
         assert_eq!(execute(tx, &job, Mode::Execute)?.row_count, 6);
         assert!(execute_batch(tx, &[job.clone(), job]).is_err());
-        assert!(execute_batch(tx, &vec![statement("SELECT 1", vec![]); 33]).is_err());
+        assert_eq!(execute_batch(tx, &vec![statement("SELECT 1", vec![]); 1_000])?.len(), 1_000);
         Ok(())
     }).unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn a_cancelled_batch_stops_before_its_next_statement() {
+    let project = Project::new();
+    let mut db = project.open();
+    db.store
+        .transaction(GUARD, |tx| {
+            let statements = [statement("SELECT 1", vec![]), statement("SELECT 2", vec![])];
+            let query = QueryContext::new(tx)?;
+            for read in [false, true] {
+                let cancel = Cancel::new();
+                // It sets the flag during a step of the first statement, which still ends.
+                let set = cancel.clone();
+                tx.progress_handler(
+                    1,
+                    Some(move || {
+                        set.cancel();
+                        false
+                    }),
+                )?;
+                let result = if read {
+                    query.run_prepared(&statements, true, &cancel, &mut |_| Ok(()))
+                } else {
+                    query.run_batch(&statements, &mut 1024, &cancel)
+                };
+                tx.progress_handler(0, None::<fn() -> bool>)?;
+                let error = result.unwrap_err().into_sql();
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::OperationInterrupted)
+                );
+                assert!(cancel.interrupted());
+            }
+            let cancel = Cancel::new();
+            cancel.cancel();
+            let error = query.only_reads(&statements, true, &cancel).unwrap_err();
+            assert_eq!(
+                error.into_sql().sqlite_error_code(),
+                Some(rusqlite::ErrorCode::OperationInterrupted)
+            );
+            Ok(())
+        })
+        .unwrap();
     db.close().unwrap();
 }
 
@@ -1105,7 +1149,7 @@ fn reference_queries_cover_the_four_sales_shapes() {
     let date = "2026-03-01T10:00:00Z";
     let [ca, cb] = [A, B].map(|id| of("customer", id));
     let [oa, ob, oc] = [A, B, C].map(|id| of("order", id));
-    db.store.transaction(Duration::from_secs(8), |tx| {
+    db.store.transaction(GUARD, |tx| {
         define(tx, &sales, &customer)?;
         define(tx, &sales, &order)?;
         exec(tx, &format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{ca}','west','Ada'),('{cb}','east','Bea')"#))?;
@@ -1185,7 +1229,7 @@ fn reports_the_columns_that_a_query_reads() {
         (r#"SELECT rowid FROM "sales.item""#, &["ROWID"]),
     ];
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             for (sql, columns) in cases {
                 let reads = QueryContext::new(tx)?
                     .reads(&statement(sql, vec![]))
@@ -1194,7 +1238,7 @@ fn reports_the_columns_that_a_query_reads() {
                 let columns = columns.iter().map(|c| (*c).to_owned()).collect();
                 assert_eq!(
                     reads,
-                    BTreeMap::from([("sales.item".to_owned(), columns)]),
+                    BTreeMap::from([("sales.item".into(), columns)]),
                     "{sql}"
                 );
             }
@@ -1209,7 +1253,7 @@ fn allows_builtin_functions_and_refuses_private_ones() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             insert(tx, A)?;
             let run = |sql: &str, mode| execute(tx, &statement(sql, vec![]), mode);
             for sql in [
@@ -1262,7 +1306,7 @@ fn an_interrupted_load_of_the_schema_is_no_failure_of_it() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             let schema = super::SchemaStore::default().transaction();
             tx.progress_handler(1, Some(|| true))?;
             let loaded = schema.load(tx);
@@ -1302,10 +1346,10 @@ fn reads_json_table_functions_and_no_private_table() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             insert(tx, A)?;
             let context = QueryContext::new(tx)?;
-            let item = BTreeSet::from(["sales.item".to_owned()]);
+            let item = BTreeSet::from([TableName::from("sales.item")]);
             for (sql, rows, sources) in [
                 ("SELECT value FROM json_each('[1,2]')", 2, BTreeSet::new()),
                 ("SELECT * FROM main.json_each('[1]')", 1, BTreeSet::new()),
@@ -1388,7 +1432,7 @@ fn number_columns_store_finite_reals_only() {
     let mut db = project.open();
     let service = owner(&mut db, "sales");
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             define(tx, &service, &decode(READING.as_bytes()).unwrap())?;
             for (input, stored) in [
                 ("1", 1.0),
@@ -1441,7 +1485,7 @@ fn number_columns_store_finite_reals_only() {
         "properties":{"id":{"type":"string","pattern":"^both_[0-9a-hjkmnp-tv-z]{20}$"},"n":{"type":"integer"},"x":{"type":"number"}},
         "required":["id","n","x"]}}"#).unwrap();
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             assert_eq!(
                 exec(tx, r#"SELECT x,y FROM "sales.reading""#)?.rows,
                 [vec![Scalar::Real(0.0), Scalar::Null]]
@@ -1489,14 +1533,12 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
         "properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"n":{"type":"integer"},"x":{"type":"number"}},
         "required":["id","n","x"]}}"#).unwrap();
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
-            define(tx, &service, &definition)
-        })
+        .transaction(GUARD, |tx| define(tx, &service, &definition))
         .unwrap();
     let mut registry = Registry::new(db.id());
     let peer = Peer::new(std::num::NonZeroU64::MIN);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             registry
                 .watch(
                     tx,
@@ -1543,7 +1585,7 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
             .join(",");
         let stored = db
             .store
-            .transaction(Duration::from_secs(8), |tx| {
+            .transaction(GUARD, |tx| {
                 exec(tx, &format!(r#"SELECT {columns} FROM "sales.reading""#))
             })
             .unwrap()
@@ -1655,7 +1697,7 @@ fn a_rolled_back_define_leaves_nothing_at_its_schema_version() {
         assert_eq!(compiled.database, db.id);
         select(&tx, &compiled, "b").unwrap();
         assert!(select(&tx, &compiled, "a").is_err());
-        let columns = &compiled.schema.tables["sales.extra"]
+        let columns = &compiled.schema.tables[&"sales.extra".into()]
             .definition
             .schema
             .properties;
@@ -1727,7 +1769,7 @@ fn a_long_read_keeps_its_definitions_and_does_not_replace_the_newest() {
             .unwrap(),
         old_version
     );
-    assert!(!old.schema.tables.contains_key("sales.extra"));
+    assert!(!old.schema.tables.contains_key(&"sales.extra".into()));
     assert!(select(&long, &old, "a").is_err());
     assert!(std::sync::Arc::ptr_eq(
         &newest,
@@ -1746,13 +1788,15 @@ fn compiled_definitions_change_only_with_the_ddl() {
         let compiled = schema.load(&tx).unwrap();
         let ddl: String = tx
             .query_one(
-                "SELECT sql FROM sqlite_schema WHERE name = 'sales.extra'",
+                "SELECT sql FROM sqlite_schema WHERE name = 'sales.Extra'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
         (
-            compiled.schema.tables["sales.extra"].definition.clone(),
+            compiled.schema.tables[&"sales.extra".into()]
+                .definition
+                .clone(),
             ddl,
         )
     };
@@ -1856,18 +1900,24 @@ fn compiled_names_cover_every_connection() {
             .iter()
             .filter(|name| !JSON_TABLES.contains(&name.as_str()))
             .filter(|name| !name.starts_with("pragma_"))
-            .filter(|name| !compiled.schema.non_ctes.contains(*name))
+            .filter(|name| !compiled.schema.non_ctes.contains(&name.as_str().into()))
             .collect::<Vec<_>>();
         assert!(missing.is_empty(), "{missing:?}");
     }
     let listed = &compiled.schema.non_ctes;
-    assert!(listed.contains("koapp_capture") && listed.contains("koapp_capture_ctl"));
-    assert!(!JSON_TABLES.iter().any(|name| listed.contains(*name)));
-    assert!(!listed.iter().any(|name| name.starts_with("pragma_")));
+    assert!(
+        listed.contains(&"koapp_capture".into()) && listed.contains(&"koapp_capture_ctl".into())
+    );
+    assert!(
+        !JSON_TABLES
+            .iter()
+            .any(|name| listed.contains(&(*name).into()))
+    );
+    assert!(!listed.iter().any(|name| name.has_prefix("pragma_")));
     assert!(names(&db.store.connection).contains("koapp_capture_ctl"));
     pool.close().unwrap();
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             exec(tx, "SELECT key FROM json_each('[1]')")?;
             for sql in [
                 "SELECT count(*) FROM jsonb_each('[1]')",
@@ -1906,7 +1956,7 @@ fn a_rolled_back_define_leaves_no_root_page() {
     for connection in [&db.store.connection, &other] {
         let tx = read(connection);
         let compiled = latest(&store, &tx);
-        for source in ["sales.a", "sales.b", "sales.item"] {
+        for source in ["sales.A", "sales.B", "sales.Item"] {
             let root: i64 = tx
                 .query_one(
                     "SELECT rootpage FROM sqlite_schema WHERE type = 'table' AND name = ?1",
@@ -1914,7 +1964,7 @@ fn a_rolled_back_define_leaves_no_root_page() {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(compiled.schema.roots[&root], source);
+            assert_eq!(compiled.schema.roots[&root].as_str(), source);
             let context = QueryContext::reading(&tx, &compiled).unwrap();
             let query = statement(&format!(r#"SELECT id FROM "{source}""#), vec![]);
             assert_eq!(
@@ -1934,7 +1984,7 @@ fn counted(
     tx: &Transaction<'_>,
     sql: &str,
     params: Vec<Scalar>,
-) -> (Option<BTreeSet<String>>, usize, usize) {
+) -> (Option<BTreeSet<TableName>>, usize, usize) {
     let compiled = latest(store, tx);
     verdicts::HITS.set(0);
     verdicts::MISSES.set(0);
@@ -1954,8 +2004,8 @@ fn stored(compiled: &Compiled, sql: &str) -> bool {
     compiled.schema.verdicts.get(sql).is_some()
 }
 
-fn sources(names: &[&str]) -> Option<BTreeSet<String>> {
-    Some(names.iter().map(|&name| name.to_owned()).collect())
+fn sources(names: &[&str]) -> Option<BTreeSet<TableName>> {
+    Some(names.iter().map(|&name| name.into()).collect())
 }
 
 const BY_ID: &str = r#"SELECT done FROM "sales.item" WHERE id = ?"#;
@@ -2018,7 +2068,7 @@ fn each_text_and_each_schema_has_its_own_verdict() {
     }
     drop(tx);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             define(tx, &actor, &extra("", r#""a":{"type":"string"}"#))
         })
         .unwrap();
@@ -2057,7 +2107,7 @@ fn parameters_that_choose_an_index_open_the_same_tables() {
     let project = Project::new();
     let (mut db, actor, _) = item(&project);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             define(tx, &actor, &extra("", r#""a":{"type":"string"}"#))
         })
         .unwrap();
@@ -2151,7 +2201,7 @@ fn an_error_has_the_same_text_with_a_verdict_as_with_a_full_check() {
         let batch = |compiled: &Compiled| {
             let context = QueryContext::with(&tx, compiled).unwrap();
             let statements = [statement("SELECT 1 AS n", vec![]), failing.clone()];
-            let result = context.run_prepared(&statements, true, &mut |_| Ok(()));
+            let result = context.run_prepared(&statements, true, &Cancel::new(), &mut |_| Ok(()));
             format!("{:?}", result.unwrap_err())
         };
         let runs: [&dyn Fn(&Compiled) -> String; 2] = [&single, &batch];
@@ -2265,7 +2315,7 @@ fn a_rust_capture_shares_the_verdicts() {
     }
     let second = Peer::new(std::num::NonZeroU64::MAX);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             let query = statement(r#"SELECT id, amount FROM "sales.item" ORDER BY id"#, vec![]);
             registry
                 .watch(tx, &compiled(tx), second, &actor, query)
@@ -2286,7 +2336,7 @@ fn a_program_is_the_same_on_each_connection() {
     let project = Project::new();
     let (mut db, actor, _) = item(&project);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             define(tx, &actor, &extra("", r#""a":{"type":"string"}"#))
         })
         .unwrap();
@@ -2347,7 +2397,7 @@ fn a_context_for_reading_refuses_writes() {
 }
 
 /// The defined and private tables that the program of `sql` opens, without any guard.
-fn opened_tables(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<BTreeSet<String>> {
+fn opened_tables(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<BTreeSet<TableName>> {
     let mut roots = BTreeMap::new();
     let mut statement = tx.prepare("SELECT rootpage, tbl_name FROM main.sqlite_schema")?;
     let mut rows = statement.query([])?;
@@ -2361,7 +2411,7 @@ fn opened_tables(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<BTreeSet<S
     while let Some(row) = rows.next()? {
         let (opcode, database): (String, i64) = (row.get(1)?, row.get(4)?);
         if matches!(opcode.as_str(), "OpenRead" | "ReopenIdx" | "OpenWrite") && database == 0 {
-            opened.insert(roots[&row.get::<_, i64>(3)?].to_ascii_lowercase());
+            opened.insert(TableName::from(roots[&row.get::<_, i64>(3)?].as_str()));
         }
     }
     Ok(opened)
@@ -2428,9 +2478,9 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
     let (mut db, _, definition) = item(&project);
     let other = owner(&mut db, "crm");
     db.store
-        .transaction(Duration::from_secs(8), |tx| define(tx, &other, &definition))
+        .transaction(GUARD, |tx| define(tx, &other, &definition))
         .unwrap();
-    let defined = ["sales.item", "crm.item"];
+    let defined = ["sales.item", "crm.item"].map(TableName::from);
     let private = [
         ("koapp_services", "name"),
         ("koapp_services", "digest"),
@@ -2442,8 +2492,10 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
         ("pragma_table_list", "name"),
     ];
     db.store
-        .transaction(Duration::from_secs(60), |tx| {
+        .transaction(Duration::from_secs(600), |tx| {
             insert(tx, A)?;
+            // One for all statements: it compiles the schema.
+            let streaming = QueryContext::new(tx)?;
             let forms = READS
                 .iter()
                 .map(|form| (form, false))
@@ -2456,8 +2508,8 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                 };
                 let text =
                     |table: &str, column: &str| form.replace('@', table).replace('#', column);
-                for name in defined {
-                    for table in spellings(name) {
+                for name in &defined {
+                    for table in spellings(name.as_str()) {
                         let sql = text(&table, "id");
                         for &mode in modes {
                             tx.execute_batch("SAVEPOINT form")?;
@@ -2468,10 +2520,7 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                             let result = result?;
                             assert!(opened.is_subset(&result.sources), "{sql}: {opened:?}");
                             assert!(
-                                result
-                                    .sources
-                                    .iter()
-                                    .all(|source| defined.contains(&source.as_str())),
+                                result.sources.iter().all(|source| defined.contains(source)),
                                 "{sql}"
                             );
                         }
@@ -2483,6 +2532,13 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                         for &mode in modes {
                             let run = || execute(tx, &statement(&sql, vec![]), mode);
                             assert!(run().is_err(), "{sql}");
+                            if mode == Mode::Watch {
+                                let streamed = streaming
+                                    .watch_rows(&statement(&sql, vec![]), &mut |_| {
+                                        std::ops::ControlFlow::Break(())
+                                    });
+                                assert!(streamed.is_err(), "rows: {sql}");
+                            }
                             PROGRAM_GUARD_OFF.set(true);
                             let by_name = run();
                             PROGRAM_GUARD_OFF.set(false);
@@ -2494,7 +2550,7 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                             if by_program.is_ok() {
                                 let opened = opened_tables(tx, &sql)?;
                                 assert!(
-                                    opened.iter().all(|table| defined.contains(&table.as_str())),
+                                    opened.iter().all(|table| defined.contains(table)),
                                     "program guard: {sql}: {opened:?}"
                                 );
                             }
@@ -2558,7 +2614,7 @@ fn the_program_check_accepts_the_text_that_runs_without_it() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             for sql in [
                 "; SELECT 1",
                 " ;; SELECT 1",
@@ -2619,7 +2675,7 @@ fn the_binary_table_functions_read_only_their_arguments() {
                 let project = Project::new();
                 let (mut db, ..) = item(&project);
                 db.store
-                    .transaction(Duration::from_secs(8), |tx| {
+                    .transaction(GUARD, |tx| {
                         let result = execute(tx, &statement(&sql, vec![]), mode)?;
                         assert_eq!(result.rows, [[Scalar::Integer(rows)]], "{sql}");
                         assert!(result.sources.is_empty(), "{sql}");
@@ -2631,7 +2687,7 @@ fn the_binary_table_functions_read_only_their_arguments() {
             let project = Project::new();
             let (mut db, ..) = item(&project);
             db.store
-                .transaction(Duration::from_secs(8), |tx| {
+                .transaction(GUARD, |tx| {
                     let columns = format!(
                         r#"SELECT key, type, atom, json(value) AS value
                            FROM {name}('{{"b":2}}') WHERE key IS NOT NULL"#
@@ -2666,7 +2722,7 @@ fn a_literal_after_an_operator_is_not_a_name() {
     let project = Project::new();
     let (mut db, ..) = item(&project);
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             let values = [
                 "a.value = 'rtree'",
                 "a.value <> 'koapp_x'",
@@ -2769,7 +2825,7 @@ fn a_row_id_is_the_default_of_the_id_column() {
         row_id_field("elsewhere")
     );
     let long = "A".repeat(63);
-    let budget = Duration::from_secs(8);
+    let budget = GUARD;
     db.store
         .transaction(budget, |tx| {
             define(
@@ -2918,7 +2974,7 @@ fn capture_and_watches_see_the_row_id_of_the_default() {
     let mut db = project.open();
     let actor = owner(&mut db, "sales");
     let mut registry = Registry::new(db.id());
-    let budget = Duration::from_secs(8);
+    let budget = GUARD;
     let peers = [std::num::NonZeroU64::MIN, std::num::NonZeroU64::MAX].map(Peer::new);
     db.store
         .transaction(budget, |tx| {
@@ -2994,7 +3050,7 @@ fn capture_and_watches_see_the_row_id_of_the_default() {
     let Changes::Tables(tables) = &changes else {
         panic!("expected images")
     };
-    let TableChanges::Keys { keys, .. } = &tables["sales.todo"] else {
+    let TableChanges::Keys { keys, .. } = &tables[&"sales.todo".into()] else {
         panic!("expected keys")
     };
     let Some(RowChange::Changed {
@@ -3014,7 +3070,7 @@ fn open_refuses_a_table_with_a_uuid_id_and_leaves_the_files() {
     let mut db = project.open();
     let service = owner(&mut db, "sales");
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             define(tx, &service, &rows_of("todo", &row_id_field("todo"), ""))
         })
         .unwrap();
@@ -3050,8 +3106,500 @@ fn open_refuses_a_table_with_a_uuid_id_and_leaves_the_files() {
     let before = files();
     let error = Database::open(&project.target()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
-    assert_eq!(error.to_string(), "invalid database data");
+    assert_eq!(error.to_string(), crate::storage::INCOMPATIBLE);
     assert_eq!(files(), before);
+}
+
+fn index(unique: bool, on: &[(&str, bool)], condition: Option<&str>) -> Index {
+    Index {
+        unique,
+        on: on
+            .iter()
+            .map(|&(field, desc)| IndexColumn {
+                field: field.to_owned(),
+                desc,
+            })
+            .collect(),
+        condition: condition.map(str::to_owned),
+    }
+}
+
+fn indexed(mut definition: Definition, mut indexes: Vec<Index>) -> Definition {
+    indexes.sort();
+    definition.indexes = indexes;
+    definition
+}
+
+fn try_define(db: &mut Database, service: &Service, definition: &Definition) -> Result<(), String> {
+    let mut outcome = None;
+    let _ = db.store.transaction(Duration::from_secs(8), |tx| {
+        let defined = define(tx, service, definition);
+        // The kind, and behind it the text for the app.
+        outcome = Some(defined.as_ref().map(drop).map_err(|error| match error {
+            rusqlite::Error::UserFunctionError(source) => {
+                match source.downcast_ref::<super::Refused>() {
+                    Some(refused) => format!("{}: {}", refused.kind, refused.text),
+                    None => error.to_string(),
+                }
+            }
+            error => error.to_string(),
+        }));
+        defined
+    });
+    outcome.unwrap()
+}
+
+/// The stored DDL of the secondary indexes.
+fn index_ddl(db: &mut Database) -> Vec<String> {
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            tx.prepare(
+                "SELECT sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL
+                 AND instr(name, '.') != 0 ORDER BY sql",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+        .unwrap()
+}
+
+fn run(db: &mut Database, sql: &str) {
+    db.store
+        .transaction(Duration::from_secs(8), |tx| exec(tx, sql))
+        .unwrap();
+}
+
+#[test]
+fn the_index_list_is_the_complete_set_of_a_table() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    let ascending = index(false, &[("title", false)], None);
+    let first = indexed(
+        plain.clone(),
+        vec![
+            ascending.clone(),
+            index(true, &[("title", true), ("id", false)], Some("title != ''")),
+        ],
+    );
+    try_define(&mut db, &service, &first).unwrap();
+    let ddl = index_ddl(&mut db);
+    assert_eq!(ddl.len(), 2, "{ddl:?}");
+    assert!(
+        ddl[1].ends_with(r#"("title" DESC, "id") WHERE title != ''"#),
+        "{ddl:?}"
+    );
+    run(
+        &mut db,
+        r#"INSERT INTO "sales.todo" (title) VALUES ('a'), ('a')"#,
+    );
+    try_define(&mut db, &service, &first).unwrap();
+
+    let unique = index(true, &[("title", false)], None);
+    let conflict = "SQL request conflicts with stored data";
+    let duplicates = indexed(plain.clone(), vec![unique.clone()]);
+    assert_eq!(
+        try_define(&mut db, &service, &duplicates).unwrap_err(),
+        format!("{conflict}: unique index on title: two rows have the same values")
+    );
+    assert_eq!(index_ddl(&mut db), ddl, "a refused change drops nothing");
+
+    let mut other_columns = indexed(plain.clone(), vec![ascending.clone()]);
+    other_columns.schema.required.retain(|name| name == "id");
+    assert_eq!(
+        try_define(&mut db, &service, &other_columns).unwrap_err(),
+        format!(
+            "{conflict}: table \"sales.todo\" exists: field \"title\" differs in whether it is \
+             required; a change of columns is not supported yet"
+        )
+    );
+
+    let mut annotated = indexed(plain.clone(), vec![ascending]);
+    annotated.schema.description = Some("d".into());
+    try_define(&mut db, &service, &annotated).unwrap();
+    assert_eq!(index_ddl(&mut db).len(), 1);
+
+    db.close().unwrap();
+    let mut db = project.open();
+    try_define(&mut db, &service, &annotated).unwrap();
+    try_define(&mut db, &service, &plain).unwrap();
+    assert_eq!(index_ddl(&mut db), Vec::<String>::new());
+    try_define(&mut db, &service, &duplicates).unwrap_err();
+    run(&mut db, r#"DELETE FROM "sales.todo""#);
+    try_define(&mut db, &service, &duplicates).unwrap();
+
+    // A new table with indexes, and a list in another order than the canonical one.
+    let mut reversed = indexed(
+        rows_of("note", &row_id_field("note"), ""),
+        vec![unique.clone(), index(false, &[("title", false)], None)],
+    );
+    try_define(&mut db, &service, &reversed).unwrap();
+    assert_eq!(index_ddl(&mut db).len(), 3);
+    reversed.indexes.reverse();
+    try_define(&mut db, &service, &reversed).unwrap_err();
+}
+
+#[test]
+fn the_condition_of_an_index_can_only_be_a_condition() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    run(&mut db, r#"INSERT INTO "sales.todo" (title) VALUES ('a')"#);
+    let with = |condition: &str| {
+        indexed(
+            plain.clone(),
+            vec![index(false, &[("title", false)], Some(condition))],
+        )
+    };
+    let deep = format!("title = {}1", "1+".repeat(5_000));
+    let nested = format!("title = {}1{}", "(".repeat(5_000), ")".repeat(5_000));
+    for condition in [
+        r#"1) ; DROP TABLE "sales.todo""#,
+        r#"1; DROP TABLE "sales.todo""#,
+        "1;",
+        "title = 'open",
+        "(1",
+        "1)",
+        r#"title = "no such column""#,
+        "title = (SELECT 1)",
+        "title IN (SELECT id FROM koapp_services)",
+        "title IN koapp_services",
+        "koapp_services.name = title",
+        "title = ?1",
+        "title = :name",
+        "random() > 0",
+        "title > new_id('a')",
+        "title > gen_random_uuid()",
+        "title > datetime('now')",
+        "title > CURRENT_TIMESTAMP",
+        "koapp_utf8(title)",
+        "to_uuid(title) IS NULL",
+        "to_timestamp(title) IS NULL",
+        "title != sqlite_version()",
+        "title != sqlite_source_id()",
+        "sqlite_compileoption_used(title)",
+        "title != sqlite_compileoption_get(0)",
+        "title != fts5_source_id()",
+        "changes() > 0",
+        "total_changes() > 0",
+        "last_insert_rowid() > 0",
+        "koapp_valid('{\"type\":\"string\"}', title)",
+        "load_extension(title)",
+        "no_such_function(title)",
+        "count(*) > 0",
+        "max(title) OVER () > 0",
+        "rowid > 0",
+        "title = 'a' COLLATE no_such_collation",
+        deep.as_str(),
+        nested.as_str(),
+    ] {
+        let refused = try_define(&mut db, &service, &with(condition)).unwrap_err();
+        assert!(
+            refused.starts_with("invalid SQL request: index on title: "),
+            "{condition}: {refused}"
+        );
+        assert_eq!(index_ddl(&mut db), Vec::<String>::new(), "{condition}");
+    }
+    let long = format!("title != '{}'", "x".repeat(20_000));
+    for condition in [
+        "title != '' AND length(title) < 10",
+        "title LIKE 'a%' OR title IS NULL",
+        "title /* inside */ = 'x;--'",
+        long.as_str(),
+        // Nothing follows a comment, so the stored text is the whole text.
+        "1 -- a comment",
+        "1 /* open",
+    ] {
+        try_define(&mut db, &service, &with(condition)).expect(condition);
+        db.close().unwrap();
+        db = project.open();
+        try_define(&mut db, &service, &with(condition)).expect(condition);
+    }
+}
+
+#[test]
+fn open_refuses_a_foreign_index_and_names_the_files_to_delete() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    db.close().unwrap();
+    let other = rusqlite::Connection::open(project.state().join("db")).unwrap();
+    // Without new_id, only an index can be made by another connection.
+    other
+        .execute(r#"CREATE INDEX extra ON "sales.todo" (title)"#, [])
+        .unwrap();
+    other.close().unwrap();
+    let error = Database::open(&project.target()).unwrap_err();
+    assert_eq!(error.to_string(), crate::storage::INCOMPATIBLE);
+}
+
+#[test]
+fn a_transaction_from_before_an_index_change_reads_on_and_cannot_write() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    run(&mut db, r#"INSERT INTO "sales.todo" (title) VALUES ('a')"#);
+    let other = second(&mut db);
+    let old = read(&other);
+    let count = r#"SELECT count(*) FROM "sales.todo""#;
+    let rows = |tx: &Transaction<'_>| tx.query_one(count, [], |row| row.get::<_, i64>(0));
+    assert_eq!(rows(&old).unwrap(), 1);
+    let indexes = vec![index(true, &[("title", false)], None)];
+    try_define(&mut db, &service, &indexed(plain, indexes)).unwrap();
+    run(&mut db, r#"INSERT INTO "sales.todo" (title) VALUES ('b')"#);
+    assert_eq!(rows(&old).unwrap(), 1);
+    let error = old.execute(r#"DELETE FROM "sales.todo""#, []).unwrap_err();
+    assert_eq!(
+        error.sqlite_error().map(|error| error.extended_code),
+        Some(rusqlite::ffi::SQLITE_BUSY_SNAPSHOT)
+    );
+}
+
+#[test]
+fn a_definition_that_is_no_json_is_damage_and_other_json_is_another_version() {
+    for (definition, text) in [
+        ("{", "invalid database data"),
+        (r#"{"name":"todo","later":1}"#, crate::storage::INCOMPATIBLE),
+    ] {
+        let project = Project::new();
+        let mut db = project.open();
+        let service = owner(&mut db, "sales");
+        try_define(
+            &mut db,
+            &service,
+            &rows_of("todo", &row_id_field("todo"), ""),
+        )
+        .unwrap();
+        db.close().unwrap();
+        let other = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        other
+            .execute("UPDATE koapp_definitions SET definition = ?1", [definition])
+            .unwrap();
+        other.close().unwrap();
+        let error = Database::open(&project.target()).unwrap_err();
+        assert_eq!(error.to_string(), text, "{definition}");
+    }
+}
+
+/// 256 tables with 650 indexes each, more than a definition has room for. Only the rows of
+/// the schema are written: SQLite takes too long to create so many indexes.
+#[test]
+fn the_names_of_the_largest_number_of_indexes_fit_the_budget() {
+    let project = Project::new();
+    let mut db = project.open();
+    let other = second(&mut db);
+    other.pragma_update(None, "writable_schema", true).unwrap();
+    let tx = write(&other);
+    tx.execute(
+        "WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i < 256 * 650 - 1)
+         INSERT INTO sqlite_schema SELECT 'index', printf('sales.t%d:%016x', i / 650, i),
+         printf('sales.%.55c%03d', 't', i / 650), i + 1000, NULL FROM c",
+        [],
+    )
+    .unwrap();
+    let schema = super::query::schema(&tx, BTreeMap::new()).unwrap();
+    assert!(schema.roots.len() > 256 * 650);
+}
+
+/// The texts for an app, one of each refusal.
+#[test]
+fn each_refusal_of_a_define_says_what_is_wrong() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    run(
+        &mut db,
+        r#"INSERT INTO "sales.todo" (title) VALUES ('secret'), ('secret')"#,
+    );
+    let mut said = |definition: &Definition| try_define(&mut db, &service, definition).unwrap_err();
+    let invalid = "invalid SQL request";
+    let conflict = "SQL request conflicts with stored data";
+    let other = |fields: &str| rows_of("note", &row_id_field("note"), fields);
+    let on_title = |unique, condition| {
+        indexed(
+            plain.clone(),
+            vec![index(unique, &[("title", false)], condition)],
+        )
+    };
+    let mut large = plain.clone();
+    large.schema.description = Some("d".repeat(33_000));
+    let mut changed = plain.clone();
+    changed.schema.properties.remove("title");
+    changed.schema.required.retain(|name| name != "title");
+    for (definition, kind, text) in [
+        (
+            rows_of("Note", &row_id_field("todo"), ""),
+            invalid,
+            r#"field "id": must be the required row id of the table: id: id("Note")"#,
+        ),
+        (
+            other(r#","a":{"type":"string","pattern":"x+"}"#),
+            invalid,
+            r#"field "a": keyword "pattern" is not supported, only "\S" and the row id pattern of a table"#,
+        ),
+        (
+            other(r#","a-b":{"type":"string"}"#),
+            invalid,
+            r#"field name "a-b" must be a letter or _, then letters, digits and _, at most 63"#,
+        ),
+        (
+            large,
+            invalid,
+            "the definition is too large, the limit is 32 KiB",
+        ),
+        (
+            changed,
+            conflict,
+            r#"table "sales.todo" exists: field "title" is missing; a change of columns is not supported yet"#,
+        ),
+        (
+            indexed(plain.clone(), vec![index(false, &[("nope", false)], None)]),
+            invalid,
+            r#"index on nope: "nope" is not a field of the table"#,
+        ),
+        (
+            on_title(false, Some("nope > 1")),
+            invalid,
+            r#"index on title: no such column: nope, in where "nope > 1""#,
+        ),
+        (
+            on_title(false, Some("title > random()")),
+            invalid,
+            r#"index on title: function random is not available, in where "title > random()""#,
+        ),
+        (
+            on_title(false, Some("title IN (SELECT name FROM koapp_services)")),
+            invalid,
+            r#"index on title: subqueries prohibited in partial index WHERE clauses, in where "title IN (SELECT name FROM koapp_services)""#,
+        ),
+        (
+            on_title(true, None),
+            conflict,
+            "unique index on title: two rows have the same values",
+        ),
+        (
+            on_title(false, Some("length(zeroblob(20000000)) > 1")),
+            invalid,
+            r#"index on title: string or blob too big, in where "length(zeroblob(20000000)) > 1""#,
+        ),
+    ] {
+        assert_eq!(said(&definition), format!("{kind}: {text}"));
+    }
+    // 255 copies without a compile of the schema for each, which `define` would do.
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            for n in 1..256 {
+                let values = [
+                    format!("sales.t{n}"),
+                    format!("new_id('t{n}')"),
+                    format!("^t{n}_"),
+                    format!("\"t{n}\""),
+                ];
+                let ddl: String = tx.query_one(
+                    "SELECT replace(replace(replace(sql, 'sales.todo', ?1),
+                     'new_id(''todo'')', ?2), '^todo_', ?3)
+                     FROM sqlite_schema WHERE name = 'sales.todo'",
+                    [&values[0], &values[1], &values[2]],
+                    |row| row.get(0),
+                )?;
+                tx.execute(&ddl, [])?;
+                tx.execute(
+                    "INSERT INTO koapp_definitions SELECT ?1, service_name, service_id,
+                     replace(replace(definition, '\"todo\"', ?3), '^todo_', ?2)
+                     FROM koapp_definitions WHERE source = 'sales.todo'",
+                    [&values[0], &values[2], &values[3]],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        try_define(&mut db, &service, &other("")).unwrap_err(),
+        format!("{invalid}: too many tables, the limit is 256")
+    );
+}
+
+#[test]
+fn an_index_change_empties_the_verdicts() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    let other = second(&mut db);
+    let pool = crate::storage::transactions::Pool::open(&mut db).unwrap();
+    let store = db.store.schema.clone();
+    let sql = r#"SELECT title FROM "sales.todo" ORDER BY title"#;
+    let todo = sources(&["sales.todo"]);
+    let with_index = indexed(plain.clone(), vec![index(false, &[("title", false)], None)]);
+    for definition in [&plain, &with_index, &plain] {
+        try_define(&mut db, &service, definition).unwrap();
+        latest(&store, &read(&db.store.connection));
+        let check =
+            |connection: &rusqlite::Connection| counted(&store, &read(connection), sql, vec![]);
+        // A change gives a new schema, so the first run checks the program again.
+        assert_eq!(check(&db.store.connection), (todo.clone(), 0, 1));
+        for connection in [&db.store.connection, &other, pool.connection()] {
+            assert_eq!(check(connection), (todo.clone(), 1, 0));
+        }
+    }
+    pool.close().unwrap();
+}
+
+/// The connection has the schema of before, and the root page of its index is now of another
+/// table. Its check of a program must not read it so.
+#[test]
+fn a_stale_connection_records_the_tables_of_the_new_indexes() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let todo = rows_of("todo", &row_id_field("todo"), "");
+    let note = rows_of("note", &row_id_field("note"), "");
+    let by_title = |definition: &Definition| {
+        indexed(
+            definition.clone(),
+            vec![index(false, &[("title", false)], None)],
+        )
+    };
+    try_define(&mut db, &service, &note).unwrap();
+    try_define(&mut db, &service, &by_title(&todo)).unwrap();
+    let stale = second(&mut db);
+    let store = db.store.schema.clone();
+    let sql = r#"SELECT title FROM "sales.todo" ORDER BY title"#;
+    let only_todo = sources(&["sales.todo"]);
+    latest(&store, &read(&db.store.connection));
+    for connection in [&db.store.connection, &stale] {
+        assert_eq!(counted(&store, &read(connection), sql, vec![]).0, only_todo);
+    }
+    let root = |db: &Database, table: &str| -> i64 {
+        db.store
+            .connection
+            .query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE tbl_name = ?1 AND sql LIKE 'CREATE INDEX%'",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let freed = root(&db, "sales.todo");
+    try_define(&mut db, &service, &todo).unwrap();
+    try_define(&mut db, &service, &by_title(&note)).unwrap();
+    assert_eq!(root(&db, "sales.note"), freed);
+    // The store has the new schema, so the stale connection does not read it itself.
+    latest(&store, &read(&db.store.connection));
+    for (connection, hits) in [(&stale, 0), (&db.store.connection, 1), (&stale, 1)] {
+        let (found, hit, miss) = counted(&store, &read(connection), sql, vec![]);
+        assert_eq!((found, hit, miss), (only_todo.clone(), hits, 1 - hits));
+    }
 }
 
 #[test]
@@ -3066,7 +3614,7 @@ fn a_refused_row_id_has_a_text_without_the_value() {
         row_id_field("event")
     );
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
+        .transaction(GUARD, |tx| {
             define(tx, &service, &rows_of("todo", &row_id_field("todo"), &fields))?;
             define(tx, &service, &rows_of("Todo_item", &row_id_field("todo_item"), ""))?;
             let schema = compiled(tx);
@@ -3097,7 +3645,7 @@ fn a_refused_row_id_has_a_text_without_the_value() {
             let item = r#"INSERT INTO "sales.todo_item" (id, title) VALUES ($1, 'a')"#;
             let item_text = |got: &str| {
                 Some(format!(
-                    "sales.todo_item.id: expected an id of \"todo_item\" (todo_item_ and 20 characters), got {got}"
+                    "sales.Todo_item.id: expected an id of \"todo_item\" (todo_item_ and 20 characters), got {got}"
                 ))
             };
             assert_eq!(
@@ -3124,4 +3672,342 @@ fn a_refused_row_id_has_a_text_without_the_value() {
         })
         .unwrap();
     db.close().unwrap();
+}
+
+/// `sales.Todo` and `sales.Note`, declared with a capital.
+fn declared(db: &mut Database) -> (Service, Definition, Definition) {
+    let service = owner(db, "sales");
+    let fields = r#","n":{"type":"integer","minimum":0}"#;
+    let todo = rows_of("Todo", &row_id_field("todo"), fields);
+    let note = rows_of("Note", &row_id_field("note"), "");
+    try_define(db, &service, &todo).unwrap();
+    try_define(db, &service, &note).unwrap();
+    (service, todo, note)
+}
+
+/// Each row of the schema and of the definitions.
+fn catalog_text(db: &mut Database) -> Vec<String> {
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            tx.prepare(
+                "SELECT concat_ws('|', type, name, tbl_name, sql) FROM sqlite_schema
+                 UNION ALL SELECT concat_ws('|', source, definition) FROM koapp_definitions",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_name_that_differs_only_in_case_is_refused() {
+    let project = Project::new();
+    let mut db = project.open();
+    let (service, todo, _) = declared(&mut db);
+    let before = catalog_text(&mut db);
+    for (name, title) in [("todo", None), ("TODO", Some("Only a title"))] {
+        let mut other = todo.clone();
+        other.name = name.into();
+        other.schema.title = title.map(str::to_owned);
+        assert_eq!(
+            try_define(&mut db, &service, &other).unwrap_err(),
+            format!(
+                "SQL request conflicts with stored data: table \"sales.Todo\" exists: \
+                 \"{name}\" differs from its name only in case"
+            )
+        );
+        assert_eq!(catalog_text(&mut db), before);
+    }
+    // The key of the definitions takes no second spelling either.
+    let error = db
+        .store
+        .connection
+        .execute(
+            "INSERT INTO koapp_definitions SELECT upper(source), service_name, service_id,
+             definition FROM koapp_definitions WHERE source = 'sales.Todo'",
+            [],
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "UNIQUE constraint failed: koapp_definitions.source"
+    );
+}
+
+/// What the bundled SQLite tells the authorizer and writes into the schema.
+#[test]
+fn sqlite_gives_the_declared_spelling_except_for_an_empty_read() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{Arc, Mutex};
+
+    let project = Project::new();
+    let mut db = project.open();
+    declared(&mut db);
+    let connection = second(&mut db);
+    let seen = Arc::new(Mutex::new(BTreeSet::<(String, Option<String>)>::new()));
+    let log = Arc::clone(&seen);
+    connection
+        .authorizer(Some(move |ctx: AuthContext<'_>| {
+            use AuthAction::*;
+            if let Read { table_name, .. }
+            | Insert { table_name }
+            | Update { table_name, .. }
+            | Delete { table_name } = ctx.action
+                && table_name.contains('.')
+            {
+                let database = ctx.database_name.map(str::to_owned);
+                log.lock().unwrap().insert((table_name.into(), database));
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    let main = Some("main".to_owned());
+    for (sql, table, database) in [
+        (r#"SELECT TITLE FROM "SALES.TODO""#, "sales.Todo", &main),
+        (
+            r#"INSERT INTO "SALES.TODO" (title) VALUES ('a')"#,
+            "sales.Todo",
+            &main,
+        ),
+        (
+            r#"UPDATE "sales.TODO" SET TITLE = 'b'"#,
+            "sales.Todo",
+            &main,
+        ),
+        (r#"DELETE FROM "Sales.todo" WHERE 0"#, "sales.Todo", &main),
+        (r#"SELECT count(*) FROM "SALES.TODO""#, "SALES.TODO", &None),
+    ] {
+        seen.lock().unwrap().clear();
+        connection.prepare(sql).unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            BTreeSet::from([(table.to_owned(), database.clone())]),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn errors_and_indexes_show_the_declared_spelling() {
+    let project = Project::new();
+    let mut db = project.open();
+    let (service, todo, _) = declared(&mut db);
+    let unique = indexed(todo, vec![index(true, &[("title", false)], None)]);
+    try_define(&mut db, &service, &unique).unwrap();
+    db.close().unwrap();
+    let mut db = project.open();
+    assert!(
+        index_ddl(&mut db)
+            .iter()
+            .any(|ddl| ddl.contains("ON \"sales.Todo\""))
+    );
+    run(&mut db, r#"INSERT INTO "SALES.TODO" (title) VALUES ('a')"#);
+    for (sql, text) in [
+        (
+            r#"INSERT INTO "SALES.TODO" (title) VALUES ('a')"#,
+            "UNIQUE constraint failed: sales.Todo.title",
+        ),
+        (
+            r#"INSERT INTO "SALES.TODO" (n) VALUES (1)"#,
+            "NOT NULL constraint failed: sales.Todo.title",
+        ),
+        (
+            r#"INSERT INTO "SALES.TODO" (title, n) VALUES ('b', -1)"#,
+            "field \"n\" of table \"sales.Todo\"",
+        ),
+        (
+            r#"INSERT INTO "SALES.TODO" (id, title) VALUES ('x', 'b')"#,
+            "sales.Todo.id: expected an id of \"todo\"",
+        ),
+    ] {
+        let error = db
+            .store
+            .transaction(Duration::from_secs(8), |tx| {
+                let error = execute(tx, &statement(sql, vec![]), Mode::Execute).unwrap_err();
+                Ok(error.to_string())
+            })
+            .unwrap();
+        assert!(error.contains(text), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn watches_in_any_spelling_follow_a_write_of_another_service() {
+    use crate::storage::watch::{Next, WatchPlan};
+    use ko_wire::protocol::tools::data::Outcome;
+
+    let project = Project::new();
+    let mut db = project.open();
+    declared(&mut db);
+    let other = owner(&mut db, "crm");
+    let mut registry = Registry::new(db.id());
+    let peer = Peer::new(std::num::NonZeroU64::MIN);
+    let budget = Duration::from_secs(8);
+    run(&mut db, r#"INSERT INTO "sales.Note" (title) VALUES ('a')"#);
+    let tables = BTreeSet::from([TableName::from("sales.Todo")]);
+    let mut watches = Vec::new();
+    for sql in [
+        r#"SELECT id, title FROM "sales.Todo" ORDER BY id"#,
+        r#"SELECT id, title FROM "SALES.TODO" ORDER BY id"#,
+        r#"SELECT lower(title) AS t FROM "SALES.todo" ORDER BY t"#,
+        r#"SELECT count(*) AS c FROM "SALES.TODO""#,
+        r#"SELECT title FROM "sales.NOTE" JOIN "SALES.TODO" USING (title)"#,
+    ] {
+        let query = statement(sql, vec![]);
+        let (outcome, sources) = db
+            .store
+            .transaction(budget, |tx| {
+                let outcome = registry
+                    .watch(tx, &compiled(tx), peer, &other, query.clone())
+                    .map_err(|_| crate::storage::function_error("watch failed"))?;
+                Ok((outcome, execute(tx, &query, Mode::Watch)?.sources))
+            })
+            .unwrap();
+        let Outcome::Reset { watch, version, .. } = outcome else {
+            panic!("{sql}")
+        };
+        let found = sources.iter().filter(|name| tables.contains(*name));
+        // The spelling of the schema, not of the statement.
+        assert_eq!(
+            found.map(TableName::as_str).collect::<Vec<_>>(),
+            ["sales.Todo"],
+            "{sql}"
+        );
+        watches.push((sql, watch, version));
+    }
+    let plans: BTreeSet<_> = watches
+        .iter()
+        .map(|&(_, watch, _)| registry.plan(peer, watch).unwrap() == WatchPlan::Incremental)
+        .collect();
+    assert_eq!(plans, BTreeSet::from([false, true]));
+    let command = statement(r#"INSERT INTO "SaLeS.tOdO" (title) VALUES ('a')"#, vec![]);
+    let (changes, _) = db
+        .sealed_write(
+            budget,
+            &other,
+            &mut registry,
+            (CapturePlan::default(), Some(Write::One(&command))),
+            Observer::OFF,
+            Ok::<_, ()>,
+        )
+        .ok()
+        .unwrap()
+        .capture
+        .unwrap();
+    let captured = changes.key_sets();
+    assert_eq!(
+        captured.keys().map(TableName::as_str).collect::<Vec<_>>(),
+        ["sales.Todo"]
+    );
+    registry.commit(changes);
+    for (sql, watch, version) in watches {
+        let next = db
+            .store
+            .transaction(budget, |tx| {
+                registry
+                    .next(tx, &compiled(tx), peer, watch, Some(version))
+                    .map_err(|_| crate::storage::function_error("watch refresh failed"))
+            })
+            .unwrap();
+        assert!(matches!(next, Next::Ready(_)), "{sql}: {next:?}");
+    }
+}
+
+#[test]
+fn a_private_table_in_another_spelling_stays_refused_by_each_guard() {
+    use super::query::{NAME_GUARD_OFF, PROGRAM_GUARD_OFF};
+
+    let project = Project::new();
+    let mut db = project.open();
+    declared(&mut db);
+    let store = db.store.schema.clone();
+    let connection = second(&mut db);
+    // Only a read transaction stores the schema, and with it the verdicts.
+    latest(&store, &read(&connection));
+    let tx = &read(&connection);
+    for sql in [
+        r#"SELECT id FROM "Koapp_Definitions""#,
+        r#"SELECT count(*) FROM "KOAPP_DATABASE""#,
+        r#"SELECT count(*) FROM "Koapp_Services""#,
+        r#"SELECT count(*) FROM "SQLITE_SCHEMA""#,
+        r#"SELECT count(*) FROM "SALES.TODO", "KOAPP_TOOLS""#,
+        r#"SELECT title FROM "SALES.TODO" JOIN "KOAPP_SERVICES" USING (title)"#,
+    ] {
+        // With no guard off, then with each of the two off alone.
+        for off in [None, Some(&PROGRAM_GUARD_OFF), Some(&NAME_GUARD_OFF)] {
+            if let Some(guard) = off {
+                guard.set(true);
+            }
+            // The second call can find what the first one stored.
+            let found = [(); 2].map(|()| counted(&store, tx, sql, vec![]).0);
+            let watched = execute(tx, &statement(sql, vec![]), Mode::Watch);
+            if let Some(guard) = off {
+                guard.set(false);
+            }
+            assert_eq!(found, [None, None], "{sql}");
+            assert!(watched.is_err(), "{sql}");
+        }
+    }
+}
+
+#[test]
+fn two_spellings_have_the_declared_sources_on_a_miss_and_on_a_hit() {
+    use super::query::{NAME_GUARD_OFF, PROGRAM_GUARD_OFF};
+
+    let project = Project::new();
+    let mut db = project.open();
+    declared(&mut db);
+    let store = db.store.schema.clone();
+    let connection = second(&mut db);
+    // Only a read transaction stores the schema, and with it the verdicts.
+    latest(&store, &read(&connection));
+    let todo: &[&str] = &["sales.Todo"];
+    let both: &[&str] = &["sales.Note", "sales.Todo"];
+    let tx = &read(&connection);
+    for (texts, expected) in [
+        (
+            [
+                r#"SELECT title FROM "sales.Todo""#,
+                r#"SELECT title FROM "SALES.TODO""#,
+            ],
+            todo,
+        ),
+        (
+            [
+                r#"SELECT count(*) FROM "sales.Todo""#,
+                r#"SELECT count(*) FROM "SALES.TODO""#,
+            ],
+            todo,
+        ),
+        (
+            [
+                r#"SELECT title FROM "sales.Todo" JOIN "sales.Note" USING (title)"#,
+                r#"SELECT title FROM "SALES.TODO" JOIN "sales.NOTE" USING (title)"#,
+            ],
+            both,
+        ),
+    ] {
+        // With the program guard off, no run uses the verdicts.
+        for (off, runs) in [
+            (None, [(0, 1), (1, 0)]),
+            (Some(&NAME_GUARD_OFF), [(1, 0), (1, 0)]),
+            (Some(&PROGRAM_GUARD_OFF), [(0, 0), (0, 0)]),
+        ] {
+            for sql in texts {
+                if let Some(guard) = off {
+                    guard.set(true);
+                }
+                let found = [(); 2].map(|()| counted(&store, tx, sql, vec![]));
+                if let Some(guard) = off {
+                    guard.set(false);
+                }
+                for ((sources, hits, misses), run) in found.into_iter().zip(runs) {
+                    let sources = sources.unwrap();
+                    let names = sources.iter().map(TableName::as_str);
+                    assert_eq!(names.collect::<Vec<_>>(), expected, "{sql}");
+                    assert_eq!((hits, misses), run, "{sql}");
+                }
+            }
+        }
+    }
 }

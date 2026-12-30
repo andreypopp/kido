@@ -63,4 +63,6 @@ export function matchesTx(operationType: TxOperation["type"], outcome: TxOutcome
   return outcomes[operationType] === outcome.type;
 }
 
+/** The broker ends a transaction which is silent this long while another one waits for its lock. */
+export const silenceMs = 10_000;
 export const expiredMessage = "The transaction ended because it was idle. Nothing was saved. Do slow work before transact(), and use tx.execute inside it.";

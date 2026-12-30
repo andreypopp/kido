@@ -1,3 +1,4 @@
+use crate::TableName;
 use crate::ivm_plan::{ColumnSpec, INTEGERS, Kind, SourceSpec};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,7 +12,7 @@ pub(super) fn union<'a>(sources: impl Iterator<Item = &'a SourceSpec>) -> Vec<So
         columns: BTreeMap<&'a str, &'a ColumnSpec>,
         invalid: bool,
     }
-    let mut union = BTreeMap::<&str, Union<'_>>::new();
+    let mut union = BTreeMap::<&TableName, Union<'_>>::new();
     for spec in sources {
         let source = union.entry(&spec.name).or_default();
         let Some(primary) = primary(spec) else {
@@ -41,7 +42,7 @@ pub(super) fn union<'a>(sources: impl Iterator<Item = &'a SourceSpec>) -> Vec<So
                 .binary_search_by(|column| column.name.cmp(&primary.name))
                 .ok()?;
             Some(SourceSpec {
-                name: name.to_owned(),
+                name: name.clone(),
                 columns,
                 primary_key,
             })
@@ -71,16 +72,11 @@ pub(super) struct Layout<'a> {
 
 impl<'a> Layout<'a> {
     pub(super) fn new(
-        name: &str,
+        name: &TableName,
         spec: &'a SourceSpec,
         keys: &'a BTreeMap<String, RowChange>,
-        work: &mut usize,
     ) -> Option<Self> {
-        let bytes = spec.columns.iter().fold(0_usize, |bytes, column| {
-            bytes.saturating_add(64).saturating_add(column.name.len())
-        });
-        *work = work.checked_sub(bytes)?;
-        if spec.name != name
+        if spec.name != *name
             || !unique_names(spec.columns.iter().map(|column| column.name.as_str()))
         {
             return None;
@@ -112,7 +108,7 @@ impl<'a> Layout<'a> {
             .collect()
     }
 
-    pub(super) fn row(&self, id: &str, work: &mut usize) -> Option<Option<&'a [Scalar]>> {
+    pub(super) fn row(&self, id: &str) -> Option<Option<&'a [Scalar]>> {
         let row = match self.keys.get(id)? {
             RowChange::Changed {
                 after: Image::Row(row),
@@ -132,8 +128,6 @@ impl<'a> Layout<'a> {
         if row.len() != spec.columns.len() {
             return None;
         }
-        // Value types and text lengths can be checked without copying the text.
-        *work = work.checked_sub(row.len().saturating_mul(64).saturating_add(id.len()))?;
         if !matches!(row.get(spec.primary_key), Some(Scalar::Text(key)) if key == id)
             || !row
                 .iter()

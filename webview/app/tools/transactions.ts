@@ -25,7 +25,7 @@ export interface TransactionContext extends ScopedOperations {
 
 export interface TransactionPort {
   readonly signal: AbortSignal;
-  /** Only Node has one. A page relies on the time limit of the broker. */
+  /** The one of a page covers only the part of the callback before its first `await`. */
   readonly guard?: Guard;
   request(op: TxOperation, signal?: AbortSignal): Promise<TxOutcome>;
   operations(signal: AbortSignal, current: () => TxHandle | undefined): ScopedOperations;
@@ -53,17 +53,48 @@ export function outerOperations(guard: Guard | undefined, { execute, call }: Pic
   };
 }
 
+export function outerData(guard: Guard | undefined, { executeBatch, watch }: Pick<DataClient, "executeBatch" | "watch">) {
+  return {
+    async executeBatch(...args: Parameters<DataClient["executeBatch"]>) {
+      refuseInside(guard, "Use tx.execute for each statement inside transact().");
+      return executeBatch(...args);
+    },
+    watch<R>(...args: Parameters<DataClient["watch"]>) {
+      refuseInside(guard, "Start a watch outside of transact().");
+      return watch<R>(...args);
+    },
+  };
+}
+
 export function transactionClient(port: TransactionPort) {
   const { guard } = port;
 
-  async function participate<T>(tx: TxHandle, parent: AbortSignal, work: Work<T>): Promise<T> {
+  async function participate<T>(tx: TxHandle, parent: AbortSignal, work: Work<T>,
+    scoped = (signal: AbortSignal) => port.operations(signal, () => tx)): Promise<T> {
     const scope = new AbortController();
     const signal = AbortSignal.any([parent, scope.signal]);
     let close: (() => void) | undefined;
     try {
       return await interruptible(signal, () => {
-        const { execute, call, client } = port.operations(signal, () => tx);
-        const run = () => work({ signal, execute, call, client } as Transaction);
+        const operations = scoped(signal);
+        const started: Promise<unknown>[] = [];
+        const track = <A extends unknown[], R>(operation: (...args: A) => Promise<R>) => (...args: A) => {
+          const promise = operation(...args);
+          // Nothing awaits it if the callback throws.
+          promise.catch(() => {});
+          started.push(promise);
+          return promise;
+        };
+        const execute = track(operations.execute) as ScopedOperations["execute"];
+        const call = track(operations.call) as Operations["call"];
+        const client = <T>(service: string) => clientProxy<T>(call, service);
+        const run = async () => {
+          const result = await work({ signal, execute, call, client } as Transaction);
+          // Also one which the callback did not await or caught: its failure fails the transaction.
+          // The loop also sees one which unawaited code starts during the wait.
+          for (const promise of started) await promise;
+          return result;
+        };
         if (!guard) return run();
         return guard.enter(end => {
           close = end;
@@ -112,14 +143,28 @@ export function transactionClient(port: TransactionPort) {
     return own(combine(port.signal, options), work, options?.readOnly === true);
   }
 
-  function invocation(id: InvocationId, inherited: TxHandle | undefined, parent: AbortSignal, inheritedReadOnly = false) {
+  /** `failed` gets the error of each statement, with the stack of the code which ran it. */
+  function invocation(id: InvocationId, inherited: TxHandle | undefined, parent: AbortSignal, inheritedReadOnly = false,
+    failed?: (error: Error, stack?: string) => void) {
     const scope = new AbortController();
     const lifetime = AbortSignal.any([port.signal, parent]);
     const signal = AbortSignal.any([lifetime, scope.signal]);
     let running: Promise<unknown> | undefined;
     let finishing = false;
+    const operations = (signal: AbortSignal) => {
+      const own = port.operations(signal, () => inherited);
+      if (!failed) return own;
+      const execute = ((...args) => {
+        const { stack } = new Error();
+        const result = own.execute(...args);
+        // Before the code which ran it sees the error.
+        result.catch(error => failed(error, stack));
+        return result;
+      }) as ScopedOperations["execute"];
+      return { ...own, execute };
+    };
     const context: TransactionContext = {
-      ...outerOperations(guard, port.operations(signal, () => inherited)),
+      ...outerOperations(guard, operations(signal)),
       signal,
       transact<T>(work: Work<T>, options?: TransactOptions): Promise<T> {
         const pending = (async () => {
@@ -130,7 +175,7 @@ export function transactionClient(port: TransactionPort) {
           const workSignal = combine(signal, options);
           const task = inherited === undefined
             ? own(workSignal, work, options?.readOnly === true, id)
-            : participate(inherited, workSignal, work).catch(error => {
+            : participate(inherited, workSignal, work, operations).catch(error => {
               // There is no savepoint: the whole transaction of the caller ends.
               scope.abort(error);
               throw error;
