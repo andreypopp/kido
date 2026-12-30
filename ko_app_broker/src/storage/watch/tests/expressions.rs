@@ -453,3 +453,26 @@ fn a_constant_that_sqlite_reads_as_a_column_goes_to_sqlite() {
         from_empty(text, &rows, WatchPlan::Sqlite);
     }
 }
+
+/// COLLATE and the JSON subtype count for each expression apart.
+#[test]
+fn collate_and_json_beside_a_replaced_span_run_on_a_plan() {
+    let rows = [
+        insert(1, "a", 1, "6", "1.0", "'{\"a\":1}'", 1),
+        insert(2, "B", 0, "2", "2.0", "'[2]'", 1),
+    ];
+    for text in [
+        "SELECT json_extract(note, '$.a') a, count(*) + 1 FROM item GROUP BY a ORDER BY a",
+        "SELECT json_valid(title) v, count(*) + 1 FROM item GROUP BY v ORDER BY v",
+        "SELECT json_valid(title) v, min(qty) + 1 m FROM item GROUP BY v ORDER BY min(qty) + 1, v",
+        "SELECT title, count(*) + 1 FROM item GROUP BY title
+         HAVING title = 'b' COLLATE NOCASE ORDER BY title",
+    ] {
+        from_empty(text, &rows, WatchPlan::Incremental);
+    }
+    from_empty(
+        "SELECT json_array(count(*) + 1) FROM item",
+        &rows,
+        WatchPlan::Sqlite,
+    );
+}

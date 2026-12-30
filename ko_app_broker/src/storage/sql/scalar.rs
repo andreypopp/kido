@@ -441,6 +441,27 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Whether an input column in `text` could change what the text gives.
+fn loses(program: &Program, text: &str) -> bool {
+    let has = |wanted: &dyn Fn(&str) -> bool| words(text).any(wanted);
+    let is = |name: &str| has(&|word| word.eq_ignore_ascii_case(name));
+    // A replaced aggregate or subquery has no collation, but an input column has BINARY.
+    let collation = is("collate") && is(ALIAS);
+    // An input column has no JSON subtype, but the value that it replaces can have one.
+    let subtype = has(&|word| {
+        word.eq_ignore_ascii_case("subtype")
+            || word
+                .get(..4)
+                .is_some_and(|start| start.eq_ignore_ascii_case("json"))
+    });
+    collation
+        || subtype
+            && program
+                .inputs
+                .iter()
+                .any(|input| input.affinity == Affinity::None && is(&input.name))
+}
+
 /// The statement, the statement that probes for an aggregate, and the number of aliases.
 fn text(program: &Program) -> Option<(String, String, usize)> {
     let texts = || texts(program);
@@ -451,25 +472,7 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
     if uses_time(program) && has_clock_word(program) {
         return None;
     }
-    // A replaced aggregate or subquery has no collation, but an input column has BINARY.
-    if program.inputs.iter().any(|input| input.alias == ALIAS)
-        && has_word(program, |word| word.eq_ignore_ascii_case("collate"))
-    {
-        return None;
-    }
-    // An input column has no JSON subtype, but the value that it replaces can have one.
-    let subtype = |word: &str| {
-        word.eq_ignore_ascii_case("subtype")
-            || word
-                .get(..4)
-                .is_some_and(|start| start.eq_ignore_ascii_case("json"))
-    };
-    if program
-        .inputs
-        .iter()
-        .any(|input| input.affinity == Affinity::None)
-        && has_word(program, subtype)
-    {
+    if texts().any(|text| loses(program, text)) {
         return None;
     }
     let same = |a: &Input, b: &Input| {
@@ -959,7 +962,6 @@ mod tests {
                 None,
                 &["koapp_ivm.v0:n"],
             ),
-            (&["'collate'"], None, &["koapp_ivm.v0:t"]),
         ];
         for (expressions, filter, names) in refused {
             let result = Evaluator::new(&[program(expressions, *filter, names)], later());
@@ -1037,6 +1039,31 @@ mod tests {
             &["koapp_ivm.collated:n"],
         );
         Evaluator::new(&[words, collated], later()).unwrap();
+    }
+
+    #[test]
+    fn collate_and_json_count_for_each_expression_apart() {
+        fn accepted(expressions: &[&str], filter: Option<&str>) -> bool {
+            text(&program(expressions, filter, &["t.a:t", "koapp_ivm.v0:n"])).is_some()
+        }
+        for (other, span) in [
+            (r#"json_valid("t"."a")"#, r#""koapp_ivm"."v0" + 1"#),
+            (r#""t"."a" = 'a' COLLATE NOCASE"#, r#"KOAPP_IVM.V0 + 1"#),
+        ] {
+            assert!(accepted(&[other, span], None), "{other} {span}");
+            assert!(accepted(&[other], Some(span)), "{other} {span}");
+            assert!(accepted(&[span], Some(other)), "{other} {span}");
+            let both = format!("({other}) + ({span})");
+            assert!(!accepted(&[&both], None), "{both}");
+            assert!(!accepted(&["1"], Some(&both)), "{both}");
+        }
+        for both in [
+            r#""json_quote"(koapp_ivm.v0)"#,
+            r#"[JSON_QUOTE]("KOAPP_IVM"."v0")"#,
+            r#"subtype("koapp_ivm"."v0")"#,
+        ] {
+            assert!(!accepted(&[both], None), "{both}");
+        }
     }
 
     /// What the bundled SQLite does. `COLLATE` with a replaced span is refused in any case.
