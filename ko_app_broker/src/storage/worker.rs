@@ -1105,7 +1105,78 @@ mod tests {
         let got = said(&mut link, peer, wire::data::Operation::Watch { statement });
         assert_eq!(got, (Refused, Some("a watch can only read".to_owned())));
         let long = seen.last().unwrap();
-        assert!(long.1.starts_with("no such column: \"é") && long.1.len() > 1000);
+        assert!(long.1.starts_with("no such column: \"é") && long.1.len() > 980);
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+    }
+
+    #[test]
+    fn a_batch_has_no_count_of_statements() {
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"},"label":{"type":"string","minLength":2}},"required":["id","label"]}}"#).unwrap();
+        execute_data(
+            &mut link,
+            peer,
+            wire::data::Operation::Define { definition },
+        )
+        .unwrap();
+        let batch = |statements| wire::data::Operation::ExecuteBatch { statements };
+        let insert = text_of(r#"INSERT INTO "example.item" (label) VALUES ('aa')"#);
+        let count = |link: &mut data::DataLink| {
+            let op = statement(r#"SELECT count(*) FROM "example.item""#);
+            let Ok(wire::data::Outcome::Executed { result }) = execute_data(link, peer, op) else {
+                panic!("expected rows")
+            };
+            protocol::json(&result.rows[0])
+        };
+        let mut statements = vec![insert.clone(); 1_000];
+        let Ok(wire::data::Outcome::Batch { results }) =
+            execute_data(&mut link, peer, batch(statements.clone()))
+        else {
+            panic!("expected a batch")
+        };
+        assert_eq!(results.len(), 1_000);
+        let saved = count(&mut link);
+        statements[899] = text_of(r#"INSERT INTO "example.item" (label) VALUES ('b')"#);
+        assert_eq!(
+            said(&mut link, peer, batch(statements)),
+            (
+                data::Failure::Conflict,
+                Some("statement 900: CHECK constraint failed: field \"label\" of table \"example.item\"".to_owned())
+            )
+        );
+        assert_eq!(count(&mut link), saved);
+        // The results do not fit their budget: an error, and the link stays.
+        let (kind, text) = said(
+            &mut link,
+            peer,
+            batch(vec![text_of("SELECT hex(zeroblob(1000))"); 1_000]),
+        );
+        assert_eq!(kind, data::Failure::Invalid);
+        assert!(
+            text.unwrap()
+                .ends_with("the result is larger than 8 MiB; read or write fewer rows at a time")
+        );
+        let end = until(Duration::from_secs(30)).unwrap();
+        let receipt = link.submit(peer, batch(vec![insert; 20_000])).unwrap();
+        for _ in 0..3 {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+        }
+        link.cancel(receipt).unwrap();
+        let completion = settle(&mut link, end);
+        assert_eq!(completion.receipt, receipt);
+        assert_eq!(completion.result.unwrap_err(), data::Failure::Cancelled);
+        assert_eq!(count(&mut link), saved);
         send(&mut client, &Request::Close {});
         assert_eq!(receive_reply(&mut client), Reply::Closed {});
         finish(&mut client, worker).unwrap();

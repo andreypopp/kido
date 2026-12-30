@@ -82,7 +82,9 @@ dispatch, the result from the port takes precedence over a later abort.
 An abort does not prove that a write failed to commit.
 
 `execute` returns rows and a numeric `rowCount`. A batch returns one
-result per statement, in order. Each row has an own property for each
+result per statement, in order. It has no limit of the number of
+statements, only of its bytes; a larger one fails before the client sends
+it, with the size in the error. Each row has an own property for each
 column, even for a name such as `__proto__`. The SDK accepts only null,
 boolean, text and finite numbers as parameters. It sends a safe integer
 as an integer, and negative zero and any other finite number as a real.
@@ -156,6 +158,12 @@ callback gets a `Transaction` handle. It cannot commit, define a
 table or start a watch through that handle. When the callback returns,
 the handle expires. A client made from the handle expires with it.
 An abort stops the wait even if the callback does not stop.
+
+`tx.execute` and `tx.call` of one transaction run one after the other, also
+if the callback starts several at once. When the callback returns, the
+owner waits for each one that the callback did not await, and then
+commits. If one fails, the whole transaction fails with the first error,
+also if the callback caught it or did not await it.
 
 A tool joins the transaction of its caller if there is one, and the
 outermost owner commits. Otherwise each `context.transact` starts a

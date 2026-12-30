@@ -592,28 +592,42 @@ See “Service tool definitions and calls” below.
 
 `webview/app/tools/socket.ts` keeps the handshake, enrollment and
 authentication in sequence. The handshake deadline includes the time
-to connect. After authentication the calls can overlap. While a
-watch opens or stays active, one of the 32 operation slots stays
-available for cleanup. Up to 16 watches can wait for cleanup. The
-client keeps separate space for one cancellation per operation.
-Up to eight ordinary slots can hold outbound tool calls. The limit
-for ordinary outgoing data is 32 MiB per connection. It includes
-queued requests, sent requests that still need a reply and bytes
-that Node has not yet written. Of that amount 64 KiB stays available
-for control messages and cleanup.
-A full client refuses another ordinary operation without closing the
-connection. Tool returns have eight separate slots. Each return has
+to connect. After authentication the calls can overlap.
+
+A request waits in the client when the connection has enough open work.
+It does not fail for the number or the bytes of the requests before it.
+An aborted request that still waits sends nothing. The kinds of request
+wait for different things:
+
+- **The common window** holds data requests outside a transaction, the
+  start of a transaction, `define`, `watch`, `register` and `ready`. The
+  client sends 32 of them and 8 MiB at a time, or one larger request, in
+  the order of the calls. A larger window needs flow control for the
+  results: a client that does not read for a short time could otherwise
+  overflow the broker's output.
+- **`listServices`, `search` and `describe`** have a window of their own. A
+  transaction callback can use them while the writes in the common window
+  wait for that same transaction.
+- **Statements and tool calls of a transaction, and its commit,** wait
+  only for the earlier requests of the same handle. One is open at a time,
+  because the broker refuses a second one. A tool that the transaction
+  calls gets a handle of its own. A rollback does not wait: the client
+  rejects the requests of the handle that it did not send.
+- **Everything else** goes at once: `next` of each watch, a cancel, a tool
+  return and a tool call outside a transaction. Such a call does not wait
+  in a queue, because its own caller can hold the place that it needs.
+
+The broker accepts far more open requests than the client sends. Its
+limit stops only a faulty client.
+
+A connection has up to 16 watches and eight open tool calls; one more is
+refused as busy and leaves the connection usable. Tool returns have eight
+separate slots. Each return has
 room for a 1 MiB JSON result, the extra escaping of that text inside
-the frame and 1024 bytes for the envelope. A return does not wait for
-an ordinary slot or use the space for watch cleanup. If all return
+the frame and 1024 bytes for the envelope. If all return
 slots are full, a completed handler waits within the invocation and
 result byte limits. An interrupt can still suppress that return until
 the port accepts it.
-
-Transactions use ordinary request IDs and slots. Keep capacity to
-commit or roll back even when other work fills the connection. A
-watch can need cleanup at the same time. Neither kind of cleanup can
-use a tool return slot.
 
 The writer assigns increasing request IDs in transmission order.
 The reader matches each reply by ID and expected type. It can receive
@@ -2079,11 +2093,11 @@ supervisor must try to take work when storage capacity becomes
 available. An incomplete frame or a blocked write alone does not
 cause an immediate wake.
 
-The broker limits ordinary requests and cancellations separately.
 `ko_app_broker/src/tools.rs` and `ko_app_broker/src/tools/peer.rs`
-set the queue limits and deadlines. The broker reserves one ordinary
-slot for each possible live peer. Thus a group of blocked peers cannot
-take the last slot of another peer. A reply counts against the limit
+set the queue limits and deadlines. The limit of open requests is for
+each connection, so one connection cannot use the places of another.
+While the replies to cancellations have no room, the broker does not read
+the next frame of that connection. A reply counts against the limit
 until the writer finishes it. The writer finishes each frame before
 it starts another. Separate input and output budgets
 reserve room for small frames from other peers and for cancellation

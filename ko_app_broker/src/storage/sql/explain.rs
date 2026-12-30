@@ -124,8 +124,8 @@ fn statement(error: &Error, sql: &str, denied: Option<&str>) -> String {
     text
 }
 
-/// The bytes of the longest number of a statement, `statement 32: `.
-const NUMBER: usize = 14;
+/// The bytes of the longest number of a statement, `statement 18446744073709551615: `.
+const NUMBER: usize = 32;
 
 /// The text for a table which an app cannot use.
 pub(in crate::storage) fn unavailable(table: &str) -> String {
@@ -359,7 +359,7 @@ mod tests {
         let db = database();
         let sql = format!("SELECT `{}` FROM \"sales.item\"", "é".repeat(2_000));
         let error = db.prepare(&sql).map(drop).unwrap_err();
-        let text = numbered(explained(error, &sql, None), 32).to_string();
+        let text = numbered(explained(error, &sql, None), usize::MAX).to_string();
         assert!(text.len() <= BYTES, "{}", text.len());
         assert!(text.ends_with("éé\")"), "{text}");
     }

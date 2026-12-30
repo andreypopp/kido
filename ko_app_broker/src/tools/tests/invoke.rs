@@ -577,12 +577,23 @@ fn return_bypasses_a_full_ordinary_queue_behind_parked_data() {
     assert_eq!(data.actor.name.as_ref(), "b");
     call(&a, 2, "b.run");
     let job = invocation(h.reply(&b), &am.service);
-    for n in 5..36 {
-        send(&b, next(n));
+    let server = h
+        .tools
+        .peers
+        .iter_mut()
+        .find(|peer| peer.has_data(data.ticket))
+        .unwrap();
+    for n in 5..ACTIVE as u32 + 4 {
+        let Request::Data { op, .. } = next(n) else {
+            unreachable!()
+        };
+        let op = Box::new(DataOp::Data(op));
+        server.admit(id(n), LiveOp::Data { op, bytes: 0 }).unwrap();
     }
-    h.until(|tools| tools.peers.iter().any(|peer| peer.ordinary() == ACTIVE));
-    finish(&b, 36, job);
-    assert_eq!(h.reply(&b), response(36, Outcome::Returned {}));
+    assert_eq!(server.ordinary(), ACTIVE);
+    let last = ACTIVE as u32 + 4;
+    finish(&b, last, job);
+    assert_eq!(h.reply(&b), response(last, Outcome::Returned {}));
     assert_eq!(
         h.reply(&a),
         response(
