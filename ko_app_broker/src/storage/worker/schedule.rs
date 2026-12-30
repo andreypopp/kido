@@ -175,6 +175,7 @@ pub(super) struct Schedule<S, T> {
     long_runs: BTreeSet<(S, Sequence)>,
     running_runs: usize,
     running_long_runs: usize,
+    service_runs: BTreeMap<S, usize>,
     /// The next `ReadBegin` of each peer that waits for nothing but a reader and a snapshot.
     begins: BTreeSet<Sequence>,
     /// The open read transactions.
@@ -208,6 +209,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             runs: BTreeSet::new(),
             long_runs: BTreeSet::new(),
             running_runs: 0,
+            service_runs: BTreeMap::new(),
             running_long_runs: 0,
             begins: BTreeSet::new(),
             snapshots: 0,
@@ -370,6 +372,10 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 self.running_reads = self.running_reads.saturating_add(1);
                 let count = self.service_reads.entry(service.clone()).or_default();
                 *count = count.saturating_add(1);
+                if let Kind::Run { .. } = kind {
+                    let count = self.service_runs.entry(service.clone()).or_default();
+                    *count = count.saturating_add(1);
+                }
                 self.served = Some(service);
                 match kind {
                     Kind::Run { long } => {
@@ -454,6 +460,12 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 self.end_read(sequence, &job.owner.service);
                 if let Kind::Run { long } = job.kind {
                     self.running_runs = self.running_runs.saturating_sub(1);
+                    if let Some(count) = self.service_runs.get_mut(&job.owner.service) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            self.service_runs.remove(&job.owner.service);
+                        }
+                    }
                     if long {
                         self.running_long_runs = self.running_long_runs.saturating_sub(1);
                     }
@@ -566,24 +578,32 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
 
     fn next_turn(&self) -> Option<Sequence> {
         // At most half of the readers run a watch, and at most a quarter one with scans.
-        let free = self.running_runs < (self.readers / 2).max(1);
+        // The last of these slots is for a service without a run.
+        let slots = (self.readers / 2).max(1);
+        let free = self.running_runs < slots;
+        let last = self.running_runs.saturating_add(1) == slots;
         let runs = free.then_some(&self.runs);
         let long =
             (free && self.running_long_runs < (self.readers / 4).max(1)).then_some(&self.long_runs);
         let mut after = self.served.clone();
         let mut wrapped = after.is_none();
         loop {
-            let first = |queue: &'_ BTreeSet<(S, Sequence)>| match &after {
-                Some(service) => queue
-                    .range((Excluded((service.clone(), Sequence::MAX)), Unbounded))
-                    .next()
-                    .cloned(),
-                None => queue.first().cloned(),
+            let first = |queue: &'_ BTreeSet<(S, Sequence)>, allowed: &dyn Fn(&S) -> bool| {
+                let from = match &after {
+                    Some(service) => Excluded((service.clone(), Sequence::MAX)),
+                    None => Unbounded,
+                };
+                queue
+                    .range((from, Unbounded))
+                    .find(|(service, _)| allowed(service))
+                    .cloned()
             };
+            let any = |_: &S| true;
+            let may_run = |service: &S| !last || !self.service_runs.contains_key(service);
             let found = [
-                first(&self.reads),
-                runs.and_then(first),
-                long.and_then(first),
+                first(&self.reads, &any),
+                runs.and_then(|queue| first(queue, &may_run)),
+                long.and_then(|queue| first(queue, &may_run)),
             ]
             .into_iter()
             .flatten()
@@ -827,13 +847,28 @@ mod tests {
     fn runs_of_watches_take_at_most_half_of_the_readers() {
         let mut table = Table::new(4);
         for n in 1..=4 {
-            submit(&mut table, n, n, 0, Kind::Run { long: false });
+            // Each app has one run.
+            let service = u8::try_from(n).unwrap();
+            submit(&mut table, n, n, service, Kind::Run { long: false });
         }
-        submit(&mut table, 5, 5, 0, Kind::Read);
+        submit(&mut table, 5, 5, 9, Kind::Read);
         let started: Vec<_> = std::iter::from_fn(|| next(&mut table, Lane::Read)).collect();
         assert_eq!(started, [1, 2, 5]);
         table.finish(id(1));
         assert_eq!(next(&mut table, Lane::Read), Some(3));
+    }
+
+    #[test]
+    fn the_last_slot_for_runs_is_for_a_service_without_one() {
+        let mut table = Table::new(4);
+        submit(&mut table, 1, 1, 0, Kind::Run { long: false });
+        submit(&mut table, 2, 2, 0, Kind::Run { long: true });
+        let started: Vec<_> = std::iter::from_fn(|| next(&mut table, Lane::Read)).collect();
+        assert_eq!(started, [1]);
+        submit(&mut table, 3, 3, 1, Kind::Run { long: false });
+        assert_eq!(next(&mut table, Lane::Read), Some(3));
+        table.finish(id(1));
+        assert_eq!(next(&mut table, Lane::Read), Some(2));
     }
 
     #[test]

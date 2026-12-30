@@ -187,7 +187,10 @@ impl<'pool> Child<'pool> {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
-                Ok(message) => self.handle(database, message)?,
+                Ok(message) => {
+                    self.handle(database, message)?;
+                    self.ended(database)?;
+                }
                 Err(RecvTimeoutError::Timeout) => (),
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -744,6 +747,40 @@ mod tests {
                 .handle(database, ToStorage::Report(run, answered()))
                 .unwrap();
             opened(&said(receiver).0[0]);
+        });
+    }
+
+    #[test]
+    fn a_next_whose_time_ended_during_a_run_is_idle_when_it_is_current() {
+        with_child(|child, database, actor, receiver| {
+            child
+                .handle(database, job(actor, 1, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            let next = Operation::Next {
+                watch: opened(&said(receiver).0[0]),
+                after: Some(NonZeroU64::MIN.into()),
+            };
+            child.handle(database, job(actor, 2, 1, next)).unwrap();
+            said(receiver);
+            let sequence = NonZeroU64::new(2).unwrap();
+            child.watches.expire(sequence);
+            child.deliver(sequence, false).unwrap();
+            let replies = said(receiver).0;
+            assert!(
+                matches!(
+                    replies[..],
+                    [Reply::Result {
+                        outcome: Outcome::Idle { .. },
+                        ..
+                    }]
+                ),
+                "{replies:?}"
+            );
         });
     }
 

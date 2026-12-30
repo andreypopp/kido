@@ -647,8 +647,14 @@ impl Portions<'_> {
             }
         }
         self.free = self.free.saturating_sub(1);
+        #[cfg(test)]
+        hook::run(self.sql, hook::Phase::Piece);
         match self.storage.send(ToStorage::Report(self.run, report)) {
-            Ok(()) => ControlFlow::Continue(()),
+            Ok(()) => {
+                #[cfg(test)]
+                hook::run(self.sql, hook::Phase::Sent);
+                ControlFlow::Continue(())
+            }
             Err(_) => ControlFlow::Break(()),
         }
     }
@@ -891,6 +897,10 @@ pub(in crate::storage) mod hook {
         Portion,
         /// On the storage thread, before a `finish` call.
         Finish,
+        /// Before the reader sends a portion.
+        Piece,
+        /// After it sent one.
+        Sent,
     }
 
     type Hook = Box<dyn FnMut(Phase) + Send>;

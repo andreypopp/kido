@@ -209,6 +209,16 @@ impl Watches {
         }
     }
 
+    /// Lets the time of a `Next` end, as `refresh_one` does before it calls `idle`.
+    #[cfg(test)]
+    pub(super) fn expire(&mut self, sequence: NonZeroU64) {
+        if let Some(waiter) = self.waiters.get_mut(&sequence)
+            && let Some(cutoff) = waiter.cutoff.replace(Instant::now())
+        {
+            self.cutoffs.remove(&(cutoff, sequence));
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn holds(&self, run: Run) -> bool {
         self.runs.contains_key(&run)
@@ -382,7 +392,7 @@ impl Child<'_> {
     }
 
     /// Answers a waiter if the registry has a result for it.
-    fn deliver(&mut self, sequence: NonZeroU64, at_once: bool) -> io::Result<()> {
+    pub(super) fn deliver(&mut self, sequence: NonZeroU64, at_once: bool) -> io::Result<()> {
         // A parked waiter stays without a run, and `refresh_one` answers it later.
         if !at_once && !self.has_room() {
             self.watches.due.insert(sequence);
@@ -394,7 +404,13 @@ impl Child<'_> {
         let next = self
             .registry
             .outcome(Peer::new(waiter.peer), waiter.watch, waiter.after);
+        let over = waiter.cutoff.is_some_and(|cutoff| cutoff <= Instant::now());
+        let watch = waiter.watch;
         let next = match next {
+            // The time of the `Next` ended while a run owed it an answer.
+            Ok(Next::Current(version)) if over => {
+                return self.answer_idle(sequence, watch, version);
+            }
             // A commit since the run can have left the view dirty, or a step can run.
             Ok(Next::Current(_)) | Err(WatchError::Busy) => {
                 self.watches.due.insert(sequence);
@@ -456,12 +472,14 @@ impl Child<'_> {
                 None => Ok(()),
             };
         }
+        let peer = Peer::new(peer);
+        let first = (peer, Watch::from(NonZeroU64::MIN));
         let gone: Vec<_> = self
             .watches
-            .waiters
-            .iter()
-            .filter(|(_, waiter)| waiter.peer == peer)
-            .map(|(sequence, _)| *sequence)
+            .watched
+            .range(first..)
+            .take_while(|((of, _), _)| *of == peer)
+            .map(|(_, sequence)| *sequence)
             .collect();
         for sequence in gone {
             self.cancel_waiter(sequence)?;
@@ -558,7 +576,10 @@ impl Child<'_> {
     }
 
     fn piece(&mut self, run: Run, piece: Piece) {
-        if let Some(flight) = self.watches.runs.get_mut(&run) {
+        // After `Enough` the reader can send a portion which it was free to send.
+        if let Some(flight) = self.watches.runs.get_mut(&run)
+            && !flight.complete
+        {
             flight.pieces.push_back(piece);
             self.watches.turn(run);
         }
@@ -715,13 +736,14 @@ impl Child<'_> {
         Ok(true)
     }
 
-    /// Stops the runs with scans, oldest first. Their watches stay on SQLite.
+    /// Stops the runs which read their scans, oldest first. Their watches stay on SQLite.
+    /// A run without a snapshot holds no WAL, and a stop gives it no wait time.
     pub(super) fn stop_scans(&mut self, database: &mut Database) -> io::Result<()> {
         let long: Vec<_> = self
             .watches
             .runs
             .iter()
-            .filter(|(_, flight)| flight.scans)
+            .filter(|(_, flight)| flight.scans && flight.credit.is_some() && !flight.complete)
             .map(|(run, _)| *run)
             .collect();
         for run in long {
@@ -786,6 +808,20 @@ impl Child<'_> {
         Ok(true)
     }
 
+    fn answer_idle(
+        &mut self,
+        sequence: NonZeroU64,
+        watch: Watch,
+        version: Version,
+    ) -> io::Result<()> {
+        self.watches.remove(sequence);
+        let output = Output::record(&Reply::Result {
+            sequence,
+            outcome: Outcome::Idle { watch, version },
+        });
+        self.answer(sequence, output)
+    }
+
     /// The time of a `Next` is over. Without a current version it waits for its result.
     fn idle(&mut self, database: &mut Database, sequence: NonZeroU64) -> io::Result<()> {
         if let Err((kind, message)) = self.stale(database, sequence)? {
@@ -799,14 +835,7 @@ impl Child<'_> {
             .registry
             .outcome(Peer::new(waiter.peer), watch, waiter.after)
         {
-            Ok(Next::Current(version)) => {
-                self.watches.remove(sequence);
-                let output = Output::record(&Reply::Result {
-                    sequence,
-                    outcome: Outcome::Idle { watch, version },
-                });
-                self.answer(sequence, output)
-            }
+            Ok(Next::Current(version)) => self.answer_idle(sequence, watch, version),
             Ok(Next::Ready(_)) | Err(_) if run.is_none() => self.advance(database, sequence),
             Ok(Next::Ready(_)) | Err(_) => Ok(()),
         }

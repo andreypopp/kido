@@ -1098,6 +1098,7 @@ mod tests {
 
     use std::io::{BufRead, BufReader, Write};
     use std::net::Shutdown;
+    use std::sync::mpsc;
     use std::thread::JoinHandle;
 
     use ko_wire::protocol::{
@@ -2395,7 +2396,20 @@ mod tests {
                     End::Unwatch => jobs.push(worker.run(peer, Operation::Unwatch { watch })),
                     End::Retire => worker.send(&Request::Retire { peer: number(peer) }),
                 }
-                worker.ping();
+                worker.send(&Request::Ping {
+                    sequence: number(500),
+                });
+                loop {
+                    match read::<Reply>(&mut worker.data) {
+                        Reply::Pong { sequence } if sequence == number(500) => break,
+                        Reply::Error {
+                            sequence,
+                            kind: Failure::Cancelled,
+                            ..
+                        } => jobs.retain(|job| *job != sequence),
+                        reply => panic!("{reply:?}"),
+                    }
+                }
                 slice.send(()).unwrap();
                 settle(&mut worker, &mut views, &mut BTreeMap::new(), &jobs);
                 let write = worker.run(2, readings(rows, 1));
@@ -2491,6 +2505,138 @@ mod tests {
             assert_eq!(new, 1, "{peer}");
             worker.close();
         }
+    }
+
+    #[test]
+    fn a_wal_past_the_stop_limit_stops_no_run_which_waits_for_its_reader() {
+        let project = Project::new();
+        checkpoint::injected::set(
+            project.state().to_path_buf(),
+            checkpoint::Limits {
+                due: 0,
+                stop: 0,
+                silence: Duration::ZERO,
+                ..checkpoint::Limits::default()
+            },
+        );
+        // One slot for runs with scans.
+        super::super::read::injected::set_maximum(project.state(), 4);
+        let mut worker = Worker::start(project);
+        let long = worker.endless(9, "a long read beside the large WAL");
+        worker.done(8, insert(1));
+        let mut waiting = BTreeSet::new();
+        for peer in 1..=4 {
+            let sql = format!(r#"SELECT id FROM "example.item" /* large WAL {peer} */"#);
+            waiting.insert(worker.run(peer, watched(&sql)));
+        }
+        while !waiting.is_empty() {
+            let Reply::Result {
+                sequence,
+                outcome: Outcome::Reset { items, .. },
+            } = worker.unparked()
+            else {
+                panic!("expected a reset");
+            };
+            assert!(waiting.remove(&sequence));
+            assert_eq!(ids(&items), [id(1)]);
+        }
+        worker.send(&Request::Cancel { target: long });
+        assert_eq!(worker.result(long), Err(Failure::Cancelled));
+        worker.close();
+    }
+
+    #[test]
+    fn a_check_portion_after_enough_keeps_the_plan() {
+        use hook::Phase;
+        const ROWS: u32 = 9_000;
+        // The scan sends ten portions, then the check. This is the second one of the check,
+        // which the reader sends although the first one gave `Enough`.
+        const LATE: u32 = 12;
+        let mut worker = Worker::open();
+        define_readings(&mut worker);
+        worker.done(1, readings(0, ROWS));
+        let sql = format!("{BY_ID} LIMIT 10 /* a late portion */");
+        let (answering, answering_now) = mpsc::channel();
+        let (answer, answered) = mpsc::channel::<()>();
+        let (holding, held) = mpsc::channel();
+        let (send, may_send) = mpsc::channel::<()>();
+        let (sending, sent) = mpsc::channel();
+        let (mut pieces, mut done) = (0, 0);
+        hook::set(&sql, move |phase| match phase {
+            Phase::Answer => {
+                let _ = answering.send(());
+                let _ = answered.recv_timeout(GUARD);
+            }
+            Phase::Piece => {
+                pieces += 1;
+                if pieces == LATE {
+                    let _ = holding.send(());
+                    let _ = may_send.recv_timeout(GUARD);
+                }
+            }
+            Phase::Sent => {
+                done += 1;
+                if done == LATE {
+                    let _ = sending.send(());
+                }
+            }
+            _ => (),
+        });
+        let (finishing, finish) = hook::hold("storage 601", Phase::Finish);
+        worker.run(601, watched(&sql));
+        answering_now.recv_timeout(GUARD).unwrap();
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { .. }
+        ));
+        // More staged keys than one `finish` call takes.
+        worker.done(
+            2,
+            statement(
+                r#"UPDATE "example.reading" SET tag = 'u' WHERE id < 'reading_00000000000000001000'"#,
+            ),
+        );
+        answer.send(()).unwrap();
+        // Later runs of the watch are not held.
+        drop(answer);
+        let mut views = BTreeMap::new();
+        open_view_of(&mut worker, &mut views, 601);
+        held.recv_timeout(GUARD).unwrap();
+        finishing.recv_timeout(GUARD).unwrap();
+        send.send(()).unwrap();
+        sent.recv_timeout(GUARD).unwrap();
+        finish.send(()).unwrap();
+        let next = |worker: &mut Worker, views: &mut Views| {
+            let (watch, version, ..) = views[&601];
+            let after = Some(version);
+            let job = worker.run(601, Operation::Next { watch, after });
+            let reply = worker.unparked();
+            let patch = matches!(
+                reply,
+                Reply::Result {
+                    outcome: Outcome::Patch { .. },
+                    ..
+                }
+            );
+            apply(reply, views, &mut BTreeMap::from([(job, 601)]));
+            patch
+        };
+        let touch = |worker: &mut Worker, tag: &str| {
+            worker.done(
+                2,
+                statement(&format!(
+                    r#"UPDATE "example.reading" SET tag = '{tag}' WHERE id = 'reading_00000000000000000000'"#
+                )),
+            );
+        };
+        // The rows of the commit, which can be from before the takeover. Then the reset of the
+        // takeover. A live plan sends patches from there.
+        next(&mut worker, &mut views);
+        touch(&mut worker, "y");
+        next(&mut worker, &mut views);
+        touch(&mut worker, "z");
+        assert!(next(&mut worker, &mut views), "the watch is not live");
+        worker.close();
     }
 
     #[test]
@@ -2827,7 +2973,7 @@ mod tests {
                     Phase::Acknowledge => runs % 7 == 0,
                     Phase::Go => runs % 5 == 0,
                     Phase::Answer => runs % 4 == 0,
-                    Phase::Portion | Phase::Finish => false,
+                    Phase::Portion | Phase::Finish | Phase::Piece | Phase::Sent => false,
                 };
                 if slow {
                     std::thread::sleep(Duration::from_millis(120));

@@ -5,7 +5,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ko_sys::pid::{Pid, signal_descendant};
 use ko_sys::signal::Signal;
@@ -1909,11 +1909,17 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         rpc(id, &owner, &build, json!({"lane":"data","op":op})).1
     };
     // A patch, or the reset of a plan which took over since the first rows.
-    let changed = next(8, &watch["version"]);
-    let (items, version) = match changed["type"].as_str() {
-        Some("patch") => (&changed["put"], &changed["to"]),
-        Some("reset") => (&changed["items"], &changed["version"]),
+    let version_of = |changed: &Value| match changed["type"].as_str() {
+        Some("patch") => changed["to"].clone(),
+        Some("reset") => changed["version"].clone(),
         other => panic!("{other:?}: {changed}"),
+    };
+    let changed = next(8, &watch["version"]);
+    let mut version = version_of(&changed);
+    let items = if changed["type"] == "patch" {
+        &changed["put"]
+    } else {
+        &changed["items"]
     };
     assert_eq!(items[0]["row"][1], json!({"type":"bool","value":true}));
     let result = rpc(6, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT done FROM \"todo.Todo\"", "params":[]}}})).1;
@@ -1931,9 +1937,29 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         foreign,
         json!({"error":"conflict","message":"todo.Todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
     );
+    // The plan need not be live yet after a reset, so change the row until a patch comes.
+    let end = Instant::now() + Duration::from_secs(30);
+    let mut id = 100;
+    loop {
+        let mut patched = false;
+        for done in ["FALSE", "TRUE"] {
+            let sql = format!("UPDATE \"todo.Todo\" SET done = {done}");
+            let op = json!({"type":"execute","statement":{"sql":sql,"params":[]}});
+            let updated = rpc(id, &owner, &build, json!({"lane":"data","op":op})).1;
+            assert_eq!(updated["type"], "executed", "{updated}");
+            let changed = next(id + 1, &version);
+            version = version_of(&changed);
+            patched = changed["type"] == "patch";
+            id += 2;
+        }
+        if patched {
+            break;
+        }
+        assert!(Instant::now() < end, "no patch");
+    }
     let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
     assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");
-    let nested_patch = next(10, version);
+    let nested_patch = next(10, &version);
     assert_eq!(nested_patch["type"], "patch", "{nested_patch}");
     assert_eq!(nested_patch["put"].as_array().unwrap().len(), 1);
     assert_eq!(rpc(11, &owner, &build, unwatch).1["type"], "unwatched");
