@@ -5,6 +5,8 @@ group: 'koapp: data'
 order: 6
 ---
 
+<!-- PENDING: data-module -->
+
 An agent in [koa](../koa-getting-started/) can use the services and the data of your project. It gets six tools for this. With them it finds the tools of your services, calls them, and reads and changes the tables with SQL.
 
 <!-- PENDING: agent-tools -->
@@ -40,10 +42,10 @@ Three tools are for the data:
 | Tool | What it does |
 | --- | --- |
 | `data_search` | Lists the tables of the project. |
-| `data_describe` | Gives one table, such as `todo.todo`, with its fields, their types and rules, and its indexes. |
+| `data_describe` | Gives one table, such as `todo.Todo`, with its fields, their types and rules, and its indexes. |
 | `data_query` | Runs one SQL statement. It can read and it can write: `SELECT`, `INSERT`, `UPDATE` and `DELETE`. |
 
-They are the same operations that a page has in `ko:app/tools`: `search`, `describe`, `call` and `execute`. The same rules apply: [which SQL is allowed](../koapp-sql/#which-sql-is-allowed), the rules of the fields, and the [error kinds](../koapp-services/#errors).
+They are the same operations that a page has in `ko:app/data`: `search`, `describe`, `call` and `execute`. The same rules apply: [which SQL is allowed](../koapp-sql/#which-sql-is-allowed), the rules of the fields, and the [error kinds](../koapp-services/#errors).
 
 ## Write services that agents use well
 

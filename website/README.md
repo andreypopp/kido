@@ -98,7 +98,7 @@ has no page and is not in `omitted` there. So a new section of the
 guide needs one line in that file.
 
 The pages of the group "koapp: data" (`src/pages/docs/koapp-*.md`) are the
-guide to the dashboard, to services and to `ko:app/tools`. They are
+guide to the dashboard, to services and to `ko:app/data`. They are
 written by hand. Both groups use the topic colour of koapp. When one of
 their sources changes (`webview/app/tools/`, `webview/app/row-id.ts`,
 the dashboard files of `webview/app/`, the service SQL of

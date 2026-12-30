@@ -5,6 +5,8 @@ group: 'koapp: data'
 order: 2
 ---
 
+<!-- PENDING: data-module -->
+
 A service is one TypeScript file in `.koapp/services`. The [dashboard](../koapp-dashboard/) runs it in Node while it is open. A service has a name, tables and tools. A **tool** is a function that pages, other services and agents call by name.
 
 This page describes the service file, the tools, transactions and errors. [Tables](../koapp-tables/) describes the tables.
@@ -15,7 +17,7 @@ This page describes the service file, the tools, transactions and errors. [Table
 
 ```ts
 // .koapp/services/notes.ts
-import { arr, id, obj, service, str, tool, type Static } from "ko:app/tools";
+import { arr, id, obj, service, str, tool, type Static } from "ko:app/data";
 
 const note = obj({ id: id("Note"), text: str({ minLength: 1 }) });
 type Note = Static<typeof note>;
@@ -27,7 +29,7 @@ const tools = {
     output: note,
     async run(args, ctx) {
       const { rows } = await ctx.execute<Note>(
-        `INSERT INTO "notes.note" (text) VALUES ($1) RETURNING id, text`,
+        `INSERT INTO "notes.Note" (text) VALUES ($1) RETURNING id, text`,
         [args.text],
       );
       if (!rows[0]) throw new Error("The insert did not return a note.");
@@ -39,7 +41,7 @@ const tools = {
     input: obj({}),
     output: arr(note),
     async run(_args, ctx) {
-      return (await ctx.execute<Note>(`SELECT id, text FROM "notes.note" ORDER BY id`)).rows;
+      return (await ctx.execute<Note>(`SELECT id, text FROM "notes.Note" ORDER BY id`)).rows;
     },
   }),
 };
@@ -56,7 +58,7 @@ The file has one default export, the result of `service(name, options)`. One fil
 
 | Part | Meaning |
 | --- | --- |
-| `name` | The name of the service. It starts with a small letter and has only small letters, digits and `_`, 48 characters at most. It is the first part of each tool name (`notes.add`) and of each table name in SQL (`"notes.note"`). |
+| `name` | The name of the service. It starts with a small letter and has only small letters, digits and `_`, 48 characters at most. It is the first part of each tool name (`notes.add`) and of each table name in SQL (`"notes.Note"`). |
 | `title` | A short name for people. The dashboard shows it. |
 | `description` | One or two sentences about the service. |
 | `tables` | The tables that the service owns: for each name, a schema, or `{ schema, indexes, unique }`. See [Tables](../koapp-tables/). |
@@ -104,7 +106,7 @@ A schema is a value that describes other values. koapp uses it for the check whe
 
 ```ts
 // .koapp/services/schemas.ts
-import { arr, bool, int, lit, nullable, num, obj, opt, str, type Static } from "ko:app/tools";
+import { arr, bool, int, lit, nullable, num, obj, opt, str, type Static } from "ko:app/data";
 
 const order = obj({
   number: int({ minimum: 1 }),
@@ -160,7 +162,7 @@ Import the other service as a type, and ask the context for a client:
 
 ```ts
 // .koapp/services/digest.ts
-import { obj, service, str, tool } from "ko:app/tools";
+import { obj, service, str, tool } from "ko:app/data";
 import type notes from "./notes.ts";
 
 const tools = {
@@ -198,7 +200,7 @@ A service can also read and write the tables of another service with SQL. A tool
 
 ```ts
 // .koapp/services/cleaner.ts
-import { bool, id, obj, service, str } from "ko:app/tools";
+import { bool, id, obj, service, str } from "ko:app/data";
 
 const job = obj({ id: id("Job"), name: str(), done: bool() });
 
@@ -208,7 +210,7 @@ export default service("cleaner", {
     const timer = setInterval(() => {
       if (signal.aborted) return;
       // Catch each error: the work tries again at the next hour.
-      service.execute(`DELETE FROM "cleaner.job" WHERE done`).catch(() => {});
+      service.execute(`DELETE FROM "cleaner.Job" WHERE done`).catch(() => {});
     }, 3_600_000);
     return () => clearInterval(timer);
   },
@@ -218,7 +220,9 @@ export default service("cleaner", {
 - The first argument has `execute`, `executeBatch`, `watch`, `transact`, `client`, `call`, `search` and `describe`, as a [page](../koapp-data-pages/) has them. It also has `identity`, the id and name of this service, and `listServices()`, which gives the services that are connected.
 - No tool call arrives before `start` has ended. Thus `start` can fill a table, or set a variable, that the tools use. If `start` throws, the service does not become ready.
 - `start` has 60 seconds. Do not `await` work that goes on for longer. Begin it, return, and stop it in the function that you return.
-- `signal` aborts when the service stops, for example because you saved the file. Then the dashboard calls the function that `start` returned. The connection to the data is closed at that time, so this function cannot use the database.
+- `signal` aborts when the service stops, for example because you saved the file. Then the dashboard calls the function that `start` returned. The connection to the data is closed at that time, so this function cannot use the database. It can close a watch.
+- That function has four seconds. If it throws, the service can still start again. If it does not end in that time, the service cannot start again until you start the dashboard again.
+- A service that loses its connection to the dashboard starts again by itself, after 1 to 30 seconds. `start` then runs again.
 - Do not wait in `start` for a tool of another service. That service can wait for this one in the same way, and then no one becomes ready. Call it from the work that goes on.
 - Work that goes on must catch its errors. An error that nothing catches stops all services of the dashboard. The **Services** view then names the file.
 
@@ -228,7 +232,7 @@ One `ctx.execute` saves its change at once. When a tool makes several changes th
 
 ```ts
 // .koapp/services/transfer.ts
-import { id, int, obj, service, tool } from "ko:app/tools";
+import { id, int, obj, service, tool } from "ko:app/data";
 
 const account = obj({ id: id("Account"), balance: int({ minimum: 0 }) });
 
@@ -239,8 +243,8 @@ const tools = {
     output: obj({}),
     async run(args, ctx) {
       await ctx.transact(async tx => {
-        await tx.execute(`UPDATE "transfer.account" SET balance = balance - $1 WHERE id = $2`, [args.amount, args.from]);
-        await tx.execute(`UPDATE "transfer.account" SET balance = balance + $1 WHERE id = $2`, [args.amount, args.to]);
+        await tx.execute(`UPDATE "transfer.Account" SET balance = balance - $1 WHERE id = $2`, [args.amount, args.from]);
+        await tx.execute(`UPDATE "transfer.Account" SET balance = balance + $1 WHERE id = $2`, [args.amount, args.to]);
       });
       return {};
     },
@@ -285,7 +289,7 @@ To read several results that agree with each other, use a read-only transaction:
 
 ```ts
 // .koapp/services/report.ts
-import { int, obj, service, tool } from "ko:app/tools";
+import { int, obj, service, tool } from "ko:app/data";
 
 const tools = {
   counts: tool({
@@ -294,8 +298,8 @@ const tools = {
     output: obj({ notes: int(), characters: int() }),
     async run(_args, ctx) {
       return ctx.transact(async tx => {
-        const notes = await tx.execute<{ n: number }>(`SELECT count(*) AS n FROM "notes.note"`);
-        const sizes = await tx.execute<{ n: number }>(`SELECT coalesce(sum(length(text)), 0) AS n FROM "notes.note"`);
+        const notes = await tx.execute<{ n: number }>(`SELECT count(*) AS n FROM "notes.Note"`);
+        const sizes = await tx.execute<{ n: number }>(`SELECT coalesce(sum(length(text)), 0) AS n FROM "notes.Note"`);
         return { notes: notes.rows[0]?.n ?? 0, characters: sizes.rows[0]?.n ?? 0 };
       }, { readOnly: true });
     },
@@ -319,7 +323,7 @@ A failed operation throws an `Error` that has a `kind`, a string. Read it to dec
 
 ```ts
 // .koapp/apps/errors.ts
-import { client } from "ko:app/tools";
+import { client } from "ko:app/data";
 import type notes from "../services/notes.ts";
 
 try {
@@ -353,7 +357,7 @@ For a result that the caller must handle, such as "not found", do not throw. Put
 
 ```ts
 // .koapp/services/lookup.ts
-import { id, nullable, obj, service, str, tool } from "ko:app/tools";
+import { id, nullable, obj, service, str, tool } from "ko:app/data";
 
 const note = obj({ id: id("Note"), text: str() });
 
@@ -364,7 +368,7 @@ const tools = {
     output: nullable(note),
     async run(args, ctx) {
       const { rows } = await ctx.execute<{ id: string; text: string }>(
-        `SELECT id, text FROM "notes.note" WHERE id = $1`, [args.id]);
+        `SELECT id, text FROM "notes.Note" WHERE id = $1`, [args.id]);
       return rows[0] ?? null;
     },
   }),

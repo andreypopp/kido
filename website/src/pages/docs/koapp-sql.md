@@ -5,18 +5,20 @@ group: 'koapp: data'
 order: 4
 ---
 
-You read and change the data with SQL. The database is SQLite, so the SQL is the SQL of SQLite. A tool uses `ctx.execute`, and a page imports `execute` from `ko:app/tools`. Both work in the same way.
+<!-- PENDING: data-module -->
+
+You read and change the data with SQL. The database is SQLite, so the SQL is the SQL of SQLite. A tool uses `ctx.execute`, and a page imports `execute` from `ko:app/data`. Both work in the same way.
 
 ## `execute`
 
 ```ts
 // .koapp/apps/open-invoices.ts
-import { execute } from "ko:app/tools";
+import { execute } from "ko:app/data";
 
 type Invoice = { id: string; number: number; total: number };
 
 const { rows, rowCount } = await execute<Invoice>(
-  `SELECT id, number, total FROM "billing.invoice" WHERE status = $1 ORDER BY "dueAt", id LIMIT 50`,
+  `SELECT id, number, total FROM "billing.Invoice" WHERE status = $1 ORDER BY "dueAt", id LIMIT 50`,
   ["open"],
 );
 console.log(rowCount, rows.map(row => row.number));
@@ -36,12 +38,12 @@ A change that one `execute` makes is saved when the call returns. For several ch
 Two columns of one result cannot have the same name. Give one of them another name with `AS`:
 
 ```sql
-SELECT i.id, c.id AS "customerId" FROM "billing.invoice" i JOIN "billing.customer" c ON c.id = i."customerId"
+SELECT i.id, c.id AS "customerId" FROM "billing.Invoice" i JOIN "billing.Customer" c ON c.id = i."customerId"
 ```
 
 ## Names in SQL
 
-- A table is `"service.table"`, in small letters and in double quotes: `"todo.todo"`, `"billing.invoice"`.
+- A table is `"service.Table"`, in double quotes: the name of the service, a period, and the name of the table as the service file declares it. Examples are `"todo.Todo"` and `"billing.Invoice"`.
 - A field has its name from the schema. The examples put double quotes around a name with a capital letter, such as `"dueTo"`.
 - Text is in single quotes: `'open'`. Text in double quotes is a name, not a value.
 
@@ -51,12 +53,12 @@ Pass each value that is not a fixed part of the statement as a parameter. Write 
 
 ```ts
 // .koapp/apps/parameters.ts
-import { execute } from "ko:app/tools";
+import { execute } from "ko:app/data";
 
 const status = "open";
 const least = 100;
 await execute(
-  `SELECT id FROM "billing.invoice" WHERE status = $1 AND total >= $2`,
+  `SELECT id FROM "billing.Invoice" WHERE status = $1 AND total >= $2`,
   [status, least],
 );
 ```
@@ -74,16 +76,16 @@ Do not build a statement from the text of a user with `+` or `${}`. A parameter 
 
 ```ts
 // .koapp/apps/batch.ts
-import { executeBatch } from "ko:app/tools";
+import { executeBatch } from "ko:app/data";
 
 const [, updated] = await executeBatch([
-  { sql: `UPDATE "billing.invoice" SET paid = true, status = 'paid' WHERE id = $1`, params: ["invoice_01jgc3k9x2v7m4q8t5wz"] },
-  { sql: `SELECT count(*) AS open FROM "billing.invoice" WHERE status = 'open'` },
+  { sql: `UPDATE "billing.Invoice" SET paid = true, status = 'paid' WHERE id = $1`, params: ["invoice_01jgc3k9x2v7m4q8t5wz"] },
+  { sql: `SELECT count(*) AS open FROM "billing.Invoice" WHERE status = 'open'` },
 ]);
 console.log(updated?.rows[0]?.open);
 ```
 
-A batch has 32 statements at most. Use it when the statements do not depend on results of each other. When the second statement needs a value from the first, use `transact`. `executeBatch` is not available inside `transact`, and a tool's `ctx` does not have it.
+A batch has no limit for the number of its statements. Their texts and parameters together can have 8 MiB. Use it when the statements do not depend on results of each other. When the second statement needs a value from the first, use `transact`. `executeBatch` is not available inside `transact`, and a tool's `ctx` does not have it.
 
 ## Which SQL is allowed
 
@@ -124,13 +126,13 @@ A field with `format: "date-time"` holds text, such as `2031-06-07T10:09:10+02:0
 To prevent this, write each date through `to_timestamp`:
 
 ```sql
-INSERT INTO "calendar.event" (title, "startsAt") VALUES ($1, to_timestamp($2))
+INSERT INTO "calendar.Event" (title, "startsAt") VALUES ($1, to_timestamp($2))
 ```
 
 `to_timestamp` changes the text to one fixed form in UTC, `2031-06-07T08:09:10.000000Z`. All values of the field then have the same form, and the order of the text is the order of the time. Use it also on a parameter that you compare with the field:
 
 ```sql
-SELECT id FROM "calendar.event" WHERE "startsAt" >= to_timestamp($1) ORDER BY "startsAt", id
+SELECT id FROM "calendar.Event" WHERE "startsAt" >= to_timestamp($1) ORDER BY "startsAt", id
 ```
 
 - In TypeScript, `new Date().toISOString()` gives a text that `to_timestamp` accepts, and `new Date(row.startsAt)` reads the stored text.
@@ -147,12 +149,12 @@ A live query is a `SELECT` whose result you get again each time it changes. You 
 
 ```ts
 // .koapp/apps/live.ts
-import { watch } from "ko:app/tools";
+import { watch } from "ko:app/data";
 
 type Row = { id: string; title: string; done: boolean };
 
 const todos = watch<Row>(
-  `SELECT id, title, done FROM "todo.todo" WHERE done = $1 ORDER BY "dueTo" NULLS LAST, id`,
+  `SELECT id, title, done FROM "todo.Todo" WHERE done = $1 ORDER BY "dueTo" NULLS LAST, id`,
   [false],
 );
 for await (const rows of todos) {
@@ -174,10 +176,10 @@ To stop, call `todos.close()`, or leave the loop with `break` or `return`. Stop 
 
 ```ts
 // .koapp/apps/live-stop.ts
-import { watch } from "ko:app/tools";
+import { watch } from "ko:app/data";
 
 const stop = new AbortController();
-const counts = watch<{ n: number }>(`SELECT count(*) AS n FROM "todo.todo"`, [], { signal: stop.signal });
+const counts = watch<{ n: number }>(`SELECT count(*) AS n FROM "todo.Todo"`, [], { signal: stop.signal });
 document.querySelector("button")?.addEventListener("click", () => stop.abort());
 try {
   for await (const [row] of counts) document.title = `${row?.n ?? 0} todos`;

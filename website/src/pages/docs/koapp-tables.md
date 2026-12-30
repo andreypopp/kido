@@ -5,6 +5,8 @@ group: 'koapp: data'
 order: 3
 ---
 
+<!-- PENDING: data-module -->
+
 A service keeps its data in tables. You declare a table in the [service file](../koapp-services/#a-service-file) with a schema, and the dashboard makes the table in `.koapp/db` when it loads the service. You do not write `CREATE TABLE`.
 
 <!-- PENDING: service-form -->
@@ -12,7 +14,7 @@ A service keeps its data in tables. You declare a table in the [service file](..
 
 ```ts
 // .koapp/services/billing.ts
-import { arr, bool, id, int, nullable, num, obj, opt, service, str, tool } from "ko:app/tools";
+import { arr, bool, id, int, nullable, num, obj, opt, service, str, tool } from "ko:app/data";
 
 const invoice = obj({
   id: id("Invoice"),
@@ -44,7 +46,7 @@ export default service("billing", {
       output: arr(int()),
       async run(_args, ctx) {
         const { rows } = await ctx.execute<{ number: number }>(
-          `SELECT number FROM "billing.invoice" WHERE status = 'open' ORDER BY "dueAt", id`,
+          `SELECT number FROM "billing.Invoice" WHERE status = 'open' ORDER BY "dueAt", id`,
         );
         return rows.map(row => row.number);
       },
@@ -53,7 +55,7 @@ export default service("billing", {
 });
 ```
 
-The key in `tables` is the name of the table, here `Invoice`. It is the same name that `id("Invoice")` takes. A table without indexes can give only its schema: `tables: { Invoice: invoice }`. In SQL, the table has the name of the service, a period, and the table name in small letters: `"billing.invoice"`. Write it in double quotes.
+The key in `tables` is the name of the table, here `Invoice`. It is the same name that `id("Invoice")` takes. A table without indexes can give only its schema: `tables: { Invoice: invoice }`. With the long form, the entry has only the keys `schema`, `indexes` and `unique`. Another key is an error. In SQL, the table has the name of the service, a period, and this name: `"billing.Invoice"`. Write it in double quotes.
 
 A table name and a field name start with a letter or `_` and have only letters, digits and `_`, 63 characters at most. A table has 128 fields at most.
 

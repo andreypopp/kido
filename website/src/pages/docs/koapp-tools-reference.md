@@ -5,7 +5,9 @@ group: 'koapp: data'
 order: 7
 ---
 
-This page lists each export of the module `ko:app/tools`. The module has no package to install: koapp supplies it to a service file in `.koapp/services` and to a page.
+<!-- PENDING: data-module -->
+
+This page lists each export of the module `ko:app/data`. The module has no package to install: koapp supplies it to a service file in `.koapp/services` and to a page.
 
 Not each export works in each place:
 
@@ -148,7 +150,7 @@ execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Option
 Runs one SQL statement and saves its change. See [`execute`](../koapp-sql/#execute).
 
 ```ts
-const { rows } = await execute<{ id: string }>(`SELECT id FROM "todo.todo" WHERE done = $1`, [false]);
+const { rows } = await execute<{ id: string }>(`SELECT id FROM "todo.Todo" WHERE done = $1`, [false]);
 ```
 
 ### `executeBatch`
@@ -157,7 +159,7 @@ const { rows } = await execute<{ id: string }>(`SELECT id FROM "todo.todo" WHERE
 executeBatch(statements: readonly SqlStatement[], options?: Options): Promise<readonly SqlResult[]>
 ```
 
-Runs 32 statements at most as one unit: all are saved, or none. Returns one result for each statement. Not available in a tool's context and not inside `transact`. See [`executeBatch`](../koapp-sql/#executebatch).
+Runs a list of statements as one unit: all are saved, or none. Returns one result for each statement. Not available in a tool's context and not inside `transact`. See [`executeBatch`](../koapp-sql/#executebatch).
 
 ### `watch`
 
@@ -168,7 +170,7 @@ watch<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options)
 Starts a live query. It returns at once; the query starts when you read the first value. See [Live queries](../koapp-sql/#live-queries).
 
 ```ts
-for await (const rows of watch<{ n: number }>(`SELECT count(*) AS n FROM "todo.todo"`)) {
+for await (const rows of watch<{ n: number }>(`SELECT count(*) AS n FROM "todo.Todo"`)) {
   console.log(rows[0]?.n);
 }
 ```
@@ -183,7 +185,7 @@ Runs `work` as one transaction. Commits when `work` returns, and returns its res
 
 ```ts
 await transact(async tx => {
-  await tx.execute(`DELETE FROM "todo.todo" WHERE done = true`);
+  await tx.execute(`DELETE FROM "todo.Todo" WHERE done = true`);
 });
 ```
 

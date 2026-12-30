@@ -5,13 +5,15 @@ group: 'koapp: data'
 order: 5
 ---
 
-A page imports `ko:app/tools` to call the tools of the services and to read and change their data. This works in a page of one file in `.koapp/apps`, and in an ordinary [koapp app](../koapp-getting-started/). The page needs no server module and no npm package for it.
+<!-- PENDING: data-module -->
+
+A page imports `ko:app/data` to call the tools of the services and to read and change their data. This works in a page of one file in `.koapp/apps`, and in an ordinary [koapp app](../koapp-getting-started/). The page needs no server module and no npm package for it.
 
 <!-- PENDING: service-form -->
 
 ```ts
 // .koapp/apps/today.ts
-import { client } from "ko:app/tools";
+import { client } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
 const todos = client<typeof todo>("todo");
@@ -36,7 +38,7 @@ The page connects at its first operation. An app that you open from the dashboar
 
 ```ts
 // .koapp/apps/add.ts
-import { client } from "ko:app/tools";
+import { client } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
 const todos = client<typeof todo>("todo");
@@ -50,7 +52,7 @@ When you do not know the tools before the program runs, find them:
 
 ```ts
 // .koapp/apps/discover.ts
-import { call, describe, search } from "ko:app/tools";
+import { call, describe, search } from "ko:app/data";
 
 for (const tool of await search("todo")) {
   console.log(tool.name, tool.description);
@@ -71,10 +73,10 @@ console.log(result);
 
 ```ts
 // .koapp/apps/counts.ts
-import { execute } from "ko:app/tools";
+import { execute } from "ko:app/data";
 
 const { rows } = await execute<{ done: boolean; n: number }>(
-  `SELECT done, count(*) AS n FROM "todo.todo" GROUP BY done ORDER BY done`,
+  `SELECT done, count(*) AS n FROM "todo.Todo" GROUP BY done ORDER BY done`,
 );
 console.log(rows);
 ```
@@ -93,7 +95,7 @@ In a framework, start the watch when the component shows and close it when the c
 
 ```ts
 // .koapp/apps/use-rows.ts
-import { watch } from "ko:app/tools";
+import { watch } from "ko:app/data";
 
 // Call it in an effect: useEffect(() => liveRows(sql, setRows), [sql]).
 export function liveRows<R>(sql: string, set: (rows: readonly R[]) => void): () => void {
@@ -111,11 +113,11 @@ export function liveRows<R>(sql: string, set: (rows: readonly R[]) => void): () 
 
 ```ts
 // .koapp/apps/archive.ts
-import { transact } from "ko:app/tools";
+import { transact } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
 await transact(async tx => {
-  const { rows } = await tx.execute<{ id: string }>(`SELECT id FROM "todo.todo" WHERE done = false`);
+  const { rows } = await tx.execute<{ id: string }>(`SELECT id FROM "todo.Todo" WHERE done = false`);
   const todos = tx.client<typeof todo>("todo");
   for (const row of rows) await todos.complete({ id: row.id });
 });
@@ -144,8 +146,8 @@ Thus a page with three live queries can run only one more operation at a time. D
 ## What a page cannot do
 
 - Declare a table or a tool. Only a [service](../koapp-services/) does that.
-- Import a value such as `tool`, `obj` or `id` from `ko:app/tools`. The build of the page refuses it. A type import, and `newId`, are permitted.
-- Use the data from a server module of the app. `ko:app/tools` is for the page.
+- Import a value such as `tool`, `obj` or `id` from `ko:app/data`. The build of the page refuses it. A type import, and `newId`, are permitted.
+- Use the data from a server module of the app. `ko:app/data` is for the page.
 
 ## Errors and lost replies
 

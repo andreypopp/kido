@@ -5,6 +5,8 @@ group: 'koapp: data'
 order: 1
 ---
 
+<!-- PENDING: data-module -->
+
 In this tutorial you build a todo app with koapp. You write a service that keeps the todo items in a table, and a page that shows a list which updates by itself. Then you add a calendar service and save a todo item and its calendar event together, in one transaction.
 
 You need [Kido.app](../), [koapp](../koapp-getting-started/#install) and a little TypeScript and SQL. Each step ends with something that you can see.
@@ -30,7 +32,7 @@ Make the file `.koapp/services/todo.ts`:
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/tools";
+import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
 
 // The fields of one row of the table Todo.
 const title = str({ minLength: 1, pattern: "\\S" });
@@ -52,7 +54,7 @@ const tools = {
     output: todo,
     async run(args, ctx) {
       const { rows } = await ctx.execute<Todo>(
-        `INSERT INTO "todo.todo" (title, "dueTo", done)
+        `INSERT INTO "todo.Todo" (title, "dueTo", done)
            VALUES ($1, to_timestamp($2), false)
            RETURNING ${columns}`,
         [args.title, args.dueTo ?? null],
@@ -67,7 +69,7 @@ const tools = {
     output: arr(todo),
     async run(_args, ctx) {
       const { rows } = await ctx.execute<Todo>(
-        `SELECT ${columns} FROM "todo.todo" ORDER BY done, "dueTo" NULLS LAST, id`,
+        `SELECT ${columns} FROM "todo.Todo" ORDER BY done, "dueTo" NULLS LAST, id`,
       );
       return rows;
     },
@@ -85,7 +87,7 @@ export default service("todo", {
 Some points about this file:
 
 - `obj`, `str`, `bool` and the others make a **schema**: a description of a value that koapp checks when the program runs and that TypeScript reads as a type. `Static<typeof todo>` is that type.
-- The table `Todo` of the service `todo` has the name `"todo.todo"` in SQL: the service name, a period, and the table name in small letters. The double quotes are necessary because of the period.
+- The table `Todo` of the service `todo` has the name `"todo.Todo"` in SQL: the service name, a period, and the table name as you declared it. The double quotes are necessary because of the period.
 - `id("Todo")` is the id of a row. You do not set it in the `INSERT`: the dashboard gives each new row an id such as `todo_01jgc3k9x2v7m4q8t5wz`.
 - `$1` and `$2` are parameters. Their values are in the array after the SQL text. Never put a value from a user into the SQL text itself.
 - `to_timestamp` writes each date in the same form, so that `ORDER BY "dueTo"` sorts by time. [SQL and live queries](../koapp-sql/#dates-and-times) explains it.
@@ -108,11 +110,11 @@ The dashboard made the file `.koapp/db`. It holds the table.
 
 ## 4. Write a page
 
-An **app** is a page in `.koapp/apps`. The page imports `ko:app/tools` to call tools and to read data. Open a second terminal pane, and make the file `.koapp/apps/todos.ts`:
+An **app** is a page in `.koapp/apps`. The page imports `ko:app/data` to call tools and to read data. Open a second terminal pane, and make the file `.koapp/apps/todos.ts`:
 
 ```ts
 // .koapp/apps/todos.ts
-import { client } from "ko:app/tools";
+import { client } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
 const todos = client<typeof todo>("todo");
@@ -179,13 +181,13 @@ The page asks for the list again after each change that it makes itself. It does
 In `.koapp/apps/todos.ts`, change the import and replace the function `show` and the last line:
 
 ```ts
-import { client, watch } from "ko:app/tools";
+import { client, watch } from "ko:app/data";
 
 type Row = { id: string; title: string; dueTo: string | null; done: boolean };
 
 async function show() {
   const rows = watch<Row>(
-    `SELECT id, title, "dueTo", done FROM "todo.todo" ORDER BY done, "dueTo" NULLS LAST, id`,
+    `SELECT id, title, "dueTo", done FROM "todo.Todo" ORDER BY done, "dueTo" NULLS LAST, id`,
   );
   for await (const items of rows) {
     list.replaceChildren(...items.map(row => {
@@ -214,7 +216,7 @@ Add the tool `complete` to the `tools` object in `.koapp/services/todo.ts`, afte
     output: todo,
     async run(args, ctx) {
       const { rows } = await ctx.execute<Todo>(
-        `UPDATE "todo.todo" SET done = true WHERE id = $1 RETURNING ${columns}`,
+        `UPDATE "todo.Todo" SET done = true WHERE id = $1 RETURNING ${columns}`,
         [args.id],
       );
       if (!rows[0]) throw new Error("Todo item not found.");
@@ -254,7 +256,7 @@ Now a todo item with a date also gets an event in a calendar. The calendar is a 
 
 ```ts
 // .koapp/services/calendar.ts
-import { arr, id, obj, service, str, tool, type Static } from "ko:app/tools";
+import { arr, id, obj, service, str, tool, type Static } from "ko:app/data";
 
 const fields = {
   title: str({ minLength: 1, pattern: "\\S" }),
@@ -270,7 +272,7 @@ const tools = {
     output: event,
     async run(args, ctx) {
       const { rows } = await ctx.execute<Event>(
-        `INSERT INTO "calendar.event" (title, "startsAt")
+        `INSERT INTO "calendar.Event" (title, "startsAt")
            VALUES ($1, to_timestamp($2))
            RETURNING id, title, "startsAt"`,
         [args.title, args.startsAt],
@@ -285,7 +287,7 @@ const tools = {
     output: arr(event),
     async run(_args, ctx) {
       const { rows } = await ctx.execute<Event>(
-        `SELECT id, title, "startsAt" FROM "calendar.event" ORDER BY "startsAt", id`,
+        `SELECT id, title, "startsAt" FROM "calendar.Event" ORDER BY "startsAt", id`,
       );
       return rows;
     },
@@ -324,7 +326,7 @@ import type calendar from "./calendar.ts";
           eventId = event.id;
         }
         const { rows } = await tx.execute<Todo>(
-          `INSERT INTO "todo.todo" (title, "dueTo", done, "eventId")
+          `INSERT INTO "todo.Todo" (title, "dueTo", done, "eventId")
              VALUES ($1, to_timestamp($2), false, $3)
              RETURNING ${columns}`,
           [args.title, args.dueTo ?? null, eventId],
@@ -363,7 +365,7 @@ const events = document.querySelector("ol")!;
 
 async function showEvents() {
   const rows = watch<{ title: string; startsAt: string }>(
-    `SELECT title, "startsAt" FROM "calendar.event" ORDER BY "startsAt", id`,
+    `SELECT title, "startsAt" FROM "calendar.Event" ORDER BY "startsAt", id`,
   );
   for await (const items of rows) {
     events.replaceChildren(...items.map(row => {
@@ -391,7 +393,7 @@ Now see what the transaction does when a step fails. In `todo.ts`, add the line 
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/tools";
+import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
 import type calendar from "./calendar.ts";
 
 const title = str({ minLength: 1, pattern: "\\S" });
@@ -420,7 +422,7 @@ const tools = {
           eventId = event.id;
         }
         const { rows } = await tx.execute<Todo>(
-          `INSERT INTO "todo.todo" (title, "dueTo", done, "eventId")
+          `INSERT INTO "todo.Todo" (title, "dueTo", done, "eventId")
              VALUES ($1, to_timestamp($2), false, $3)
              RETURNING ${columns}`,
           [args.title, args.dueTo ?? null, eventId],
@@ -436,7 +438,7 @@ const tools = {
     output: arr(todo),
     async run(_args, ctx) {
       const { rows } = await ctx.execute<Todo>(
-        `SELECT ${columns} FROM "todo.todo" ORDER BY done, "dueTo" NULLS LAST, id`,
+        `SELECT ${columns} FROM "todo.Todo" ORDER BY done, "dueTo" NULLS LAST, id`,
       );
       return rows;
     },
@@ -447,7 +449,7 @@ const tools = {
     output: todo,
     async run(args, ctx) {
       const { rows } = await ctx.execute<Todo>(
-        `UPDATE "todo.todo" SET done = true WHERE id = $1 RETURNING ${columns}`,
+        `UPDATE "todo.Todo" SET done = true WHERE id = $1 RETURNING ${columns}`,
         [args.id],
       );
       if (!rows[0]) throw new Error("Todo item not found.");
@@ -466,7 +468,7 @@ export default service("todo", {
 
 ```ts
 // .koapp/apps/todos.ts
-import { client, watch } from "ko:app/tools";
+import { client, watch } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
 type Row = { id: string; title: string; dueTo: string | null; done: boolean };
@@ -511,7 +513,7 @@ form.onsubmit = event => {
 
 async function show() {
   const rows = watch<Row>(
-    `SELECT id, title, "dueTo", done FROM "todo.todo" ORDER BY done, "dueTo" NULLS LAST, id`,
+    `SELECT id, title, "dueTo", done FROM "todo.Todo" ORDER BY done, "dueTo" NULLS LAST, id`,
   );
   for await (const items of rows) {
     list.replaceChildren(...items.map(row => {
@@ -531,7 +533,7 @@ async function show() {
 
 async function showEvents() {
   const rows = watch<{ title: string; startsAt: string }>(
-    `SELECT title, "startsAt" FROM "calendar.event" ORDER BY "startsAt", id`,
+    `SELECT title, "startsAt" FROM "calendar.Event" ORDER BY "startsAt", id`,
   );
   for await (const items of rows) {
     events.replaceChildren(...items.map(row => {
@@ -551,5 +553,5 @@ void attempt(showEvents);
 - [Services and tools](../koapp-services/): schemas, the context of a tool, transactions and errors.
 - [Tables](../koapp-tables/): field types, row ids and indexes.
 - [SQL and live queries](../koapp-sql/): which SQL you can use, and what makes a live query fast.
-- [Data in pages](../koapp-data-pages/): all that a page can do with `ko:app/tools`.
+- [Data in pages](../koapp-data-pages/): all that a page can do with `ko:app/data`.
 - [Agents](../koapp-agents/): let an agent call your tools and read your data.
