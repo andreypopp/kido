@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::sales::{Rows, Statement, WORKLOADS, WorkloadKind, int, read, text, trace};
 use super::{Database, End, Project, bind, checked, open, scalar, sql, write_batch};
@@ -62,7 +62,7 @@ impl Sample {
         }
     }
 
-    pub(super) fn expected_keys(self) -> sql::Changes {
+    pub(super) fn expected_keys(self) -> BTreeMap<String, BTreeSet<String>> {
         let groups: &[(&str, std::ops::RangeInclusive<u32>)] = match self {
             Self::Quiet => &[("sales.customer", 3..=3)],
             Self::Sparse | Self::RepeatedKey => &[("sales.order", 1_000_100..=1_000_100)],
@@ -77,21 +77,19 @@ impl Sample {
             ],
             Self::Bulk => &[("sales.order", 1_000_200..=1_000_711)],
         };
-        sql::Changes::Keys(
-            groups
-                .iter()
-                .map(|(table, ids)| {
-                    let keys = ids
-                        .clone()
-                        .map(|id| match trace::id(id) {
-                            rusqlite::types::Value::Text(value) => value,
-                            _ => unreachable!(),
-                        })
-                        .collect();
-                    ((*table).to_owned(), keys)
-                })
-                .collect(),
-        )
+        groups
+            .iter()
+            .map(|(table, ids)| {
+                let keys = ids
+                    .clone()
+                    .map(|id| match trace::id(id) {
+                        rusqlite::types::Value::Text(value) => value,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                ((*table).to_owned(), keys)
+            })
+            .collect()
     }
 
     pub(super) fn statements(self) -> Vec<sql::Statement> {
@@ -172,7 +170,7 @@ fn scale_samples_change_every_workload_and_restore_the_seed() {
                 sql::finish_capture(tx)
             })
             .unwrap();
-            assert_eq!(captured, sample.expected_keys(), "{sample:?}");
+            assert_eq!(captured.key_sets(), sample.expected_keys(), "{sample:?}");
         };
         write(&mut db);
         let changed = snapshot(&mut db, &queries);

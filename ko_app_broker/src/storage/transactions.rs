@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ko_wire::protocol::tools::{Service, data};
-use rusqlite::{Connection, Transaction, TransactionBehavior, TransactionState};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
-use super::watch::{ProjectedRows, Registry};
+use super::watch::Registry;
 pub(super) use super::worker::data::Failure;
 use super::worker::data::job::{self, Rejection, Work};
 use super::{
@@ -222,7 +222,7 @@ impl Slots<'_> {
         let result = self.finish(database, key, commit, &mut changes);
         match &result {
             Ok(Ok(true)) => match changes {
-                Some((changes, projected)) => registry.commit_projected(changes, projected),
+                Some((changes, _charge)) => registry.commit(changes),
                 None => registry.commit(sql::Changes::Reset),
             },
             Ok(Err(Failure::UnknownOutcome)) | Err(_) => registry.invalidate(),
@@ -236,7 +236,7 @@ impl Slots<'_> {
         database: &mut Database,
         key: Key,
         commit: bool,
-        changes: &mut Option<(sql::Changes, ProjectedRows)>,
+        changes: &mut Option<(sql::Changes, sql::Charge)>,
     ) -> Job<bool> {
         let now = Instant::now();
         self.prepare(database, now)?;
@@ -253,10 +253,9 @@ impl Slots<'_> {
         let result = if commit {
             bounded(slot.connection, now, active.deadline, |budget| {
                 let wrote = active
-                    .tx
-                    .transaction_state(Some("main"))
-                    .map_err(sql_error)?
-                    == TransactionState::Write;
+                    .capture
+                    .as_ref()
+                    .is_some_and(sql::PinnedCapture::wrote);
                 if let Some(capture) = &mut active.capture {
                     *changes = capture
                         .finish(slot.capture, &active.tx)

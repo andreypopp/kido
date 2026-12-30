@@ -9,12 +9,12 @@ use ko_wire::protocol::tools::{
 use rusqlite::{ErrorCode, Transaction};
 use uuid::Uuid;
 
-use crate::ivm_plan::{
-    SourceSpec,
-    execute::{Edits, Value},
-};
+use crate::ivm_plan::execute::{Edits, Value};
 
-use super::sql::{Changes, QueryContext, QueryError, QueryResult, Scalar, Statement};
+use super::sql::{
+    Allowance, Changes, QueryContext, QueryError, QueryResult, Recorded, Scalar, Statement,
+    TableChanges,
+};
 
 mod dirty;
 mod incremental;
@@ -33,14 +33,6 @@ const MAX_PEER_SUBSCRIPTIONS: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 128;
 const MAX_RETAINED: usize = 256 * 1024 * 1024;
 const MAX_STAGE_WORK: usize = 8 * 1024 * 1024;
-
-pub type ProjectedRows = BTreeMap<String, ProjectedSource>;
-
-#[derive(Debug)]
-pub struct ProjectedSource {
-    pub spec: SourceSpec,
-    pub rows: BTreeMap<String, Option<Vec<Scalar>>>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Peer(NonZeroU64);
@@ -131,6 +123,11 @@ pub struct Registry {
     peers: BTreeMap<Peer, BTreeMap<Watch, Watch>>,
     views: BTreeMap<Watch, View>,
     stats: WatchStats,
+    allowance: Allowance,
+    #[cfg(test)]
+    record_old: bool,
+    #[cfg(test)]
+    committed: Option<Vec<Changes>>,
 }
 
 #[derive(Debug)]
@@ -162,6 +159,10 @@ enum State {
 
 impl Registry {
     pub fn new(database: Uuid) -> Self {
+        Self::with_allowance(database, Allowance::new(MAX_RETAINED))
+    }
+
+    pub(in crate::storage) fn with_allowance(database: Uuid, allowance: Allowance) -> Self {
         Self {
             database,
             observed: None,
@@ -170,7 +171,51 @@ impl Registry {
             peers: BTreeMap::new(),
             views: BTreeMap::new(),
             stats: WatchStats::default(),
+            allowance,
+            #[cfg(test)]
+            record_old: false,
+            #[cfg(test)]
+            committed: None,
         }
+    }
+
+    pub(in crate::storage) fn allowance(&self) -> &Allowance {
+        &self.allowance
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn record_old(&mut self, old: bool) {
+        self.record_old = old;
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn observe_commits(&mut self) {
+        self.committed = Some(Vec::new());
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn take_committed(&mut self) -> Option<Changes> {
+        self.committed.as_mut()?.pop()
+    }
+
+    #[cfg(test)]
+    fn records_old(&self) -> bool {
+        self.record_old
+    }
+
+    #[cfg(not(test))]
+    fn records_old(&self) -> bool {
+        false
+    }
+
+    fn room(&self) -> usize {
+        self.allowance
+            .view_limit()
+            .saturating_sub(self.stats().retained_bytes)
+    }
+
+    fn account(&self) {
+        self.allowance.set_views(self.stats().retained_bytes);
     }
 
     pub fn sqlite_only(database: Uuid) -> Self {
@@ -221,36 +266,48 @@ impl Registry {
             view.state = State::Recover;
             view.state_bytes = 0;
         }
+        self.account();
     }
 
-    pub fn capture_projection(&self) -> Vec<SourceSpec> {
+    pub fn capture_projection(&self) -> Vec<Recorded> {
+        let old = self.records_old();
         projected::union(self.views.values().flat_map(|view| match &view.state {
             State::Incremental { plan, .. } => plan.sources.as_slice(),
             _ => &[],
         }))
+        .into_iter()
+        .map(|spec| Recorded { spec, old })
+        .collect()
     }
 
     pub fn commit(&mut self, changes: Changes) {
-        self.commit_projected(changes, ProjectedRows::new());
-    }
-
-    pub fn commit_projected(&mut self, changes: Changes, projected: ProjectedRows) {
-        let Changes::Keys(changes) = changes else {
+        #[cfg(test)]
+        if let Some(committed) = &mut self.committed {
+            committed.push(changes.clone());
+        }
+        let Changes::Tables(tables) = changes else {
             self.invalidate();
             return;
         };
-        if changes.is_empty() {
+        if tables.is_empty() {
             return;
         }
-        let mut available = MAX_RETAINED.saturating_sub(self.stats().retained_bytes);
+        self.recover_readers(&tables);
+        let mut available = self.room();
         let mut work = MAX_STAGE_WORK;
-        let layouts = projected
+        let layouts = tables
             .iter()
-            .filter(|(name, _)| changes.contains_key(*name))
-            .filter_map(|(name, source)| {
+            .filter_map(|(name, table)| {
+                let TableChanges::Keys {
+                    recorded: Some(recorded),
+                    keys,
+                } = table
+                else {
+                    return None;
+                };
                 Some((
                     name.as_str(),
-                    projected::Layout::new(name, source, &mut work)?,
+                    projected::Layout::new(name, &recorded.spec, keys, &mut work)?,
                 ))
             })
             .collect();
@@ -259,7 +316,7 @@ impl Registry {
             match &mut view.state {
                 State::Recover => continue,
                 State::Sqlite { result, dirty } => {
-                    *dirty |= changes.keys().any(|source| result.sources.contains(source));
+                    *dirty |= tables.keys().any(|source| result.sources.contains(source));
                 }
                 State::Incremental {
                     plan,
@@ -271,7 +328,7 @@ impl Registry {
                     if dirty.stage(
                         sources,
                         &plan.sources,
-                        &changes,
+                        &tables,
                         &layouts,
                         available,
                         &mut work,
@@ -288,6 +345,20 @@ impl Registry {
             available = available
                 .saturating_add(old)
                 .saturating_sub(view.state_bytes);
+        }
+        self.account();
+    }
+
+    fn recover_readers(&mut self, tables: &BTreeMap<String, TableChanges>) {
+        for view in self.views.values_mut() {
+            if let State::Incremental { sources, .. } = &view.state
+                && sources
+                    .iter()
+                    .any(|source| matches!(tables.get(source), Some(TableChanges::All)))
+            {
+                view.state = State::Recover;
+                view.state_bytes = 0;
+            }
         }
     }
 
@@ -325,7 +396,7 @@ impl Registry {
             view.members = view.members.saturating_add(1);
             (key, reset)
         } else {
-            let available = MAX_RETAINED.saturating_sub(self.stats().retained_bytes);
+            let available = self.room();
             let mut view = View {
                 service: service.clone(),
                 statement_bytes: statement_bytes(&statement),
@@ -354,6 +425,7 @@ impl Registry {
         self.stats.resets = self.stats.resets.saturating_add(1);
         self.peers.entry(peer).or_default().insert(watch, key);
         self.last_token = Some(token);
+        self.account();
         Ok(result)
     }
 
@@ -452,16 +524,21 @@ impl Registry {
                 view.members = view.members.saturating_sub(1);
             }
         }
+        self.account();
     }
 
     fn refresh(&mut self, tx: &Transaction<'_>, key: Watch) -> Result<(), WatchError> {
+        let result = self.refresh_view(tx, key);
+        self.account();
+        result
+    }
+
+    fn refresh_view(&mut self, tx: &Transaction<'_>, key: Watch) -> Result<(), WatchError> {
         let view = self.view(key)?;
         if !view.state.is_dirty() {
             return Ok(());
         }
-        let available = MAX_RETAINED
-            .saturating_sub(self.stats().retained_bytes)
-            .saturating_add(view.state_bytes);
+        let available = self.room().saturating_add(view.state_bytes);
         let context = if matches!(&view.state, State::Incremental { plan, dirty, .. } if plan.fully_projected(dirty))
         {
             None

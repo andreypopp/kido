@@ -6,16 +6,18 @@ use super::{
     Atom, Column, Comparison, INTEGERS, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
     SourceSpec, Test, WindowValue,
 };
-use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Ordered};
+use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Number, Ordered};
 
 mod chain;
+#[cfg(test)]
+#[path = "graph/mod.rs"]
+mod graph;
 mod layout;
 mod multi_group;
 mod prefix;
 use layout::{Layout, Rows, SortKey};
 
-/// `Eq` and `Ord` are the identity of rows in batches, not SQL comparison,
-/// which needs a separate function that does not exist yet.
+/// `Eq` and `Ord` are the identity of rows in batches, not SQL comparison.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
     Null,
@@ -125,9 +127,9 @@ impl Input {
         for (value, &(kind, nullable)) in row.iter().zip(&self.columns) {
             let valid = match (value, kind) {
                 (Value::Null, _) => nullable,
-                (Value::Text(_), Kind::Text)
-                | (Value::Bool(_), Kind::Bool)
-                | (Value::Real(_), Kind::Real) => true,
+                (Value::Text(_), Kind::Text) | (Value::Bool(_), Kind::Bool) => true,
+                // SQL equates -0.0 and 0.0, but the identity of rows is by bits.
+                (Value::Real(n), Kind::Real) => n.get().to_bits() != (-0.0f64).to_bits(),
                 (Value::Integer(n), Kind::Integer) => INTEGERS.contains(n),
                 _ => false,
             };
@@ -149,6 +151,7 @@ fn bind_test(test: Test<Operand>, params: &[Value], size: &mut usize) -> Option<
             Operand::Parameter(index) => params.get(index)?.clone(),
             Operand::Bool(value) => Value::Bool(value),
             Operand::Integer(value) => Value::Integer(value),
+            Operand::Real(value) => Value::Real(value),
             Operand::Text(value) => Value::Text(value.into()),
             Operand::Null => Value::Null,
         };
@@ -157,23 +160,40 @@ fn bind_test(test: Test<Operand>, params: &[Value], size: &mut usize) -> Option<
     })
 }
 
+/// SQL comparison of two values that are not NULL. Numbers compare by value.
+fn order(left: &Value, right: &Value) -> std::cmp::Ordering {
+    let number = |value: &Value| match value {
+        Value::Integer(value) => Some(Number::from_integer(*value)),
+        Value::Real(value) => Number::from_real(value.get()),
+        _ => None,
+    };
+    match (number(left), number(right)) {
+        (Some(left), Some(right)) => left.cmp(&right),
+        _ => left.cmp(right),
+    }
+}
+
 impl Test<Value> {
     fn accepts(&self, value: &Value) -> bool {
         let comparable = |rhs: &Value| *value != Value::Null && *rhs != Value::Null;
         match self {
             Self::Compare(op, rhs) => {
-                comparable(rhs)
-                    && match op {
-                        Comparison::Equal => value == rhs,
-                        Comparison::NotEqual => value != rhs,
-                        Comparison::Less => value < rhs,
-                        Comparison::LessOrEqual => value <= rhs,
-                        Comparison::Greater => value > rhs,
-                        Comparison::GreaterOrEqual => value >= rhs,
+                comparable(rhs) && {
+                    let order = order(value, rhs);
+                    match op {
+                        Comparison::Equal => order.is_eq(),
+                        Comparison::NotEqual => order.is_ne(),
+                        Comparison::Less => order.is_lt(),
+                        Comparison::LessOrEqual => order.is_le(),
+                        Comparison::Greater => order.is_gt(),
+                        Comparison::GreaterOrEqual => order.is_ge(),
                     }
+                }
             }
             Self::Null { negated } => (*value == Value::Null) != *negated,
-            Self::In(values) => values.iter().any(|rhs| comparable(rhs) && value == rhs),
+            Self::In(values) => values
+                .iter()
+                .any(|rhs| comparable(rhs) && order(value, rhs).is_eq()),
         }
     }
 }
@@ -192,6 +212,7 @@ enum Joins {
 pub struct Executable {
     sources: Vec<Source>,
     columns: Vec<String>,
+    approximate: Vec<bool>,
     inputs: Vec<Input>,
     layout: Layout,
     joins: Joins,
@@ -219,7 +240,7 @@ impl Executable {
                 Value::Bool(_) => Some(ParameterKind::Bool),
                 Value::Integer(_) => Some(ParameterKind::Integer),
                 Value::Text(_) => Some(ParameterKind::Text),
-                Value::Real(_) => None,
+                Value::Real(_) => Some(ParameterKind::Real),
             })
             .collect::<Option<Vec<_>>>()?;
         let plan = super::compile(sql, &kinds, specs)?;
@@ -230,7 +251,21 @@ impl Executable {
                 .binary_search(&column.index)
                 .ok()
         };
-        let mut layout = Layout::compile(&plan, slot, params)?;
+        let real = |column: super::Column| {
+            plan.sources
+                .get(column.source)
+                .and_then(|source| specs.get(source.schema)?.columns.get(column.index))
+                .is_some_and(|column| column.kind == Kind::Real)
+        };
+        let approximate = plan
+            .outputs
+            .iter()
+            .map(|output| {
+                use super::Expr::{Average, Sum, Total};
+                matches!(output.expr, Sum(column) | Average(column) | Total(column) if real(column))
+            })
+            .collect();
+        let mut layout = Layout::compile(&plan, slot, real, params)?;
         let mut metadata = 0usize;
         let mut base = 2048usize;
         let mut inputs = Vec::new();
@@ -336,6 +371,7 @@ impl Executable {
         Some(Self {
             sources: plan.sources,
             columns,
+            approximate,
             inputs,
             layout,
             joins,
@@ -353,6 +389,11 @@ impl Executable {
 
     pub fn columns(&self) -> &[String] {
         &self.columns
+    }
+
+    /// True for each output that is a `SUM`, `AVG` or `total` of a `REAL` column.
+    pub fn approximate(&self) -> &[bool] {
+        &self.approximate
     }
 
     pub fn seed(
