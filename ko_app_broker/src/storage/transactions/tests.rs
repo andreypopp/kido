@@ -417,10 +417,12 @@ fn interrupted_verification_rolls_back_only_the_affected_key() {
         .find(|slot| slot.matches(affected))
         .unwrap();
     let active = slot.active.as_ref().unwrap();
-    slot.connection.progress_handler(1, Some(|| true));
+    slot.connection.progress_handler(1, Some(|| true)).unwrap();
     let schema = db.store.schema.transaction();
     let result = convert(job::verify(&active.tx, &schema, db.id(), Some(&calendar)).map(drop));
-    slot.connection.progress_handler(0, None::<fn() -> bool>);
+    slot.connection
+        .progress_handler(0, None::<fn() -> bool>)
+        .unwrap();
     assert_eq!(
         complete(&mut db, slot, slots.poisoned, result, false).unwrap(),
         Err(Failure::Refused)

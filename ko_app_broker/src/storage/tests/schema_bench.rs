@@ -18,6 +18,7 @@ use super::*;
 use crate::storage::{
     tests::Project,
     transactions::{Key, Pool, Slots},
+    watch::WatchPlan,
 };
 
 const WARMUP: usize = 200;
@@ -299,6 +300,55 @@ fn benchmark(tables: usize) {
         "next after a write",
         tables,
         times.iter().map(|[_, pull]| *pull),
+    );
+    assert!(server.registry.unwatch(server.peer, watch));
+
+    // The planner does not maintain this query, and the writes leave the triggers.
+    let output = server.run(Operation::Watch {
+        statement: Statement {
+            sql: format!(
+                "SELECT id FROM {TABLE} WHERE id IN (SELECT id FROM {TABLE} WHERE qty < 0)"
+            ),
+            params: Vec::new(),
+        },
+    });
+    let Outcome::Reset {
+        watch, mut version, ..
+    } = outcome(output)
+    else {
+        panic!("expected a watch")
+    };
+    assert_eq!(
+        server.registry.plan(server.peer, watch).unwrap(),
+        WatchPlan::Sqlite
+    );
+    let times = samples(|n| {
+        let (result, _) = server.job(Operation::Execute {
+            statement: update(n % ROWS, n),
+        });
+        assert!(matches!(result, Outcome::Executed { .. }));
+        let (result, pull) = timed(|| {
+            next(
+                &mut server.db,
+                &mut server.registry,
+                server.peer,
+                &server.actor,
+                SEQUENCE,
+                (watch, Some(version)),
+            )
+            .unwrap()
+        });
+        if let Next::Ready(output) = result
+            && let Outcome::Reset { version: next, .. } = outcome(output)
+        {
+            version = next;
+        }
+        [pull]
+    });
+    report(
+        "next, SQLite query",
+        tables,
+        times.iter().map(|[time]| *time),
     );
     assert!(server.registry.unwatch(server.peer, watch));
 

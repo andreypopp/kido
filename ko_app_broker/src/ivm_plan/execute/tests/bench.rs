@@ -1,4 +1,4 @@
-//! Step CPU of the old executor and of the graph on the same changes.
+//! Step CPU and memory of the executor.
 // Test data is computed with constants, which cannot overflow.
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
@@ -8,12 +8,10 @@ use std::time::Duration;
 
 use ko_sys::clock::thread_cpu_time;
 
-use super::super::Executable as Old;
-use super::Executable as New;
-use super::tests::{Data, Dirty, changes, put, specs, text};
+use super::super::{Change, Executable, Limits, Live, Value};
+use super::sqlite::{Data, Dirty, changes, put, specs, text};
 use crate::ivm::BatchMode;
 use crate::ivm_plan::Source;
-use crate::ivm_plan::execute::{Change, Limits, Value};
 
 const QUERIES: [(&str, &str); 6] = [
     (
@@ -169,23 +167,12 @@ fn step_case(out: &mut impl Write, rep: usize, size: usize, name: &str, sql: &st
             continue;
         }
         let mut data = data(size);
-        let compile_old = || Old::compile(sql, &[], &specs(), limits).unwrap();
-        let compile_new = || New::compile(sql, &[], &specs(), limits).unwrap();
-        let inputs = compile_old().inputs().to_vec();
-        let seeds = |data: &Data| changes(&inputs, data, None).into_iter().map(Ok).collect();
-        let first: Vec<_> = seeds(&data);
-        let second: Vec<_> = seeds(&data);
-        let (old_plan, old_compile) = timed(compile_old);
-        let (new_plan, new_compile) = timed(compile_new);
-        // The side that seeds first alternates between repetitions.
-        let ((old, old_seed), (new, new_seed)) = if rep.is_multiple_of(2) {
-            let old = timed(|| old_plan.seed(first).unwrap());
-            (old, timed(|| new_plan.seed(second).unwrap()))
-        } else {
-            let new = timed(|| new_plan.seed(second).unwrap());
-            (timed(|| old_plan.seed(first).unwrap()), new)
-        };
-        let (mut old, mut new) = (Some(old), Some(new));
+        let compile = || Executable::compile(sql, &[], &specs(), limits).unwrap();
+        let inputs = compile().inputs().to_vec();
+        let first: Vec<_> = changes(&inputs, &data, None).into_iter().map(Ok).collect();
+        let (plan, compile_time) = timed(compile);
+        let (live, seed_time) = timed(|| plan.seed(first).unwrap());
+        let mut live = Some(live);
         let heavy = scenario == Scenario::Many || scenario == Scenario::Hot;
         let (samples, warmup) = match (size >= 1_000_000, heavy) {
             (false, false) => (600, 20),
@@ -193,57 +180,36 @@ fn step_case(out: &mut impl Write, rep: usize, size: usize, name: &str, sql: &st
             (true, false) => (200, 10),
             (true, true) => (20, 2),
         };
-        let (mut before, mut after) = (Times(Vec::new()), Times(Vec::new()));
+        let mut times = Times(Vec::new());
         for step in 0..samples + warmup {
             let dirty = edit(&mut data, scenario, step);
             let mode = BatchMode::for_dirty_keys(dirty.len());
-            let batch = || -> Vec<_> {
-                changes(&inputs, &data, Some(&dirty))
-                    .into_iter()
-                    .map(Ok)
-                    .collect()
-            };
-            let (left, right) = (batch(), batch());
-            let run_old =
-                |live: super::super::Live| timed(|| live.step_with_mode(left, mode).unwrap());
-            let run_new = |live: super::Live| timed(|| live.step_with_mode(right, mode).unwrap());
-            let (live_old, live_new) = (old.take().unwrap(), new.take().unwrap());
-            let (a, b) = if (step + rep).is_multiple_of(2) {
-                let a = run_old(live_old);
-                (a, run_new(live_new))
-            } else {
-                let b = run_new(live_new);
-                (run_old(live_old), b)
-            };
-            let (((next_old, left), a), ((next_new, right), b)) = (a, b);
-            assert_eq!(left, right);
-            old = Some(next_old);
-            new = Some(next_new);
+            let batch: Vec<_> = changes(&inputs, &data, Some(&dirty))
+                .into_iter()
+                .map(Ok)
+                .collect();
+            let current: Live = live.take().unwrap();
+            let ((next, edits), time) = timed(|| current.step_with_mode(batch, mode).unwrap());
+            drop(edits);
+            live = Some(next);
             if step >= warmup {
-                before.0.push(a);
-                after.0.push(b);
+                times.0.push(time);
             }
         }
-        let (old, new) = (old.unwrap(), new.unwrap());
-        let (old_med, new_med) = (before.at(50), after.at(50));
+        let median = times.at(50);
         writeln!(
             out,
-            "{rep} {size} {name} {label} {old_med:.2} {:.2} {new_med:.2} {:.2} {:.3} {} {}",
-            before.at(95),
-            after.at(95),
-            new_med / old_med,
-            old.retained_bytes(),
-            new.retained_bytes(),
+            "{rep} {size} {name} {label} {median:.2} {:.2} {}",
+            times.at(95),
+            live.unwrap().retained_bytes(),
         )
         .unwrap();
         if scenario == Scenario::One {
             writeln!(
                 out,
-                "once {rep} {size} {name} compile_us old {:.2} new {:.2} seed_us old {:.0} new {:.0}",
-                old_compile.as_secs_f64() * 1e6,
-                new_compile.as_secs_f64() * 1e6,
-                old_seed.as_secs_f64() * 1e6,
-                new_seed.as_secs_f64() * 1e6,
+                "once {rep} {size} {name} compile_us {:.2} seed_us {:.0}",
+                compile_time.as_secs_f64() * 1e6,
+                seed_time.as_secs_f64() * 1e6,
             )
             .unwrap();
         }
@@ -256,11 +222,7 @@ fn step_case(out: &mut impl Write, rep: usize, size: usize, name: &str, sql: &st
 fn release_step_benchmark() {
     release_only();
     let mut out = std::io::stdout().lock();
-    writeln!(
-        out,
-        "rep rows query scenario old_med old_p95 new_med new_p95 new/old old_bytes new_bytes (step CPU us)"
-    )
-    .unwrap();
+    writeln!(out, "rep rows query scenario med p95 bytes (step CPU us)").unwrap();
     for rep in 0..3 {
         for size in [1_000, 10_000, 100_000] {
             for (name, sql) in QUERIES {
@@ -312,8 +274,8 @@ fn owned<'a>(
 const PORTION: usize = 4_096;
 
 /// One case, chosen by the environment, so that each memory reading comes from
-/// a fresh process. `step` compares the executors; `full` and `portions` seed
-/// the graph in one batch or through steps.
+/// a fresh process. `step` times the steps; `full` and `portions` seed in one
+/// batch or through steps.
 #[test]
 #[ignore = "release benchmark"]
 fn release_scale_benchmark() {
@@ -328,13 +290,12 @@ fn release_scale_benchmark() {
         .unwrap();
     let mut out = std::io::stdout().lock();
     if mode == "step" {
-        // An odd repetition seeds the graph first.
         let rep = std::env::var("KO_GRAPH_REP").map_or(0, |rep| rep.parse().unwrap());
         step_case(&mut out, rep, size, name, sql);
         return;
     }
     let data = data(size);
-    let compile = || New::compile(sql, &[], &specs(), raised()).unwrap();
+    let compile = || Executable::compile(sql, &[], &specs(), raised()).unwrap();
     let plan = compile();
     let inputs = plan.inputs().to_vec();
     let rows: usize = inputs.iter().map(|input| data[input.schema].len()).sum();
@@ -395,26 +356,29 @@ fn release_scale_benchmark() {
 
 /// The benchmark's edits must reach the results, in a small size.
 #[test]
-fn benchmark_scenarios_change_both_executors_alike() {
+fn benchmark_scenarios_step_as_a_fresh_seed() {
     for (_, sql) in QUERIES {
         for scenario in [Scenario::One, Scenario::Many, Scenario::Same, Scenario::Hot] {
             let mut data = data(1_000);
-            let compile_old = || Old::compile(sql, &[], &specs(), Limits::default()).unwrap();
-            let inputs = compile_old().inputs().to_vec();
-            let seeds = || changes(&inputs, &data, None).into_iter().map(Ok);
-            let mut old = compile_old().seed(seeds()).unwrap();
-            let mut new = New::compile(sql, &[], &specs(), Limits::default())
-                .unwrap()
-                .seed(seeds())
-                .unwrap();
+            let compile = || Executable::compile(sql, &[], &specs(), Limits::default()).unwrap();
+            let inputs = compile().inputs().to_vec();
+            let seed = |data: &Data| {
+                compile()
+                    .seed(changes(&inputs, data, None).into_iter().map(Ok))
+                    .unwrap()
+            };
+            let mut live = seed(&data);
             for step in 0..3 {
                 let dirty = edit(&mut data, scenario, step);
-                let batch = || changes(&inputs, &data, Some(&dirty)).into_iter().map(Ok);
-                let (next_old, left) = old.step(batch()).unwrap();
-                let (next_new, right) = new.step(batch()).unwrap();
-                assert_eq!(left, right, "{sql}");
-                old = next_old;
-                new = next_new;
+                let batch = changes(&inputs, &data, Some(&dirty)).into_iter().map(Ok);
+                live = live.step(batch).unwrap().0;
+                let fresh = seed(&data);
+                assert!(
+                    live.rows()
+                        .map(|(_, row)| row)
+                        .eq(fresh.rows().map(|(_, row)| row)),
+                    "{sql}"
+                );
             }
         }
     }

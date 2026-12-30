@@ -1661,6 +1661,13 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+SQLite cannot check the progress budget inside one function call. A call
+on very large text can run past the deadline and hold the storage
+worker. For example, one `replace` with a search text of 500 KB on 1 MiB
+of text took between 5 and 8 seconds in a release build. Storage sets no
+size limit to prevent this. The service must limit the text that it
+gives to such a function.
+
 ## Service transaction frames
 
 `ko_app_broker/src/transactions.rs` manages transaction ownership. It
@@ -1799,6 +1806,18 @@ stale socket of that user, not a link or another type of file. At
 shutdown it removes only the socket that it bound. The supervisor must
 call `Tools::stop` with the same grant on every exit path, before it
 releases the lock.
+
+The broker cannot always reach that step. When a pane is deleted,
+`ko-pane` sends `SIGKILL` to the process group as soon as its leader has
+exited after the `SIGHUP`. If the leader is a shell script that started
+the dashboard, the broker gets only a few milliseconds. The storage child
+has its own group and holds the session lock, so it survives and removes
+the socket when its run ends (`remove_abandoned` in
+`ko_app_broker/src/tools/socket.rs`). The end of its link does not prove
+that the broker is dead. Thus it removes the socket only after a
+connection is refused, and waits at most one second for that. If the
+storage child is killed too, the socket stays until the next dashboard
+of that session.
 
 The supervisor uses one poll for the observer, the dashboard host,
 the listener and its peers, the proof commands and the storage child.
@@ -2171,6 +2190,21 @@ The caller must propagate any failure out of the transaction, including
 a result conversion error or a limit violation. SQLite can keep the
 first changes of a statement that fails. The transaction, not the
 statement or the batch, is the unit of rollback.
+
+The authorizer is not sufficient to protect the private tables.
+SQLite sends no `READ` callback for the merged column of a join with
+`USING` or `NATURAL`. Thus `query.rs` has two more checks, and each
+one refuses on its own. For a statement with one of these words, it
+finds each name in the text and refuses a private name. For every
+statement, it reads the `EXPLAIN` program before the first step,
+triggers included, and finds each table that the program opens. This
+check fails closed: an unknown opcode, root page or database refuses
+the statement. Its `OPCODES` list in `query.rs` must be examined at
+each SQLite upgrade.
+The checks of names read a text literal as a name, because SQLite
+accepts `'name'` as a table name. Thus a statement that has `USING`,
+`NATURAL`, `json_each` or `json_tree` and also a literal such as
+`'rtree'` or `'koapp_x'` is refused. Pass such a value as a parameter.
 
 ### Change capture
 

@@ -2,7 +2,6 @@
 
 pub mod execute;
 mod logical;
-mod lower;
 mod predicate;
 mod resolve;
 pub mod scalar;
@@ -44,19 +43,6 @@ pub enum ParameterKind {
     Text,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Plan {
-    pub sources: Vec<Source>,
-    pub joins: Vec<JoinSpec>,
-    pub filters: Vec<Predicate<Atom<Column, Operand>>>,
-    pub outputs: Vec<Output>,
-    pub group_by: Vec<Column>,
-    pub having: Vec<Predicate<Atom<Expr, Operand>>>,
-    pub distinct: bool,
-    pub order_by: Vec<Order>,
-    pub window: Option<Window>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowValue {
     Constant(usize),
@@ -88,43 +74,9 @@ pub enum JoinKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JoinSpec {
-    pub kind: JoinKind,
-    pub prior: Column,
-    pub new: Column,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Output {
-    pub name: String,
-    pub expr: Expr,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Extreme {
     Min,
     Max,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Expr {
-    Column(Column),
-    Count(Option<Column>),
-    Sum(Column),
-    Average(Column),
-    Total(Column),
-    Extreme(Extreme, Column),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Order {
-    pub expr: Expr,
-    pub descending: bool,
-    pub nulls_first: bool,
-}
-
-pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> Option<Plan> {
-    lower::lower(resolve::resolve(sql, params, sources)?)
 }
 
 #[cfg(test)]

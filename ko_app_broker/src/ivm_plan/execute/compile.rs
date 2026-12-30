@@ -1,19 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::layout::Sort;
-use super::super::multi_group::{self, Finish, Groups};
-use super::super::{Value, bind_test, label_charge};
+use super::multi_group::{self, Finish, Groups};
+use super::sort::Sort;
 use super::{
-    Aggregation, Aggregator, Executable, Field, Filters, Form, Live, Node, Operator, Projection,
-    Stream,
+    Aggregation, Aggregator, Change, Executable, Field, Filters, Form, Input, Limits, Live, Node,
+    Operator, Projection, Stream, Value, bind_test, chain, label_charge, prefix,
 };
 use crate::ivm::{self, BatchMode, Distinct, Group, Join, Ordered};
 use crate::ivm_plan::logical::{self, Metric};
 use crate::ivm_plan::{
     Atom, Column, JoinKind, Kind, ParameterKind, Predicate, SourceSpec, WindowValue, resolve,
 };
-
-use super::super::{Change, Input, Limits, prefix};
 
 /// What a column of a logical node reads.
 #[derive(Clone, Copy)]
@@ -144,11 +141,19 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
     }
     let mut parts = Parts::default();
     let mut nodes: Vec<Vec<Reads>> = Vec::new();
+    let mut scans = 0usize;
     for node in &plan.nodes {
         let columns = match node {
-            &logical::Node::Scan { source } => (0..plan.sources.get(source)?.required.len())
-                .map(|index| Reads::Column(Column { source, index }))
-                .collect(),
+            &logical::Node::Scan { source } => {
+                // The graph has one scan for each source, in their order.
+                if source != scans {
+                    return None;
+                }
+                scans = scans.checked_add(1)?;
+                (0..plan.sources.get(source)?.required.len())
+                    .map(|index| Reads::Column(Column { source, index }))
+                    .collect()
+            }
             logical::Node::Filter { input, predicate } => {
                 let columns = nodes.get(*input)?.clone();
                 let mut size = 0usize;
@@ -183,12 +188,13 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
                 let (left, right) = (nodes.get(left)?, nodes.get(right)?);
                 let new = right.get(right_key)?.column()?;
                 // The chain reads one source after another.
-                if new.source != parts.joins.len().checked_add(1)? {
+                let prior = left.get(left_key)?.column()?;
+                if new.source != parts.joins.len().checked_add(1)? || prior.source >= new.source {
                     return None;
                 }
                 parts.joins.push(Edge {
                     kind,
-                    prior: left.get(left_key)?.column()?,
+                    prior,
                     new: new.index,
                 });
                 [left.as_slice(), right].concat()
@@ -259,7 +265,7 @@ fn sorts<T>(
 }
 
 impl Executable {
-    pub(in super::super) fn compile(
+    pub fn compile(
         sql: &str,
         params: &[Value],
         specs: &[SourceSpec],
@@ -373,9 +379,7 @@ impl Executable {
                     stages: parts
                         .joins
                         .iter()
-                        .map(|join| {
-                            super::super::chain::Stage::new(join.kind, join.prior, join.new)
-                        })
+                        .map(|join| chain::Stage::new(join.kind, join.prior, join.new))
                         .collect(),
                 }
             };
@@ -502,20 +506,20 @@ impl Executable {
         })
     }
 
-    pub(in super::super) fn inputs(&self) -> &[crate::ivm_plan::Source] {
+    pub fn inputs(&self) -> &[crate::ivm_plan::Source] {
         &self.sources
     }
 
-    pub(in super::super) fn columns(&self) -> &[String] {
+    pub fn columns(&self) -> &[String] {
         &self.columns
     }
 
     /// For each column, whether it is a sum of real numbers.
-    pub(in super::super) fn approximate(&self) -> &[bool] {
+    pub fn approximate(&self) -> &[bool] {
         &self.approximate
     }
 
-    pub(in super::super) fn seed(
+    pub fn seed(
         self,
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
     ) -> Result<Live, ivm::Error> {

@@ -303,6 +303,13 @@ impl Grant {
         self._lock.as_fd()
     }
 
+    pub(crate) fn session_socket(&self) -> io::Result<PathBuf> {
+        let Stream::Live(lease) = &self.observer.stream else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
+        Ok(session_directory().join(format!("{}.sock", session_stem(lease))))
+    }
+
     pub(crate) fn env(&self) -> [Vec<u8>; 3] {
         self.identity.env(self.identity.pane, &self.identity.token)
     }
@@ -340,6 +347,14 @@ impl Grant {
     }
 }
 
+pub(crate) fn session_directory() -> PathBuf {
+    PathBuf::from(format!("/tmp/koapp-{}", ko_sys::sock::uid()))
+}
+
+pub(crate) fn session_stem(lease: &Lease) -> String {
+    format!("{}-{}", lease.instance(), lease.session())
+}
+
 fn lock(dir: &Path, lease: &Lease) -> io::Result<File> {
     let uid = ko_sys::sock::uid();
     match fs::DirBuilder::new().mode(0o700).create(dir) {
@@ -357,7 +372,7 @@ fn lock(dir: &Path, lease: &Lease) -> io::Result<File> {
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(format!("{}-{}.lock", lease.instance(), lease.session())))?;
+        .open(dir.join(format!("{}.lock", session_stem(lease))))?;
     verify_session_lock(&file)?;
     file.try_lock()?;
     Ok(file)
@@ -520,8 +535,7 @@ pub fn admit(
             if observer.check(false)?
                 && let Stream::Live(lease) = &observer.stream
             {
-                let dir = PathBuf::from(format!("/tmp/koapp-{}", ko_sys::sock::uid()));
-                break lock(&dir, lease)?;
+                break lock(&session_directory(), lease)?;
             }
         };
         let (result, writer) = UnixStream::pair()?;

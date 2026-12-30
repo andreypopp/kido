@@ -416,7 +416,7 @@ impl Registry {
             let available = available
                 .checked_sub(view.retained_bytes())
                 .ok_or(WatchError::Limit)?;
-            let context = QueryContext::with(tx, compiled).map_err(WatchError::Storage)?;
+            let context = QueryContext::reading(tx, compiled).map_err(WatchError::Storage)?;
             (view.state, view.state_bytes) = rebuild(
                 &context,
                 &view.statement,
@@ -561,7 +561,7 @@ impl Registry {
         {
             None
         } else {
-            Some(QueryContext::with(tx, compiled).map_err(WatchError::Storage)?)
+            Some(QueryContext::reading(tx, compiled).map_err(WatchError::Storage)?)
         };
         let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
         let old_bytes = std::mem::take(&mut view.state_bytes);
@@ -625,7 +625,7 @@ impl Registry {
                         let context = match context {
                             Some(context) => context,
                             None => {
-                                QueryContext::with(tx, compiled).map_err(WatchError::Storage)?
+                                QueryContext::reading(tx, compiled).map_err(WatchError::Storage)?
                             }
                         };
                         (

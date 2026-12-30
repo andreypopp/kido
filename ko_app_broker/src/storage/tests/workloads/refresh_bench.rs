@@ -50,13 +50,17 @@ fn release_refresh_cost_benchmark() {
         })
         .unwrap();
         let schema = db.store.schema.clone();
+        // As in production, a read keeps the schema that the write transactions use.
+        let tx = db.store.connection.unchecked_transaction().unwrap();
+        schema.transaction().load(&tx).unwrap();
+        drop(tx);
         let mut samples: [Vec<std::time::Duration>; 6] = Default::default();
         for sample in 0..WARMUP + SAMPLES {
             let outer = thread_cpu_time();
             let marks = checked(&mut db, |tx| {
                 let start = thread_cpu_time();
                 let compiled = schema.transaction().load(tx)?;
-                let context = sql::QueryContext::with(tx, &compiled)?;
+                let context = sql::QueryContext::reading(tx, &compiled)?;
                 let built = thread_cpu_time();
                 let (prepared, read) = context.with_projections(
                     [Some(&spec)],

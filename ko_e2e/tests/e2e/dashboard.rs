@@ -4,8 +4,12 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
+use ko_sys::pid::signal_descendant;
+use ko_sys::signal::Signal;
+use ko_sys::sock::peer_pid;
 use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
@@ -1353,6 +1357,61 @@ impl<'a> HostedDashboard<'a> {
         fs::remove_file(self.lock).unwrap();
         self.server.delete(&format!("/panes/{}", self.owner)).ok();
     }
+}
+
+#[test]
+fn dashboard_storage_cleans_up_after_a_killed_broker() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("ledger.ts"),
+        r#"
+        import { writeFileSync } from "node:fs";
+        import { enrollAndConnect, obj, str } from "ko:app/tools";
+        export async function main() {
+          const service = await enrollAndConnect("ledger");
+          await service.define("entry", obj({ id: str({ format: "uuid" }), note: str() }));
+          const insert = `INSERT INTO "ledger.entry" (id, note) VALUES (gen_random_uuid(), $1)`;
+          await service.execute(insert, ["committed"]);
+          void service.transact(async tx => {
+            await tx.execute(insert, ["open"]);
+            writeFileSync("transaction-open", "");
+            await new Promise(() => {});
+          }).catch(() => {});
+        }
+    "#,
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("service has an open transaction", || {
+        project.join("transaction-open").exists()
+    });
+    let socket = dashboard.lock.with_extension("sock");
+    let peer = UnixStream::connect(&socket).unwrap();
+    let broker = peer_pid(peer.as_fd()).unwrap().unwrap();
+    signal_descendant(s.child.pid(), broker, Signal::Kill).unwrap();
+    poll("tools socket removed after the broker was killed", || {
+        !socket.exists()
+    });
+    poll("session lock released after the broker was killed", || {
+        fs::File::open(&dashboard.lock).unwrap().try_lock().is_ok()
+    });
+    fs::remove_file(&dashboard.lock).unwrap();
+    let read = r#"
+        const { DatabaseSync } = require("node:sqlite");
+        const rows = new DatabaseSync(process.argv[1]).prepare('SELECT note FROM "ledger.entry"').all();
+        process.stdout.write(JSON.stringify(rows));
+    "#;
+    let output = Command::new(which("node").unwrap())
+        .args(["-e", read, text_of(&project.join(".koapp/db"))])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        r#"[{"note":"committed"}]"#
+    );
 }
 
 #[test]

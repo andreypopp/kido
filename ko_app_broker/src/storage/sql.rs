@@ -9,6 +9,14 @@ mod capture;
 mod check;
 mod codec;
 mod query;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the planner of watches has no scalar programs yet"
+    )
+)]
+mod scalar;
 mod schema;
 mod store;
 
@@ -32,6 +40,8 @@ pub use schema::{Definition, Field, FieldType, Format, NullType, ObjectSchema, O
 #[cfg(test)]
 pub use schema::{active_definitions, define};
 pub(super) use schema::{define_in, defined};
+#[cfg(test)]
+pub(in crate::storage) use store::COMPILES;
 pub(super) use store::{Compiled, SchemaStore, SchemaTx, SchemaVersion};
 
 #[derive(Debug, Clone, Copy)]

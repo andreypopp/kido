@@ -17,12 +17,16 @@ pub(in crate::storage) struct SchemaVersion(i64);
 pub(super) struct Schema {
     /// The definitions have no title and no description.
     pub(super) tables: BTreeMap<String, schema::Table>,
-    /// Each table and view of `main` and `temp` and each virtual table module of any
-    /// connection, in lower case. A security check depends on this set being complete:
+    /// Each table and view of `main` and `temp` and each virtual table module, in lower
+    /// case, except the JSON table functions and the `pragma_` modules. A security check
+    /// depends on this set being complete:
     /// the authorizer takes an empty read of another name for a read of a CTE.
-    /// SQLite registers a `pragma_` module at its first use on a connection, so the
-    /// set can miss one. The check must refuse that prefix by itself.
+    /// SQLite registers those at their first use on a connection, so each reader decides
+    /// on them by name before it looks here. The set is then the same on each connection.
     pub(super) non_ctes: BTreeSet<String>,
+    /// The table of each b-tree of `main`, by root page. The program check trusts it,
+    /// so a wrong entry is a security fault.
+    pub(super) roots: BTreeMap<i64, String>,
 }
 
 #[derive(Debug)]
@@ -32,9 +36,16 @@ pub(in crate::storage) struct Compiled {
     pub(super) schema: Arc<Schema>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::storage) static COMPILES: Cell<usize> = const { Cell::new(0) };
+}
+
 impl Compiled {
     fn read(tx: &Transaction<'_>, version: SchemaVersion) -> rusqlite::Result<Arc<Self>> {
         let database = check_transaction(tx)?;
+        #[cfg(test)]
+        COMPILES.set(COMPILES.get().saturating_add(1));
         Ok(Arc::new(Self {
             version,
             database,

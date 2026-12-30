@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use rusqlite::{Connection, params_from_iter, types};
 
-use super::super::Executable as Old;
-use super::Executable as New;
+use super::super::Executable;
 use crate::ivm::BatchMode;
 use crate::ivm_plan::execute::{Change, Edits, Key, Limits, Real, Row, Value};
-use crate::ivm_plan::{ColumnSpec, Kind, Source, SourceSpec};
+use crate::ivm_plan::logical::Node;
+use crate::ivm_plan::resolve::resolve;
+use crate::ivm_plan::{ColumnSpec, Kind, ParameterKind, Source, SourceSpec};
 
 pub(super) const TABLES: [&str; 3] = ["sales.order", "sales.customer", "sales.reading"];
 
@@ -299,6 +300,8 @@ fn assert_sqlite(db: &Connection, sql: &str, params: &[Value], rows: &[(Key, Row
 struct Seen {
     queries: usize,
     steps: usize,
+    /// The steps whose edits were searched for a row with a new key.
+    kept: usize,
     errors: BTreeSet<&'static str>,
 }
 
@@ -314,8 +317,41 @@ fn name(error: crate::ivm::Error) -> &'static str {
     }
 }
 
-/// Runs both executors over the trace. Every result must be equal. With
-/// databases, the rows must also be those of SQLite.
+/// Applies the keyed edits of one step as a client does.
+fn apply(client: &mut Vec<(Key, Row)>, edits: Edits) {
+    client.retain(|(key, _)| !edits.remove.contains(key));
+    for put in edits.put {
+        client.retain(|(key, _)| *key != put.key);
+        let at = put.after.map_or(0, |after| {
+            client.iter().position(|(key, _)| *key == after).unwrap() + 1
+        });
+        client.insert(at, (put.key, put.row));
+    }
+}
+
+/// Whether each sort column is an output. Then a row which did not change
+/// cannot move, so its key must stay.
+fn order_is_visible(sql: &str, params: &[Value]) -> bool {
+    let sink = resolve(sql, &kinds(params), &specs()).unwrap().sink;
+    sink.order.iter().all(|term| term.column < sink.names.len())
+}
+
+fn kinds(params: &[Value]) -> Vec<ParameterKind> {
+    params
+        .iter()
+        .map(|value| match value {
+            Value::Null => ParameterKind::Null,
+            Value::Bool(_) => ParameterKind::Bool,
+            Value::Integer(_) => ParameterKind::Integer,
+            Value::Real(_) => ParameterKind::Real,
+            Value::Text(_) => ParameterKind::Text,
+        })
+        .collect()
+}
+
+/// Runs the statement over the trace. The keyed edits must rebuild the rows of
+/// every step, and at the end the charge must be that of a seed of the last
+/// data. With databases, the rows must also be those of SQLite.
 fn compare(
     sql: &str,
     params: &[Value],
@@ -325,72 +361,82 @@ fn compare(
     mode: BatchMode,
     seen: &mut Seen,
 ) {
-    let context = || format!("{sql} {params:?} {limits:?} {mode:?}");
-    let old = Old::compile(sql, params, &specs(), limits);
-    let new = New::compile(sql, params, &specs(), limits);
-    let (Some(old), Some(new)) = (old.as_ref(), new.as_ref()) else {
-        assert_eq!(old.is_some(), new.is_some(), "{}", context());
+    let context = || format!("{sql} {params:?} {mode:?}");
+    let compile = || Executable::compile(sql, params, &specs(), limits);
+    let Some(exec) = compile() else {
+        // The only statements which resolve and have no executor are those
+        // with both a DISTINCT and groups.
+        if let Some(plan) = resolve(sql, &kinds(params), &specs()) {
+            let has = |wanted: fn(&Node) -> bool| plan.nodes.iter().any(wanted);
+            assert!(
+                has(|node| matches!(node, Node::Distinct { .. }))
+                    && has(|node| matches!(node, Node::Aggregate { .. })),
+                "no executor: {}",
+                context()
+            );
+        }
         return;
     };
-    assert_eq!(old.inputs(), new.inputs(), "{}", context());
-    assert_eq!(old.columns(), new.columns(), "{}", context());
-    assert_eq!(new.approximate(), old.approximate(), "{}", context());
-    let (old, new) = (
-        Old::compile(sql, params, &specs(), limits).unwrap(),
-        New::compile(sql, params, &specs(), limits).unwrap(),
-    );
-    let inputs = old.inputs().to_vec();
+    let inputs = exec.inputs().to_vec();
     let Some((first, rest)) = states.split_first() else {
         return;
     };
     seen.queries += 1;
-    let seeds = changes(&inputs, &first.0, None).into_iter().map(Ok);
-    let old = old.seed(seeds);
-    let new = new.seed(changes(&inputs, &first.0, None).into_iter().map(Ok));
-    let (mut old, mut new) = match (old, new) {
-        (Ok(old), Ok(new)) => (old, new),
-        (old, new) => {
-            assert_eq!(old.err(), new.as_ref().err().copied(), "{}", context());
-            seen.errors.insert(name(new.unwrap_err()));
+    let seed = |data| changes(&inputs, data, None).into_iter().map(Ok);
+    let mut live = match exec.seed(seed(&first.0)) {
+        Ok(live) => live,
+        Err(error) => {
+            seen.errors.insert(name(error));
             return;
         }
     };
     let rows = |rows: &mut dyn Iterator<Item = (Key, &Row)>| -> Vec<(Key, Row)> {
         rows.map(|(key, row)| (key, row.clone())).collect()
     };
+    let mut client = rows(&mut live.rows());
+    let visible = order_is_visible(sql, params);
     for (at, state) in std::iter::once(first).chain(rest).enumerate() {
         if at > 0 {
-            let step = |dirty| changes(&inputs, &state.0, Some(dirty)).into_iter().map(Ok);
-            let left: Result<(_, Edits), _> = old.step_with_mode(step(&state.1), mode);
-            let right = new.step_with_mode(step(&state.1), mode);
-            match (left, right) {
-                (Ok((next_old, left)), Ok((next_new, right))) => {
-                    assert_eq!(left, right, "{} step {at}", context());
-                    old = next_old;
-                    new = next_new;
+            let step = changes(&inputs, &state.0, Some(&state.1))
+                .into_iter()
+                .map(Ok);
+            match live.step_with_mode(step, mode) {
+                Ok((next, edits)) => {
+                    if visible {
+                        for (_, row) in client.iter().filter(|(key, _)| edits.remove.contains(key))
+                        {
+                            assert!(
+                                edits.put.iter().all(|put| put.row != *row),
+                                "a new key for an unchanged row {row:?}: {} step {at}",
+                                context()
+                            );
+                        }
+                        seen.kept += 1;
+                    }
+                    apply(&mut client, edits);
+                    live = next;
                 }
-                (left, right) => {
-                    let right = right.err();
-                    assert_eq!(left.err(), right, "{} step {at}", context());
-                    seen.errors.insert(name(right.unwrap()));
+                Err(error) => {
+                    seen.errors.insert(name(error));
                     return;
                 }
             }
             seen.steps += 1;
         }
-        let expected = rows(&mut old.rows());
-        let actual = rows(&mut new.rows());
-        assert_eq!(actual, expected, "{} step {at}", context());
-        assert_eq!(
-            new.retained_bytes(),
-            old.retained_bytes(),
-            "{} step {at}",
-            context()
-        );
+        let actual = rows(&mut live.rows());
+        assert_eq!(client, actual, "{} step {at}", context());
         if let Some(databases) = oracle {
             assert_sqlite(&databases[at], sql, params, &actual);
         }
     }
+    let last = &rest.last().unwrap_or(first).0;
+    let fresh = compile().unwrap().seed(seed(last)).unwrap();
+    assert_eq!(
+        live.retained_bytes(),
+        fresh.retained_bytes(),
+        "{}",
+        context()
+    );
 }
 
 /// The accepted statements of the resolver's table, with a value for each
@@ -771,8 +817,20 @@ fn generated(mut run: impl FnMut(&str, Vec<Value>)) {
 const MODES: [BatchMode; 2] = [BatchMode::Tree, BatchMode::Sorted];
 
 #[test]
-fn listed_statements_step_as_the_old_executor_and_sqlite() {
+fn listed_statements_match_sqlite() {
     let mut seen = Seen::default();
+    let refused: Vec<_> = listed()
+        .into_iter()
+        .filter(|(sql, params)| {
+            Executable::compile(sql, params, &specs(), Limits::default()).is_none()
+        })
+        .map(|(sql, _)| sql)
+        .collect();
+    // It has both a DISTINCT and groups.
+    assert_eq!(
+        refused,
+        [r#"SELECT DISTINCT status FROM "sales.order" GROUP BY status ORDER BY status"#]
+    );
     for (seed, orders, customers, steps, edits) in
         [(1, 12, 4, 60, 6), (2, 6, 2, 60, 3), (3, 300, 20, 12, 250)]
     {
@@ -797,10 +855,11 @@ fn listed_statements_step_as_the_old_executor_and_sqlite() {
         "{:?}",
         seen.errors
     );
+    assert!(seen.kept > 10_000, "{}", seen.kept);
 }
 
 #[test]
-fn generated_statements_step_as_the_old_executor_and_sqlite() {
+fn generated_statements_match_sqlite() {
     let states = trace(4, 10, 3, 14, 5);
     let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
     let mut seen = Seen::default();
@@ -822,69 +881,16 @@ fn generated_statements_step_as_the_old_executor_and_sqlite() {
         "{}",
         seen.queries
     );
-}
-
-#[test]
-fn limits_stop_both_executors_at_the_same_point() {
-    let states = trace(5, 16, 4, 12, 8);
-    let mut seen = Seen::default();
-    let sizes: Vec<usize> = std::iter::successors(Some(64usize), |n| Some(n + n / 6 + 1))
-        .take_while(|&n| n < 200_000)
-        .collect();
-    let counts = [0, 1, 2, 3, 5, 8, 13, 21, 40];
-    let mut variants = Vec::new();
-    for &n in &sizes {
-        let limits = Limits::default();
-        variants.push(Limits {
-            scratch_bytes: n,
-            ..limits
-        });
-        variants.push(Limits {
-            retained_bytes: n,
-            ..limits
-        });
-        variants.push(Limits {
-            result_bytes: n / 16,
-            ..limits
-        });
-    }
-    for n in counts {
-        let limits = Limits::default();
-        variants.push(Limits {
-            input_rows: n,
-            ..limits
-        });
-        variants.push(Limits {
-            max_pairs: n,
-            ..limits
-        });
-        variants.push(Limits {
-            result_rows: n,
-            ..limits
-        });
-        variants.push(Limits {
-            result_cells: n * 3,
-            ..limits
-        });
-    }
-    for (sql, params) in listed() {
-        for &limits in &variants {
-            for mode in MODES {
-                compare(sql, &params, limits, &states, None, mode, &mut seen);
-            }
-        }
-    }
-    assert!(seen.errors.contains("work"), "{:?}", seen.errors);
-    assert!(seen.steps > 1000, "{}", seen.steps);
+    assert!(seen.kept > 5_000, "{}", seen.kept);
 }
 
 #[test]
 fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
-    use crate::ivm_plan::logical::{Metric, Node, Plan, Sink};
+    use crate::ivm_plan::logical::{Metric, Plan, Sink};
     use crate::ivm_plan::{JoinKind, Predicate};
 
     let plan = |nodes: Vec<Node>| Plan {
-        sources: (0..3)
+        sources: (0..4)
             .map(|_| Source {
                 schema: 0,
                 required: vec![0, 1],
@@ -947,6 +953,20 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
         // A result that is not used, and one that is used twice.
         vec![scan(0), filter(0), map(0)],
         vec![scan(0), join(Inner, 0, 0), map(1)],
+        // Scans which are not in the order of the sources.
+        vec![scan(1), scan(1), join(Inner, 0, 1), map(2)],
+        // (S0 join S1) join (S3 join S2): the last key is not of a source
+        // before the joined one.
+        vec![
+            scan(0),
+            scan(1),
+            join(Inner, 0, 1),
+            scan(2),
+            scan(3),
+            join(Inner, 4, 3),
+            join(Inner, 2, 5),
+            map(6),
+        ],
     ];
     for nodes in refused {
         let plan = plan(nodes);
@@ -955,7 +975,7 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
 }
 
 #[test]
-fn generated_real_statements_step_as_the_old_executor_and_sqlite() {
+fn generated_real_statements_match_sqlite() {
     let states = trace(6, 10, 4, 14, 5);
     let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
     let mut seen = Seen::default();
@@ -978,6 +998,7 @@ fn generated_real_statements_step_as_the_old_executor_and_sqlite() {
         seen.queries,
         seen.errors
     );
+    assert!(seen.kept > 20_000, "{}", seen.kept);
 }
 
 /// One customer per score, then the steps that change the scores.
@@ -1031,7 +1052,7 @@ fn a_real_sum_that_loses_all_values_and_gets_one_again_matches() {
 }
 
 #[test]
-fn both_executors_refuse_a_huge_real_sum_and_a_negative_zero() {
+fn the_executor_refuses_a_huge_real_sum_and_a_negative_zero() {
     let sql = r#"SELECT region, sum(score) FROM "sales.customer" GROUP BY region ORDER BY region"#;
     for (score, error) in [
         (real(2f64.powi(960)), "overflow"),
@@ -1122,4 +1143,202 @@ fn an_average_follows_the_count_of_values_under_the_same_sum() {
     }
     assert!(seen.errors.is_empty(), "{:?}", seen.errors);
     assert_eq!(seen.steps, 32);
+}
+
+/// For each statement and limit, the least value with which the trace runs
+/// through, and the step which fails with one less. Step 0 is the seed. The
+/// numbers are the same in both batch modes.
+#[test]
+fn each_limit_stops_the_trace_at_its_exact_value() {
+    let states = trace(5, 16, 4, 12, 8);
+    type Set = fn(&mut Limits, usize);
+    let fields: [Set; 7] = [
+        |limits, n| limits.input_rows = n,
+        |limits, n| limits.retained_bytes = n,
+        |limits, n| limits.scratch_bytes = n,
+        |limits, n| limits.max_pairs = n,
+        |limits, n| limits.result_rows = n,
+        |limits, n| limits.result_cells = n,
+        |limits, n| limits.result_bytes = n,
+    ];
+    // In the order of the fields. Zero means that no value stops the statement.
+    let cases: [(&str, [(usize, usize); 7]); 10] = [
+        (
+            r#"SELECT id FROM "sales.order" WHERE status='a' ORDER BY id"#,
+            [
+                (13, 11),
+                (17373, 8),
+                (31074, 11),
+                (0, 0),
+                (6, 8),
+                (6, 8),
+                (706, 8),
+            ],
+        ),
+        (
+            r#"SELECT id, dueAt FROM "sales.order" WHERE done=true OR status='b' ORDER BY dueAt, id"#,
+            [
+                (14, 7),
+                (28343, 7),
+                (61202, 11),
+                (0, 0),
+                (8, 0),
+                (16, 0),
+                (1284, 1),
+            ],
+        ),
+        (
+            r#"SELECT o.id, c.name FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id ORDER BY o.id"#,
+            [
+                (16, 1),
+                (30036, 9),
+                (47155, 11),
+                (7, 11),
+                (10, 9),
+                (20, 9),
+                (1694, 9),
+            ],
+        ),
+        (
+            r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id LEFT JOIN "sales.order" AS p ON p.id=o.id ORDER BY o.id, c.id, p.id"#,
+            [
+                (30, 7),
+                (47274, 9),
+                (104606, 11),
+                (14, 11),
+                (10, 9),
+                (10, 9),
+                (1198, 9),
+            ],
+        ),
+        (
+            r#"SELECT status, sum(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+            [
+                (14, 7),
+                (24894, 7),
+                (34549, 11),
+                (0, 0),
+                (3, 0),
+                (6, 0),
+                (600, 0),
+            ],
+        ),
+        (
+            r#"SELECT status, min(dueAt), max(dueAt), count(amountCents) FROM "sales.order" GROUP BY status HAVING count(*)>1 ORDER BY status"#,
+            [
+                (14, 7),
+                (31566, 7),
+                (41533, 11),
+                (0, 0),
+                (3, 0),
+                (12, 0),
+                (1060, 0),
+            ],
+        ),
+        (
+            r#"SELECT count(*), sum(amountCents) FROM "sales.order""#,
+            [
+                (14, 7),
+                (20676, 7),
+                (22531, 11),
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (402, 0),
+            ],
+        ),
+        (
+            r#"SELECT DISTINCT status FROM "sales.order" ORDER BY status"#,
+            [
+                (14, 7),
+                (23132, 7),
+                (74269, 11),
+                (0, 0),
+                (3, 0),
+                (3, 0),
+                (376, 0),
+            ],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" ORDER BY dueAt, id LIMIT 3 OFFSET 2"#,
+            [
+                (14, 7),
+                (32304, 7),
+                (77995, 11),
+                (0, 0),
+                (14, 7),
+                (14, 7),
+                (1458, 7),
+            ],
+        ),
+        (
+            r#"SELECT region, avg(score), sum(score) FROM "sales.customer" GROUP BY region ORDER BY region"#,
+            [
+                (4, 0),
+                (15604, 0),
+                (14734, 3),
+                (0, 0),
+                (2, 0),
+                (6, 0),
+                (684, 10),
+            ],
+        ),
+    ];
+    for (sql, thresholds) in cases {
+        for (field, (set, (least, fails_at))) in fields.iter().zip(thresholds).enumerate() {
+            if least == 0 {
+                continue;
+            }
+            for mode in MODES {
+                let run = |value| {
+                    let mut limits = Limits::default();
+                    set(&mut limits, value);
+                    stops(sql, limits, &states, mode)
+                };
+                let context = format!("{sql} field {field} {mode:?}");
+                assert_eq!(run(least), None, "{context}");
+                assert_eq!(run(least - 1), Some(fails_at), "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn approximate_is_true_only_for_a_sum_of_reals() {
+    for (sql, expected) in [
+        (
+            r#"SELECT region, sum(score), avg(score), total(score), count(score), min(score), max(score) FROM "sales.customer" GROUP BY region ORDER BY region"#,
+            vec![false, true, true, true, false, false, false],
+        ),
+        (
+            r#"SELECT sum(amountCents), avg(amountCents), total(amountCents), count(*) FROM "sales.order""#,
+            vec![false; 4],
+        ),
+        (
+            r#"SELECT id, score FROM "sales.customer" ORDER BY id"#,
+            vec![false; 2],
+        ),
+    ] {
+        let exec = Executable::compile(sql, &[], &specs(), Limits::default()).unwrap();
+        assert_eq!(exec.approximate(), expected, "{sql}");
+    }
+}
+
+fn stops(sql: &str, limits: Limits, states: &[(Data, Dirty)], mode: BatchMode) -> Option<usize> {
+    let exec = Executable::compile(sql, &[], &specs(), limits).unwrap();
+    let inputs = exec.inputs().to_vec();
+    let batch = |data, dirty| changes(&inputs, data, dirty).into_iter().map(Ok);
+    let Ok(mut live) = exec.seed(batch(&states[0].0, None)) else {
+        return Some(0);
+    };
+    for (at, (data, dirty)) in states.iter().enumerate().skip(1) {
+        match live.step_with_mode(batch(data, Some(dirty)), mode) {
+            Ok((next, _)) => live = next,
+            Err(error) => {
+                assert_eq!(error, crate::ivm::Error::WorkLimit);
+                return Some(at);
+            }
+        }
+    }
+    None
 }

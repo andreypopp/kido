@@ -21,7 +21,7 @@ pub(crate) fn schema() -> Batch {
                 vec![],
             ),
             Statement::new(
-                r#"CREATE TABLE "sales.order" (id TEXT PRIMARY KEY NOT NULL, customerId TEXT NOT NULL REFERENCES "sales.customer" (id), amountCents INTEGER NOT NULL CHECK (amountCents BETWEEN 0 AND 9007199254740991), status TEXT NOT NULL, dueAt TEXT) STRICT"#,
+                r#"CREATE TABLE "sales.order" (id TEXT PRIMARY KEY NOT NULL, customerId TEXT NOT NULL REFERENCES "sales.customer" (id), amountCents INTEGER NOT NULL CHECK (amountCents BETWEEN -9007199254740991 AND 9007199254740991), status TEXT NOT NULL, dueAt TEXT) STRICT"#,
                 vec![],
             ),
         ],

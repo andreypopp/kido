@@ -633,6 +633,175 @@ mod tests {
     }
 
     #[test]
+    fn writes_alone_compile_a_new_schema_once() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let run = |db: &mut Database, registry: &mut Registry, op| {
+            reply(execute(db, registry, sequence, peer, &actor, op).unwrap())
+        };
+        let define = |name: &str| {
+            Operation::Define {
+            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
+        }
+        };
+        let insert = |n: u8| Statement {
+            sql: format!(r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-{n:012}')"#),
+            params: Vec::new(),
+        };
+        let write = |db: &mut Database, registry: &mut Registry, n| {
+            let statement = insert(n);
+            let reply = run(db, registry, Operation::Execute { statement });
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Result {
+                        outcome: Outcome::Executed { .. },
+                        ..
+                    }
+                ),
+                "{reply:?}"
+            );
+        };
+
+        run(&mut db, &mut registry, define("Item"));
+        sql::COMPILES.set(0);
+        for n in 0..10 {
+            write(&mut db, &mut registry, n);
+        }
+        assert_eq!(sql::COMPILES.get(), 1);
+
+        drop(db);
+        let mut db = project.open();
+        let mut registry = Registry::new(db.id());
+        sql::COMPILES.set(0);
+        write(&mut db, &mut registry, 10);
+        assert_eq!(sql::COMPILES.get(), 0);
+
+        let mut pool = Pool::open(&mut db).unwrap();
+        let mut slots = pool.slots();
+        let key = Key::new(sequence);
+        run(&mut db, &mut registry, define("Extra"));
+        sql::COMPILES.set(0);
+        for n in 11..21 {
+            let deadline = crate::ipc::until(Duration::from_secs(30)).unwrap();
+            slots.begin(&mut db, key, deadline).unwrap().unwrap();
+            slots
+                .execute(&mut db, &registry, key, &actor, insert(n))
+                .unwrap()
+                .unwrap();
+            slots
+                .end(&mut db, &mut registry, key, true)
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(sql::COMPILES.get(), 1);
+        drop(slots);
+        pool.close().unwrap();
+    }
+
+    #[test]
+    fn writes_are_recorded_across_reinstalls_and_after_a_rolled_back_install() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let run = |db: &mut Database, registry: &mut Registry, op| {
+            reply(execute(db, registry, sequence, peer, &actor, op).unwrap())
+        };
+        let define = |name: &str| {
+            Operation::Define {
+            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
+        }
+        };
+        let watch = |table: &str| Operation::Watch {
+            statement: Statement {
+                sql: format!(r#"SELECT id FROM "sales.{table}""#),
+                params: Vec::new(),
+            },
+        };
+        let insert = |table: &str, n: u8| Operation::Execute {
+            statement: Statement {
+                sql: format!(
+                    r#"INSERT INTO "sales.{table}" VALUES ('00000000-0000-4000-8000-{n:012}')"#
+                ),
+                params: Vec::new(),
+            },
+        };
+        let done = |reply| {
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Result {
+                        outcome: Outcome::Executed { .. },
+                        ..
+                    }
+                ),
+                "{reply:?}"
+            );
+        };
+        let version = |reply| match reply {
+            Reply::Result {
+                outcome: Outcome::Reset { watch, version, .. },
+                ..
+            } => (watch, version),
+            reply => panic!("{reply:?}"),
+        };
+        let changed = |db: &mut Database, registry: &mut Registry, (watch, after)| {
+            let after = (watch, Some(after));
+            let next = next(db, registry, peer, &actor, sequence, after).unwrap();
+            assert!(matches!(next, Next::Ready(_)));
+        };
+
+        run(&mut db, &mut registry, define("Item"));
+        let item = version(run(&mut db, &mut registry, watch("item")));
+        done(run(&mut db, &mut registry, insert("item", 1)));
+        changed(&mut db, &mut registry, item);
+
+        run(&mut db, &mut registry, define("Extra"));
+        done(run(&mut db, &mut registry, insert("item", 2)));
+        // Another set of sources: the triggers are installed again.
+        let extra = version(run(&mut db, &mut registry, watch("extra")));
+        done(run(&mut db, &mut registry, insert("extra", 3)));
+        changed(&mut db, &mut registry, extra);
+
+        run(&mut db, &mut registry, define("Third"));
+        assert!(matches!(
+            run(&mut db, &mut registry, insert("item", 1)),
+            Reply::Error {
+                kind: Failure::Conflict,
+                ..
+            }
+        ));
+        done(run(&mut db, &mut registry, insert("extra", 4)));
+        changed(&mut db, &mut registry, extra);
+        changed(&mut db, &mut registry, item);
+    }
+
+    #[test]
     fn projected_worker_batches_and_reads_with_installed_triggers_under_writer() {
         let project = Project::new();
         let mut db = project.open();
@@ -1002,6 +1171,89 @@ mod tests {
         check(&mut db, &mut registry, 4, "define");
         drop(slots);
         pool.close().unwrap();
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn each_capture_method_refuses_a_private_table_behind_using() {
+        use std::num::NonZeroU64;
+
+        use crate::storage::watch::{Peer, Registry};
+        use ko_wire::protocol::tools::{EnrollmentSecret, ServiceName};
+
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &ServiceName::try_from("sales".to_owned()).unwrap(),
+                &EnrollmentSecret::try_from("1".repeat(64)).unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let mut registry = Registry::new(db.id());
+        let statement = |sql: &str| sql::Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        db.store
+            .transaction(BUDGET, |tx| {
+                sql::define(tx, &actor, &definition)?;
+                let watched = statement(r#"SELECT id FROM "sales.item""#);
+                let peer = Peer::new(NonZeroU64::MIN);
+                registry
+                    .watch(tx, &sql::compiled(tx), peer, &actor, watched)
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let private = [
+            r#"INSERT INTO "sales.item" (id) SELECT '00000000-0000-4000-8000-000000000009'
+               FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
+               WHERE hex(digest) = '6E'"#,
+            r#"UPDATE "sales.item" SET id = '00000000-0000-4000-8000-000000000008'
+               FROM (SELECT digest FROM (SELECT 'n' AS digest)
+               FULL JOIN koapp_services USING (digest)) AS s"#,
+        ];
+        let strategies = [
+            Some(sql::CaptureStrategy::PerWrite),
+            Some(sql::CaptureStrategy::PersistentHeap),
+            Some(sql::CaptureStrategy::PersistentRust),
+            None,
+        ];
+        for (n, strategy) in strategies.into_iter().enumerate() {
+            let mut write = |sql: &str| {
+                let statements = [statement(sql)];
+                match strategy {
+                    Some(strategy) => {
+                        db.capture_write(strategy, &actor, &mut registry, &statements)
+                    }
+                    None => db.capture_write_projected(&actor, &mut registry, &statements),
+                }
+            };
+            let id = format!("00000000-0000-4000-8000-00000000000{n}");
+            write(&format!(r#"INSERT INTO "sales.item" (id) VALUES ('{id}')"#)).unwrap();
+            for sql in private {
+                assert!(write(sql).is_err(), "{strategy:?}: {sql}");
+            }
+            let (results, _) = write(&format!(
+                r#"UPDATE "sales.item" SET id = '{id}' FROM (SELECT id AS found
+                   FROM (SELECT 'n' AS id) FULL JOIN "sales.item" USING (id)) AS s
+                   WHERE "sales.item".id = '{id}' RETURNING id"#
+            ))
+            .unwrap();
+            assert_eq!(results.len(), 1, "{strategy:?}");
+            let (results, _) = write(r#"SELECT count(*) FROM "sales.item""#).unwrap();
+            let count = i64::try_from(n + 1).unwrap();
+            assert_eq!(
+                results.first().unwrap().rows,
+                [[sql::Scalar::Integer(count)]],
+                "{strategy:?}"
+            );
+        }
         db.close().unwrap();
     }
 }
