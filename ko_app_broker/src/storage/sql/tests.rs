@@ -743,11 +743,11 @@ fn rejects_modified_schema_at_reopen_and_execution() {
 }
 
 #[test]
-fn integrity_check_rejects_rows_written_without_checks() {
-    for value in [
-        "id='bad-id'",
-        "dueAt='not a timestamp'",
-        "koapp_capture_note=CAST(x'feff' AS TEXT)",
+fn open_does_not_check_the_stored_rows() {
+    for (column, value, stored) in [
+        ("id", "'bad-id'", Some("bad-id")),
+        ("dueAt", "'not a timestamp'", Some("not a timestamp")),
+        ("koapp_capture_note", "CAST(x'feff' AS TEXT)", None),
     ] {
         let project = Project::new();
         let (mut db, _, _) = item(&project);
@@ -758,16 +758,19 @@ fn integrity_check_rejects_rows_written_without_checks() {
             .connection
             .execute_batch(&format!(
                 r#"PRAGMA ignore_check_constraints=ON;
-                UPDATE "sales.item" SET {value};
+                UPDATE "sales.item" SET {column}={value};
                 PRAGMA ignore_check_constraints=OFF;"#
             ))
             .unwrap();
         db.close().unwrap();
-        assert_eq!(
-            Database::open(&project.target()).unwrap_err().kind(),
-            ErrorKind::InvalidData,
-            "{value}"
-        );
+        let mut db = project.open();
+        let read = db.store.transaction(Duration::from_secs(8), |tx| {
+            exec(tx, &format!(r#"SELECT {column} FROM "sales.item""#))
+        });
+        match stored {
+            Some(text) => assert_eq!(read.unwrap().rows, [[Scalar::Text(text.to_owned())]]),
+            None => assert_eq!(read.unwrap_err().kind(), ErrorKind::InvalidData),
+        }
     }
 }
 

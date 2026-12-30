@@ -318,6 +318,19 @@ pub(super) fn validate_schema(db: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(super) fn validate_contents(db: &Connection) -> rusqlite::Result<()> {
+    // Authentication relies on the indexes. These tables do not grow with service rows.
+    db.query_one(
+        "SELECT 1 WHERE NOT EXISTS (
+             SELECT 1 FROM (
+                 SELECT * FROM pragma_integrity_check('koapp_database') UNION ALL
+                 SELECT * FROM pragma_integrity_check('koapp_services') UNION ALL
+                 SELECT * FROM pragma_integrity_check('koapp_definitions') UNION ALL
+                 SELECT * FROM pragma_integrity_check('koapp_tools')
+             ) WHERE integrity_check != 'ok'
+         )",
+        [],
+        |_| Ok(()),
+    )?;
     let mut statement = db.prepare(
         "SELECT name, id, digest, title, description FROM main.koapp_services NOT INDEXED",
     )?;

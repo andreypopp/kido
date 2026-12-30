@@ -134,37 +134,37 @@ impl Database {
                 })
                 .map_err(sql_error)?;
             store.pin_created_wal()?;
-            store.transaction(Duration::from_secs(8), |tx| {
-                tx.execute(DATABASE_DDL, [])?;
-                tx.execute(catalog::SERVICES_DDL, [])?;
-                tx.execute(catalog::TOOLS_DDL, [])?;
-                tx.execute(sql::DEFINITIONS_DDL, [])?;
-                tx.execute(
-                    "INSERT INTO koapp_database VALUES (1, ?1)",
-                    [id.to_string()],
-                )?;
-                tx.pragma_update(None, "user_version", FORMAT)
-            })?;
+            let tx = store.connection.transaction().map_err(sql_error)?;
+            for ddl in [
+                DATABASE_DDL,
+                catalog::SERVICES_DDL,
+                catalog::TOOLS_DDL,
+                sql::DEFINITIONS_DDL,
+            ] {
+                tx.execute(ddl, []).map_err(sql_error)?;
+            }
+            tx.execute(
+                "INSERT INTO koapp_database VALUES (1, ?1)",
+                [id.to_string()],
+            )
+            .map_err(sql_error)?;
+            tx.pragma_update(None, "user_version", FORMAT)
+                .map_err(sql_error)?;
+            tx.commit().map_err(sql_error)?;
+            store.files.verify()?;
             id
         } else {
             let snapshot = store.connection.transaction().map_err(sql_error)?;
-            let id = with_deadline(
-                &snapshot,
-                crate::ipc::until(Duration::from_secs(8))?,
-                || {
-                    let id = read_id(&snapshot)
-                        .map_err(sql_error)?
-                        .ok_or_else(|| invalid("unknown database format"))?;
-                    sql::validate_contents(&snapshot).map_err(sql_error)?;
-                    catalog::validate_contents(&snapshot).map_err(sql_error)?;
-                    store
-                        .schema
-                        .transaction()
-                        .load(&snapshot)
-                        .map_err(sql_error)?;
-                    Ok::<_, io::Error>(id)
-                },
-            )??;
+            let id = read_id(&snapshot)
+                .map_err(sql_error)?
+                .ok_or_else(|| invalid("unknown database format"))?;
+            // No check here reads the rows of a service table, so no deadline applies.
+            store
+                .schema
+                .transaction()
+                .load(&snapshot)
+                .map_err(sql_error)?;
+            catalog::validate_contents(&snapshot).map_err(sql_error)?;
             snapshot.commit().map_err(sql_error)?;
             let mode: String = store
                 .connection
@@ -417,6 +417,7 @@ impl Store {
             .pin_created_wal()
     }
 
+    #[cfg(test)]
     fn transaction<T>(
         &mut self,
         budget: Duration,

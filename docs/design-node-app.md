@@ -2104,11 +2104,10 @@ The project can supply an existing database. Before it reads the
 identities, the owner checks the definitions of all private tables.
 A matching table name and column list are not sufficient: a view can
 supply a false identity, and a trigger can change other data during
-enrollment. At open, the owner checks all service rows and the
-integrity of the catalog and its indexes in one read snapshot with a
-progress budget. Each write transaction checks the schema again and
-compares the database identity with the one from open. It checks only
-the service rows that the operation addresses. Invalid stored values
+enrollment. At open, the owner checks all service and tool rows in one
+read snapshot (see "What open checks"). Each write transaction checks
+the schema again and compares the database identity with the one from
+open. It checks only the service rows that the operation addresses. Invalid stored values
 are database errors, not evidence that a name is available.
 
 Enrollment reserves a name and assigns a random service ID. The
@@ -2196,7 +2195,7 @@ objects it would create from the stored definitions. The name of a table
 alone never grants access.
 
 The checks have three times. When the database opens, storage checks the
-physical schema, the catalogs and the integrity of the rows. For a
+physical schema and the catalogs. For a
 `schema_version` that it has not seen, it checks the private schema, the
 database identity and the physical schema again, and it compiles the
 definitions (`ko_app_broker/src/storage/sql/store.rs`). In each
@@ -2222,8 +2221,8 @@ Each keyword other than `title` and `description` calls the function
 `koapp_valid`, and the canonical field type is a JSON argument of that
 call in the DDL. The function accepts the same values as pi-schema.
 NULL passes; `NOT NULL` is a separate property of the column. SQLite
-applies the constraints on writes and checks the stored rows during the
-integrity check at open. It does not replace the text. Each constraint
+applies the constraints on writes only; open does not check the stored
+rows again. It does not replace the text. Each constraint
 has the name `service.table.field`, so that the SQLite error names the
 column.
 
@@ -2273,6 +2272,26 @@ The checks of names read a text literal as a name, because SQLite
 accepts `'name'` as a table name. Thus a statement that has `USING`,
 `NATURAL`, `json_each` or `json_tree` and also a literal such as
 `'rtree'` or `'koapp_x'` is refused. Pass such a value as a parameter.
+
+### What open checks
+
+Open checks the database identity, the format (`user_version`), the
+catalog, and the table definitions against `sqlite_schema`. It runs
+`PRAGMA integrity_check` on the four `koapp_*` tables and their indexes
+only. SQLite recovers the WAL. The cost of the checks grows with the number of
+tables, services and tools, not with the number of rows, so open has no
+deadline of its own. SQLite reads the whole WAL to recover it. The
+start deadline of the supervisor (10 s for the complete start) still
+applies: if it ends, the start fails and the supervisor kills the storage
+process. The WAL stays as it was, and the next start recovers it again.
+
+Open does not run `PRAGMA integrity_check` on the whole database, as
+stock SQLite does not. Thus, for a service table, open does not find a wrong value, a wrong index or a damaged page
+that another program or the disk made. A statement that reads a wrong
+value gets the value, or an error if it cannot convert it. A statement
+that reads a damaged page gets `SQLITE_CORRUPT` or `SQLITE_NOTADB`,
+which ends the storage process with an error that names the code. The
+broker does not change or delete the files to repair them.
 
 ### Change capture
 

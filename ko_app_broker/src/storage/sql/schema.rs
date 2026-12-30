@@ -4,7 +4,7 @@ use ko_wire::protocol::{
     decode, json,
     tools::{Service, ServiceId, ServiceName},
 };
-use rusqlite::{ErrorCode, Transaction, params};
+use rusqlite::{Transaction, params};
 
 use super::super::{catalog::bounded_text, function_error};
 #[cfg(test)]
@@ -246,21 +246,6 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, 
         [], |_| Ok(()),
     )?;
     Ok(tables)
-}
-
-pub(in crate::storage) fn validate_contents(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    tables(tx)?;
-    let invalid = || function_error("invalid database integrity");
-    tx.query_one("PRAGMA main.integrity_check", [], |row| {
-        if bounded_text(row, 0, 2)? != "ok" {
-            return Err(invalid());
-        }
-        Ok(())
-    })
-    .map_err(|error| match error.sqlite_error_code() {
-        Some(ErrorCode::ConstraintViolation | ErrorCode::Unknown) => invalid(),
-        _ => error,
-    })
 }
 
 #[cfg(test)]
