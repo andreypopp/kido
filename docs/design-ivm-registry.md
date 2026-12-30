@@ -291,7 +291,9 @@ ascending order:
 
 Each row thus has one place, which does not depend on the order of the
 seed. The hidden terms are part of the identity of a row, but not of the
-output. A change to a tied row outside the window changes nothing for
+output. If the order is already total, there are no hidden terms: the
+sort values and the visible cells alone are the identity. A row then
+keeps its key even if another joined row now supplies the same cells. A change to a tied row outside the window changes nothing for
 the client and gives no new version.
 
 The plan and SQLite can show different tied rows. Compare the first
