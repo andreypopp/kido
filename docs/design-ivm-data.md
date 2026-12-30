@@ -84,19 +84,20 @@ An abort does not prove that a write failed to commit.
 `execute` returns rows and a numeric `rowCount`. A batch returns one
 result per statement, in order. Each row has an own property for each
 column, even for a name such as `__proto__`. The SDK accepts only null,
-boolean, text and finite numbers as parameters. A safe integer goes as an
-integer, and each other number as a real. Reject an unsafe integer
-result or count instead of rounding it. A tagged real is already binary64. Preserve its bits, even
-for negative zero or an integer-valued real such as `1e20`.
+boolean, text and finite numbers as parameters. It sends a safe integer
+as an integer, and negative zero and any other finite number as a real.
+Reject an unsafe integer result or count instead of rounding it. A
+tagged real is already binary64. Preserve its bits, even for negative
+zero or an integer-valued real such as `1e20`.
 
 In a definition, `int()` makes a column of signed safe integers and
 `num()` makes a column of finite reals. Both can be required, optional
 or nullable. The SDK sends 1 as an integer, and a `num()` column stores
-it as a real. A read returns a JavaScript number in both cases. The SDK
-sends an integer-valued number outside the safe range, such as 1e20, as
-a real. A `num()` column stores it exactly, and the range check of an
-`int()` column refuses it. The bundled SQLite does not keep the sign of
-zero in a stored column, so -0 comes back as 0. A parameter or an expression
+it as a real. A read returns a JavaScript number in both cases. The
+SDK sends an integer-valued number outside the safe range, such as 1e20,
+as a real with its exact bits. A `num()` column stores it. An `int()`
+column refuses it. The bundled SQLite does not keep the sign of zero in
+a stored column, so -0 comes back as 0. A parameter or an expression
 can still carry negative zero.
 
 `define` takes a pi-schema object schema, which

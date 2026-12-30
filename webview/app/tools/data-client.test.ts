@@ -33,13 +33,23 @@ test("maps SQL scalars without rounding and validates batch correspondence", asy
     { type: "real", value: "8000000000000000" },
   ] } }]);
   assert.deepEqual(result, { rows: [{ ["__proto__"]: -0, big: 1e20 }], rowCount: 1 });
-  for (const number of [NaN, Infinity]) await assert.rejects(service.execute("select", [number]), RangeError);
+  for (const number of [NaN, Infinity, -Infinity]) await assert.rejects(service.execute("select", [number]), RangeError);
   assert.equal(calls.length, 1);
   await service.execute("select", [2 ** 53, 1e300]);
   assert.deepEqual(calls[1], { type: "execute", statement: { sql: "select", params: [
     { type: "real", value: "4340000000000000" }, { type: "real", value: "7e37e43c8800759c" },
   ] } });
   await assert.rejects(service.executeBatch([{ sql: "select" }, { sql: "update" }]), /Invalid batch reply/);
+});
+
+test("sends a number outside the safe integer range as a real with its bits", async () => {
+  const { client, calls } = fake(async () => ({ type: "executed", result: { columns: [], rows: [], row_count: "0" } }));
+  await client.execute("insert", [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, 2 ** 53, -(2 ** 53), 1e20, Number.MAX_VALUE]);
+  assert.deepEqual(calls, [{ type: "execute", statement: { sql: "insert", params: [
+    { type: "integer", value: "9007199254740991" }, { type: "integer", value: "-9007199254740991" },
+    { type: "real", value: "4340000000000000" }, { type: "real", value: "c340000000000000" },
+    { type: "real", value: "4415af1d78b58c40" }, { type: "real", value: "7fefffffffffffff" },
+  ] } }]);
 });
 
 test("rejects oversized, sparse and null inputs before dispatch", async () => {

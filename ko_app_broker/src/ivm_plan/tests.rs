@@ -326,7 +326,7 @@ fn typed_parameters_and_reversed_join() {
         ]
     );
     assert_eq!(
-        compile(sql, &[ParameterKind::Text, ParameterKind::Real], &sources),
+        compile(sql, &[ParameterKind::Text, ParameterKind::Bool], &sources),
         None
     );
     let sql = "SELECT id FROM todo WHERE title=? AND done=? ORDER BY id";

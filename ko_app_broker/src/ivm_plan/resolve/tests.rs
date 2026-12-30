@@ -51,6 +51,7 @@ fn operand(value: &Operand) -> String {
         Operand::Null => "null".into(),
         Operand::Bool(value) => value.to_string(),
         Operand::Integer(value) => value.to_string(),
+        Operand::Real(value) => format!("{:?}", value.get()),
         Operand::Text(value) => format!("'{value}'"),
     }
 }
@@ -147,7 +148,7 @@ fn render(plan: &Plan) -> String {
 }
 
 fn accepted() -> Vec<(&'static str, Vec<ParameterKind>, &'static str)> {
-    use ParameterKind::{Bool, Integer, Null, Text};
+    use ParameterKind::{Bool, Integer, Null, Real, Text};
     vec![
         (
             r#"SELECT id FROM "sales.order" ORDER BY id"#,
@@ -253,6 +254,36 @@ fn accepted() -> Vec<(&'static str, Vec<ParameterKind>, &'static str)> {
             r#"SELECT tag, count(x) AS n FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
             vec![],
             r#"scan t2 [0, 1, 2]; aggregate n0 [1] [Count(2)]; map n1 [0, 2]; sink tag,n by c0 asc first"#,
+        ),
+        (
+            r#"SELECT id FROM "sales.reading" WHERE x>1.5 AND x<=? ORDER BY x, id"#,
+            vec![Real],
+            r#"scan t2 [0, 2]; filter n0 c1 > 1.5; filter n1 c1 <= $0; map n2 [0, 1]; sink id by c1 asc first,c0 asc first"#,
+        ),
+        (
+            r#"SELECT id FROM "sales.reading" WHERE x IS NULL OR x IN (-2e1,?,NULL) ORDER BY id"#,
+            vec![Null],
+            r#"scan t2 [0, 2]; filter n0 (c1 is null or c1 in -20.0,null,null); map n1 [0]; sink id by c0 asc first"#,
+        ),
+        (
+            r#"SELECT x, count(*) FROM "sales.reading" GROUP BY x ORDER BY x"#,
+            vec![],
+            r#"scan t2 [0, 2]; aggregate n0 [1] []; map n1 [0, 1]; sink x,count(*) by c0 asc first"#,
+        ),
+        (
+            r#"SELECT DISTINCT x FROM "sales.reading" ORDER BY x"#,
+            vec![],
+            r#"scan t2 [0, 2]; map n0 [1]; distinct n1; sink x by c0 asc first"#,
+        ),
+        (
+            r#"SELECT tag, min(x), max(x) AS high FROM "sales.reading" GROUP BY tag HAVING max(x)>-2.5 ORDER BY tag"#,
+            vec![],
+            r#"scan t2 [0, 1, 2]; aggregate n0 [1] [Extreme(Min, 2), Extreme(Max, 2)]; filter n1 c3 > -2.5; map n2 [0, 2, 3]; sink tag,min(x),high by c0 asc first"#,
+        ),
+        (
+            r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.x=b.x ORDER BY a.id,b.id"#,
+            vec![],
+            r#"scan t2 [0, 2]; scan t2 [0, 2]; Inner join n0 n1 c1=c1; map n2 [0, 2]; sink id by c0 asc first,c1 asc first"#,
         ),
     ]
 }
@@ -363,68 +394,45 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
             vec![Text],
         ),
     ]);
-    let reading = r#"SELECT id FROM "sales.reading" ORDER BY id"#;
-    let pair = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.tag=b.tag ORDER BY a.id,b.id"#;
-    let tagged = r#"SELECT id FROM "sales.reading" WHERE tag IS NULL ORDER BY id"#;
-    let counted = r#"SELECT tag, count(x) AS n FROM "sales.reading" GROUP BY tag HAVING count(x)>0 ORDER BY tag"#;
-    let distinct = r#"SELECT DISTINCT * FROM "sales.order" ORDER BY id,customerId,amountCents,status,done,dueAt"#;
+    let number = r#"SELECT id FROM "sales.reading" WHERE x>1.5 ORDER BY id"#;
+    let pair = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.order" AS b ON a.id=b.id ORDER BY a.id,b.id"#;
     cases.extend([
-        // A number column: the join key, then WHERE.
-        edit(pair, "a.tag=b.tag", "a.x=b.x"),
-        edit(tagged, "tag IS", "x IS"),
-        edit(&tagged.replace("IS NULL", "= NULL"), "tag =", "x ="),
-        edit(&tagged.replace("IS NULL", "IN (NULL)"), "tag IN", "x IN"),
-        // ORDER BY, also through an output name.
-        edit(reading, "BY id", "BY x, id"),
-        edit(
-            r#"SELECT tag AS v, id FROM "sales.reading" ORDER BY v, id"#,
-            "tag AS",
-            "x AS",
-        ),
-        // Aggregates, also in HAVING.
-        edit(counted, "count(x) AS", "sum(x) AS"),
-        edit(counted, "count(x) AS", "min(x) AS"),
-        edit(counted, "count(x) AS", "max(x) AS"),
-        edit(counted, "HAVING count(x)", "HAVING max(x)"),
-        // GROUP BY and DISTINCT, which the total order also refuses; see
-        // `compares_real_in_each_place`.
-        edit(counted, "BY tag HAVING", "BY x HAVING"),
-        edit(distinct, "\"sales.order\"", "\"sales.reading\""),
+        // A number column takes no other kind.
+        edit(number, "1.5", "'1.5'"),
+        edit(filtered, "'a'", "1.5"),
+        edit(&format!("{one} LIMIT 1"), "LIMIT 1", "LIMIT 1.0"),
+        edit(pair, "a.id=b.id", "a.x=b.amountCents"),
     ]);
     cases
 }
 
 #[test]
-fn compares_real_in_each_place() {
+fn integers_and_reals_compare_with_each_other() {
+    use ParameterKind::{Integer, Real};
     let specs = specs();
-    let sql = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.tag=b.tag ORDER BY a.id,b.id"#;
-    const X: Column = Column {
-        source: 1,
-        index: 2,
-    };
-    type Edit = fn(&mut Block<'_>);
-    let edits: [(&str, Edit); 5] = [
-        ("join key", |block| block.joins.first_mut().unwrap().new = X),
-        ("WHERE", |block| {
-            block.filters.push(Predicate::Atom(Atom {
-                column: X,
-                test: Test::Null { negated: false },
-            }));
-        }),
-        ("GROUP BY", |block| block.group.push(X)),
-        ("ORDER BY", |block| {
-            block.order.push((Expr::Column(X), false, false));
-        }),
-        ("DISTINCT", |block| {
-            block.distinct = true;
-            block.outputs.exprs.push(Expr::Column(X));
-        }),
-    ];
-    for (place, edit) in edits {
-        let mut block = block(sql, syntax::parse(sql).unwrap(), &[], &specs).unwrap();
-        assert!(!block.compares_real(), "{place}");
-        edit(&mut block);
-        assert!(block.compares_real(), "{place}");
+    for (sql, params) in [
+        (
+            r#"SELECT id FROM "sales.reading" WHERE x>1 OR x=-0.0 ORDER BY id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE amountCents=1.0 ORDER BY id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT id FROM "sales.reading" WHERE x=? ORDER BY id"#,
+            vec![Integer],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE amountCents IN (?,2) ORDER BY id"#,
+            vec![Real],
+        ),
+        (
+            r#"SELECT tag, sum(x) AS s FROM "sales.reading" GROUP BY tag HAVING sum(x)>0 AND count(x)>0.5 ORDER BY s, tag"#,
+            vec![],
+        ),
+    ] {
+        assert!(resolve(sql, &params, &specs).is_some(), "{sql}");
     }
 }
 

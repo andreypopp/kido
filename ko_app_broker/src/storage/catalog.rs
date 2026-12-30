@@ -6,7 +6,10 @@ use ko_wire::protocol::tools::{
     Credential, Description, EnrollmentSecret, Service, ServiceId, ServiceName, Title,
 };
 use rusqlite::{
-    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, types::ValueRef,
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior,
+    hooks::{AuthAction, AuthContext, Authorization},
+    params,
+    types::ValueRef,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -150,15 +153,74 @@ impl Database {
     }
 }
 
+struct CatalogWrites<'a>(&'a Connection);
+
+impl<'a> CatalogWrites<'a> {
+    fn only(db: &'a Connection) -> Self {
+        db.authorizer(Some(|context: AuthContext<'_>| {
+            let table = |name: &str| {
+                context.database_name == Some("main")
+                    && matches!(name, "koapp_services" | "koapp_tools")
+            };
+            let allowed = match context.action {
+                AuthAction::Select | AuthAction::Read { .. } | AuthAction::Function { .. } => true,
+                AuthAction::Insert { table_name }
+                | AuthAction::Delete { table_name }
+                | AuthAction::Update { table_name, .. } => table(table_name),
+                AuthAction::Pragma {
+                    pragma_name,
+                    pragma_value,
+                } => match pragma_name {
+                    "foreign_key_list" => true,
+                    "database_list"
+                    | "user_version"
+                    | "foreign_keys"
+                    | "recursive_triggers"
+                    | "ignore_check_constraints"
+                    | "trusted_schema"
+                    | "writable_schema" => pragma_value.is_none(),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if allowed {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
+        }));
+        Self(db)
+    }
+}
+
+impl Drop for CatalogWrites<'_> {
+    fn drop(&mut self) {
+        self.0
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    }
+}
+
 impl Store {
+    /// A transaction which can change only the catalog tables. Capture does not see it.
+    pub(super) fn catalog_scoped<T, E>(
+        &mut self,
+        behavior: TransactionBehavior,
+        budget: Duration,
+        work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, TxnFailure<E>> {
+        self.checked_transaction(behavior, budget, |tx| {
+            let _catalog = CatalogWrites::only(tx);
+            work(tx)
+        })
+    }
+
     fn catalog_transaction(
         &mut self,
         work: impl FnOnce(
             &Transaction<'_>,
         ) -> rusqlite::Result<Result<ServiceMetadata, CatalogRejection>>,
     ) -> io::Result<Result<ServiceMetadata, CatalogRejection>> {
-        match self.checked_transaction(TransactionBehavior::Immediate, Duration::from_secs(8), work)
-        {
+        match self.catalog_scoped(TransactionBehavior::Immediate, Duration::from_secs(8), work) {
             Ok(value) => Ok(value),
             Err(TxnFailure::BeginBusy) => Ok(Err(CatalogRejection::Busy)),
             Err(TxnFailure::Rejected(error) | TxnFailure::Commit(error)) => Err(sql_error(error)),

@@ -78,6 +78,7 @@ impl Incremental {
         if executable.columns() != oracle.columns || !names.into_iter().eq(&oracle.sources) {
             return Ok(None);
         }
+        let approximate = executable.approximate().to_vec();
         let Some(live) = read_changes(
             context,
             &sources,
@@ -92,18 +93,11 @@ impl Incremental {
         if len != oracle.rows.len()
             || !live.rows().zip(&oracle.rows).all(|((_, row), expected)| {
                 row.len() == expected.len()
-                    && row.iter().zip(expected).all(|(value, expected)| {
-                        matches!((value, expected), (Value::Null, Scalar::Null))
-                            || match (value, expected) {
-                                (Value::Bool(a), Scalar::Boolean(b)) => a == b,
-                                (Value::Integer(a), Scalar::Integer(b)) => a == b,
-                                (Value::Real(a), Scalar::Real(b)) => {
-                                    a.get().to_bits() == b.to_bits()
-                                }
-                                (Value::Text(a), Scalar::Text(b)) => a.as_ref() == b,
-                                _ => false,
-                            }
-                    })
+                    && row
+                        .iter()
+                        .zip(expected)
+                        .zip(&approximate)
+                        .all(|((value, expected), &sum)| same(value, expected, sum))
             })
         {
             return Ok(None);
@@ -360,4 +354,35 @@ fn decode(
         id: id.clone(),
         current: Some(values.into()),
     }))
+}
+
+/// Compares a cell of the seed with SQLite's cell.
+fn same(value: &Value, expected: &Scalar, sum: bool) -> bool {
+    match (value, expected) {
+        (Value::Null, Scalar::Null) => true,
+        (Value::Bool(a), Scalar::Boolean(b)) => a == b,
+        (Value::Integer(a), Scalar::Integer(b)) => a == b,
+        (Value::Real(a), Scalar::Real(b)) => {
+            let a = a.get();
+            // SQLite's compensated sum depends on the scan order.
+            a.to_bits() == b.to_bits() || sum && (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
+        }
+        (Value::Text(a), Scalar::Text(b)) => a.as_ref() == b,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ivm_plan::execute::Real;
+
+    #[test]
+    fn only_a_sum_of_reals_may_differ_a_little_from_sqlite() {
+        let value = Value::Real(Real::new(1.0).unwrap());
+        let near = Scalar::Real(1.0_f64.next_up());
+        assert!(same(&value, &near, true));
+        assert!(!same(&value, &near, false));
+        assert!(!same(&value, &Scalar::Real(1.0 + 1e-11), true));
+    }
 }

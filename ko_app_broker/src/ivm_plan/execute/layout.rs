@@ -71,10 +71,10 @@ impl Slot {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Sort<T> {
-    slot: T,
-    descending: bool,
-    nulls_first: bool,
+pub(super) struct Sort<T> {
+    pub(super) slot: T,
+    pub(super) descending: bool,
+    pub(super) nulls_first: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,10 +88,11 @@ enum GroupOutput {
 enum Metric {
     Count(Slot),
     Sum(Slot),
+    RealSum(Slot),
     Extreme(Slot, Extreme),
 }
 
-fn sum_value(value: &Value) -> Result<Option<i64>, Error> {
+pub(super) fn sum_value(value: &Value) -> Result<Option<i64>, Error> {
     match value {
         Value::Integer(value) => Ok(Some(*value)),
         Value::Null => Ok(None),
@@ -126,7 +127,9 @@ impl MetricValues<'_> {
                 let (count, value) = values.get(index).ok_or(Error::InvalidGroupKey)?;
                 Ok(match metric {
                     Metric::Count(_) => Value::Integer(*count),
-                    Metric::Sum(_) | Metric::Extreme(..) => value.clone().unwrap_or(Value::Null),
+                    Metric::Sum(_) | Metric::RealSum(_) | Metric::Extreme(..) => {
+                        value.clone().unwrap_or(Value::Null)
+                    }
                 })
             }
             _ => Err(Error::InvalidGroupKey),
@@ -134,7 +137,7 @@ impl MetricValues<'_> {
     }
 }
 
-fn charge_groups<'a>(
+pub(super) fn charge_groups<'a>(
     keys: impl Iterator<Item = &'a Row>,
     global: bool,
     remaining: &mut usize,
@@ -185,6 +188,7 @@ impl Layout {
     pub(super) fn compile(
         plan: &Plan,
         compact: impl Fn(Column) -> Option<usize>,
+        real: impl Fn(Column) -> bool,
         params: &[Value],
     ) -> Option<Self> {
         let slot = |column: Column| {
@@ -212,6 +216,7 @@ impl Layout {
                     Expr::Count(Some(column)) | Expr::Sum(column) | Expr::Extreme(_, column) => {
                         let slot = slot(column)?;
                         let metric = match expr {
+                            Expr::Sum(_) if real(column) => Metric::RealSum(slot),
                             Expr::Sum(_) => Metric::Sum(slot),
                             Expr::Extreme(end, _) => Metric::Extreme(slot, end),
                             _ => Metric::Count(slot),
@@ -279,6 +284,7 @@ impl Layout {
                             .map(|metric| match *metric {
                                 Metric::Count(_) => Aggregate::Count,
                                 Metric::Sum(_) => Aggregate::Sum,
+                                Metric::RealSum(_) => Aggregate::RealSum,
                                 Metric::Extreme(_, end) => Aggregate::Extreme(end),
                             })
                             .collect(),
@@ -355,7 +361,7 @@ impl Layout {
         }
     }
 
-    fn sort<T: Copy>(
+    pub(super) fn sort<T: Copy>(
         terms: &[Sort<T>],
         mut read: impl FnMut(T) -> Result<Value, Error>,
     ) -> Result<SortKey, Error> {
@@ -445,6 +451,7 @@ impl Layout {
                                     } else {
                                         Value::Integer(0)
                                     }),
+                                    Metric::RealSum(slot) => Ok(slot.get(rows)?.clone()),
                                     Metric::Extreme(slot, _) => {
                                         let value = slot.get(rows)?;
                                         let work = text_len(value)

@@ -339,3 +339,61 @@ It reports a requery after a schema change as recovery, not direct
 refresh. To measure first use after reopen, set `KO_IVM_CAPTURE_COLD`
 to the number of trials per query. Groups with fewer than 20 samples
 have no p95 in the driver summary.
+
+## Explicit transactions
+
+At `ac92bd13a` the driver also has the mode `Transact`. It begins a
+transaction on a pool connection, runs each statement of the case as a
+separate job and commits. `Projected` is the path of `execute()`. Each
+of the two cases here has one statement, so both paths run the same
+SQL. `Transact` also includes the conversion of the statement and its
+result to the wire types. `Rebuild` is for comparison only. It commits
+a transaction without capture and then invalidates the views, as the
+worker did before.
+
+```sh
+export KO_IVM_CAPTURE_MODES=Projected,Transact,Rebuild
+export KO_IVM_CAPTURE_CASES=Sparse,Bulk KO_IVM_SIZES=10000,100000
+export KO_IVM_CAPTURE_TABLES=2 KO_IVM_CAPTURE_COLD=0 KO_IVM_CAPTURE_NO_CHURN=1
+export KO_IVM_CAPTURE_PHASES=0 KO_IVM_SAMPLE_PAIRS=10
+scripts/quiet-limit 60 -- make cargo ARGS="$args"
+KO_IVM_REVERSE_MODES=1 scripts/quiet-limit 60 -- make cargo ARGS="$args"
+```
+
+Other builds ran on the host during these runs. The times are thus
+higher than in the tables above, and p95 is not reliable. Compare the
+modes only with each other. Each cell pools 160 warm samples over the
+four queries and shows median thread CPU in microseconds for the write
+and staging, the next read, and their sum.
+
+| Orders | Change | `execute()` | `transact()` | Rebuild |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | 1 row | 532 / 313 / 924 | 698 / 341 / 1,046 | 1,447 / 20,498 / 21,852 |
+| 10,000 | 512 rows | 2,452 / 1,394 / 3,791 | 1,911 / 1,162 / 3,264 | 2,405 / 19,587 / 22,450 |
+| 100,000 | 1 row | 448 / 302 / 769 | 658 / 349 / 1,027 | 5,993 / 216,042 / 221,808 |
+| 100,000 | 512 rows | 1,872 / 1,381 / 3,232 | 2,282 / 1,300 / 3,566 | 7,334 / 215,959 / 222,822 |
+
+All 640 warm `Transact` samples used the direct path, with no key
+probe, requery or recovery seed. Each `Rebuild` sample needed one
+requery and one recovery seed. For one row, a transaction used about
+0.1 to 0.3 ms more CPU than `execute()` in total. For 512 rows, the
+difference changed sign between the sizes and is within the noise.
+
+### One commit of 100,000 rows
+
+`release_bulk_commit_hold_benchmark` measures how long one commit
+holds the storage thread. One `UPDATE` changes `amountCents` in all
+100,000 orders. The watch is `orders-by-status`. The write time is from
+begin to the end of staging. Each cell has ten samples and shows
+elapsed milliseconds, median and maximum, on the same busy host.
+
+| Path | Watch | Write | Next read |
+| --- | --- | ---: | ---: |
+| `execute()` | none | 68 / 98 | |
+| `execute()` | one | 208 / 248 | 409 / 503 |
+| `transact()` | none | 139 / 287 | |
+| `transact()` | one | 213 / 343 | 475 / 563 |
+
+This write exceeds the limit of 10,000 mutations. The recorder thus
+drops its keys, and the next read rebuilds the watch. These numbers do
+not show the cost of a complete recording of 100,000 rows.

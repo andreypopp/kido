@@ -876,6 +876,10 @@ fn checks_types_constraints_and_returning() {
         ] {
             assert!(exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount,label) VALUES ('{id}',{done},{amount},{label})"#)).is_err());
         }
+        for amount in [1e20, 9_007_199_254_740_992.0] {
+            let insert = format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{B}',1,?)"#);
+            assert!(execute(tx, &statement(&insert, vec![Scalar::Real(amount)]), Mode::Execute).is_err(), "{amount}");
+        }
         exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{B}',1,-9007199254740991)"#))?;
         assert_eq!(exec(tx, r#"SELECT amount FROM "sales.item""#)?.rows, [vec![Scalar::Integer(-9_007_199_254_740_991)]]);
         exec(tx, r#"DELETE FROM "sales.item""#)?;
@@ -1143,6 +1147,18 @@ fn number_columns_store_finite_reals_only() {
                 assert!(reading(tx, "1", bad).is_err(), "{bad}");
             }
             assert!(reading(tx, "NULL", "NULL").is_err());
+            let real = |sql: &str, value| {
+                execute(
+                    tx,
+                    &statement(sql, vec![Scalar::Real(value)]),
+                    Mode::Execute,
+                )
+            };
+            real(r#"UPDATE "sales.reading" SET x=?"#, 1e20)?;
+            assert_eq!(
+                exec(tx, r#"SELECT x FROM "sales.reading""#)?.rows,
+                [vec![Scalar::Real(1e20)]]
+            );
             execute(
                 tx,
                 &statement(

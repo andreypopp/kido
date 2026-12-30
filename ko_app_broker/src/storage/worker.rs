@@ -1081,11 +1081,11 @@ mod tests {
             wait_data(&link, deadline);
         };
         assert_eq!(completion.receipt, parked.unwrap());
-        let Outcome::Reset { items, .. } = completion.result.unwrap() else {
-            panic!("expected commit invalidation")
+        let Outcome::Patch { put, .. } = completion.result.unwrap() else {
+            panic!("expected the committed changes")
         };
         assert_eq!(
-            items.into_iter().map(|item| item.row).collect::<Vec<_>>(),
+            put.into_iter().map(|item| item.row).collect::<Vec<_>>(),
             vec![Row(vec![Cell::Text {
                 value: "2026-01-02T03:04:05Z".to_owned()
             }])]

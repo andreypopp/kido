@@ -1,10 +1,12 @@
 # Shared query watches
 
 The storage child owns one registry for one database connection. A
-registry cannot survive a reopen. Never pass a transaction from a second
-connection, even if it opens the same database. SQLite data versions
-are local to each connection. The database UUID check rejects a different
-database. It cannot detect a second connection to the same database.
+registry cannot survive a reopen. Read watch results only on that
+connection. Never pass a transaction from a second connection, even if
+it opens the same database. A second connection can supply only the
+changes that it captured and committed. The database UUID check rejects
+a different database. It cannot detect a second connection to the same
+database.
 `ko_app_broker/src/storage/watch.rs`
 defines its transaction interface. The registry does not wait for a
 change or keep transport requests. The caller must authenticate the
@@ -29,18 +31,34 @@ Do not use the first subscriber's original snapshot.
 
 ## The transaction boundary
 
-Use the same checked storage connection for reads and writes. Verify
-the database identity and sample SQLite's data version inside a pinned
-transaction. Another connection's commit invalidates all views. Do not
-sample a new version after the read transaction ends: a write between
-the read and the sample would be lost. Invalidate all views after a
-schema change or when the change history is uncertain.
+Verify the database identity and SQLite's schema version inside a
+pinned transaction. Invalidate all views after a schema change, a
+commit with an unknown outcome or a storage error.
 
-For local writes use the capture rules in
+No other program writes the database. The broker holds the project
+lock, and its storage child makes every commit. The registry does not
+look for commits that it did not get. Each commit in the child must
+thus be one of these:
+
+- A write by service SQL. It supplies its captured changes, or it
+  invalidates all views if capture did not cover the whole transaction.
+- A definition. It invalidates all views.
+- A catalog change. An SQLite authorizer refuses a write to any table
+  other than the service and tool catalogs.
+- A read. The child checks before commit that it did not write.
+
+One thread runs all storage jobs. It gives the changes of a commit to
+the registry before it starts the next job. SQLite permits one writer
+at a time and refuses a write from an old snapshot. The registry thus
+gets the changes in commit order, also when commits come from different
+connections.
+
+For writes use the capture rules in
 [Service SQL in storage](design-node-app.md#change-capture).
-The worker selects projected Rust capture for a watched statement or
-batch. The recorder needs only keys for sources with no live incremental
-plan. A write with no subscriptions needs neither capture nor sampling.
+The worker selects projected Rust capture for a watched statement,
+batch or explicit transaction. The recorder needs only keys for sources
+with no live incremental plan. A write with no subscriptions needs
+neither capture nor sampling.
 Publish the changed keys only after the outer transaction commits.
 Never publish a rolled-back batch. A failure to maintain a view cannot
 turn a committed write into a failed write.
@@ -56,7 +74,7 @@ does not need a log of commits.
 
 ## Capturing projected rows
 
-After the transaction sample, `Registry::capture_projection` supplies
+Before the first captured statement, `Registry::capture_projection` supplies
 the union of the columns that live incremental plans need. A physical
 table occurs once. The columns include the primary key and any values
 used only for a filter, join, group or sort. A self-join can need
@@ -99,6 +117,15 @@ plan. Use only the approved schema to generate source reads. Keep the
 SQLite authorizer active during preparation and execution. Compare the
 ordered, typed result with SQLite before using the plan.
 
+The values must be equal, with one exception. SQLite rounds a sum of
+`REAL` values in scan order, so its last digits can differ from those of
+the engine. Accept a relative difference of up to 1e-12 for the output
+columns that are such sums. This is far above the usual rounding error
+of a few units in the last place. A larger difference selects SQLite.
+Later results are not compared. A sum that is this close to a `HAVING`
+limit, or to another sum in `ORDER BY`, can thus show, hide or order a
+row differently from a direct query.
+
 The incremental path is the default when these checks pass. The
 compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
 
@@ -114,28 +141,33 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
 - Select columns, `*`, `alias.*`, `COUNT(*)`, `COUNT(column)`,
   `SUM(column)`, `MIN(column)` or `MAX(column)`. Expand `*` in source
   order. Within each source, use the order of the columns in the
-  verified SQLite table. A sum needs an integer column. A minimum or
-  maximum needs a text or integer column. A `REAL` column can only be
-  an output column or the argument of `COUNT`. Any other use selects
-  SQLite. A query can combine several aggregates. An aggregate with
-  `DISTINCT` uses SQLite. Use `AS` for aliases. With grouping, select only group
+  verified SQLite table. A sum needs an integer or `REAL` column. A
+  minimum or maximum needs a text, integer or `REAL` column. A query
+  can combine several aggregates. An aggregate with `DISTINCT` uses
+  SQLite. Use `AS` for aliases. With grouping, select only group
   columns and aggregates. A global aggregate has at most one row.
-  `DISTINCT` applies only to a projection without grouping or aggregates.
+  `DISTINCT` applies only to a projection without grouping or
+  aggregates.
 - Combine `WHERE` terms with `AND`, `OR` and up to 16 levels of
   parentheses. Compare a column to a value with `=`, `==`, `!=`, `<>`,
   `<`, `<=`, `>` or `>=`. A term can also test `IS NULL`, `IS NOT NULL`
   or `IN` with a list of values. Use typed parameters, signed decimal
-  integers, single-quoted text, `TRUE`, `FALSE` or `NULL`. Write two
-  single quotes for a quote inside a text literal. Non-null values must
-  match the column kind. Real values, conversions between kinds and
+  numbers, single-quoted text, `TRUE`, `FALSE` or `NULL`. Write two
+  single quotes for a quote inside a text literal. A number with a
+  fraction or an exponent can have up to 15 significant digits and a
+  power of ten from -10 to 22 after the digits become one integer.
+  Beyond these limits Rust and SQLite can read different values, because
+  SQLite does not always round to the nearest one. Other forms use
+  SQLite. A parameter has no such limit. An integer and a real compare by exact value. Other
+  non-null values must match the column kind. Other conversions and
   general negation use SQLite.
 - With grouping or an aggregate output, `HAVING` accepts the same terms
   as `WHERE`. A term can test a group column, an aggregate or an alias
   of one. The aggregate need not be in the output. Compare counts and
-  sums only with integers or `NULL`. A minimum or maximum has the kind
-  of its column. If a name is both a source column
-  and the alias of a different output, the query uses SQLite. Groups
-  that `HAVING` hides still count against the state limits.
+  sums only with numbers or `NULL`. A minimum or maximum has the kind
+  of its column. If a name is both a source column and the alias of a
+  different output, the query uses SQLite. Groups that `HAVING` hides
+  still count against the state limits.
 - Supply a total order. For one table, include its primary key. For
   joins, include all input primary keys. For a single inner join, the
   primary key of one side suffices when the join uses the primary key
@@ -161,7 +193,13 @@ client request to force one.
 An unsupported plan uses the shared SQLite result. Rerun the query on a
 relevant change and compare the rows before publishing a new version.
 If incremental processing fails, discard the plan and use SQLite on the
-same snapshot. Do not use this recovery path to hide a storage integrity
+same snapshot. This includes a `REAL` value of negative zero in any
+source column of the plan, because the engine tells it from zero and SQL
+does not. It also includes a value of 2^960 or more, positive or
+negative, in a sum of `REAL` values. Below that limit no scan order can
+overflow. If the sum in SQLite is infinite, storage refuses it, and the
+watch ends with an error. The application can open it again when the
+data allow a finite sum. Do not use this recovery path to hide a storage integrity
 or authorization failure. Keep statement errors separate from failures
 to check the schema or the database identity. Report a busy database or
 an interrupted read as such, including during projection reads. Do not

@@ -935,6 +935,47 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     fs::remove_file(lock).unwrap();
 }
 
+fn tools_peer(
+    s: &Server,
+    socket: &Path,
+    instance: &Instance,
+    session: &Value,
+    label: &str,
+) -> (Value, BufReader<UnixStream>) {
+    let token = s.scratch.join(label);
+    let script = format!(
+        r#"umask 077; printf '%s' "$KO_PANE_TOKEN" > {}; printf 'PEER-READY\n'; exec cat"#,
+        quote(text_of(&token))
+    );
+    let pane = crate::panes::post(
+        s,
+        None,
+        "/panes",
+        &json!({"session":session,"command":{"type":"argv","argv":["/bin/sh","-c",script]}}),
+    );
+    s.screen_has(pane["pane"].as_str().unwrap(), "PEER-READY");
+    let secret = fs::read_to_string(&token).unwrap();
+    fs::remove_file(token).unwrap();
+    let stream = UnixStream::connect(socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut peer = BufReader::new(stream);
+    let hello = json!({"type":"hello","version":1,"instance":instance,"session":session,"pane":pane["pane"],"token":secret});
+    writeln!(peer.get_mut(), "{hello}").unwrap();
+    assert_eq!(read_record(&mut peer)["type"], "welcome");
+    (pane, peer)
+}
+
+fn read_record(peer: &mut BufReader<UnixStream>) -> Value {
+    let mut line = String::new();
+    assert_ne!(peer.read_line(&mut line).unwrap(), 0);
+    serde_json::from_str(&line).unwrap()
+}
+
 #[test]
 fn dashboard_data_survives_parked_next_and_retires_only_the_moved_peer() {
     let node = which("node").expect("dashboard needs Node 24 or later");
@@ -968,42 +1009,12 @@ fn dashboard_data_survives_parked_next_and_retires_only_the_moved_peer() {
     let send = |peer: &mut BufReader<UnixStream>, request: Value| {
         writeln!(peer.get_mut(), "{request}").unwrap();
     };
-    let read = |peer: &mut BufReader<UnixStream>| -> Value {
-        let mut line = String::new();
-        assert_ne!(peer.read_line(&mut line).unwrap(), 0);
-        serde_json::from_str(&line).unwrap()
-    };
+    let read = read_record;
     let call = |peer: &mut BufReader<UnixStream>, request: Value| {
         send(peer, request);
         read(peer)
     };
-    let connect = |label: &str| {
-        let token = s.scratch.join(label);
-        let script = format!(
-            r#"umask 077; printf '%s' "$KO_PANE_TOKEN" > {}; printf 'PEER-READY\n'; exec cat"#,
-            quote(text_of(&token))
-        );
-        let pane = crate::panes::post(
-            &s,
-            None,
-            "/panes",
-            &json!({"session":session,"command":{"type":"argv","argv":["/bin/sh","-c",script]}}),
-        );
-        s.screen_has(pane["pane"].as_str().unwrap(), "PEER-READY");
-        let secret = fs::read_to_string(&token).unwrap();
-        fs::remove_file(token).unwrap();
-        let stream = UnixStream::connect(&socket).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut peer = BufReader::new(stream);
-        let hello = json!({"type":"hello","version":1,"instance":instance,"session":session,"pane":pane["pane"],"token":secret});
-        assert_eq!(call(&mut peer, hello)["type"], "welcome");
-        (pane, peer)
-    };
+    let connect = |label| tools_peer(&s, &socket, &instance, session, label);
     let (a_pane, mut a) = connect("data-peer-a");
     let (_, mut b) = connect("data-peer-b");
     let secret = "1".repeat(64);
@@ -1269,6 +1280,7 @@ struct HostedDashboard<'a> {
     server: &'a Server,
     _client: Ws,
     owner: String,
+    session: Value,
     lock: PathBuf,
     base: String,
     headers: Headers,
@@ -1309,6 +1321,7 @@ impl<'a> HostedDashboard<'a> {
             server,
             _client: client,
             owner: owner.into(),
+            session: made["session"].clone(),
             lock,
             base,
             headers,
@@ -1587,10 +1600,10 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     assert_eq!(page_services.len(), 1, "{rows:?}");
     assert_eq!(page_services[0]["kind"], "connected");
     assert_eq!(todo["createdBy"], page_services[0]["id"]);
-    let watch = rpc(2, &owner, &build, json!({"lane":"data","op":{"type":"watch","statement":{"sql":"SELECT done FROM \"todo.todo\"", "params":[]}}})).1;
+    let watch = rpc(2, &owner, &build, json!({"lane":"data","op":{"type":"watch","statement":{"sql":"SELECT id, done FROM \"todo.todo\" ORDER BY id", "params":[]}}})).1;
     assert_eq!(watch["type"], "reset");
     assert_eq!(
-        watch["items"][0]["row"][0],
+        watch["items"][0]["row"][1],
         json!({"type":"bool","value":false})
     );
     let unwatch = json!({"lane":"data","op":{"type":"unwatch","watch":watch["watch"]}});
@@ -1618,12 +1631,27 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         .1["type"],
         "committed"
     );
+    let next = |id, after: &Value| {
+        let op = json!({"type":"next","watch":watch["watch"],"after":after});
+        rpc(id, &owner, &build, json!({"lane":"data","op":op})).1
+    };
+    let page_patch = next(8, &watch["version"]);
+    assert_eq!(page_patch["type"], "patch", "{page_patch}");
+    assert_eq!(
+        page_patch["put"][0]["row"][1],
+        json!({"type":"bool","value":true})
+    );
     let result = rpc(6, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT done FROM \"todo.todo\"", "params":[]}}})).1;
     assert_eq!(
         result["result"]["rows"][0][0],
         json!({"type":"bool","value":true})
     );
-    assert_eq!(rpc(7, &owner, &build, unwatch).1["type"], "unwatched");
+    let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
+    assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");
+    let nested_patch = next(10, &page_patch["to"]);
+    assert_eq!(nested_patch["type"], "patch", "{nested_patch}");
+    assert_eq!(nested_patch["put"].as_array().unwrap().len(), 1);
+    assert_eq!(rpc(11, &owner, &build, unwatch).1["type"], "unwatched");
     s.delete(&format!("/panes/{pane}")).ok();
     dashboard.stop();
 }
@@ -1679,9 +1707,47 @@ fn dashboard_hosted_nested_transactions_match_kodb() {
     ];
     let initial = wait_for_catalog(&expected);
 
+    let (_, mut observer) = tools_peer(
+        &s,
+        &dashboard.lock.with_extension("sock"),
+        &instance(&s),
+        &dashboard.session,
+        "dashboard-observer",
+    );
+    let enroll = json!({"type":"enroll","id":1,"name":"observer","secret":"2".repeat(64)});
+    writeln!(observer.get_mut(), "{enroll}").unwrap();
+    let enrolled = read_record(&mut observer);
+    assert_eq!(enrolled["type"], "enrolled");
+    let credential = json!({"service":enrolled["service"],"secret":"2".repeat(64)});
+    let auth = json!({"type":"auth","id":2,"credential":credential});
+    writeln!(observer.get_mut(), "{auth}").unwrap();
+    assert_eq!(read_record(&mut observer)["type"], "authenticated");
+    writeln!(observer.get_mut(), "{}", json!({"type":"ready","id":5})).unwrap();
+    assert_eq!(read_record(&mut observer)["type"], "ready");
+    let query = r#"SELECT todo.id, todo.title, event.title AS event FROM "todo.todo" AS todo JOIN "calendar.event" AS event ON todo."eventId" = event.id ORDER BY todo.id, event.id"#;
+    let op = json!({"type":"watch","statement":{"sql":query,"params":[]}});
+    let request = json!({"type":"data","id":6,"op":op});
+    writeln!(observer.get_mut(), "{request}").unwrap();
+    let reply = read_record(&mut observer);
+    let watch = reply["outcome"].clone();
+    assert_eq!(watch["type"], "reset", "{reply}");
+    let next = json!({"type":"data","id":7,"op":{"type":"next","watch":watch["watch"],"after":watch["version"]}});
+    writeln!(observer.get_mut(), "{next}").unwrap();
+    observer
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(25)))
+        .unwrap();
+
     let temporary = project.join("planner.ts");
     fs::write(&temporary, include_str!("dashboard_fixtures/planner.ts")).unwrap();
     fs::rename(temporary, services.join("planner.ts")).unwrap();
+
+    let patch = read_record(&mut observer)["outcome"].clone();
+    assert_eq!(patch["type"], "patch", "{patch}");
+    assert_eq!(
+        patch["put"][0]["row"][1],
+        json!({"type":"text","value":"Dated todo"})
+    );
 
     poll_for(
         "dashboard transaction parity report",
@@ -1691,7 +1757,7 @@ fn dashboard_hosted_nested_transactions_match_kodb() {
     let report: Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
     assert_eq!(report["ok"], true, "planner stage: {}", report["stage"]);
 
-    expected.push(("planner", json!([])));
+    expected.extend([("observer", json!([])), ("planner", json!([]))]);
     let live = wait_for_catalog(&expected);
     let id = |rows: &[Value], name: &str| {
         let value = &rows.iter().find(|row| row["name"] == name).unwrap()["id"];

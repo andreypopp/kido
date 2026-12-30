@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 )]
 #[allow(clippy::arithmetic_side_effects)]
 pub(super) mod sales;
-mod workloads;
+pub(super) mod workloads;
 
 #[derive(Debug)]
 pub(super) struct Project(PathBuf);
