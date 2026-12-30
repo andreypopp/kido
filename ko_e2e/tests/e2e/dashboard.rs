@@ -1801,7 +1801,7 @@ fn dashboard_hosted_nested_transactions_match_kodb() {
     );
     assert_eq!(
         *sql,
-        json!({"scheduledEventId":sql["scheduledEventId"],"todos":2,"events":1,"kind":"invalid"})
+        json!({"scheduledEventId":sql["scheduledEventId"],"todos":2,"events":1,"kind":"conflict"})
     );
     dashboard.stop();
 }

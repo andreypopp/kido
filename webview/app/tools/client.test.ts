@@ -765,7 +765,9 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     ["define", "execute", "executeBatch", "watch"]);
   const blocked = blockNextWrite(t);
   await service.ready();
-  const schema: Definition["schema"] = runInNewContext(`(() => {
+  const schema: Definition["schema"] = runInNewContext(`({ type: "object", required: ["id"],
+    additionalProperties: false, properties: { id: { type: "integer" } } })`);
+  const withToJson = runInNewContext(`(() => {
     const properties = { id: { type: "integer" } };
     Object.defineProperty(properties, "toJSON", { value() { throw new Error("Do not call toJSON."); } });
     return { type: "object", properties, required: ["id"], additionalProperties: false };
@@ -773,10 +775,12 @@ test("service data uses the SDK and snapshots a queued definition without invoki
   const withAccessor = runInNewContext(`({ get type() { throw new Error("Do not call the accessor."); } })`);
   const withClass = runInNewContext(`({ type: "object", required: [], additionalProperties: false,
     properties: { id: new (class { type = "integer"; })() } })`);
-  const malformed = runInNewContext(`({ type: "object", required: [], additionalProperties: false,
+  const unsupported = runInNewContext(`({ type: "object", required: [], additionalProperties: false,
     properties: { id: { type: "integer", extra: true } } })`);
-  for (const invalid of [withAccessor, withClass, malformed]) {
-    await assert.rejects(service.define("unsafe", invalid), /Invalid data operation/);
+  const plain = "Table: the schema must be plain JSON data.";
+  for (const [invalid, message] of [[withToJson, plain], [withAccessor, plain], [withClass, plain],
+    [unsupported, 'Field "id": keyword "extra" is not supported.']]) {
+    await assert.rejects(service.define("unsafe", invalid), { name: "TypeError", message });
   }
   const definition = service.define("notes", schema);
   schema.properties.id = { type: "string" };
@@ -1583,7 +1587,7 @@ test("transaction retires on uncertainty without retry or second rollback and pr
 
 test("transaction preserves a definitive scoped Execute rejection without sending a stale end", { timeout: 5000 }, async t => {
   const f = await fixture(t);
-  for (const caught of [false, true]) {
+  for (const kind of ["invalid", "conflict"] as const) for (const caught of [false, true]) {
     const b = await f.broker({ request(frame, peer) {
       const { id } = frame;
       if (frame.type === "transaction") {
@@ -1594,7 +1598,7 @@ test("transaction preserves a definitive scoped Execute rejection without sendin
         if (frame.op.statement.sql === "UPDATE notes SET n = 1") {
           peer.send({ type: "data", id, outcome: { type: "executed", result: emptyQuery } });
         } else {
-          peer.send({ type: "error", id, kind: "invalid", message: peerSecret });
+          peer.send({ type: "error", id, kind, message: peerSecret });
         }
       } else return false;
       return true;
@@ -1609,7 +1613,7 @@ test("transaction preserves a definitive scoped Execute rejection without sendin
         statementError = error;
         if (!caught) throw error;
       }
-    }), error => (caught || error === statementError) && (error as { kind?: string }).kind === "invalid");
+    }), error => (caught || error === statementError) && (error as { kind?: string }).kind === kind);
     await service.listServices();
     const ops = b.frames[0].filter(frame => frame.type === "transaction" || frame.type === "data" || frame.type === "list_services");
     assert.deepEqual(ops.map(frame => frame.type === "transaction" ? frame.op.type : frame.type),

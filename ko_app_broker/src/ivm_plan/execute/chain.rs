@@ -23,6 +23,16 @@ fn tuple_text(tuple: &Tuple) -> usize {
         .fold(0, usize::saturating_add)
 }
 
+/// The join key of the left side. A missed outer join gives NULL.
+pub(super) fn left_key(rows: Rows<'_>, column: Column) -> Result<&Value, Error> {
+    rows.get(column)
+}
+
+/// The join key of the right side.
+pub(super) fn right_key(row: &Row, at: usize) -> Result<&Value, Error> {
+    row.get(at).ok_or(Error::InvalidValue)
+}
+
 pub(super) fn charge_input(remaining: &mut usize, row: &Row) -> Result<(), Error> {
     spend(remaining, text_bytes(row).saturating_mul(TEXT_WORK_FACTOR))
 }
@@ -69,8 +79,8 @@ pub(super) fn step(
         let mut left = Batch::new();
         let mut right = Batch::new();
         for (row, weight) in current.iter() {
-            let key = Rows::Chain(row).get(stage.left)?;
-            if stage.kind == JoinKind::Left || *key != Value::Null {
+            let key = left_key(Rows::Chain(row), stage.left)?;
+            if stage.kind == JoinKind::Left || !matches!(key, Value::Null) {
                 spend(
                     scratch,
                     KEYED_BYTES.saturating_add(tuple_text(row).saturating_mul(TEXT_WORK_FACTOR)),
@@ -82,8 +92,8 @@ pub(super) fn step(
             }
         }
         for (row, weight) in source.iter() {
-            let key = row.get(stage.right).ok_or(Error::InvalidValue)?;
-            if *key != Value::Null {
+            let key = right_key(row, stage.right)?;
+            if !matches!(key, Value::Null) {
                 spend(scratch, KEYED_BYTES)?;
                 charge_input(scratch, row)?;
                 right.add((key.clone(), row.clone()), weight)?;
