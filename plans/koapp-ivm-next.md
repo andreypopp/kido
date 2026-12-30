@@ -108,12 +108,14 @@ that need them.
 Each side of a join either stays in memory or is read from SQLite:
 
 ```text
-out = dL x R_old + L_new x dR        R_old = R_new - dR
+out = dL x R + L x dR + c * dL x dR
 ```
 
-SQLite has the new state and a memory index has the old one until the
-step. Each side thus offers `old(key)` and `new(key)`. A negative count
-in `R_new - dR` proves a gap and discards the plan.
+`R` and `L` are the rows that each side gives. A memory index has the
+state before the step, and SQLite has the state after it. `c` is 1 if
+both sides have the old state, -1 if both have the new state, and 0
+otherwise. If the rows of a key contradict its changes, there is a gap:
+discard the plan. `docs/design-ivm-engine.md` describes the operator.
 
 - A side that is read needs its primary key, or a declared index that
   starts with the join column. Do not create an index without the app.
@@ -128,12 +130,31 @@ in `R_new - dR` proves a gap and discards the plan.
   keeps its result.
 - A chain of joins comes after two tables.
 
-Until the benchmark has results: keep a side in memory while there is
-room, then use an index, then use SQLite. The benchmark compares both
-forms and a requery at 10,000, 100,000 and 1,000,000 orders. It changes
-one order, a customer with 5 and one with 10,000 orders, and 512 rows. It
-reports refresh CPU, reads, retained bytes and the write cost of the
-index.
+Results for a group over a join, in microseconds of CPU for one step of
+the operators, at 1,000,000 orders. The hot customer has 100,000 orders.
+The host was busy, so differences below about 30% are not reliable.
+
+| Form | One order | 512 orders | Hot customer |
+| --- | ---: | ---: | ---: |
+| Tree of all pairs, then the group | 1.7 | 875 | 45,000–96,000 |
+| Memory, pairs go directly to the group | 0.6–1.1 | 530 | 1,700–3,300 |
+| Count and sum for each customer, differences | 0.2–0.4 | 150–220 | 0.6 |
+| SQLite, index on the customer | 3–7 | 810 | 57,000 |
+| SQLite, index with all columns | 4 | 730 | 13,000 |
+
+1. Send the pairs of a join directly to the group above it. This needs no
+   new state.
+2. Keep partial aggregates for each join key if the query permits it. The
+   state is one entry for each key: about 48 MB instead of 157 MB here.
+   One operator does the partial aggregate and the join.
+3. Read a side from SQLite only to save memory. It is slower than memory
+   in all cases. A refresh that reads SQLite also pays for the checked
+   query context, 175 to 455 µs in the first measurement.
+
+An index makes writes slower. Inserting 512 orders took 5 ms without an
+index and 27 ms with an index on the customer. An index with all columns
+is also written when an amount changes. The benchmark is in
+`ko_app_broker/src/ivm/sides/bench.rs`.
 
 ## Memory and the cost of a step
 
