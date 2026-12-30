@@ -574,6 +574,58 @@ protocol has no cancel message. A late reply must not become the reply
 to a different request. Unexpected input, invalid frames, end of stream
 and timeouts also end the connection. There is no automatic reconnect.
 
+## Service tool definitions and calls
+
+`webview/app/tools/definitions.ts` defines the Node tool API. A tool
+has a local name when a service registers it. Callers use the full
+name, with the service name before the last period. A typed client
+constructs that name for each method. Its types do not remove the need
+for validation when two services use different source trees.
+
+`tool()` takes a snapshot of the schemas and compiles validators with
+format checks. It does not coerce values. Registration requires the
+object that `tool()` returned. A copy cannot supply a different handler
+under the same contract. Only the contract goes to the broker.
+
+`webview/app/tools/invoke-client.ts` takes an invocation port for one
+connection. It does not open a second connection. The broker supplies
+the caller identity separately from the arguments. Validate arguments
+before running the handler. Validate the result after JSON conversion,
+so the schema checks what the caller will receive. Do not send the
+handler's exception text to the caller.
+
+Omit optional fields that have no value. For example, call
+`calendar.schedule({ title, startsAt })` without `tripId`. The SDK
+rejects explicit `undefined` values, including those in nested objects,
+in arguments and results. Use `null` only if the schema permits it.
+
+A successful registration adds all the handlers in its batch. It cannot
+replace an existing handler. Wait for registration to finish before
+announcing readiness. The broker can send an invocation as soon as it
+accepts readiness, before the local promise resumes. A refusal permits
+another explicit attempt. If the port cannot tell whether registration
+or readiness took effect, it must abort the connection before rejecting
+the request. This rule also applies to the callback that sends readiness.
+Never repeat the request automatically.
+
+An interrupt cancels the handler's context and its nested calls. The
+broker owns the cancelled result. Do not start a return after the
+interrupt or send a second return for one invocation. A handler that
+continues after cancellation still counts against the concurrency
+limit. One client permits 32 concurrent handlers and 64 outstanding
+invocations, including pending replies. Argument text in use and result
+text pending delivery each have an 8 MiB limit. The port must reserve
+capacity for control traffic. Accepting a return commits the port to
+drain its reply even if the invocation is then interrupted.
+
+The port owner must check the private client's signal when it binds the
+client and observe subsequent aborts. Close the transport once, even if
+cleanup reenters the owner. The signal reports a local close, a protocol
+fault or a return that the client cannot deliver. Closing the client
+stops admission and cancels outstanding work. It does not wait for
+uncooperative service code. These calls do not
+start a database transaction or roll back changes made by a handler.
+
 ## Local service credentials
 
 `webview/app/tools/credentials.ts` selects a credential only after the
@@ -1423,9 +1475,11 @@ Node strips their types, which it does outside `node_modules`:
 - Under `--ko-watch`, koapp and the app's server bundle must share one
   runtime instance ("Watch"). A bundled koapp would have a second copy.
 
-The packages are esbuild, TypeScript and Node's types. The first two are
-native, so an install is for one platform. npm runs no install script,
-so no file depends on the build host.
+The packages are esbuild, TypeScript, Node's types and
+`@earendil-works/pi-schema`. The first two are native, so an install
+is for one platform. The service SDK uses the schema package in Node,
+not in the browser runtime. npm runs no install script, so no file
+depends on the build host.
 
 One launcher serves the checkout and the install: it follows the links
 to its own file and starts Node with the `start.cjs` of a built app
