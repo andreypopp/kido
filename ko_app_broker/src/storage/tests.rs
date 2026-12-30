@@ -8,6 +8,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::thread::{self, JoinHandle};
 
+pub(crate) mod js;
 mod random;
 #[path = "../../tests/sales/mod.rs"]
 #[allow(

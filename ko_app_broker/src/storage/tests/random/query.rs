@@ -23,7 +23,7 @@ pub(super) enum Ty {
 }
 
 impl Ty {
-    fn kind(self) -> Ty {
+    pub(super) fn kind(self) -> Ty {
         if self == Ty::Ref { Ty::Text } else { self }
     }
 
@@ -183,8 +183,23 @@ pub(super) struct Query {
 pub(super) enum Reason {
     /// `DISTINCT` with a term of `ORDER BY` that is not selected.
     DistinctOrder,
-    NotIn,
     Form(Shape),
+    /// An expression, before the stage that runs them.
+    Expression,
+    /// A JSON subtype that an aggregate kept goes into a JSON function.
+    Subtype,
+    Parentheses,
+    DistinctAggregate,
+    CastKey,
+    /// An `ON` that is more than one equality of columns, or a second `LEFT JOIN`.
+    On,
+    SameKey,
+    /// `SUM`, `AVG` or `TOTAL` of a column that is no number.
+    SumKind,
+    /// A term of `GROUP BY` or `ORDER BY` that SQLite can read as the number
+    /// of a column.
+    ConstantTerm,
+    Never(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,10 +273,10 @@ impl Query {
     }
 
     pub(super) fn expected(&self) -> Expected {
-        if let Some(form) = &self.form {
+        if let Some(form) = &self.form
+            && !form.planned()
+        {
             Expected::Sqlite(Reason::Form(form.shape))
-        } else if matches!(self.filter, Some(Predicate::NotIn(..))) {
-            Expected::Sqlite(Reason::NotIn)
         } else if self.distinct && {
             let outputs = self.outputs();
             self.order.iter().any(|o| !outputs.contains(&o.term))
@@ -310,7 +325,7 @@ impl Query {
 
     /// The columns that tell tied rows of a plan apart, as the registry design
     /// says under "Tied rows". The outputs of `DISTINCT` are its cells.
-    fn hidden(&self) -> Vec<Column> {
+    pub(super) fn hidden(&self) -> Vec<Column> {
         // A total order has no hidden term: its values and the cells are the row.
         if self.total() {
             Vec::new()
@@ -540,6 +555,23 @@ impl<'a> Text<'a> {
             if let Some(first) = order.nulls_first {
                 self.sql
                     .push_str(if first { " NULLS FIRST" } else { " NULLS LAST" });
+            }
+        }
+        // The one place of a tied row: the hidden terms, ascending.
+        if self.hidden && !query.total() {
+            let names = if query.distinct {
+                (1..=query.outputs().len())
+                    .map(|at| at.to_string())
+                    .collect()
+            } else {
+                (0..query.hidden().len())
+                    .map(|at| format!("h{at}"))
+                    .collect::<Vec<_>>()
+            };
+            for (at, name) in names.iter().enumerate() {
+                let first = at == 0 && query.order.is_empty();
+                self.sql.push_str(if first { " ORDER BY " } else { ", " });
+                self.sql.push_str(name);
             }
         }
     }

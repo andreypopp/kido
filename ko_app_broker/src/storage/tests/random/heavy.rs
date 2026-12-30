@@ -27,6 +27,7 @@ pub(super) enum Kind {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Seen {
     pub changed: bool,
+    pub zero_returns: u64,
     pub returns: u64,
     pub throws: u64,
     pub reseeds: u64,
@@ -39,6 +40,16 @@ pub(super) struct Seen {
     pub value_errors: u64,
     /// The longest refresh of a view.
     pub slowest: std::time::Duration,
+    /// Cells equal in number and of another kind.
+    pub kind_cells: u64,
+    /// The expected plan, the plan of the view, whether at the open, and
+    /// whether after a value error.
+    pub unplanned: Option<(
+        super::query::Expected,
+        crate::storage::watch::WatchPlan,
+        bool,
+        bool,
+    )>,
 }
 
 thread_local! {

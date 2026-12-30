@@ -1,0 +1,138 @@
+//! The query of a case: a tree of the first profiles, an expression tree or a
+//! statement written by hand.
+
+use super::expr::ExprQuery;
+use super::query::{Expected, Query};
+use super::reduce;
+use super::written::Written;
+use crate::storage::sql::{Scalar, Statement};
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Watched {
+    Tree(Box<Query>),
+    Expr(Box<ExprQuery>),
+    Written(&'static Written),
+}
+
+impl Watched {
+    pub(super) fn tree(&self) -> Option<&Query> {
+        match self {
+            Watched::Tree(query) => Some(query),
+            _ => None,
+        }
+    }
+
+    pub(super) fn statement(&self) -> Statement {
+        match self {
+            Watched::Tree(query) => query.statement(),
+            Watched::Expr(query) => query.statement(),
+            Watched::Written(query) => query.statement(),
+        }
+    }
+
+    /// The statement without the window, with the sort values at the end.
+    pub(super) fn full(&self) -> Statement {
+        match self {
+            Watched::Tree(query) => query.full(),
+            Watched::Expr(query) => query.full(),
+            Watched::Written(query) => query.full(),
+        }
+    }
+
+    /// `full` with the hidden values, in the one order of the rows.
+    pub(super) fn identity(&self) -> Statement {
+        match self {
+            Watched::Tree(query) => query.identity(),
+            Watched::Expr(query) => query.identity(),
+            Watched::Written(query) => query.full(),
+        }
+    }
+
+    /// The number of hidden values of `identity`.
+    pub(super) fn hidden_count(&self) -> usize {
+        match self {
+            Watched::Tree(query) => query.hidden().len(),
+            Watched::Expr(query) => query.hidden().len(),
+            Watched::Written(_) => 0,
+        }
+    }
+
+    /// The number of sort values.
+    pub(super) fn sorted(&self) -> usize {
+        match self {
+            Watched::Tree(query) => query.order.len(),
+            Watched::Expr(query) => query.order.len(),
+            Watched::Written(query) => query.sorted(),
+        }
+    }
+
+    pub(super) fn window(&self) -> (usize, Option<usize>) {
+        match self {
+            Watched::Tree(query) => {
+                let number = |operand: &super::query::Operand| match operand.value {
+                    Scalar::Integer(value) => usize::try_from(value).unwrap(),
+                    _ => unreachable!(),
+                };
+                let window = query.window.as_ref();
+                (
+                    window.and_then(|w| w.offset.as_ref()).map_or(0, number),
+                    window.map(|w| number(&w.limit)),
+                )
+            }
+            Watched::Expr(query) => (
+                query.window.and_then(|w| w.1).unwrap_or(0),
+                query.window.map(|w| w.0),
+            ),
+            Watched::Written(query) => (query.window.map_or(0, |w| w.1), query.window.map(|w| w.0)),
+        }
+    }
+
+    pub(super) fn total(&self) -> bool {
+        match self {
+            Watched::Tree(query) => query.total(),
+            Watched::Expr(query) => query.total(),
+            Watched::Written(_) => true,
+        }
+    }
+
+    /// `nul` says that a text of the case can have a NUL.
+    pub(super) fn either(&self, nul: bool) -> bool {
+        match self {
+            // The order of texts with a NUL differs, and the plan is left.
+            Watched::Expr(query) => nul && query.order.iter().any(|o| o.nocase),
+            Watched::Written(query) => query.either(),
+            Watched::Tree(_) => false,
+        }
+    }
+
+    pub(super) fn expected(&self) -> Expected {
+        match self {
+            Watched::Tree(query) => query.expected(),
+            Watched::Expr(query) => query.expected(),
+            Watched::Written(query) => query.expected(),
+        }
+    }
+
+    pub(super) fn reads(&self) -> Vec<usize> {
+        match self {
+            Watched::Tree(query) => query.reads(),
+            Watched::Expr(query) => query.reads(),
+            Watched::Written(query) => query.reads(),
+        }
+    }
+
+    pub(super) fn simpler(&self) -> Vec<Watched> {
+        match self {
+            Watched::Tree(query) => reduce::simpler(query)
+                .into_iter()
+                .map(|q| Watched::Tree(Box::new(q)))
+                .collect(),
+            Watched::Expr(query) => query
+                .simpler()
+                .into_iter()
+                .map(|q| Watched::Expr(Box::new(q)))
+                .collect(),
+            Watched::Written(_) => Vec::new(),
+        }
+    }
+}

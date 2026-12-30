@@ -10,7 +10,7 @@ fn drive(seed: u64, case: &Case, seen: &mut Seen) -> Stop {
     let (db, service) = setup(&project, &case.setup)?;
     let mut registry = Registry::new(db.id());
     registry.time_limit(None);
-    let mut rng = Rng(seed ^ 0x5EED, 0);
+    let mut rng = Rng(seed ^ 0x5EED, 0, Domain::Words);
     let keys = 1 + rng.below(4);
     // The other seeds keep the size of a part, so that a fault of an inline
     // step cannot hide behind the check after a step in parts.
@@ -87,7 +87,11 @@ fn check_readers(seeds: std::ops::Range<u64>) -> (Seen, Vec<String>) {
                     panic.downcast_ref::<String>().map_or("?", String::as_str)
                 ),
             };
-            let line = format!("seed {seed} {path:?} {:.600}", failure.replace('\n', " "));
+            let line = format!(
+                "seed {seed} {path:?} {:.600}\nsql: {}",
+                failure.replace('\n', " "),
+                case.query.statement().sql
+            );
             println!("{line}");
             failures.push(line);
             break;

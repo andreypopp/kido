@@ -14,7 +14,7 @@ fn predicates(predicate: &query::Predicate) -> Vec<query::Predicate> {
 }
 
 /// Smaller trees of the same query.
-fn simpler(query: &Query) -> Vec<Query> {
+pub(super) fn simpler(query: &Query) -> Vec<Query> {
     let mut all = Vec::new();
     let mut edit = |change: &dyn Fn(&mut Query)| {
         let mut next = query.clone();
@@ -114,7 +114,7 @@ pub(super) fn reduce(mut case: Case, kind: Kind) -> Case {
                 at += 1;
             }
         }
-        if let Some(next) = simpler(&case.query).into_iter().find_map(|query| {
+        if let Some(next) = case.query.simpler().into_iter().find_map(|query| {
             let next = Case {
                 query,
                 ..case.clone()

@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use ko_wire::protocol::tools::{Service, data::Cell};
 
 use super::compare::Client;
-use super::data::Rng;
+use super::data::{Domain, Rng};
 use super::{Project, setup};
 use crate::ipc::GUARD;
 use crate::storage::{
@@ -155,7 +155,7 @@ fn real_sums_stay_within_the_error_bound() {
     const U: f64 = f64::EPSILON / 2.0;
     let mut incremental = 0;
     for seed in 0..4 {
-        let mut rng = Rng(seed, 12);
+        let mut rng = Rng(seed, 12, Domain::Words);
         let row = |rng: &mut Rng| {
             let value = VALUES[rng.below(VALUES.len())];
             insert(rng.below(12), i64::from(rng.chance(50)), value)
@@ -280,9 +280,9 @@ fn literals_at_the_limits_read_the_values_of_sqlite() {
         ("12345.6789012345", WatchPlan::Incremental),
         ("1E+19", WatchPlan::Incremental),
         ("-7e-10", WatchPlan::Incremental),
-        ("1e20", WatchPlan::Sqlite),
-        ("1e-11", WatchPlan::Sqlite),
-        ("1234567890123456.0", WatchPlan::Sqlite),
+        ("1e20", WatchPlan::Incremental),
+        ("1e-11", WatchPlan::Incremental),
+        ("1234567890123456.0", WatchPlan::Incremental),
     ] {
         let value: f64 = literal.parse().unwrap();
         for op in ["=", "<", ">="] {

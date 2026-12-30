@@ -74,6 +74,16 @@ pub(in crate::storage::tests::random) struct Form {
 }
 
 impl Form {
+    /// Whether the form is only an expression, which a plan takes.
+    pub(super) fn planned(&self) -> bool {
+        match self.shape {
+            Shape::Expression | Shape::Case | Shape::Date => true,
+            // The first is `COUNT(DISTINCT)`.
+            Shape::DistinctAggregate => self.variant.is_multiple_of(3),
+            _ => false,
+        }
+    }
+
     pub(in crate::storage::tests::random) fn reads(&self) -> Option<usize> {
         matches!(
             self.shape,

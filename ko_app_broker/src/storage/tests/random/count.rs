@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Transaction;
 
-use super::compare::{Bounds, Keyed, bounds};
+use super::compare::{Bounds, Keyed, Shown, bounds};
 use super::data::Commit;
 use super::query::{Column, Expected, FIELDS, ID, Item, Query, Term, Ty};
-use crate::storage::sql::{self, Scalar};
+use super::watched::Watched;
+use crate::storage::sql::{self, Scalar, Statement};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Feature {
@@ -44,6 +45,37 @@ pub(super) enum Feature {
     InnerSelfBoth,
 }
 
+/// The groups of one distinct aggregate, to see its count go to zero and rise.
+#[derive(Debug)]
+pub(super) struct Distinct {
+    pub statement: Statement,
+    present: BTreeSet<String>,
+    gone: BTreeSet<String>,
+}
+
+impl Distinct {
+    pub(super) fn new(statement: Statement) -> Self {
+        Self {
+            statement,
+            present: BTreeSet::new(),
+            gone: BTreeSet::new(),
+        }
+    }
+
+    /// The number of groups that returned. Each row is a count and a group.
+    pub(super) fn follow(&mut self, rows: &[Vec<Scalar>]) -> u64 {
+        let now: BTreeSet<String> = rows
+            .iter()
+            .filter(|row| row[0] != Scalar::Integer(0))
+            .map(|row| format!("{:?}", &row[1..]))
+            .collect();
+        let returned = now.iter().filter(|key| self.gone.remove(*key)).count();
+        self.gone.extend(self.present.difference(&now).cloned());
+        self.present = now;
+        returned as u64
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Tally {
     /// Commits of incremental cases.
@@ -63,6 +95,9 @@ pub(super) struct Tally {
     to_match: (u64, u64),
     group_returns: (u64, u64),
     extreme_removed: (u64, u64),
+    /// Incremental cases with a visible tie group, with one that an edge cuts,
+    /// and with a commit that changed each of these.
+    ties: [u64; 4],
 }
 
 fn features(query: &Query) -> BTreeSet<Feature> {
@@ -155,6 +190,7 @@ pub(super) struct Observer {
     gone: BTreeSet<String>,
     changed: bool,
     events: [bool; 4],
+    ties: [bool; 4],
 }
 
 fn bare(query: &Query) -> Query {
@@ -167,6 +203,10 @@ fn bare(query: &Query) -> Query {
         form: None,
         ..query.clone()
     }
+}
+
+fn window_of(query: &Query) -> Bounds {
+    bounds(&Watched::Tree(Box::new(query.clone())))
 }
 
 fn column_items(columns: impl Iterator<Item = Column>) -> Vec<Item> {
@@ -211,6 +251,19 @@ impl Observer {
             gone: BTreeSet::new(),
             changed: false,
             events: [false; 4],
+            ties: [false; 4],
+        }
+    }
+
+    /// The tie groups of a plan before and after a commit.
+    pub(super) fn tied(&mut self, before: Option<&Shown>, after: &Shown) {
+        let [tie, cut, changed, cut_changed] = &mut self.ties;
+        *tie |= after.ties().next().is_some();
+        *cut |= after.ties().any(|group| group.0);
+        if let Some(before) = before {
+            *changed |= !before.ties().eq(after.ties());
+            let edge = |shown| Shown::ties(shown).filter(|group| group.0);
+            *cut_changed |= !edge(before).eq(edge(after));
         }
     }
 
@@ -231,7 +284,7 @@ impl Observer {
 
     /// The state when the watch opens.
     pub(super) fn open(&mut self, query: &Query, full: &[Keyed], snapshot: Snapshot) {
-        self.previous = bounds(query).of(full).to_vec();
+        self.previous = window_of(query).of(full).to_vec();
         self.follow(None, query, snapshot);
     }
 
@@ -243,7 +296,7 @@ impl Observer {
         full: &[Keyed],
         snapshot: Snapshot,
     ) {
-        let window = bounds(query).of(full);
+        let window = window_of(query).of(full);
         let changed = !self
             .previous
             .iter()
@@ -291,7 +344,7 @@ impl Observer {
         tally.sizes.push(window.len());
         if query.window.is_some() {
             tally.windows += 1;
-            let Bounds { offset, limit } = bounds(query);
+            let Bounds { offset, limit } = window_of(query);
             let start = offset.min(full.len());
             let end = start + window.len();
             let split = |at: usize| {
@@ -382,6 +435,9 @@ impl Observer {
     }
 
     pub(super) fn finish(self, tally: &mut Tally) {
+        for (count, found) in tally.ties.iter_mut().zip(self.ties) {
+            *count += u64::from(found);
+        }
         for feature in self.features {
             let entry = tally.features.entry(feature).or_default();
             entry.0 += 1;
@@ -437,6 +493,11 @@ impl Tally {
             self.to_match,
             self.group_returns,
             self.extreme_removed,
+        );
+        let [tie, cut, changed, cut_changed] = self.ties;
+        out += &format!(
+            "incremental cases with a visible tie group {tie}, cut by the window {cut}; \
+             changed by a commit {changed}, cut and changed {cut_changed}\n"
         );
         for (feature, (queries, changed)) in &self.features {
             out += &format!("{feature:?}: {queries} queries, {changed} changed\n");

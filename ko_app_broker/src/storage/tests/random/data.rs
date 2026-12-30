@@ -8,8 +8,68 @@ use crate::storage::sql::{Scalar, Statement};
 use super::query::{FIELDS, ID, TABLES, Ty};
 
 /// The generator of the tests of `ivm`, which this module cannot see, and the
-/// number of ids of the case.
-pub(super) struct Rng(pub(super) u64, pub(super) usize);
+/// number of ids of the case and the domain of its texts.
+pub(super) struct Rng(pub(super) u64, pub(super) usize, pub(super) Domain);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Domain {
+    Words,
+    Dates,
+    Json,
+    Digits,
+    Mixed,
+}
+
+impl Domain {
+    fn texts(self) -> &'static [&'static str] {
+        match self {
+            Domain::Words => &["", "a", "a", "A", "10", "9", "é", "日本"],
+            Domain::Dates => &[
+                "2024-01-31",
+                "2024-02-29",
+                "2023-02-29",
+                "2024-13-01",
+                "2024-03-15 13:45:09.5",
+                "2000-01-01T00:00:00Z",
+                "12:30",
+                "1700000000",
+                "",
+                "x",
+            ],
+            Domain::Json => &[
+                r#"{"a":1}"#,
+                r#"{"a":1.0,"b":[1,2]}"#,
+                r#"{"a":"x","b":{}}"#,
+                r#"{"a":null}"#,
+                "[1,2,3]",
+                r#"["x"]"#,
+                r#""s""#,
+                "1",
+                "1.0",
+                "{bad",
+                "",
+            ],
+            Domain::Digits => &["1", "1", "10", "9", "007", " 1", "1.0", "-1", "abc", ""],
+            Domain::Mixed => &[
+                "a",
+                "A_",
+                "a%",
+                "%",
+                "10",
+                "é",
+                "É",
+                "2024-01-31",
+                "[1]",
+                "-",
+                "a\0b",
+                "a\0c",
+                "a\0b",
+                "a\0c",
+                "A\0",
+            ],
+        }
+    }
+}
 
 impl Rng {
     pub(super) fn below(&mut self, limit: usize) -> usize {
@@ -38,12 +98,16 @@ fn id(n: usize) -> String {
 }
 
 pub(super) fn value(rng: &mut Rng, ty: Ty) -> Scalar {
-    const TEXTS: [&str; 8] = ["", "a", "a", "A", "10", "9", "é", "日本"];
     const INTEGERS: [i64; 6] = [0, 1, 1, 2, 2, -1];
     const MAX: i64 = (1 << 53) - 1;
     match ty {
-        Ty::Text => Scalar::Text(TEXTS[rng.below(TEXTS.len())].to_owned()),
-        Ty::Int if rng.chance(2) => Scalar::Integer(if rng.chance(50) { MAX } else { -MAX }),
+        Ty::Text => {
+            let texts = rng.2.texts();
+            Scalar::Text(texts[rng.below(texts.len())].to_owned())
+        }
+        Ty::Int if rng.2 == Domain::Words && rng.chance(2) => {
+            Scalar::Integer(if rng.chance(50) { MAX } else { -MAX })
+        }
         Ty::Int => Scalar::Integer(INTEGERS[rng.below(INTEGERS.len())]),
         // Multiples of 1/8, some equal to integers of the domain.
         Ty::Real => {
@@ -264,6 +328,39 @@ impl Model {
                     row[column] = value.clone();
                 }
             }
+        }
+    }
+
+    /// Two commits: the rows of one value of `column` go, and then come back.
+    pub(super) fn vanish(&self, rng: &mut Rng, table: usize, column: usize) -> Option<[Commit; 2]> {
+        let value = self.0[table][&self.present(rng, table)?][column].clone();
+        let name = FIELDS[column].name;
+        let gone = statement(
+            format!(r#"DELETE FROM "s{table}.t" WHERE {name} IS ?"#),
+            vec![value.clone()],
+        );
+        let back = self.0[table]
+            .values()
+            .filter(|row| row[column] == value)
+            .map(|row| insert(table, "INSERT", row, ""))
+            .collect();
+        Some([vec![gone], back].map(|statements| Commit {
+            statements,
+            rollback: false,
+            reseed: None,
+        }))
+    }
+
+    /// A commit that leaves `table` empty.
+    pub(super) fn clear(&mut self, table: usize) -> Commit {
+        self.0[table].clear();
+        Commit {
+            statements: vec![statement(
+                format!(r#"DELETE FROM "s{table}.t""#),
+                Vec::new(),
+            )],
+            rollback: false,
+            reseed: None,
         }
     }
 
