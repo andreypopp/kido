@@ -375,7 +375,12 @@ impl Access {
             Inbox::Failed(failure) => return Err(failure.error()),
             Inbox::Active { next, commands } => (next, commands),
         };
-        if commands.len() >= STREAMS {
+        // A cancel frees a stream, so only the waiting opens count.
+        let opens = commands
+            .iter()
+            .filter(|command| matches!(command, Command::Open { .. }))
+            .count();
+        if opens >= STREAMS {
             return Err(StreamFailure::Admission.error());
         }
         let shared = Arc::new(Shared {
