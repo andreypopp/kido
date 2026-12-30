@@ -7,9 +7,9 @@ fn invocation(n: u32) -> InvocationId {
 }
 
 fn dispatch(tx: &mut Manager, job: Job, now: Instant) {
-    assert_eq!(tx.current(job, now), true);
+    assert!(tx.current(job, now));
     assert_eq!(tx.dispatched(job), Ok(()));
-    assert_eq!(tx.current(job, now), false);
+    assert!(!tx.current(job, now));
 }
 
 fn open(tx: &mut Manager, owner: u32, now: Instant) -> (Job, Handle) {
@@ -58,6 +58,10 @@ fn todo_calls_calendar_and_only_the_current_frame_can_work() {
     assert_eq!(tx.execute(1, &todo, 2), Err(Error::Inactive));
     assert_eq!(tx.execute(3, &calendar, 2), Err(Error::Inactive));
     assert_eq!(tx.fail(3, &calendar), []);
+    assert_eq!(tx.veto_commit(2, &calendar), []);
+    assert_eq!(tx.veto_commit(3, &todo), []);
+    assert_eq!(tx.fail_active(1, &todo), []);
+    assert_eq!(tx.fail_active(3, &calendar), []);
     assert_eq!(tx.commit(2, &calendar, 2), Err(Error::Inactive));
     assert_eq!(tx.rollback(2, &calendar, 2), Err(Error::Inactive));
 
@@ -221,7 +225,7 @@ fn owning_invocation_cancels_staged_begin_without_storage_work() {
             outcome: Err(Error::Cancelled),
         }]
     );
-    assert_eq!(tx.current(job, now), false);
+    assert!(!tx.current(job, now));
     assert_eq!(tx.dispatched(job), Err(Error::Inactive));
     assert_eq!(tx.acknowledge(job, Ack::Began), Err(Error::UnexpectedAck));
 }
@@ -273,9 +277,9 @@ fn deadlines_cover_start_execution_and_irrevocable_commit() {
     dispatch(&mut tx, commit, now);
     let staged = tx.begin(4, 40, None, now).unwrap();
     assert_eq!(tx.deadline(), Some(deadline));
-    assert_eq!(tx.due(now), false);
-    assert_eq!(tx.due(deadline), true);
-    assert_eq!(tx.current(staged, deadline), false);
+    assert!(!tx.due(now));
+    assert!(tx.due(deadline));
+    assert!(!tx.current(staged, deadline));
     assert_eq!(
         tx.expire(deadline),
         vec![
@@ -299,7 +303,10 @@ fn deadlines_cover_start_execution_and_irrevocable_commit() {
     assert_eq!(tx.veto_commit(1, &commit_handle), []);
     assert_eq!(
         tx.acknowledge(commit, Ack::Committed),
-        Ok(vec![Effect::Reply { ticket: 30, outcome: Ok(Reply::Committed) }]),
+        Ok(vec![Effect::Reply {
+            ticket: 30,
+            outcome: Ok(Reply::Committed)
+        }]),
     );
     let rollback_begin = rollback(tx.acknowledge(start, Ack::Began).unwrap(), start.key());
     let rollback_exec = rollback(

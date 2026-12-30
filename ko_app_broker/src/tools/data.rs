@@ -25,8 +25,8 @@ pub struct DataCall {
 
 impl Tools {
     pub fn take_data(&mut self, lease: &Lease) -> Option<DataCall> {
-        self.sweep(lease);
-        if !self.data_retired.is_empty() || self.rollback_queued() {
+        self.expire_and_sweep(lease);
+        if !self.data_retired.is_empty() || self.rollback_waiting() {
             return None;
         }
         let index = self.peers.iter().position(Peer::data_ready)?;
@@ -104,8 +104,10 @@ impl Tools {
         result: Result<Outcome, ErrorKind>,
     ) -> io::Result<bool> {
         let now = Instant::now();
-        self.prune(|peer| (peer.key.is_none() || peer.mux())
-            && peer.next_deadline().is_none_or(|deadline| now < deadline));
+        self.prune(|peer| {
+            (peer.key.is_none() || peer.mux())
+                && peer.next_deadline().is_none_or(|deadline| now < deadline)
+        });
         let Some(index) = self.peers.iter().position(|peer| peer.has_data(ticket)) else {
             return Ok(false);
         };

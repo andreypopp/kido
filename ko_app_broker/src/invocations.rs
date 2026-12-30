@@ -207,6 +207,15 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
         })
     }
 
+    pub(super) fn dispatched_ticket(&self, provider: P, invocation: &InvocationId) -> Option<T> {
+        self.jobs.iter().find_map(|(&ticket, job)| {
+            (job.provider == provider
+                && &job.invocation == invocation
+                && matches!(job.phase, Phase::Dispatched))
+            .then_some(ticket)
+        })
+    }
+
     pub(super) fn complete(
         &mut self,
         provider: P,
@@ -214,14 +223,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
         completion: Completion,
     ) -> Result<(Outcome, Effect<P, T>), Error> {
         let ticket = self
-            .jobs
-            .iter()
-            .find_map(|(&ticket, job)| {
-                (job.provider == provider
-                    && &job.invocation == invocation
-                    && matches!(job.phase, Phase::Dispatched))
-                .then_some(ticket)
-            })
+            .dispatched_ticket(provider, invocation)
             .ok_or(Error::Refused)?;
         self.jobs.remove(&ticket);
         let outcome = match completion {

@@ -66,31 +66,40 @@ fn encode(value: &impl Serialize, limit: FrameLimit) -> Result<Vec<u8>, FrameErr
 }
 
 macro_rules! frame {
-    ($type:ident $(, $limit:ident, $data:pat => $validate:expr)?) => {
+    ($type:ident) => {
         impl $type {
-            pub fn decode(line: &[u8] $(, $limit: FrameLimit)?) -> Result<Self, FrameError> {
-                let value: Self = decode(line, frame!(@limit $($limit)?))?;
-                $(let _ = &$limit; value.validate_tx()?;)?
-                Ok(value)
+            pub fn decode(line: &[u8]) -> Result<Self, FrameError> {
+                decode(line, FrameLimit::PreAuth)
             }
 
-            pub fn encode(&self $(, $limit: FrameLimit)?) -> Result<Vec<u8>, FrameError> {
-                $(self.validate_tx()?;
-                if let $data = self {
-                    $validate.map_err(|_| FrameError::Invalid)?;
-                })?
-                encode(self, frame!(@limit $($limit)?))
+            pub fn encode(&self) -> Result<Vec<u8>, FrameError> {
+                encode(self, FrameLimit::PreAuth)
             }
         }
     };
-    (@limit $limit:ident) => { $limit };
-    (@limit) => { FrameLimit::PreAuth };
+    ($type:ident, $data:ident) => {
+        impl $type {
+            pub fn decode(line: &[u8], limit: FrameLimit) -> Result<Self, FrameError> {
+                let frame: Self = decode(line, limit)?;
+                frame.validate_tx()?;
+                Ok(frame)
+            }
+
+            pub fn encode(&self, limit: FrameLimit) -> Result<Vec<u8>, FrameError> {
+                self.validate_tx()?;
+                if let Self::Data { $data, .. } = self {
+                    $data.validate().map_err(|_| FrameError::Invalid)?;
+                }
+                encode(self, limit)
+            }
+        }
+    };
 }
 
 frame!(ClientHello);
 frame!(ServerHello);
-frame!(Request, limit, Self::Data { op, .. } => op.validate());
-frame!(Reply, limit, Self::Data { outcome, .. } => outcome.validate());
+frame!(Request, op);
+frame!(Reply, outcome);
 
 macro_rules! checked {
     ($name:ident, String, $($rest:tt)*) => { checked!(@raw $name, String, "String", $($rest)*); };
@@ -511,14 +520,22 @@ pub enum Request {
     Data {
         id: RequestId,
         op: data::Operation,
-        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[schemars(with = "transaction::Handle")]
         tx: Option<transaction::Handle>,
     },
     Invoke {
         id: RequestId,
         op: invoke::Operation,
-        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[schemars(with = "transaction::Handle")]
         tx: Option<transaction::Handle>,
     },
@@ -535,10 +552,12 @@ pub enum Request {
 impl Request {
     fn validate_tx(&self) -> Result<(), FrameError> {
         match self {
-            Self::Data { op, tx: Some(_), .. }
-                if !matches!(op, data::Operation::Execute { .. }) => Err(FrameError::Invalid),
-            Self::Invoke { op, tx: Some(_), .. }
-                if !matches!(op, invoke::Operation::Call { .. }) => Err(FrameError::Invalid),
+            Self::Data {
+                op, tx: Some(_), ..
+            } if !matches!(op, data::Operation::Execute { .. }) => Err(FrameError::Invalid),
+            Self::Invoke {
+                op, tx: Some(_), ..
+            } if !matches!(op, invoke::Operation::Call { .. }) => Err(FrameError::Invalid),
             _ => Ok(()),
         }
     }
@@ -628,7 +647,11 @@ pub enum Reply {
     },
     Event {
         event: invoke::Event,
-        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[schemars(with = "transaction::Handle")]
         tx: Option<transaction::Handle>,
     },
@@ -645,9 +668,10 @@ pub enum Reply {
 impl Reply {
     fn validate_tx(&self) -> Result<(), FrameError> {
         match self {
-            Self::Event { event: invoke::Event::Interrupt { .. }, tx: Some(_) } => {
-                Err(FrameError::Invalid)
-            }
+            Self::Event {
+                event: invoke::Event::Interrupt { .. },
+                tx: Some(_),
+            } => Err(FrameError::Invalid),
             _ => Ok(()),
         }
     }
@@ -711,6 +735,93 @@ mod tests {
                 assert_eq!(result, Err(FrameError::Invalid), "{label}");
             }
         }
+    }
+
+    #[test]
+    fn transaction_envelopes_limit_handle_placement() {
+        let limit = FrameLimit::Established;
+        let handle = "0123456789abcdef0123456789abcdef";
+        for (envelope, valid) in [
+            (
+                r#"{"type":"data","id":1,"op":{"type":"execute","statement":{"sql":"select 1","params":[]}}}"#,
+                true,
+            ),
+            (
+                r#"{"type":"invoke","id":1,"op":{"type":"call","name":"a.run","args":"{}"}}"#,
+                true,
+            ),
+            (
+                r#"{"type":"data","id":1,"op":{"type":"unwatch","watch":"1"}}"#,
+                false,
+            ),
+            (
+                r#"{"type":"invoke","id":1,"op":{"type":"search","query":""}}"#,
+                false,
+            ),
+            (
+                r#"{"type":"invoke","id":1,"op":{"type":"return","invocation":"0123456789abcdef0123456789abcdef","outcome":{"type":"success","result":"null"}}}"#,
+                false,
+            ),
+            (r#"{"type":"ready","id":1}"#, false),
+        ] {
+            let original = format!("{envelope}\n");
+            assert_eq!(
+                Request::decode(original.as_bytes(), limit)
+                    .unwrap()
+                    .encode(limit)
+                    .unwrap(),
+                original.as_bytes()
+            );
+            let prefix = envelope.strip_suffix('}').unwrap();
+            let line = format!("{prefix},\"tx\":\"{handle}\"}}\n");
+            let decoded = Request::decode(line.as_bytes(), limit);
+            assert_eq!(decoded.is_ok(), valid, "{envelope}");
+            if let Ok(frame) = decoded {
+                assert_eq!(frame.encode(limit).unwrap(), line.as_bytes());
+                assert!(!format!("{frame:?}").contains(handle));
+            }
+            let null = format!("{prefix},\"tx\":null}}\n");
+            assert_eq!(
+                Request::decode(null.as_bytes(), limit),
+                Err(FrameError::Invalid)
+            );
+        }
+        let call = Request::Invoke {
+            id: RequestId::try_from(1).unwrap(),
+            op: invoke::Operation::Search {
+                query: String::new().try_into().unwrap(),
+            },
+            tx: Some(handle.to_owned().try_into().unwrap()),
+        };
+        assert_eq!(call.encode(limit), Err(FrameError::Invalid));
+        let event = Reply::Event {
+            event: invoke::Event::Interrupt {
+                invocation: handle.to_owned().try_into().unwrap(),
+            },
+            tx: Some(handle.to_owned().try_into().unwrap()),
+        };
+        assert_eq!(event.encode(limit), Err(FrameError::Invalid));
+        let interrupt = format!(
+            "{{\"type\":\"event\",\"event\":{{\"type\":\"interrupt\",\"invocation\":\"{handle}\"}},\"tx\":\"{handle}\"}}\n"
+        );
+        assert_eq!(
+            Reply::decode(interrupt.as_bytes(), limit),
+            Err(FrameError::Invalid)
+        );
+    }
+
+    #[test]
+    fn transaction_frames_roundtrip() {
+        let limit = FrameLimit::Established;
+        let begin = b"{\"type\":\"transaction\",\"id\":9,\"op\":{\"type\":\"begin\"}}\n";
+        let frame = Request::decode(begin, limit).unwrap();
+        assert_eq!(frame.id(), &RequestId::try_from(9).unwrap());
+        assert_eq!(frame.encode(limit).unwrap(), begin);
+        let begun = b"{\"type\":\"transaction\",\"id\":9,\"outcome\":{\"type\":\"begun\",\"tx\":\"0123456789abcdef0123456789abcdef\"}}\n";
+        assert_eq!(
+            Reply::decode(begun, limit).unwrap().encode(limit).unwrap(),
+            begun
+        );
     }
 
     #[test]

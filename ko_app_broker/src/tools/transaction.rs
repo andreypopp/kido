@@ -7,10 +7,13 @@ use ko_wire::protocol::tools::{
 
 use crate::{
     lease::Lease,
-    transactions::{Ack, Effect, Error, Job, Operation as JobOp, Reply as TxReply, Transactions},
+    transactions::{Ack, Error, Job, Operation as JobOp, Reply as TxReply, Transactions},
 };
 
-use super::{PeerKey, Ticket, Tools, message, peer::{LiveOp, Peer, Phase}};
+use super::{
+    PeerKey, Ticket, Tools, message,
+    peer::{LiveOp, Peer, Phase},
+};
 
 #[derive(Debug)]
 pub(crate) struct TransactionCall {
@@ -24,6 +27,7 @@ pub(crate) enum TransactionResult {
     Executed(data::Query),
     Committed,
     RolledBack,
+    /// The worker refused the job and confirmed there is no live transaction slot.
     Rejected(ErrorKind),
     Unconfirmed,
 }
@@ -31,7 +35,10 @@ pub(crate) enum TransactionResult {
 #[derive(Debug)]
 pub(super) enum Request {
     Control(Operation),
-    Execute { tx: Handle, statement: data::Statement },
+    Execute {
+        tx: Handle,
+        statement: data::Statement,
+    },
 }
 
 #[derive(Debug)]
@@ -59,32 +66,46 @@ impl Transport {
     }
 
     pub(super) fn count(&self, key: Option<PeerKey>) -> usize {
-        self.pending.iter().filter(|pending| Some(pending.peer) == key).count()
+        self.pending
+            .iter()
+            .filter(|pending| Some(pending.peer) == key)
+            .count()
     }
 }
 
 impl Tools {
     pub(crate) fn take_transaction(&mut self, lease: &Lease) -> Option<TransactionCall> {
-        self.sweep(lease);
-        self.expire_transactions(None, Instant::now());
-        if self.rollback_queued() || !self.data_retired.is_empty() {
-            return None;
+        for _ in 0..self.peers.len().max(1) {
+            self.expire_and_sweep(lease);
+            if self.rollback_waiting() || !self.data_retired.is_empty() {
+                return None;
+            }
+            let index = self.peers.iter().position(Peer::transaction_ready)?;
+            let mut peer = self.peers.remove(index);
+            let result = match peer.take_work() {
+                Some((id, LiveOp::Transaction { op, .. })) => {
+                    self.stage_transaction(&mut peer, id, op)
+                }
+                _ => Err(io::ErrorKind::InvalidData.into()),
+            };
+            let keep = result.is_ok() && peer.mux();
+            self.finish(peer, keep);
+            if let Ok(Some(call)) = result {
+                return Some(call);
+            }
         }
-        let index = self.peers.iter().position(Peer::transaction_ready)?;
-        let mut peer = self.peers.remove(index);
-        let (call, keep) = match peer.take_work() {
-            Some((id, LiveOp::Transaction { op, .. })) => match self.stage_transaction(&mut peer, id, op) {
-                Ok(call) => (call, true),
-                Err(_) => (None, false),
-            },
-            _ => (None, false),
-        };
-        self.finish(peer, keep);
-        call
+        None
+    }
+
+    pub(super) fn rollback_waiting(&self) -> bool {
+        self.rollback_queued() || self.peers.iter().any(Peer::rollback_ready)
     }
 
     pub(super) fn rollback_queued(&self) -> bool {
-        self.tx.rollbacks.iter().any(|&job| self.rollback_current(job))
+        self.tx
+            .rollbacks
+            .iter()
+            .any(|&job| self.rollback_current(job))
     }
 
     pub(crate) fn take_rollback(&mut self) -> Option<Job> {
@@ -101,13 +122,15 @@ impl Tools {
     }
 
     pub(crate) fn transaction_current(&mut self, job: Job, lease: &Lease) -> bool {
-        self.sweep(lease);
-        let now = Instant::now();
-        self.expire_transactions(None, now);
-        self.expire_invocations(None, now);
-        self.tx.engine.current(job, now)
-            && self.tx.pending.iter().any(|pending| pending.job == job
-                && self.peers.iter().any(|peer| peer.key == Some(pending.peer) && peer.mux()))
+        self.expire_and_sweep(lease);
+        self.tx.engine.current(job, Instant::now())
+            && self.tx.pending.iter().any(|pending| {
+                pending.job == job
+                    && self
+                        .peers
+                        .iter()
+                        .any(|peer| peer.key == Some(pending.peer) && peer.mux())
+            })
     }
 
     pub(crate) fn transaction_dispatched(&mut self, job: Job) -> io::Result<()> {
@@ -116,13 +139,22 @@ impl Tools {
 
     pub(crate) fn reject_unsent(&mut self, job: Job) -> io::Result<()> {
         let effects = self.tx.engine.reject_unsent(job).map_err(invalid_ack)?;
-        self.apply_transaction_effects(None, effects, None)
+        let settled = self.apply_transaction_effects(None, effects, None);
+        self.prune(|peer| peer.key.is_none() || peer.mux());
+        settled
     }
 
-    pub(crate) fn complete_transaction(&mut self, job: Job, result: TransactionResult) -> io::Result<()> {
+    pub(crate) fn complete_transaction(
+        &mut self,
+        job: Job,
+        result: TransactionResult,
+    ) -> io::Result<()> {
         let now = Instant::now();
-        self.expire_transactions(None, now);
-        self.expire_invocations(None, now);
+        self.prune(|peer| {
+            (peer.key.is_none() || peer.mux())
+                && peer.next_deadline().is_none_or(|deadline| now < deadline)
+        });
+        self.expire_work(None, now);
         let ack = match (job.operation(), &result) {
             (JobOp::Begin, TransactionResult::Begun) => Ack::Began,
             (JobOp::Execute(_), TransactionResult::Executed(_)) => Ack::Executed,
@@ -131,39 +163,83 @@ impl Tools {
             (JobOp::Begin, TransactionResult::Rejected(_)) => Ack::BeginRefused,
             (JobOp::Execute(_), TransactionResult::Rejected(_)) => Ack::ExecuteRejected,
             (JobOp::Commit, TransactionResult::Rejected(_)) => Ack::EndRejected,
-            (JobOp::Rollback, TransactionResult::Rejected(_)) | (_, TransactionResult::Unconfirmed) => Ack::Unconfirmed,
+            (JobOp::Rollback, TransactionResult::Rejected(_))
+            | (_, TransactionResult::Unconfirmed) => Ack::Unconfirmed,
             _ => return Err(invalid_ack(Error::UnexpectedAck)),
         };
+        let result = self
+            .tx
+            .pending
+            .iter()
+            .find(|pending| pending.job == job)
+            .map(|pending| (pending.ticket, result));
         let effects = self.tx.engine.acknowledge(job, ack).map_err(invalid_ack)?;
-        self.apply_transaction_effects(None, effects, Some(result))
+        let settled = self.apply_transaction_effects(None, effects, result);
+        self.prune(|peer| peer.key.is_none() || peer.mux());
+        settled
     }
 
-    pub(super) fn stage_transaction(&mut self, peer: &mut Peer, id: RequestId, op: Request) -> io::Result<Option<TransactionCall>> {
+    pub(super) fn stage_transaction(
+        &mut self,
+        peer: &mut Peer,
+        id: RequestId,
+        op: Request,
+    ) -> io::Result<Option<TransactionCall>> {
         let now = Instant::now();
-        self.expire_transactions(Some(peer), now);
         let key = peer.key.ok_or(io::ErrorKind::InvalidData)?;
-        let Phase::Live(row) = &peer.phase else { return Err(io::ErrorKind::BrokenPipe.into()) };
+        let Phase::Live(row) = &peer.phase else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
         let ticket = self.ticket()?;
         let (job, execute) = match op {
-            Request::Control(Operation::Begin { invocation }) => (
-                self.begin_transaction(key, ticket, invocation, now), None,
-            ),
-            Request::Control(Operation::Commit { tx }) => (self.tx.engine.commit(key, &tx, ticket), None),
-            Request::Control(Operation::Rollback { tx }) => (self.tx.engine.rollback(key, &tx, ticket), None),
+            Request::Control(Operation::Begin { invocation }) => {
+                (self.begin_transaction(key, ticket, invocation, now), None)
+            }
+            Request::Control(Operation::Commit { tx }) => {
+                let job = self.tx.engine.commit(key, &tx, ticket);
+                if job.is_err() {
+                    let effects = self.tx.engine.veto_commit(key, &tx);
+                    self.apply_transaction_effects(Some(peer), effects, None)?;
+                }
+                (job, None)
+            }
+            Request::Control(Operation::Rollback { tx }) => {
+                (self.tx.engine.rollback(key, &tx, ticket), None)
+            }
             Request::Execute { tx, statement } => {
-                let actor = Service { id: row.id.clone(), name: row.name.clone() };
-                (self.tx.engine.execute(key, &tx, ticket), Some((actor, statement)))
+                let actor = Service {
+                    id: row.id.clone(),
+                    name: row.name.clone(),
+                };
+                let job = self.tx.engine.execute(key, &tx, ticket);
+                if job == Err(Error::MustAbort) {
+                    let effects = self.tx.engine.fail(key, &tx);
+                    self.apply_transaction_effects(Some(peer), effects, None)?;
+                }
+                (job, Some((actor, statement)))
             }
         };
         let job = match job {
             Ok(job) => job,
             Err(error) => {
                 let kind = error_kind(error);
-                peer.reply(&Reply::Error { id, kind, message: message(kind)? }, self.output_budget(peer))?;
+                peer.data_reply(
+                    &Reply::Error {
+                        id,
+                        kind,
+                        message: message(kind)?,
+                    },
+                    self.output_budget(peer),
+                )?;
                 return Ok(None);
             }
         };
-        self.tx.pending.push(Pending { job, ticket, peer: key, id });
+        self.tx.pending.push(Pending {
+            job,
+            ticket,
+            peer: key,
+            id,
+        });
         if job.operation() == JobOp::Rollback {
             self.tx.rollbacks.push_back(job);
             Ok(None)
@@ -173,12 +249,24 @@ impl Tools {
     }
 
     pub(super) fn cancel_transaction(&mut self, peer: &mut Peer, id: &RequestId) {
-        if let Some((key, handle)) = peer.key.zip(peer.queued_commit(id)) {
-            let effects = self.tx.engine.veto_commit(key, handle);
+        if let Some((key, op)) = peer.key.zip(peer.queued(id)) {
+            let effects = match op {
+                LiveOp::Transaction {
+                    op: Request::Control(Operation::Commit { tx }),
+                    ..
+                } => self.tx.engine.veto_commit(key, tx),
+                LiveOp::Transaction {
+                    op: Request::Execute { tx, .. },
+                    ..
+                }
+                | LiveOp::Invoke { tx: Some(tx), .. } => self.tx.engine.fail_active(key, tx),
+                _ => Vec::new(),
+            };
             let _ = self.apply_transaction_effects(Some(peer), effects, None);
         }
         let ticket = self.tx.pending.iter().find_map(|pending| {
-            (Some(pending.peer) == peer.key && &pending.id == id
+            (Some(pending.peer) == peer.key
+                && &pending.id == id
                 && pending.job.operation() != JobOp::Rollback)
                 .then_some(pending.ticket)
         });
@@ -188,32 +276,62 @@ impl Tools {
         }
     }
 
-    pub(super) fn expire_transactions(&mut self, peer: Option<&mut Peer>, now: Instant) {
+    pub(super) fn expire_and_sweep(&mut self, lease: &Lease) {
+        self.expire_work(None, Instant::now());
+        self.sweep(lease);
+    }
+
+    pub(super) fn expire_work(&mut self, mut peer: Option<&mut Peer>, now: Instant) {
         if self.tx.engine.due(now) {
             let effects = self.tx.engine.expire(now);
-            let _ = self.apply_transaction_effects(peer, effects, None);
+            let _ = self.apply_transaction_effects(peer.as_deref_mut(), effects, None);
         }
+        self.expire_invocations(peer, now);
     }
 
     pub(super) fn apply_transaction_reply(
-        &mut self, own: Option<&mut Peer>, ticket: Ticket, outcome: Result<TxReply, Error>, result: Option<TransactionResult>,
-    ) {
-        let Some(index) = self.tx.pending.iter().position(|pending| pending.ticket == ticket) else { return };
+        &mut self,
+        own: Option<&mut Peer>,
+        ticket: Ticket,
+        outcome: Result<TxReply, Error>,
+        result: Option<TransactionResult>,
+    ) -> io::Result<()> {
+        let index = self
+            .tx
+            .pending
+            .iter()
+            .position(|pending| pending.ticket == ticket)
+            .ok_or_else(|| invalid_ack(Error::UnexpectedAck))?;
         let Pending { id, peer: key, .. } = self.tx.pending.swap_remove(index);
         let reply = match outcome {
-            Ok(TxReply::Begun(tx)) => Reply::Transaction { id, outcome: Outcome::Begun { tx } },
-            Ok(TxReply::Committed) => Reply::Transaction { id, outcome: Outcome::Committed {} },
-            Ok(TxReply::RolledBack) => Reply::Transaction { id, outcome: Outcome::RolledBack {} },
+            Ok(TxReply::Begun(tx)) => Reply::Transaction {
+                id,
+                outcome: Outcome::Begun { tx },
+            },
+            Ok(TxReply::Committed) => Reply::Transaction {
+                id,
+                outcome: Outcome::Committed {},
+            },
+            Ok(TxReply::RolledBack) => Reply::Transaction {
+                id,
+                outcome: Outcome::RolledBack {},
+            },
             Ok(TxReply::Executed) => {
-                let Some(TransactionResult::Executed(result)) = result else { return };
-                Reply::Data { id, outcome: data::Outcome::Executed { result } }
+                let Some(TransactionResult::Executed(result)) = result else {
+                    return Err(invalid_ack(Error::UnexpectedAck));
+                };
+                Reply::Data {
+                    id,
+                    outcome: data::Outcome::Executed { result },
+                }
             }
             Err(error) => {
                 let kind = match (error, result) {
                     (Error::Storage, Some(TransactionResult::Rejected(kind))) => kind,
+                    (Error::Storage, _) => return Err(invalid_ack(Error::UnexpectedAck)),
                     _ => error_kind(error),
                 };
-                let Ok(message) = message(kind) else { return };
+                let message = message(kind)?;
                 Reply::Error { id, kind, message }
             }
         };
@@ -221,13 +339,18 @@ impl Tools {
             if peer.data_reply(&reply, self.output_budget(peer)).is_err() {
                 peer.revoke();
             }
-        } else if let Some(index) = self.peers.iter().position(|peer| peer.key == Some(key) && peer.mux()) {
+        } else if let Some(index) = self
+            .peers
+            .iter()
+            .position(|peer| peer.key == Some(key) && peer.mux())
+        {
             let mut peer = self.peers.remove(index);
             if peer.data_reply(&reply, self.output_budget(&peer)).is_err() {
                 peer.revoke();
             }
             self.peers.insert(index, peer);
         }
+        Ok(())
     }
 
     pub(super) fn enqueue_rollback(&mut self, job: Job) {

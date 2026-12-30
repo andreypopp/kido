@@ -131,9 +131,15 @@ impl Tools {
                 .describe(&name)
                 .map(|contract| Outcome::Described { contract }),
             Operation::Call { name, args } => {
-                match self.start_invocation(peer, id.clone(), (name, args), tx, lease) {
+                match self.start_invocation(peer, id.clone(), (name, args), tx.as_ref(), lease) {
                     Ok(()) => return Ok(()),
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        if let Some(tx) = &tx {
+                            let effects = self.tx.engine.fail_active(key, tx);
+                            self.apply_transaction_effects(Some(peer), effects, None)?;
+                        }
+                        Err(error)
+                    }
                 }
             }
             Operation::Return { .. } => return Err(io::ErrorKind::InvalidData.into()),
@@ -153,12 +159,16 @@ impl Tools {
         peer: &mut Peer,
         id: RequestId,
         (name, args): (ToolName, Args),
-        parent: Option<Handle>,
+        parent: Option<&Handle>,
         lease: &Lease,
     ) -> Result<(), Error> {
-        let caller = peer.key.ok_or(Error::Refused)?;
-        let ticket = self.ticket().map_err(|_| Error::Busy)?;
         let now = Instant::now();
+        self.expire_work(Some(peer), now);
+        let caller = peer.key.filter(|_| peer.mux()).ok_or(Error::Refused)?;
+        if parent.is_some_and(|handle| !self.tx.engine.frame_ready(caller, handle)) {
+            return Err(Error::Refused);
+        }
+        let ticket = self.ticket().map_err(|_| Error::Busy)?;
         let deadline = now.checked_add(CALL_TIMEOUT).ok_or(Error::Busy)?;
         let invoke_room = args
             .as_ref()
@@ -173,9 +183,19 @@ impl Tools {
             self.invocations.router.cancel(ticket);
             return Err(error);
         }
-        let invocation = self.invocations.router.staged_id(ticket).ok_or(Error::Refused)?.clone();
-        let child = if let Some(tx) = &parent {
-            match self.tx.engine.enter(caller, tx, provider, invocation.clone()) {
+        self.expire_work(Some(peer), Instant::now());
+        let invocation = self
+            .invocations
+            .router
+            .staged_id(ticket)
+            .ok_or(Error::Cancelled)?
+            .clone();
+        let child = if let Some(tx) = parent {
+            match self
+                .tx
+                .engine
+                .enter(caller, tx, provider, invocation.clone())
+            {
                 Ok(child) => Some(child),
                 Err(error) => {
                     self.invocations.router.cancel(ticket);
@@ -189,17 +209,38 @@ impl Tools {
         } else {
             None
         };
-        self.invocations.calls.insert(ticket, Call { caller, provider, id, invocation: invocation.clone(), parent, began: false });
-        let target = match self.invocations.router.dispatch(ticket, Instant::now()) {
+        let now = Instant::now();
+        self.expire_work(Some(peer), now);
+        let current = self.invocation_target(peer, provider, lease).map(|_| ());
+        let target = current.and_then(|()| {
+            if child
+                .as_ref()
+                .is_some_and(|handle| !self.tx.engine.frame_ready(provider, handle))
+            {
+                return Err(Error::Cancelled);
+            }
+            self.invocations.router.dispatch(ticket, now)
+        });
+        let target = match target {
             Ok(target) => target,
             Err(error) => {
                 self.invocations.router.cancel(ticket);
-                self.invocations.calls.remove(&ticket);
                 let effects = self.tx.engine.cancel_invocation(&invocation);
                 let _ = self.apply_transaction_effects(Some(peer), effects, None);
                 return Err(error);
             }
         };
+        self.invocations.calls.insert(
+            ticket,
+            Call {
+                caller,
+                provider,
+                id,
+                invocation,
+                parent: parent.cloned(),
+                began: false,
+            },
+        );
         if !self.deliver_invocation(
             Some(peer),
             target.peer,
@@ -224,14 +265,8 @@ impl Tools {
         invoke_room: usize,
         lease: &Lease,
     ) -> Result<(), Error> {
+        let target = self.invocation_target(peer, provider, lease)?;
         let peers = self.peers.iter().chain(Some(peer));
-        let target = peers
-            .clone()
-            .find(|peer| peer.key == Some(provider) && peer.mux())
-            .ok_or(Error::Unavailable)?;
-        if !peer.current(lease) || !target.current(lease) {
-            return Err(Error::Unavailable);
-        }
         let serving = self
             .invocations
             .calls
@@ -266,6 +301,22 @@ impl Tools {
         Ok(())
     }
 
+    fn invocation_target<'a>(
+        &'a self,
+        peer: &'a Peer,
+        provider: PeerKey,
+        lease: &Lease,
+    ) -> Result<&'a Peer, Error> {
+        if !peer.mux() || !peer.current(lease) {
+            return Err(Error::Unavailable);
+        }
+        self.peers
+            .iter()
+            .chain(Some(peer))
+            .find(|peer| peer.key == Some(provider) && peer.mux() && peer.current(lease))
+            .ok_or(Error::Unavailable)
+    }
+
     pub(super) fn return_invocation(
         &mut self,
         peer: &mut Peer,
@@ -273,9 +324,7 @@ impl Tools {
         invocation: &InvocationId,
         completion: Completion,
     ) -> io::Result<()> {
-        let now = Instant::now();
-        self.expire_transactions(Some(peer), now);
-        self.expire_invocations(Some(peer), now);
+        self.expire_work(Some(peer), Instant::now());
         if !peer.mux() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -322,19 +371,38 @@ impl Tools {
         let effects = self.invocations.router.retire(key);
         self.apply_invocation_effects(None, effects);
         let mut effects = self.tx.engine.disconnect(key);
-        for (_, call) in self.invocations.calls.extract_if(.., |_, call| call.caller == key || call.provider == key) {
+        for (_, call) in self
+            .invocations
+            .calls
+            .extract_if(.., |_, call| call.caller == key || call.provider == key)
+        {
             effects.extend(self.tx.engine.cancel_invocation(&call.invocation));
         }
         let _ = self.apply_transaction_effects(None, effects, None);
     }
 
     pub(super) fn begin_transaction(
-        &mut self, peer: PeerKey, ticket: Ticket, invocation: Option<InvocationId>, now: Instant,
+        &mut self,
+        peer: PeerKey,
+        ticket: Ticket,
+        invocation: Option<InvocationId>,
+        now: Instant,
     ) -> Result<transactions::Job, transactions::Error> {
         let call = match &invocation {
-            Some(id) => Some(self.invocations.calls.values_mut().find(|call| {
-                &call.invocation == id && call.provider == peer && call.parent.is_none() && !call.began
-            }).ok_or(transactions::Error::Inactive)?),
+            Some(id) => {
+                let dispatched = self
+                    .invocations
+                    .router
+                    .dispatched_ticket(peer, id)
+                    .ok_or(transactions::Error::Inactive)?;
+                Some(
+                    self.invocations
+                        .calls
+                        .get_mut(&dispatched)
+                        .filter(|call| call.parent.is_none() && !call.began)
+                        .ok_or(transactions::Error::Inactive)?,
+                )
+            }
             None => None,
         };
         let job = self.tx.engine.begin(peer, ticket, invocation, now)?;
@@ -344,20 +412,48 @@ impl Tools {
         Ok(job)
     }
 
-    fn apply_invocation_effects(&mut self, own: Option<&mut Peer>, effects: Vec<Effect<PeerKey, Ticket>>) {
-        let _ = self.apply_effects(own, effects.into_iter().map(Action::Invocation).collect(), None);
+    fn apply_invocation_effects(
+        &mut self,
+        own: Option<&mut Peer>,
+        effects: Vec<Effect<PeerKey, Ticket>>,
+    ) {
+        let _ = self.apply_effects(
+            own,
+            effects.into_iter().map(Action::Invocation).collect(),
+            None,
+        );
     }
 
-    pub(super) fn apply_transaction_effects(&mut self, own: Option<&mut Peer>, effects: Vec<TxEffect<Ticket>>, result: Option<TransactionResult>) -> io::Result<()> {
-        self.apply_effects(own, effects.into_iter().map(Action::Transaction).collect(), result)
+    pub(super) fn apply_transaction_effects(
+        &mut self,
+        own: Option<&mut Peer>,
+        effects: Vec<TxEffect<Ticket>>,
+        result: Option<(Ticket, TransactionResult)>,
+    ) -> io::Result<()> {
+        self.apply_effects(
+            own,
+            effects.into_iter().map(Action::Transaction).collect(),
+            result,
+        )
     }
 
-    fn apply_effects(&mut self, mut own: Option<&mut Peer>, mut actions: VecDeque<Action>, mut result: Option<TransactionResult>) -> io::Result<()> {
+    fn apply_effects(
+        &mut self,
+        mut own: Option<&mut Peer>,
+        mut actions: VecDeque<Action>,
+        mut result: Option<(Ticket, TransactionResult)>,
+    ) -> io::Result<()> {
         let mut unconfirmed = false;
+        let mut invalid = None;
         while let Some(action) = actions.pop_front() {
             match action {
-                Action::Invocation(Effect::Caller { ticket, mut outcome }) => {
-                    let Some(call) = self.invocations.calls.remove(&ticket) else { continue };
+                Action::Invocation(Effect::Caller {
+                    ticket,
+                    mut outcome,
+                }) => {
+                    let Some(call) = self.invocations.calls.remove(&ticket) else {
+                        continue;
+                    };
                     let effects = if outcome.is_err() {
                         self.tx.engine.cancel_invocation(&call.invocation)
                     } else if let Some(handle) = &call.parent {
@@ -377,28 +473,67 @@ impl Tools {
                     };
                     actions.extend(effects.into_iter().map(Action::Transaction));
                     if let Ok(reply) = invocation_reply(call.id, outcome) {
-                        self.deliver_invocation(own.as_deref_mut(), call.caller, &reply, TERMINAL_BYTES, Credit::Call);
+                        self.deliver_invocation(
+                            own.as_deref_mut(),
+                            call.caller,
+                            &reply,
+                            TERMINAL_BYTES,
+                            Credit::Call,
+                        );
                     }
                 }
                 Action::Invocation(Effect::Provider(target)) => {
-                    self.deliver_invocation(own.as_deref_mut(), target.peer, &Reply::Event { event: target.event, tx: None }, CONTROL_BYTES, Credit::Interrupt);
+                    self.deliver_invocation(
+                        own.as_deref_mut(),
+                        target.peer,
+                        &Reply::Event {
+                            event: target.event,
+                            tx: None,
+                        },
+                        CONTROL_BYTES,
+                        Credit::Interrupt,
+                    );
                 }
                 Action::Transaction(TxEffect::Interrupt { invocation }) => {
-                    if let Some(ticket) = self.invocations.calls.iter().find_map(|(&ticket, call)| (call.invocation == invocation).then_some(ticket)) {
-                        actions.extend(self.invocations.router.cancel(ticket).into_iter().map(Action::Invocation));
+                    if let Some(ticket) =
+                        self.invocations.calls.iter().find_map(|(&ticket, call)| {
+                            (call.invocation == invocation).then_some(ticket)
+                        })
+                    {
+                        actions.extend(
+                            self.invocations
+                                .router
+                                .cancel(ticket)
+                                .into_iter()
+                                .map(Action::Invocation),
+                        );
                     }
                 }
                 Action::Transaction(TxEffect::Storage(job)) => self.enqueue_rollback(job),
                 Action::Transaction(TxEffect::Reply { ticket, outcome }) => {
-                    self.apply_transaction_reply(own.as_deref_mut(), ticket, outcome, result.take());
+                    let payload = if result
+                        .as_ref()
+                        .is_some_and(|(expected, _)| *expected == ticket)
+                    {
+                        result.take().map(|(_, payload)| payload)
+                    } else {
+                        None
+                    };
+                    if let Err(error) =
+                        self.apply_transaction_reply(own.as_deref_mut(), ticket, outcome, payload)
+                    {
+                        invalid = Some(error);
+                    }
                 }
                 Action::Transaction(TxEffect::Unconfirmed(_)) => unconfirmed = true,
             }
         }
         if unconfirmed {
-            Err(io::Error::other(transactions::Error::UnknownOutcome.to_string()))
+            Err(io::Error::other(
+                transactions::Error::UnknownOutcome.to_string(),
+            ))
         } else {
-            Ok(())
+            invalid.map_or(Ok(()), Err)
         }
     }
 
