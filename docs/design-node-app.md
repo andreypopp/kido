@@ -1412,8 +1412,8 @@ and the transaction checks in "Service catalog". A sequence number
 identifies the operation on this connection only. It must increase
 even after a refusal. It is not a request ID from a service. The
 child returns the sequence and either the effective service metadata
-or a refusal. A name conflict or an invalid credential does not end
-the connection. A framing error, a repeated sequence or a storage
+or a refusal. A name conflict, an invalid credential or a busy writer
+does not end the connection. A framing error, a repeated sequence or a storage
 error ends it. The caller must wait for the full reply before it sends
 another request. The child checks for early input even while it waits
 for space to write a reply. A lost reply does not mean that the write
@@ -1448,6 +1448,15 @@ The admission deadline no longer applies after dispatch. Allow 30 seconds
 for a request for the next watch result and 15 seconds for other jobs.
 A lost connection after dispatch can leave the outcome unknown. Never
 repeat the operation to find out if it committed.
+
+The same dispatch rule applies to a transaction across tool calls.
+The private request carries a storage key, not the public handle. For
+an execution it also carries the authenticated service identity. To
+discard a prepared request is to leave the transaction unchanged. If
+the call has ended, the supervisor must still request rollback by key.
+Retiring a peer does not identify which call to roll back. Once the
+supervisor sends the dispatch byte for a commit, it must wait for the
+outcome and must not send a rollback.
 
 Cancellation does not retire the connection. When the caller takes the
 result of a successful watch registration, it must deliver the reset or
@@ -1887,14 +1896,20 @@ on the storage connection. These operations do not open a database or
 accept a path. They do not authenticate a peer. The caller must check
 the service identity and the database identity from open. The storage
 child checks both in the transaction in which it runs service SQL.
-The private data connection does not give the client a transaction
-handle.
+Only the broker can associate a public transaction handle with a
+storage key.
 
-The child uses one SQLite connection for catalog and service work.
-It checks the control socket before it runs a data job. A partial data
-record or a blocked data reply must not prevent a catalog operation
-or shutdown. A statement and an atomic batch use the same transaction
-boundary. For a write with active watches, sample the database and
+The child uses one SQLite connection for catalog operations and
+single-job service work. It checks the control socket before it runs
+a data job. A partial data record or a blocked data reply must not
+prevent a catalog operation or shutdown. An ordinary statement and
+an atomic batch each use a deferred transaction. A read can thus see
+committed rows while a tool call holds a write lock. SQLite determines
+whether the statement needs the lock. The worker does not inspect the
+first word of the statement or run it twice. It can report contention
+only after it knows the operation did not commit.
+
+For a single-job write with active watches, sample the database and
 start capture once, before the first statement. Check the complete
 success reply, including its encoded size, before commit. Report the
 captured changes to the registry only after commit, even if the caller
@@ -1971,6 +1986,43 @@ invocation or independently. Use a fresh random handle for each call
 frame so that a late request from a previous call cannot use a new
 frame. A handle is not a storage key. The codecs check its format, not
 whether the sender owns the active frame.
+
+### Transactions across tool calls
+
+`ko_app_broker/src/storage/transactions.rs` manages a separate pool of
+SQLite connections for tool calls that must commit together. The pool
+opens the same database under the existing directory lock and file
+checks. It does not create a database. The database and its pool share
+one directory lock. A second pool cannot open under that lock. Stop
+all transactions and close the pool before the primary connection
+makes its final checkpoint.
+
+One transaction uses one connection for the full call chain. Each
+nested call uses the same storage key and sees earlier writes. The
+caller checks which participant can act. Storage checks the service
+identity of the current participant before it runs a statement. A key
+identifies a transaction inside the worker. It is not a credential.
+
+A deferred transaction takes no read snapshot or write lock at start.
+This lets another tool call commit before the first statement. Once a
+transaction reads, it keeps its snapshot. A competing write can then
+fail even after the other writer commits. Do not retry the statement
+on a new snapshot. A failed statement or an expired deadline ends the
+whole transaction. Storage checks that SQLite has left the transaction
+before it uses that connection again.
+
+The pool permits eight transactions. The worker starts its 30-second
+limit when it dispatches the request to begin. An earlier deadline
+from the caller still applies. The worker checks for expiry even when
+it cannot write a reply. Each operation has at most eight seconds of
+SQLite progress time and one second of lock wait, subject to the
+transaction deadline. Rollback succeeds if the worker has already
+removed the transaction. A commit cannot succeed on an absent key.
+
+A successful write commit makes the cached views stale. A failed
+commit with an unknown outcome also requires a refresh, not a retry.
+The worker does not publish changes for individual statements in a
+tool call or for a rollback.
 
 ## Local tools protocol
 

@@ -14,9 +14,10 @@ use uuid::Uuid;
 
 use super::frame::{Input, Output};
 use super::job::{self, Next};
-use super::{Failure, Reply, Request, invalid};
+use super::{Failure, Reply, Request, TxOp, TxResult, invalid};
 use crate::storage::{
     Database,
+    transactions::{Key, LIFETIME, Slots},
     watch::{Peer, Registry},
 };
 
@@ -29,11 +30,28 @@ const SAMPLE_TIME: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 struct Prepared {
     sequence: NonZeroU64,
-    peer: NonZeroU64,
-    actor: Service,
-    op: Operation,
+    work: Work,
     decision: Decision,
     end: Instant,
+}
+
+#[derive(Debug)]
+enum Work {
+    Job {
+        peer: NonZeroU64,
+        actor: Service,
+        op: Operation,
+    },
+    Tx {
+        key: Key,
+        op: TxOp,
+    },
+}
+
+impl Work {
+    fn belongs_to(&self, wanted: NonZeroU64) -> bool {
+        matches!(self, Self::Job { peer, .. } if *peer == wanted)
+    }
 }
 
 #[derive(Debug)]
@@ -52,8 +70,9 @@ struct Waiter {
     cutoff: Instant,
 }
 
-pub(in crate::storage::worker) struct Child {
+pub(in crate::storage::worker) struct Child<'pool> {
     stream: UnixStream,
+    slots: Slots<'pool>,
     registry: Registry,
     input: Input,
     output: Option<(Output, Instant)>,
@@ -64,16 +83,21 @@ pub(in crate::storage::worker) struct Child {
     previous: Option<NonZeroU64>,
 }
 
-impl AsFd for Child {
+impl AsFd for Child<'_> {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.stream.as_fd()
     }
 }
 
-impl Child {
-    pub(in crate::storage::worker) fn new(stream: UnixStream, database: Uuid) -> Self {
+impl<'pool> Child<'pool> {
+    pub(in crate::storage::worker) fn new(
+        stream: UnixStream,
+        database: Uuid,
+        slots: Slots<'pool>,
+    ) -> Self {
         Self {
             stream,
+            slots,
             registry: Registry::new(database),
             input: Input::default(),
             output: None,
@@ -83,6 +107,10 @@ impl Child {
             sample: None,
             previous: None,
         }
+    }
+
+    pub(in crate::storage::worker) fn abort_all(&mut self) -> io::Result<()> {
+        self.slots.abort_all()
     }
 
     pub(in crate::storage::worker) fn interest(&self) -> Interest {
@@ -101,6 +129,7 @@ impl Child {
         [
             (self.input.buffered() || work).then(Instant::now),
             self.input.deadline(),
+            self.slots.next_deadline(),
             self.output.as_ref().map(|(_, end)| *end),
             self.staged.as_ref().map(|job| job.end),
             (self.output.is_none() && sql)
@@ -118,10 +147,11 @@ impl Child {
     pub(in crate::storage::worker) fn turn(
         &mut self,
         database: &mut Database,
+        now: Instant,
         timeout: Duration,
         sql: bool,
     ) -> io::Result<()> {
-        let now = Instant::now();
+        self.slots.expire(now)?;
         if self.staged.as_ref().is_some_and(|job| job.end <= now) {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -197,7 +227,7 @@ impl Child {
         {
             match &request {
                 Some(Request::Cancel { target }) if *target != job.sequence => (),
-                Some(Request::Retire { peer }) if *peer != job.peer => (),
+                Some(Request::Retire { peer }) if !job.work.belongs_to(*peer) => (),
                 _ => return Err(invalid()),
             }
             job.decision = Decision::Waiting;
@@ -208,28 +238,22 @@ impl Child {
                 peer,
                 actor,
                 op,
-            }) => {
-                if self.staged.is_some() || Some(sequence) <= self.previous {
-                    return Err(invalid());
-                }
-                self.previous = Some(sequence);
-                self.staged = Some(Prepared {
+            }) => self.prepare(sequence, Work::Job { peer, actor, op })?,
+            Some(Request::PrepareTx { sequence, key, op }) => {
+                self.prepare(
                     sequence,
-                    peer,
-                    actor,
-                    op,
-                    decision: Decision::Waiting,
-                    end: super::super::until(DECISION_TIME)?,
-                });
+                    Work::Tx {
+                        key: Key::new(key),
+                        op,
+                    },
+                )?;
             }
             Some(Request::Cancel { target }) => {
                 if self.parked.remove(&target).is_some() {
                     self.cancelled(target)?;
-                } else if self
-                    .staged
-                    .as_ref()
-                    .is_some_and(|job| job.sequence == target)
-                {
+                } else if self.staged.as_ref().is_some_and(|job| {
+                    job.sequence == target && matches!(&job.work, Work::Job { .. })
+                }) {
                     self.staged = None;
                     self.cancelled(target)?;
                 }
@@ -237,13 +261,31 @@ impl Child {
             Some(Request::Retire { peer }) => {
                 self.registry.retire_peer(Peer::new(peer));
                 self.cancel_waiters(peer, None)?;
-                if self.staged.as_ref().is_some_and(|job| job.peer == peer) {
+                if self
+                    .staged
+                    .as_ref()
+                    .is_some_and(|job| job.work.belongs_to(peer))
+                {
                     let job = self.staged.take().ok_or_else(invalid)?;
                     self.cancelled(job.sequence)?;
                 }
             }
             None => (),
         }
+        Ok(())
+    }
+
+    fn prepare(&mut self, sequence: NonZeroU64, work: Work) -> io::Result<()> {
+        if self.staged.is_some() || Some(sequence) <= self.previous {
+            return Err(invalid());
+        }
+        self.previous = Some(sequence);
+        self.staged = Some(Prepared {
+            sequence,
+            work,
+            decision: Decision::Waiting,
+            end: super::super::until(DECISION_TIME)?,
+        });
         Ok(())
     }
 
@@ -266,13 +308,11 @@ impl Child {
         job: Prepared,
         timeout: Duration,
     ) -> io::Result<()> {
-        let Prepared {
-            sequence,
-            peer,
-            actor,
-            op,
-            ..
-        } = job;
+        let sequence = job.sequence;
+        let (peer, actor, op) = match job.work {
+            Work::Job { peer, actor, op } => (peer, actor, op),
+            Work::Tx { key, op } => return self.transaction(database, sequence, key, op, timeout),
+        };
         match op {
             Operation::Unwatch { watch } => {
                 self.registry.unwatch(Peer::new(peer), watch);
@@ -341,6 +381,60 @@ impl Child {
         }
     }
 
+    fn transaction(
+        &mut self,
+        database: &mut Database,
+        sequence: NonZeroU64,
+        key: Key,
+        op: TxOp,
+        timeout: Duration,
+    ) -> io::Result<()> {
+        let execute = matches!(&op, TxOp::Execute { .. });
+        let result = match op {
+            TxOp::Begin => self
+                .slots
+                .begin(database, key, super::super::until(LIFETIME)?)?
+                .map(|()| TxResult::Begun),
+            TxOp::Execute { actor, statement } => self
+                .slots
+                .execute(database, key, &actor, statement)?
+                .map(|result| TxResult::Executed { result }),
+            TxOp::Commit => {
+                let result = self.slots.end(database, key, true);
+                if matches!(
+                    &result,
+                    Ok(Ok(true) | Err(Failure::UnknownOutcome)) | Err(_)
+                ) {
+                    self.registry.invalidate();
+                }
+                result?.map(|_| TxResult::Committed)
+            }
+            TxOp::Rollback => self
+                .slots
+                .end(database, key, false)?
+                .map(|_| TxResult::RolledBack),
+        };
+        match result {
+            Ok(outcome) => match Output::record(&Reply::TxResult { sequence, outcome }) {
+                Ok(output) => self.queue(output, timeout),
+                Err(_) if execute => {
+                    self.slots
+                        .end(database, key, false)?
+                        .map_err(|_| invalid())?;
+                    self.send(
+                        Reply::Error {
+                            sequence,
+                            kind: Failure::Refused,
+                        },
+                        timeout,
+                    )
+                }
+                Err(error) => Err(error),
+            },
+            Err(kind) => self.send(Reply::Error { sequence, kind }, timeout),
+        }
+    }
+
     fn needs_refresh(&self, waiter: &Waiter) -> bool {
         self.registry
             .needs_refresh(Peer::new(waiter.peer), waiter.watch, waiter.after)
@@ -403,4 +497,78 @@ fn push_cancelled(
     }
     control.push_back((sequence, Failure::Cancelled));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use ko_wire::protocol;
+
+    use super::*;
+    use crate::storage::{tests::Project, transactions::Pool};
+
+    #[test]
+    fn transaction_expires_behind_output_and_sequences_cannot_be_reused() {
+        let project = Project::new();
+        let mut database = project.open();
+        let mut pool = Pool::open(&mut database).unwrap();
+        let (mut client, stream) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut child = Child::new(stream, database.id(), pool.slots());
+        let number = NonZeroU64::MIN;
+        let key = Key::new(number);
+        let timeout = Duration::from_secs(5);
+        let request = Request::PrepareTx {
+            sequence: number,
+            key: number,
+            op: TxOp::Begin,
+        };
+        writeln!(client, "{}", protocol::json(&request)).unwrap();
+        child
+            .turn(&mut database, Instant::now(), timeout, true)
+            .unwrap();
+        assert_eq!(child.slots.next_deadline(), None);
+        let retire = Request::Retire { peer: number };
+        write!(client, "!{}\n+", protocol::json(&retire)).unwrap();
+        for _ in 0..3 {
+            child
+                .turn(&mut database, Instant::now(), timeout, true)
+                .unwrap();
+        }
+        assert!(child.slots.next_deadline().is_some());
+        assert!(child.output.take().is_some());
+        child.slots.abort_all().unwrap();
+
+        let now = Instant::now();
+        let expiry = now + Duration::from_secs(1);
+        assert_eq!(
+            child.slots.begin(&mut database, key, expiry).unwrap(),
+            Ok(())
+        );
+        child
+            .queue(Output::record(&"x".repeat(16_384)).unwrap(), timeout)
+            .unwrap();
+        assert_eq!(child.deadline(false), Some(expiry));
+        child.turn(&mut database, expiry, timeout, false).unwrap();
+        assert!(child.output.is_some());
+        assert_eq!(child.slots.next_deadline(), None);
+        assert_eq!(
+            child.slots.end(&mut database, key, true).unwrap(),
+            Err(Failure::Refused)
+        );
+
+        writeln!(client, "{}", protocol::json(&request)).unwrap();
+        assert_eq!(
+            child
+                .turn(&mut database, Instant::now(), timeout, true)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        child.abort_all().unwrap();
+        drop(child);
+        pool.close().unwrap();
+        database.close().unwrap();
+    }
 }

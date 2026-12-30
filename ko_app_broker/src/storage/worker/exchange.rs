@@ -296,6 +296,10 @@ impl Expected {
             } if sequence == wanted && matches!(self, Expected::Auth(_)) => {
                 Ok(Err(Rejection::Credential))
             }
+            Reply::Rejected {
+                sequence,
+                kind: CatalogRejection::Busy,
+            } if sequence == wanted => Ok(Err(Rejection::Busy)),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
