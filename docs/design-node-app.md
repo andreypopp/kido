@@ -2269,9 +2269,11 @@ check fails closed: an unknown opcode, root page or database refuses
 the statement. Its `OPCODES` list in `query.rs` must be examined at
 each SQLite upgrade.
 The checks of names read a text literal as a name, because SQLite
-accepts `'name'` as a table name. Thus a statement that has `USING`,
-`NATURAL`, `json_each` or `json_tree` and also a literal such as
-`'rtree'` or `'koapp_x'` is refused. Pass such a value as a parameter.
+accepts `'name'` as a table name. A literal that comes after `=`, `<`,
+`>` or `|` is not a name: no table name can be there. A statement that
+has `USING`, `NATURAL` or a JSON table function and also a literal such
+as `'rtree'` or `'koapp_x'` in another place is refused. Pass such a
+value as a parameter.
 
 ### What open checks
 
