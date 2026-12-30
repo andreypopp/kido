@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::layout::Sort;
-use super::super::multi_group::{self, Groups};
+use super::super::multi_group::{self, Finish, Groups};
 use super::super::{Value, bind_test, label_charge};
 use super::{
     Aggregation, Aggregator, Executable, Field, Filters, Form, Live, Node, Operator, Projection,
@@ -42,6 +42,11 @@ struct Edge {
     kind: JoinKind,
     prior: Column,
     new: usize,
+}
+
+/// The aggregate of an integer column; a real column changes it later.
+fn sum(finish: Finish) -> multi_group::Aggregate {
+    multi_group::Aggregate::Sum(finish)
 }
 
 struct Grouping {
@@ -201,7 +206,9 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
                     .map(|&metric| {
                         Some(match metric {
                             Metric::Count(at) => (column(at)?, multi_group::Aggregate::Count),
-                            Metric::Sum(at) => (column(at)?, multi_group::Aggregate::Sum),
+                            Metric::Sum(at) => (column(at)?, sum(Finish::Sum)),
+                            Metric::Average(at) => (column(at)?, sum(Finish::Average)),
+                            Metric::Total(at) => (column(at)?, sum(Finish::Total)),
                             Metric::Extreme(end, at) => {
                                 (column(at)?, multi_group::Aggregate::Extreme(end))
                             }
@@ -335,8 +342,10 @@ impl Executable {
         let mut grouping = parts.grouping;
         // A sum of reals is its own aggregate, which only the groups run.
         for (column, aggregate) in grouping.iter_mut().flat_map(|group| &mut group.metrics) {
-            if *aggregate == multi_group::Aggregate::Sum && kind(*column)? == Kind::Real {
-                *aggregate = multi_group::Aggregate::RealSum;
+            if let multi_group::Aggregate::Sum(finish) = *aggregate
+                && kind(*column)? == Kind::Real
+            {
+                *aggregate = multi_group::Aggregate::RealSum(finish);
             }
         }
         let sources = inputs.len();
@@ -401,7 +410,7 @@ impl Executable {
             };
             for (flag, reads) in approximate.iter_mut().zip(visible) {
                 if let Some(Field::Metric(at)) = reads.field() {
-                    *flag = metrics.get(at)?.1 == multi_group::Aggregate::RealSum;
+                    *flag = matches!(metrics.get(at)?.1, multi_group::Aggregate::RealSum(_));
                 }
             }
             let aggregator = match metrics.as_slice() {
@@ -409,7 +418,7 @@ impl Executable {
                     sum: None,
                     state: group(),
                 },
-                &[(column, multi_group::Aggregate::Sum)] => Aggregator::Single {
+                &[(column, multi_group::Aggregate::Sum(Finish::Sum))] => Aggregator::Single {
                     sum: Some(column),
                     state: group(),
                 },
