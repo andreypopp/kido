@@ -1,4 +1,4 @@
-use super::{Column, Expr, Kind, Output, ParameterKind, Scope, resolve, spec, sql};
+use super::{Kind, ParameterKind, sql};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Predicate<A> {
@@ -139,25 +139,16 @@ impl<'a> Binder<'a> {
     }
 }
 
-pub(super) fn compile(
-    raw: Vec<sql::Filter<'_>>,
+pub(super) fn compile<'sql, C>(
+    raw: Vec<sql::Filter<'sql>>,
     binder: &mut Binder<'_>,
-    outputs: &[Output],
-    scopes: &mut [Scope<'_>],
-) -> Option<Vec<Predicate<Atom<Column, Operand>>>> {
+    shadowed: impl Fn(bool) -> bool,
+    mut resolve: impl FnMut(sql::Expr<'sql>) -> Option<(C, Kind)>,
+) -> Option<Vec<Predicate<Atom<C, Operand>>>> {
     raw.into_iter()
         .map(|term| {
             term.map(&mut |raw| {
-                let column = resolve(scopes, raw.column)?;
-                if raw.column.qualifier.is_none()
-                    && outputs.iter().any(|out| {
-                        out.name.eq_ignore_ascii_case(raw.column.name)
-                            && out.expr != Expr::Column(column)
-                    })
-                {
-                    return None;
-                }
-                let kind = spec(scopes, column)?.kind;
+                let (column, kind) = resolve(raw.column)?;
                 let expected = match kind {
                     Kind::Text => ParameterKind::Text,
                     Kind::Bool => ParameterKind::Bool,
@@ -175,15 +166,7 @@ pub(super) fn compile(
                                 .then(|| Operand::Text(value.replace("''", "'")));
                         }
                         sql::Value::Bool(value) => {
-                            let name = if value { "true" } else { "false" };
-                            if scopes
-                                .iter()
-                                .flat_map(|scope| &scope.spec.columns)
-                                .any(|column| column.name.eq_ignore_ascii_case(name))
-                                || outputs
-                                    .iter()
-                                    .any(|out| out.name.eq_ignore_ascii_case(name))
-                            {
+                            if shadowed(value) {
                                 return None;
                             }
                             return (kind == Kind::Bool).then_some(Operand::Bool(value));

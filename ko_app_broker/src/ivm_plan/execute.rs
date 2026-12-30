@@ -105,6 +105,21 @@ impl Input {
     }
 }
 
+fn bind_test(test: Test<Operand>, params: &[Value], size: &mut usize) -> Option<Test<Value>> {
+    *size = size.checked_add(128)?;
+    test.map(|operand| {
+        let value = match operand {
+            Operand::Parameter(index) => params.get(index)?.clone(),
+            Operand::Bool(value) => Value::Bool(value),
+            Operand::Integer(value) => Value::Integer(value),
+            Operand::Text(value) => Value::Text(value.into()),
+            Operand::Null => Value::Null,
+        };
+        *size = size.checked_add(64)?.checked_add(text_len(&value))?;
+        Some(value)
+    })
+}
+
 impl Test<Value> {
     fn accepts(&self, value: &Value) -> bool {
         let comparable = |rhs: &Value| *value != Value::Null && *rhs != Value::Null;
@@ -177,7 +192,7 @@ impl Executable {
                 .binary_search(&column.index)
                 .ok()
         };
-        let mut layout = Layout::compile(&plan, slot)?;
+        let mut layout = Layout::compile(&plan, slot, params)?;
         let mut metadata = 0usize;
         let mut base = 2048usize;
         let mut inputs = Vec::new();
@@ -211,18 +226,7 @@ impl Executable {
         for filter in plan.filters {
             let mut size = 0usize;
             let filter = filter.map(&mut |atom| {
-                size = size.checked_add(128)?;
-                let test = atom.test.map(|operand| {
-                    let value = match operand {
-                        Operand::Parameter(index) => params.get(index)?.clone(),
-                        Operand::Bool(value) => Value::Bool(value),
-                        Operand::Integer(value) => Value::Integer(value),
-                        Operand::Text(value) => Value::Text(value.into()),
-                        Operand::Null => Value::Null,
-                    };
-                    size = size.checked_add(64)?.checked_add(text_len(&value))?;
-                    Some(value)
-                })?;
+                let test = bind_test(atom.test, params, &mut size)?;
                 Some(Atom {
                     column: Column {
                         index: slot(atom.column)?,
@@ -266,7 +270,9 @@ impl Executable {
                     .collect::<Option<_>>()?,
             ),
         };
-        let stage_cost = 4096usize.checked_add(layout.width()?.checked_mul(256)?)?;
+        let stage_cost = 4096usize
+            .checked_add(layout.width()?.checked_mul(256)?)?
+            .checked_add(layout.having_cost().checked_mul(2)?)?;
         let columns: Vec<_> = plan.outputs.into_iter().map(|output| output.name).collect();
         for name in &columns {
             metadata = metadata.checked_add(label_charge(name)?)?;
@@ -626,6 +632,7 @@ impl Live {
             &mut delta_space,
             self.plan.stage_cost,
             mode,
+            (self.retained, limits.retained_bytes),
         )?;
         drop(joined);
         drop(chained);

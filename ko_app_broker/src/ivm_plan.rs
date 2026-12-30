@@ -42,6 +42,7 @@ pub struct Plan {
     pub filters: Vec<Predicate<Atom<Column, Operand>>>,
     pub outputs: Vec<Output>,
     pub group_by: Vec<Column>,
+    pub having: Vec<Predicate<Atom<Expr, Operand>>>,
     pub distinct: bool,
     pub order_by: Vec<Order>,
     pub window: Option<Window>,
@@ -91,15 +92,22 @@ pub struct Output {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extreme {
+    Min,
+    Max,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Expr {
     Column(Column),
     Count(Option<Column>),
     Sum(Column),
+    Extreme(Extreme, Column),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Order {
-    pub column: Column,
+    pub expr: Expr,
     pub descending: bool,
     pub nulls_first: bool,
 }
@@ -169,6 +177,49 @@ fn resolve(scopes: &mut [Scope<'_>], col: sql::Column<'_>) -> Option<Column> {
 
 fn spec<'a>(scopes: &[Scope<'a>], column: Column) -> Option<&'a ColumnSpec> {
     scopes.get(column.source)?.spec.columns.get(column.index)
+}
+
+fn resolve_expression(
+    scopes: &mut [Scope<'_>],
+    raw: sql::Expr<'_>,
+    outputs: &[Output],
+) -> Option<Expr> {
+    Some(match raw {
+        sql::Expr::Wildcard(_) => return None,
+        sql::Expr::Direct(column) => {
+            if column.qualifier.is_none()
+                && let Some(alias) = outputs
+                    .iter()
+                    .find(|out| out.name.eq_ignore_ascii_case(column.name))
+            {
+                let physical = scopes
+                    .iter()
+                    .flat_map(|scope| &scope.spec.columns)
+                    .any(|spec| spec.name.eq_ignore_ascii_case(column.name));
+                if physical && alias.expr != Expr::Column(resolve(scopes, column)?) {
+                    return None;
+                }
+                return Some(alias.expr);
+            }
+            Expr::Column(resolve(scopes, column)?)
+        }
+        sql::Expr::Count(None) => Expr::Count(None),
+        sql::Expr::Count(Some(col)) => Expr::Count(Some(resolve(scopes, col)?)),
+        sql::Expr::Sum(col) => {
+            let col = resolve(scopes, col)?;
+            if spec(scopes, col)?.kind != Kind::NonNegativeInteger {
+                return None;
+            }
+            Expr::Sum(col)
+        }
+        sql::Expr::Extreme(end, col) => {
+            let col = resolve(scopes, col)?;
+            if spec(scopes, col)?.kind == Kind::Bool {
+                return None;
+            }
+            Expr::Extreme(end, col)
+        }
+    })
 }
 
 pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> Option<Plan> {
@@ -251,16 +302,7 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
                 }
                 continue;
             }
-            sql::Expr::Direct(col) => Expr::Column(resolve(&mut scopes, col)?),
-            sql::Expr::Count(None) => Expr::Count(None),
-            sql::Expr::Count(Some(col)) => Expr::Count(Some(resolve(&mut scopes, col)?)),
-            sql::Expr::Sum(col) => {
-                let col = resolve(&mut scopes, col)?;
-                if spec(&scopes, col)?.kind != Kind::NonNegativeInteger {
-                    return None;
-                }
-                Expr::Sum(col)
-            }
+            raw => resolve_expression(&mut scopes, raw, &[])?,
         };
         let name = match (raw.alias, expr) {
             (Some(alias), _) => alias,
@@ -271,9 +313,66 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
     }
     let aggregate = outputs
         .iter()
-        .any(|out| matches!(out.expr, Expr::Count(_) | Expr::Sum(_)));
+        .any(|out| !matches!(out.expr, Expr::Column(_)));
     let mut binder = predicate::Binder::new(params);
-    let filters = predicate::compile(parsed.filters, &mut binder, &outputs, &mut scopes)?;
+    let [false_shadowed, true_shadowed] = ["false", "true"].map(|name| {
+        scopes
+            .iter()
+            .flat_map(|scope| &scope.spec.columns)
+            .any(|column| column.name.eq_ignore_ascii_case(name))
+            || outputs
+                .iter()
+                .any(|out| out.name.eq_ignore_ascii_case(name))
+    });
+    let shadowed = |value| if value { true_shadowed } else { false_shadowed };
+    let filters = predicate::compile(parsed.filters, &mut binder, shadowed, |raw| {
+        let sql::Expr::Direct(raw) = raw else {
+            return None;
+        };
+        let column = resolve(&mut scopes, raw)?;
+        if raw.qualifier.is_none()
+            && outputs.iter().any(|out| {
+                out.name.eq_ignore_ascii_case(raw.name) && out.expr != Expr::Column(column)
+            })
+        {
+            return None;
+        }
+        Some((column, spec(&scopes, column)?.kind))
+    })?;
+    let shadows = |raw: sql::Column<'_>, column| {
+        raw.qualifier.is_none()
+            && outputs.iter().any(|out| {
+                out.name.eq_ignore_ascii_case(raw.name) && out.expr != Expr::Column(column)
+            })
+    };
+    let mut group_by = Vec::new();
+    for raw in parsed.group {
+        let column = resolve(&mut scopes, raw)?;
+        if group_by.contains(&column) || shadows(raw, column) {
+            return None;
+        }
+        group_by.push(column);
+    }
+    if (aggregate || !group_by.is_empty())
+        && outputs
+            .iter()
+            .any(|out| matches!(out.expr, Expr::Column(col) if !group_by.contains(&col)))
+    {
+        return None;
+    }
+    if !parsed.having.is_empty() && !aggregate && group_by.is_empty() {
+        return None;
+    }
+    let having = predicate::compile(parsed.having, &mut binder, shadowed, |raw| {
+        let expr = resolve_expression(&mut scopes, raw, &outputs)?;
+        let kind = match expr {
+            Expr::Column(column) if group_by.contains(&column) => spec(&scopes, column)?.kind,
+            Expr::Column(_) => return None,
+            Expr::Count(_) | Expr::Sum(_) => Kind::NonNegativeInteger,
+            Expr::Extreme(_, column) => spec(&scopes, column)?.kind,
+        };
+        Some((expr, kind))
+    })?;
     let mut bound = |value| match value {
         sql::Value::Int(value) => Some(WindowValue::Constant(usize::try_from(value).ok()?)),
         _ => {
@@ -302,45 +401,32 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
     if !binder.complete() {
         return None;
     }
-    let shadows = |raw: sql::Column<'_>, column| {
-        raw.qualifier.is_none()
-            && outputs.iter().any(|out| {
-                out.name.eq_ignore_ascii_case(raw.name) && out.expr != Expr::Column(column)
-            })
-    };
-    let mut group_by = Vec::new();
-    for raw in parsed.group {
-        let column = resolve(&mut scopes, raw)?;
-        if group_by.contains(&column) || shadows(raw, column) {
-            return None;
-        }
-        group_by.push(column);
-    }
-    if (aggregate || !group_by.is_empty())
-        && outputs
-            .iter()
-            .any(|out| matches!(out.expr, Expr::Column(col) if !group_by.contains(&col)))
-    {
-        return None;
-    }
     let mut order_by = Vec::new();
     for raw in parsed.order {
-        let column = resolve(&mut scopes, raw.column)?;
-        if shadows(raw.column, column) || (!group_by.is_empty() && !group_by.contains(&column)) {
-            return None;
+        let expr = resolve_expression(&mut scopes, raw.expr, &outputs)?;
+        match expr {
+            Expr::Column(column)
+                if (aggregate || !group_by.is_empty()) && !group_by.contains(&column) =>
+            {
+                return None;
+            }
+            Expr::Column(_) => (),
+            _ if !aggregate && group_by.is_empty() => return None,
+            _ => (),
         }
         order_by.push(Order {
-            column,
+            expr,
             descending: raw.descending,
             nulls_first: raw.nulls_first,
         });
     }
-    let ordered = |col| order_by.iter().any(|term| term.column == col);
+    let ordered = |col| order_by.iter().any(|term| term.expr == Expr::Column(col));
     let total = if aggregate && group_by.is_empty() {
-        order_by.is_empty()
+        true
     } else if parsed.distinct {
-        let projected = |col| outputs.iter().any(|out| out.expr == Expr::Column(col));
-        order_by.iter().all(|term| projected(term.column))
+        order_by
+            .iter()
+            .all(|term| outputs.iter().any(|out| out.expr == term.expr))
             && outputs
                 .iter()
                 .all(|out| matches!(out.expr, Expr::Column(col) if ordered(col)))
@@ -382,6 +468,7 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
         filters,
         outputs,
         group_by,
+        having,
         distinct: parsed.distinct,
         order_by,
         window,

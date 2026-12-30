@@ -1,4 +1,8 @@
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::print_stdout,
+    reason = "the timing table is the output of this benchmark"
+)]
 
 use std::{hint::black_box, time::Instant};
 
@@ -34,7 +38,7 @@ struct Document {
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Identity,
-    LowerCase,
+    Lower,
     Numeric,
     CoalesceLike,
     Json,
@@ -44,7 +48,7 @@ impl Case {
     fn sql(self) -> (&'static str, &'static str, usize) {
         match self {
             Self::Identity => ("SELECT ?1", "SELECT id FROM captured WHERE id=?1", 1),
-            Self::LowerCase => (
+            Self::Lower => (
                 "SELECT CASE WHEN ?2 >= 0 THEN lower(?1) ELSE ?1 END",
                 "SELECT CASE WHEN amount >= 0 THEN lower(label) ELSE label END FROM captured WHERE id=?1",
                 2,
@@ -71,7 +75,7 @@ impl Case {
         let get = |row: &rusqlite::Row<'_>| row.get(0);
         match self {
             Self::Identity => stmt.query_row([row.id], get),
-            Self::LowerCase => stmt.query_row(params![row.label, row.amount], get),
+            Self::Lower => stmt.query_row(params![row.label, row.amount], get),
             Self::Numeric => stmt.query_row([row.amount], get),
             Self::CoalesceLike => stmt.query_row([row.label], get),
             Self::Json => stmt.query_row([row.doc], get),
@@ -82,7 +86,7 @@ impl Case {
     fn rust(self, row: &Captured) -> Value {
         match self {
             Self::Identity => Value::Integer(row.id),
-            Self::LowerCase => row.label.map_or(Value::Null, |label| {
+            Self::Lower => row.label.map_or(Value::Null, |label| {
                 Value::Text(if row.amount.is_some_and(|amount| amount >= 0) {
                     label.to_ascii_lowercase()
                 } else {
@@ -237,7 +241,7 @@ fn sqlite_scalars() {
     println!("case,mode,batch_rows,binds/row,CPU,wall");
     for case in [
         Case::Identity,
-        Case::LowerCase,
+        Case::Lower,
         Case::Numeric,
         Case::CoalesceLike,
         Case::Json,

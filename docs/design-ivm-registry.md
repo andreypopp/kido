@@ -111,12 +111,14 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   from the new table with one from an earlier input. Use equality and
   the same column kind. Give the inputs different names. A self-join
   needs aliases.
-- Select columns, `*`, `alias.*`, `COUNT(*)`, `COUNT(column)` or
-  `SUM(column)`. Expand `*` in source order. Within each source, use
-  the order of the columns in the verified SQLite table. A sum
-  needs a nonnegative integer column. A query can combine several
-  counts and sums. Use `AS` for aliases. With grouping, select only
-  group columns and aggregates. A global aggregate has no order clause.
+- Select columns, `*`, `alias.*`, `COUNT(*)`, `COUNT(column)`,
+  `SUM(column)`, `MIN(column)` or `MAX(column)`. Expand `*` in source
+  order. Within each source, use the order of the columns in the
+  verified SQLite table. A sum needs a nonnegative integer column. A
+  minimum or maximum needs a text or nonnegative integer column. A
+  query can combine several aggregates. An aggregate with `DISTINCT`
+  uses SQLite. Use `AS` for aliases. With grouping, select only group
+  columns and aggregates. A global aggregate has at most one row.
   `DISTINCT` applies only to a projection without grouping or aggregates.
 - Combine `WHERE` terms with `AND`, `OR` and up to 16 levels of
   parentheses. Compare a column to a value with `=`, `==`, `!=`, `<>`,
@@ -126,18 +128,26 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   single quotes for a quote inside a text literal. Non-null values must
   match the column kind. Real values, conversions between kinds and
   general negation use SQLite.
+- With grouping or an aggregate output, `HAVING` accepts the same terms
+  as `WHERE`. A term can test a group column, an aggregate or an alias
+  of one. The aggregate need not be in the output. Compare counts and
+  sums only with integers or `NULL`. A minimum or maximum has the kind
+  of its column. If a name is both a source column
+  and the alias of a different output, the query uses SQLite. Groups
+  that `HAVING` hides still count against the state limits.
 - Supply a total order. For one table, include its primary key. For
   joins, include all input primary keys. For a single inner join, the
   primary key of one side suffices when the join uses the primary key
   on the other side. For a single left join, the left primary key
   suffices when the right join column is its primary key. For grouped
-  output, order by all group columns and no other columns. For
+  output, include all group columns. The order can also use aggregates
+  or their aliases, and an aggregate need not be in the output. For
   `DISTINCT`, the order columns must be exactly the selected columns.
   Order terms can specify direction and null placement.
 - With a total `ORDER BY`, use `LIMIT` with an optional `OFFSET`.
   Supply integers from 0 to 10,000 as constants or parameters. In
   `LIMIT offset, count`, the offset comes first. Bind `?` parameters
-  in the order they occur, starting with the `WHERE` clause. The
+  in the order they occur: `WHERE`, `HAVING`, then the window. The
   entire ordered result, including the rows before and after the
   visible window, must fit the incremental result limits.
 

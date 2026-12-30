@@ -1,4 +1,4 @@
-use super::{Atom, Comparison, Predicate, Test};
+use super::{Atom, Comparison, Extreme, Predicate, Test};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token<'a> {
@@ -150,6 +150,7 @@ pub(super) enum Expr<'a> {
     Direct(Column<'a>),
     Count(Option<Column<'a>>),
     Sum(Column<'a>),
+    Extreme(Extreme, Column<'a>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,11 +184,11 @@ pub(super) enum Value<'a> {
     Text(&'a str),
 }
 
-pub(super) type Filter<'a> = Predicate<Atom<Column<'a>, Value<'a>>>;
+pub(super) type Filter<'a> = Predicate<Atom<Expr<'a>, Value<'a>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Order<'a> {
-    pub column: Column<'a>,
+    pub expr: Expr<'a>,
     pub descending: bool,
     pub nulls_first: bool,
 }
@@ -200,6 +201,7 @@ pub(super) struct Select<'a> {
     pub joins: Vec<Join<'a>>,
     pub filters: Vec<Filter<'a>>,
     pub group: Vec<Column<'a>>,
+    pub having: Vec<Filter<'a>>,
     pub order: Vec<Order<'a>>,
     pub window: Option<Window<'a>>,
 }
@@ -260,6 +262,7 @@ impl<'a> Parser<'a> {
                     "NOT",
                     "IN",
                     "GROUP",
+                    "HAVING",
                     "BY",
                     "ORDER",
                     "LIMIT",
@@ -324,6 +327,16 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn predicate(&mut self, keyword: &str) -> Option<Vec<Filter<'a>>> {
+        if !self.keyword(keyword) {
+            return Some(Vec::new());
+        }
+        Some(match self.or(0)? {
+            Predicate::And(terms) => terms,
+            term => vec![term],
+        })
+    }
+
     fn or(&mut self, depth: usize) -> Option<Filter<'a>> {
         let first = self.and(depth)?;
         if !self.keyword("OR") {
@@ -360,7 +373,7 @@ impl<'a> Parser<'a> {
             let term = self.or(depth.checked_add(1)?)?;
             return self.take(Token::Close).then_some(term);
         }
-        let column = self.column()?;
+        let (column, _) = self.expression()?;
         let test = if self.keyword("IS") {
             let negated = self.keyword("NOT");
             self.keyword("NULL").then_some(())?;
@@ -413,6 +426,15 @@ impl<'a> Parser<'a> {
                 label: None,
             });
         }
+        let (expr, label) = self.expression()?;
+        Some(Projection {
+            expr,
+            alias: self.alias()?,
+            label,
+        })
+    }
+
+    fn expression(&mut self) -> Option<(Expr<'a>, Option<&'a str>)> {
         let mut label = None;
         let expr = if self
             .tokens
@@ -421,22 +443,26 @@ impl<'a> Parser<'a> {
             .is_some_and(|(token, _)| *token == Token::Open)
         {
             let start = self.tokens.as_slice().first()?.1;
-            let count = if self.keyword("COUNT") {
-                true
-            } else if self.keyword("SUM") {
-                false
+            let extreme = if self.keyword("MIN") {
+                Some(Extreme::Min)
+            } else if self.keyword("MAX") {
+                Some(Extreme::Max)
             } else {
-                return None;
+                None
             };
+            let count = extreme.is_none() && self.keyword("COUNT");
+            if extreme.is_none() && !count && !self.keyword("SUM") {
+                return None;
+            }
             self.take(Token::Open);
-            let expr = if count {
-                Expr::Count(if self.take(Token::Star) {
-                    None
-                } else {
-                    Some(self.column()?)
-                })
-            } else {
+            let expr = if let Some(end) = extreme {
+                Expr::Extreme(end, self.column()?)
+            } else if !count {
                 Expr::Sum(self.column()?)
+            } else if self.take(Token::Star) {
+                Expr::Count(None)
+            } else {
+                Expr::Count(Some(self.column()?))
             };
             let end = self.tokens.as_slice().first()?.1.strip_prefix(')')?;
             label = start.get(..start.len().checked_sub(end.len())?);
@@ -444,15 +470,11 @@ impl<'a> Parser<'a> {
         } else {
             Expr::Direct(self.column()?)
         };
-        Some(Projection {
-            expr,
-            alias: self.alias()?,
-            label,
-        })
+        Some((expr, label))
     }
 
     fn order(&mut self) -> Option<Order<'a>> {
-        let column = self.column()?;
+        let (expr, _) = self.expression()?;
         let descending = self.keyword("DESC");
         if !descending {
             self.keyword("ASC");
@@ -469,7 +491,7 @@ impl<'a> Parser<'a> {
             !descending
         };
         Some(Order {
-            column,
+            expr,
             descending,
             nulls_first,
         })
@@ -519,14 +541,7 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
             rhs,
         });
     }
-    let filters = if p.keyword("WHERE") {
-        match p.or(0)? {
-            Predicate::And(terms) => terms,
-            term => vec![term],
-        }
-    } else {
-        Vec::new()
-    };
+    let filters = p.predicate("WHERE")?;
     let mut group = Vec::new();
     if p.keyword("GROUP") {
         p.keyword("BY").then_some(())?;
@@ -537,6 +552,7 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
             }
         }
     }
+    let having = p.predicate("HAVING")?;
     let mut order = Vec::new();
     if p.keyword("ORDER") {
         p.keyword("BY").then_some(())?;
@@ -573,6 +589,7 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
         joins,
         filters,
         group,
+        having,
         order,
         window,
     })
