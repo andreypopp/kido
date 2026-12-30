@@ -620,8 +620,7 @@ pub fn run(
             poll.turn(Mode::Wait, &mut events)?;
         }
     })();
-    let abort = data.abort_all();
-    drop(data);
+    let abort = data.close();
     let pool_close = pool.close();
     let close = database.close();
     if abort.and(pool_close).and(close).and(action)? {
@@ -1450,7 +1449,7 @@ mod tests {
         File::open(project.state()).unwrap().try_lock().unwrap();
     }
 
-    fn fill_output(stream: &UnixStream) {
+    pub(super) fn fill_output(stream: &UnixStream) {
         stream.set_nonblocking(true).unwrap();
         let end = until(Duration::from_secs(2)).unwrap();
         let mut queue = Queue::new(vec![b'x'; RECORD_LIMIT]);
