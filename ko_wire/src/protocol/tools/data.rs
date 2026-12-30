@@ -1,0 +1,765 @@
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::io;
+use std::marker::PhantomData;
+use std::num::NonZeroU64;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::de::{Error, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use super::{MAX_FRAME_BYTES, present};
+
+const KIB: usize = 1024;
+const MIB: usize = 1024 * KIB;
+const MAX_COLUMNS: usize = 128;
+const MAX_ROWS: usize = 10_000;
+const MAX_CELLS: usize = 250_000;
+const MAX_BATCH: usize = 32;
+const RESULT_BYTES: usize = 8 * MIB;
+const BATCH_INPUT_BYTES: usize = 8 * MIB;
+const MAX_PARAMS: usize = 256;
+
+fn bounded<'de, D, T, const LIMIT: usize>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Bounded<T, const LIMIT: usize>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de> for Bounded<T, LIMIT> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "a list of at most {LIMIT} entries")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut list = Vec::new();
+            while list.len() < LIMIT {
+                let Some(item) = seq.next_element()? else {
+                    return Ok(list);
+                };
+                list.push(item);
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(A::Error::custom("too many entries"));
+            }
+            Ok(list)
+        }
+    }
+
+    deserializer.deserialize_seq(Bounded::<T, LIMIT>(PhantomData))
+}
+
+fn compact_fits(value: &impl Serialize, limit: usize) -> bool {
+    struct Budget(usize);
+
+    impl io::Write for Budget {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(data.len())
+                .ok_or_else(|| io::Error::other("data byte limit"))?;
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    serde_json::to_writer(Budget(limit), value).is_ok()
+}
+
+fn canonical_unsigned(value: &str) -> bool {
+    value == "0"
+        || (!value.starts_with('0')
+            && !value.is_empty()
+            && value.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn identifier(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    value.len() <= 63
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+macro_rules! token {
+    ($name:ident) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(NonZeroU64);
+
+        impl TryFrom<String> for $name {
+            type Error = &'static str;
+
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                if canonical_unsigned(&value) {
+                    value.parse().map(Self).map_err(|_| "invalid data token")
+                } else {
+                    Err("invalid data token")
+                }
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0.to_string()
+            }
+        }
+
+        impl From<NonZeroU64> for $name {
+            fn from(value: NonZeroU64) -> Self {
+                Self(value)
+            }
+        }
+
+        impl From<$name> for NonZeroU64 {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+
+        impl JsonSchema for $name {
+            fn schema_name() -> Cow<'static, str> {
+                stringify!($name).into()
+            }
+
+            fn json_schema(_: &mut SchemaGenerator) -> Schema {
+                json_schema!({"type":"string","pattern":"^[1-9][0-9]{0,19}$"})
+            }
+        }
+    };
+}
+
+token!(Watch);
+token!(Version);
+token!(Key);
+checked!(
+    RowCount,
+    String,
+    |s: &String| s.parse::<i64>().is_ok() && canonical_unsigned(s),
+    json_schema!({"type":"string","pattern":"^(0|[1-9][0-9]{0,18})$"}),
+    Debug
+);
+checked!(
+    Integer,
+    String,
+    |s: &String| s.parse::<i64>().is_ok()
+        && (canonical_unsigned(s)
+            || s.strip_prefix('-')
+                .is_some_and(|s| s != "0" && canonical_unsigned(s))),
+    json_schema!({"type":"string","pattern":"^(0|-?[1-9][0-9]{0,18})$"}),
+    Debug
+);
+checked!(
+    Real,
+    String,
+    |s: &String| s.len() == 16
+        && s.bytes().all(super::lower_hex)
+        && u64::from_str_radix(s, 16).is_ok_and(|bits| f64::from_bits(bits).is_finite()),
+    json_schema!({"type":"string","pattern":"^(?![7f]ff)[0-9a-f]{16}$"}),
+    Debug
+);
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Cell {
+    Null {},
+    Bool { value: bool },
+    Text { value: String },
+    Integer { value: Integer },
+    Real { value: Real },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectType {
+    Object,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum StringFormat {
+    Uuid,
+    DateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FieldType {
+    Boolean {},
+    Integer {},
+    String {
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "StringFormat")]
+        format: Option<StringFormat>,
+        #[serde(
+            rename = "minLength",
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "i32", range(min = 0))]
+        min_length: Option<i32>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        pattern: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NullType {
+    Null {},
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NullableField {
+    ValueFirst(FieldType, NullType),
+    NullFirst(NullType, FieldType),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Field {
+    Value(FieldType),
+    Nullable {
+        #[serde(rename = "anyOf")]
+        any_of: NullableField,
+    },
+}
+
+impl Field {
+    fn valid(&self) -> bool {
+        let kind = match self {
+            Self::Value(kind)
+            | Self::Nullable {
+                any_of: NullableField::ValueFirst(kind, _) | NullableField::NullFirst(_, kind),
+            } => kind,
+        };
+        !matches!(kind, FieldType::String { min_length: Some(length), .. } if *length < 0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectSchema {
+    #[serde(rename = "type")]
+    pub kind: ObjectType,
+    pub properties: BTreeMap<String, Field>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_COLUMNS>")]
+    pub required: Vec<String>,
+    #[serde(rename = "additionalProperties")]
+    pub additional_properties: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub name: String,
+    pub schema: ObjectSchema,
+}
+
+impl Definition {
+    fn valid(&self) -> bool {
+        let schema = &self.schema;
+        identifier(&self.name)
+            && !schema.additional_properties
+            && !schema.properties.is_empty()
+            && schema.properties.len() <= MAX_COLUMNS
+            && schema
+                .properties
+                .iter()
+                .all(|(name, field)| identifier(name) && field.valid())
+            && schema.required.len() <= MAX_COLUMNS
+            && unique(schema.required.iter())
+            && schema
+                .required
+                .iter()
+                .all(|name| schema.properties.contains_key(name))
+            && compact_fits(self, 32 * KIB)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Statement {
+    pub sql: String,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_PARAMS>")]
+    pub params: Vec<Cell>,
+}
+
+impl Statement {
+    fn charge(&self) -> Option<usize> {
+        if self.sql.len() > 64 * KIB || self.params.len() > MAX_PARAMS {
+            return None;
+        }
+        let params = self.params.iter().fold(0usize, |total, cell| {
+            total.saturating_add(16).saturating_add(text_bytes(cell))
+        });
+        (params <= MIB).then_some(
+            32usize
+                .saturating_add(self.sql.len())
+                .saturating_add(params),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Row(#[serde(deserialize_with = "bounded::<_, _, MAX_COLUMNS>")] pub Vec<Cell>);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Query {
+    #[serde(deserialize_with = "bounded::<_, _, MAX_COLUMNS>")]
+    pub columns: Vec<String>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
+    pub rows: Vec<Row>,
+    pub row_count: RowCount,
+}
+
+fn text_bytes(cell: &Cell) -> usize {
+    match cell {
+        Cell::Text { value } => value.len(),
+        _ => 0,
+    }
+}
+
+fn columns_valid(columns: &[String]) -> bool {
+    columns.len() <= MAX_COLUMNS
+        && unique(columns.iter())
+        && columns.iter().all(|column| column.len() <= 256)
+}
+
+fn result_charge<'a>(columns: &[String], rows: impl Iterator<Item = &'a Row>) -> usize {
+    let base = columns.iter().fold(0usize, |total, column| {
+        total
+            .saturating_add(32)
+            .saturating_add(column.len().saturating_mul(6))
+    });
+    rows.fold(base, |total, Row(row)| {
+        row.iter().fold(total.saturating_add(32), |total, cell| {
+            total
+                .saturating_add(32)
+                .saturating_add(text_bytes(cell).saturating_mul(6))
+        })
+    })
+}
+
+fn rows_fit<'a>(mut rows: impl ExactSizeIterator<Item = &'a Row>, width: usize) -> bool {
+    rows.len() <= MAX_ROWS
+        && width <= MAX_COLUMNS
+        && rows.len().saturating_mul(width) <= MAX_CELLS
+        && rows.all(|row| row.0.len() == width)
+}
+
+fn unique<T: Eq + std::hash::Hash>(mut entries: impl Iterator<Item = T>) -> bool {
+    let mut seen = HashSet::new();
+    entries.all(|entry| seen.insert(entry))
+}
+
+fn batch_fits<T>(entries: &[T], mut budget: usize, charge: impl Fn(&T) -> Option<usize>) -> bool {
+    !entries.is_empty()
+        && entries.len() <= MAX_BATCH
+        && entries.iter().all(|entry| {
+            let Some(left) = charge(entry).and_then(|charge| budget.checked_sub(charge)) else {
+                return false;
+            };
+            budget = left;
+            true
+        })
+}
+
+impl Query {
+    fn charge(&self) -> Option<usize> {
+        if !columns_valid(&self.columns)
+            || !(if self.columns.is_empty() {
+                self.rows.is_empty()
+            } else {
+                self.row_count.as_ref() == &self.rows.len().to_string()
+                    && rows_fit(self.rows.iter(), self.columns.len())
+            })
+        {
+            return None;
+        }
+        let charge = result_charge(&self.columns, self.rows.iter());
+        (charge <= RESULT_BYTES).then_some(charge)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub key: Key,
+    pub row: Row,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Put {
+    pub key: Key,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Key")]
+    pub after: Option<Key>,
+    pub row: Row,
+}
+
+macro_rules! data_enum {
+    ($name:ident, $remote:literal { $($variant:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }),* $(,)? }) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+        #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+        pub enum $name { $($variant { $($(#[$attr])* $field: $ty),* }),* }
+
+        impl $name {
+            pub fn validate(&self) -> Result<(), &'static str> {
+                if self.valid() && compact_fits(self, MAX_FRAME_BYTES - 64 * KIB) {
+                    Ok(())
+                } else {
+                    Err("invalid data payload")
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize, JsonSchema)]
+                #[serde(remote = $remote, tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+                enum Unchecked { $($variant { $($(#[$attr])* $field: $ty),* }),* }
+                let unchecked = Unchecked::deserialize(deserializer)?;
+                unchecked.validate().map_err(D::Error::custom)?;
+                Ok(unchecked)
+            }
+        }
+    };
+}
+
+data_enum!(Operation, "Operation" {
+    Define { definition: Definition },
+    Execute { statement: Statement },
+    ExecuteBatch {
+        #[serde(deserialize_with = "bounded::<_, _, MAX_BATCH>")]
+        statements: Vec<Statement>,
+    },
+    Watch { statement: Statement },
+    Next {
+        watch: Watch,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Version")]
+        after: Option<Version>,
+    },
+    Unwatch { watch: Watch },
+});
+
+impl Operation {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Define { definition } => definition.valid(),
+            Self::Execute { statement } | Self::Watch { statement } => statement.charge().is_some(),
+            Self::ExecuteBatch { statements } => {
+                batch_fits(statements, BATCH_INPUT_BYTES, Statement::charge)
+            }
+            Self::Next { .. } | Self::Unwatch { .. } => true,
+        }
+    }
+
+    pub fn matches(&self, outcome: &Outcome) -> bool {
+        match self {
+            Self::Define { .. } => matches!(outcome, Outcome::Defined {}),
+            Self::Execute { .. } => matches!(outcome, Outcome::Executed { .. }),
+            Self::ExecuteBatch { .. } => matches!(outcome, Outcome::Batch { .. }),
+            Self::Watch { .. } => matches!(outcome, Outcome::Reset { .. }),
+            Self::Next { .. } => matches!(
+                outcome,
+                Outcome::Reset { .. } | Outcome::Patch { .. } | Outcome::Idle { .. }
+            ),
+            Self::Unwatch { .. } => matches!(outcome, Outcome::Unwatched { .. }),
+        }
+    }
+}
+
+data_enum!(Outcome, "Outcome" {
+    Defined {},
+    Executed { result: Query },
+    Batch {
+        #[serde(deserialize_with = "bounded::<_, _, MAX_BATCH>")]
+        results: Vec<Query>,
+    },
+    Reset {
+        watch: Watch,
+        version: Version,
+        #[serde(deserialize_with = "bounded::<_, _, MAX_COLUMNS>")]
+        columns: Vec<String>,
+        #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
+        items: Vec<Item>,
+    },
+    Patch {
+        watch: Watch,
+        from: Version,
+        to: Version,
+        #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
+        remove: Vec<Key>,
+        #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
+        put: Vec<Put>,
+    },
+    Idle { watch: Watch, version: Version },
+    Unwatched { watch: Watch },
+});
+
+impl Outcome {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Defined {} | Self::Idle { .. } | Self::Unwatched { .. } => true,
+            Self::Executed { result } => result.charge().is_some(),
+            Self::Batch { results } => batch_fits(results, RESULT_BYTES, Query::charge),
+            Self::Reset { columns, items, .. } => {
+                columns_valid(columns)
+                    && rows_fit(items.iter().map(|item| &item.row), columns.len())
+                    && unique(items.iter().map(|item| item.key))
+                    && result_charge(columns, items.iter().map(|item| &item.row)) <= RESULT_BYTES
+            }
+            Self::Patch {
+                from,
+                to,
+                remove,
+                put,
+                ..
+            } => {
+                if from.0.get().checked_add(1) != Some(to.0.get())
+                    || remove.len() > MAX_ROWS
+                    || !rows_fit(
+                        put.iter().map(|put| &put.row),
+                        put.first().map_or(0, |put| put.row.0.len()),
+                    )
+                {
+                    return false;
+                }
+                let mut removed: HashSet<_> = remove.iter().copied().collect();
+                let mut pending: HashSet<_> = put.iter().map(|put| put.key).collect();
+                let mut predecessors = HashSet::new();
+                removed.len() == remove.len()
+                    && pending.len() == put.len()
+                    && put.iter().all(|put| {
+                        let after = put.after;
+                        if !predecessors.insert(after)
+                            || after
+                                .is_some_and(|key| pending.contains(&key) || removed.contains(&key))
+                        {
+                            return false;
+                        }
+                        pending.remove(&put.key);
+                        removed.remove(&put.key);
+                        true
+                    })
+                    && result_charge(&[], put.iter().map(|put| &put.row)) <= RESULT_BYTES
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cell, Operation, Outcome, Query, Row, RowCount, Statement, Version, Watch};
+    use crate::protocol::decode;
+    use serde::{Deserialize, Serialize, de::DeserializeOwned};
+    use serde_json::{Value, json};
+    use std::num::NonZeroU64;
+
+    #[derive(Deserialize)]
+    struct Shape {
+        label: String,
+        valid: bool,
+        value: Value,
+    }
+
+    #[derive(Deserialize)]
+    struct Match {
+        label: String,
+        matches: bool,
+        operation: Value,
+        result: Value,
+    }
+
+    #[derive(Deserialize)]
+    struct Vectors {
+        operations: Vec<Shape>,
+        results: Vec<Shape>,
+        matches: Vec<Match>,
+    }
+
+    fn check_shapes<T: Serialize + DeserializeOwned>(cases: Vec<Shape>) {
+        for Shape {
+            label,
+            valid,
+            value,
+        } in cases
+        {
+            let decoded = decode::<T>(&serde_json::to_vec(&value).unwrap());
+            assert_eq!(
+                decoded.is_ok(),
+                valid,
+                "{label}: {:?}",
+                decoded.as_ref().err()
+            );
+            if let Ok(decoded) = decoded {
+                assert_eq!(serde_json::to_value(decoded).unwrap(), value, "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_vectors() {
+        let vectors: Vectors =
+            serde_json::from_str(include_str!("../../../../webview/app/tools/data-wire.json"))
+                .unwrap();
+        check_shapes::<Operation>(vectors.operations);
+        check_shapes::<Outcome>(vectors.results);
+        for Match {
+            label,
+            matches,
+            operation,
+            result,
+        } in vectors.matches
+        {
+            let operation: Operation = decode(&serde_json::to_vec(&operation).unwrap()).unwrap();
+            let result: Outcome = decode(&serde_json::to_vec(&result).unwrap()).unwrap();
+            assert_eq!(operation.matches(&result), matches, "{label}");
+        }
+    }
+
+    #[test]
+    fn tokens_use_numeric_order_and_values() {
+        let early = Version::try_from("2".to_owned()).unwrap();
+        let late = Version::try_from("10".to_owned()).unwrap();
+        assert_eq!(early.cmp(&late), std::cmp::Ordering::Less);
+        assert_eq!(NonZeroU64::from(late).get(), 10);
+        let watch = Watch::try_from("18446744073709551615".to_owned()).unwrap();
+        assert_eq!(NonZeroU64::from(watch).get(), u64::MAX);
+    }
+
+    #[test]
+    fn parameter_budgets() {
+        let exact = "é".repeat((super::MIB - 16) / 2);
+        for (text, valid) in [(exact.clone(), true), (exact + "x", false)] {
+            let op = json!({"type":"execute", "statement":{"sql":"SELECT ?", "params":[{"type":"text", "value":text}]}});
+            assert_eq!(
+                decode::<Operation>(&serde_json::to_vec(&op).unwrap()).is_ok(),
+                valid
+            );
+        }
+        for (len, valid) in [(256, true), (257, false)] {
+            let op = json!({"type":"execute", "statement":{"sql":"SELECT ?", "params":vec![json!({"type":"null"}); len]}});
+            assert_eq!(
+                decode::<Operation>(&serde_json::to_vec(&op).unwrap()).is_ok(),
+                valid
+            );
+        }
+    }
+
+    #[test]
+    fn result_accounting() {
+        let text = "x".repeat((super::RESULT_BYTES - 172) / 6);
+        for (name, valid) in [("é", true), ("éx", false)] {
+            let result = json!({"type":"executed", "result":{"columns":[name], "rows":[[{"type":"text", "value":text}], [{"type":"null"}]], "row_count":"2"}});
+            assert_eq!(
+                decode::<Outcome>(&serde_json::to_vec(&result).unwrap()).is_ok(),
+                valid
+            );
+        }
+    }
+
+    #[test]
+    fn batch_accounting() {
+        let small = Query {
+            columns: vec!["x".into()],
+            rows: vec![Row(vec![Cell::Null {}]); 6000],
+            row_count: RowCount::try_from("6000".to_owned()).unwrap(),
+        };
+        let outcome = Outcome::Batch {
+            results: vec![small.clone(), small],
+        };
+        assert_eq!(
+            decode::<Outcome>(&serde_json::to_vec(&outcome).unwrap()).unwrap(),
+            outcome
+        );
+
+        let large = Query {
+            columns: vec!["x".into()],
+            rows: vec![Row(vec![Cell::Text {
+                value: "x".repeat(700_000),
+            }])],
+            row_count: RowCount::try_from("1".to_owned()).unwrap(),
+        };
+        assert_eq!(
+            Outcome::Executed {
+                result: large.clone()
+            }
+            .validate(),
+            Ok(())
+        );
+        let outcome = Outcome::Batch {
+            results: vec![large.clone(), large],
+        };
+        assert_eq!(outcome.validate(), Err("invalid data payload"));
+        assert_eq!(
+            decode::<Outcome>(&serde_json::to_vec(&outcome).unwrap()).ok(),
+            None
+        );
+    }
+
+    #[test]
+    fn validation_rejects_malformed_outbound_data() {
+        let query = |rows: Vec<Row>| Query {
+            columns: vec!["x".into()],
+            row_count: RowCount::try_from(rows.len().to_string()).unwrap(),
+            rows,
+        };
+        for result in [
+            query(vec![Row(vec![])]),
+            query(vec![Row(vec![Cell::Null {}]); 10_001]),
+        ] {
+            assert_eq!(
+                Outcome::Executed { result }.validate(),
+                Err("invalid data payload")
+            );
+        }
+        let statement = Statement {
+            sql: "SELECT ?".into(),
+            params: vec![Cell::Text {
+                value: "\0".repeat(super::MIB - 16),
+            }],
+        };
+        assert_eq!(
+            Operation::Execute {
+                statement: statement.clone()
+            }
+            .validate(),
+            Ok(())
+        );
+        assert_eq!(
+            Operation::ExecuteBatch {
+                statements: vec![statement; 3]
+            }
+            .validate(),
+            Err("invalid data payload")
+        );
+    }
+}
