@@ -266,3 +266,42 @@ before it creates the copy. `TopK::step_bounded` charges each different
 pair of sort key and row that it visits, once for the old window and
 once for the new one. This includes the pairs that `OFFSET` skips. If
 either budget runs out, the state does not change.
+
+## Outer joins with a condition
+
+`OuterJoin` maintains `LEFT`, `RIGHT` and `FULL` joins with an equality
+key and an additional `ON` condition. A left row can have right rows with
+the same key and still have no match, because the condition is not true
+for any of them. For each row of a side that the join preserves, the
+index keeps the total number of matching copies on the other side. The
+row appears with nulls if and only if this number is zero.
+
+A step visits the same pairs as an inner join. For an existing row, it
+adds the change of its matches. For a new row, it counts all matches.
+It then compares the old and the new number, so a step that replaces the
+only match does not emit a row with nulls. A chain of an inner join, a
+filter and an anti-join gives the same result, but keeps each preserved
+row a second time.
+
+A key of `None` matches nothing. If the join preserves its side, the row
+appears with nulls. Without an equality in `ON`, use one constant key.
+The step then visits all pairs of changed rows with the other input, and
+the budget limits this work.
+
+The condition must be true, not unknown, for a match. It must always give
+the same answer for the same two rows. For a pair that the step retracts, the
+condition gets the old rows, so it must not read current data. If both
+sides change, it can also get a new left row with an old right row that
+never occurred in one snapshot. The changes of such a pair cancel, but
+an error from the condition still fails the step. The condition can
+return an error type of the caller, for example a storage failure that
+must not lead to a fallback. Do not apply an `ON` condition to
+the input of a side that the join preserves: a row that fails it must
+still appear with nulls. A condition on only the right input can filter
+that input before a `LEFT` join, but not before a `FULL` join. Apply
+`WHERE` to the output of the join.
+
+The budget charges each visited pair before it evaluates the condition,
+including pairs that do not match. For each key, it also charges each
+row whose copies with nulls change, even if the changes of two keys
+cancel. If the step fails, the state does not change.
