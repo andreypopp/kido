@@ -113,9 +113,9 @@ fn function_allowed(name: &str, mode: Mode) -> bool {
         "abs" | "avg" | "char" | "coalesce" | "count" | "dense_rank" | "glob" | "group_concat"
         | "hex" | "ifnull" | "iif" | "instr" | "json" | "json_array" | "json_extract"
         | "json_group_array" | "json_group_object" | "json_object" | "kodb_timestamp"
-        | "kodb_uuid" | "koapp_utf8" | "length" | "like" | "lower" | "ltrim" | "max" | "min"
-        | "nullif" | "rank" | "replace" | "round" | "row_number" | "rtrim" | "substr"
-        | "substring" | "sum" | "total" | "trim" | "typeof" | "upper" => true,
+        | "kodb_uuid" | "koapp_utf8" | "koapp_valid" | "length" | "like" | "lower" | "ltrim"
+        | "max" | "min" | "nullif" | "rank" | "replace" | "round" | "row_number" | "rtrim"
+        | "substr" | "substring" | "sum" | "total" | "trim" | "typeof" | "upper" => true,
         _ => false,
     }
 }

@@ -7,7 +7,7 @@ use ko_wire::protocol::{
 use rusqlite::{ErrorCode, Transaction, params};
 
 use super::super::{catalog::bounded_text, function_error};
-use super::{Rejection, capture, check_transaction};
+use super::{Rejection, capture, check, check_transaction};
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
     source TEXT PRIMARY KEY NOT NULL,
@@ -21,7 +21,7 @@ const MAX_DEFINITION_BYTES: usize = 32 * 1024;
 const MAX_DDL_BYTES: usize = 64 * 1024;
 
 pub use ko_wire::protocol::tools::data::{
-    Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
+    Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType,
 };
 
 #[derive(Debug)]
@@ -67,14 +67,12 @@ pub(in crate::storage) fn column_spec(
     use crate::ivm_plan::{ColumnSpec, Kind};
     let (ty, nullable) = match field {
         Field::Value(ty) => (ty, !required),
-        Field::Nullable {
-            any_of: NullableField::ValueFirst(ty, _) | NullableField::NullFirst(_, ty),
-        } => (ty, true),
+        Field::Nullable { any_of: (ty, _) } => (ty, true),
     };
     let kind = match ty {
-        FieldType::Boolean {} => Kind::Bool,
-        FieldType::Integer {} => Kind::Integer,
-        FieldType::Number {} => Kind::Real,
+        FieldType::Boolean { .. } => Kind::Bool,
+        FieldType::Integer { .. } => Kind::Integer,
+        FieldType::Number { .. } => Kind::Real,
         FieldType::String { .. } => Kind::Text,
     };
     ColumnSpec {
@@ -127,26 +125,18 @@ impl Table {
             if !identifier(name) || !names.insert(name.to_ascii_lowercase()) {
                 return Err(invalid());
             }
-            if let Field::Nullable {
-                any_of: any @ NullableField::NullFirst(..),
-            } = field
-                && let NullableField::NullFirst(null, value) = any.clone()
-            {
-                *any = NullableField::ValueFirst(value, null);
+            let nullable = matches!(field, Field::Nullable { .. });
+            let ty = field.kind();
+            if !ty.valid() {
+                return Err(invalid());
             }
-            let (ty, nullable) = match field {
-                Field::Value(ty) => (ty, false),
-                Field::Nullable {
-                    any_of: NullableField::ValueFirst(ty, _) | NullableField::NullFirst(_, ty),
-                } => (ty, true),
-            };
             let required = schema.required.binary_search(name).is_ok() && !nullable;
             if name == "id"
                 && !(required
                     && matches!(
                         ty,
                         FieldType::String {
-                            format: Some(StringFormat::Uuid),
+                            format: Some(Format::Uuid),
                             ..
                         }
                     ))
@@ -154,9 +144,9 @@ impl Table {
                 return Err(invalid());
             }
             let storage = match ty {
-                FieldType::Boolean {} => "INT",
-                FieldType::Integer {} => "INTEGER",
-                FieldType::Number {} => "REAL",
+                FieldType::Boolean { .. } => "INT",
+                FieldType::Integer { .. } => "INTEGER",
+                FieldType::Number { .. } => "REAL",
                 FieldType::String { .. } => "TEXT",
             };
             let col = format!("\"{name}\"");
@@ -167,48 +157,7 @@ impl Table {
             if required {
                 ddl.push_str(" NOT NULL");
             }
-            match ty {
-                FieldType::Boolean {} => ddl.push_str(&format!(" CHECK ({col} IN (0, 1))")),
-                FieldType::Integer {} => ddl.push_str(&format!(
-                    " CHECK ({col} BETWEEN -9007199254740991 AND 9007199254740991)"
-                )),
-                FieldType::Number {} => {
-                    ddl.push_str(&format!(" CHECK ({col} > -9e999 AND {col} < 9e999)"))
-                }
-                FieldType::String {
-                    format: Some(format),
-                    min_length: None,
-                    pattern: None,
-                } => {
-                    let function = match format {
-                        StringFormat::Uuid => "kodb_uuid",
-                        StringFormat::DateTime => "kodb_timestamp",
-                    };
-                    ddl.push_str(&format!(
-                        " CHECK ({col} IS NULL OR {function}({col}) IS NOT NULL)"
-                    ));
-                }
-                FieldType::String {
-                    format: None,
-                    min_length,
-                    pattern,
-                } => {
-                    ddl.push_str(&format!(" CHECK ({col} IS NULL OR koapp_utf8({col}))"));
-                    if let Some(min) = min_length {
-                        if *min < 0 {
-                            return Err(invalid());
-                        }
-                        ddl.push_str(&format!(" CHECK (length({col}) >= {min})"));
-                    }
-                    if let Some(pattern) = pattern {
-                        if pattern != "\\S" {
-                            return Err(invalid());
-                        }
-                        ddl.push_str(&format!(" CHECK (trim({col}, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) <> '')"));
-                    }
-                }
-                FieldType::String { .. } => return Err(invalid()),
-            }
+            ddl.push_str(&check::checks(ty, &source, name));
             columns.push(ddl);
         }
         let entry = |kind: &str, name: String, ddl| Entry {
@@ -318,6 +267,20 @@ pub fn active_definitions(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<Str
         .collect())
 }
 
+fn without_annotations(definition: &Definition) -> Definition {
+    let mut bare = definition.clone();
+    bare.schema.title = None;
+    bare.schema.description = None;
+    for field in bare.schema.properties.values_mut() {
+        match field {
+            Field::Value(kind) | Field::Nullable { any_of: (kind, _) } => {
+                *kind = kind.without_annotations()
+            }
+        }
+    }
+    bare
+}
+
 pub fn define(
     tx: &Transaction<'_>,
     owner: &Service,
@@ -331,14 +294,25 @@ pub fn define(
     verify_owner(tx, owner)?;
     let (source, table) =
         Table::compile(owner.clone(), definition.clone()).map_err(|_| Rejection::Invalid)?;
-    if let Some(existing) = tables.get(&source) {
-        if existing.owner == table.owner && existing.definition == table.definition {
-            return Ok(());
-        }
-        return Err(Rejection::Conflict.into());
-    }
     let json = json(&table.definition);
-    if tables.len() >= MAX_DEFINITIONS || json.is_empty() || json.len() > MAX_DEFINITION_BYTES {
+    if json.is_empty() || json.len() > MAX_DEFINITION_BYTES {
+        return Err(Rejection::Invalid.into());
+    }
+    if let Some(existing) = tables.get(&source) {
+        if existing.owner != table.owner
+            || without_annotations(&existing.definition) != without_annotations(&table.definition)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        if existing.definition != table.definition {
+            tx.execute(
+                "UPDATE main.koapp_definitions SET definition = ?2 WHERE source = ?1",
+                params![source, json],
+            )?;
+        }
+        return Ok(());
+    }
+    if tables.len() >= MAX_DEFINITIONS {
         return Err(Rejection::Invalid.into());
     }
     for ddl in table.schema.iter().filter_map(|entry| entry.ddl.as_ref()) {
