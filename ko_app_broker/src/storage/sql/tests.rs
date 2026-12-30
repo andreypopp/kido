@@ -13,10 +13,7 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::*;
-use super::{
-    schema::define_in,
-    store::{Compiled, SchemaState, SchemaStore},
-};
+use super::{Compiled, SchemaStore, define_in};
 use crate::ivm_plan::SourceSpec;
 use crate::storage::{
     Database,
@@ -60,6 +57,7 @@ fn watched_item(project: &Project) -> (Database, Service, Registry, Peer) {
             registry
                 .watch(
                     tx,
+                    &compiled(tx),
                     peer,
                     &actor,
                     statement(r#"SELECT id, done FROM "sales.item" ORDER BY id"#, vec![]),
@@ -86,6 +84,7 @@ fn default_capture_drops_images_then_triggers_as_watches_leave() {
             registry
                 .watch(
                     tx,
+                    &compiled(tx),
                     peer,
                     &actor,
                     statement(
@@ -145,7 +144,7 @@ fn default_capture_drops_images_then_triggers_as_watches_leave() {
         .store
         .transaction(budget, |tx| {
             registry
-                .next(tx, peer, watch, Some(version))
+                .next(tx, &compiled(tx), peer, watch, Some(version))
                 .map_err(|_| crate::storage::function_error("watch refresh failed"))
         })
         .unwrap()
@@ -223,6 +222,7 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
             registry
                 .watch(
                     tx,
+                    &compiled(tx),
                     peer,
                     &actor,
                     statement(r#"SELECT id, label FROM "sales.item" ORDER BY id"#, vec![]),
@@ -1217,6 +1217,7 @@ fn number_columns_store_finite_reals_only() {
             registry
                 .watch(
                     tx,
+                    &compiled(tx),
                     Peer::new(std::num::NonZeroU64::MIN),
                     &service,
                     statement(r#"SELECT id, x FROM "sales.reading" ORDER BY id"#, vec![]),
@@ -1257,6 +1258,7 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
             registry
                 .watch(
                     tx,
+                    &compiled(tx),
                     peer,
                     &service,
                     statement(
@@ -1340,8 +1342,11 @@ fn read(db: &rusqlite::Connection) -> Transaction<'_> {
 }
 
 fn latest(store: &SchemaStore, tx: &Transaction<'_>) -> std::sync::Arc<Compiled> {
-    let version = SchemaStore::version(tx).unwrap();
-    store.load(tx, version, SchemaState::Committed).unwrap()
+    store.transaction().load(tx).unwrap()
+}
+
+fn define_new(store: &SchemaStore, tx: &Transaction<'_>, actor: &Service, definition: &Definition) {
+    define_in(&store.transaction(), tx, actor, definition).unwrap();
 }
 
 fn select(
@@ -1373,15 +1378,19 @@ fn a_rolled_back_define_leaves_nothing_at_its_schema_version() {
     let store = SchemaStore::default();
     let first = extra("", r#""a":{"type":"string"}"#);
     let tx = write(&db.store.connection);
-    define_in(&store, &tx, &actor, &first).unwrap();
-    let version = SchemaStore::version(&tx).unwrap();
-    let compiled = store.load(&tx, version, SchemaState::Uncommitted).unwrap();
+    let schema = store.transaction();
+    define_in(&schema, &tx, &actor, &first).unwrap();
+    let compiled = schema.load(&tx).unwrap();
+    let version = compiled.version;
     select(&tx, &compiled, "a").unwrap();
+    // A second view of the same transaction has no DDL mark.
+    store.transaction().load(&tx).unwrap();
     drop(tx);
 
     let tx = write(&db.store.connection);
-    define_in(&store, &tx, &actor, &extra("", r#""b":{"type":"string"}"#)).unwrap();
-    assert_eq!(SchemaStore::version(&tx).unwrap(), version);
+    let schema = store.transaction();
+    define_in(&schema, &tx, &actor, &extra("", r#""b":{"type":"string"}"#)).unwrap();
+    assert_eq!(schema.load(&tx).unwrap().version, version);
     tx.commit().unwrap();
 
     for connection in [&db.store.connection, &other] {
@@ -1391,6 +1400,11 @@ fn a_rolled_back_define_leaves_nothing_at_its_schema_version() {
         assert_eq!(compiled.database, db.id);
         select(&tx, &compiled, "b").unwrap();
         assert!(select(&tx, &compiled, "a").is_err());
+        let columns = &compiled.schema.tables["sales.extra"]
+            .definition
+            .schema
+            .properties;
+        assert_eq!(columns.keys().collect::<Vec<_>>(), ["b", "id"]);
     }
 }
 
@@ -1400,11 +1414,14 @@ fn a_load_after_ddl_stores_nothing() {
     let (db, actor, _) = item(&project);
     let store = SchemaStore::default();
     let tx = write(&db.store.connection);
-    define_in(&store, &tx, &actor, &extra("", r#""a":{"type":"string"}"#)).unwrap();
-    let version = SchemaStore::version(&tx).unwrap();
-    let first = store.load(&tx, version, SchemaState::Uncommitted).unwrap();
-    let again = store.load(&tx, version, SchemaState::Uncommitted).unwrap();
+    let schema = store.transaction();
+    define_in(&schema, &tx, &actor, &extra("", r#""a":{"type":"string"}"#)).unwrap();
+    let first = schema.load(&tx).unwrap();
+    let again = schema.load(&tx).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&first, &again));
+    tx.commit().unwrap();
+    let tx = read(&db.store.connection);
+    assert!(!std::sync::Arc::ptr_eq(&first, &latest(&store, &tx)));
 }
 
 #[test]
@@ -1416,13 +1433,13 @@ fn a_store_with_old_annotations_does_not_hide_a_change() {
     let old = extra(r#""description":"old","#, r#""a":{"type":"string"}"#);
     let new = extra(r#""description":"new","#, r#""a":{"type":"string"}"#);
     let tx = write(&db.store.connection);
-    define_in(&store, &tx, &actor, &old).unwrap();
+    define_new(&store, &tx, &actor, &old);
     tx.commit().unwrap();
     let held = latest(&store, &read(&other));
 
     for (definition, description) in [(&new, "new"), (&old, "old")] {
         let tx = write(&db.store.connection);
-        define_in(&store, &tx, &actor, definition).unwrap();
+        define_new(&store, &tx, &actor, definition);
         assert!(stored_json(&tx, "sales.extra").contains(description));
         tx.commit().unwrap();
     }
@@ -1439,17 +1456,22 @@ fn a_long_read_keeps_its_definitions_and_does_not_replace_the_newest() {
     let other = second(&mut db);
     let store = SchemaStore::default();
     let long = read(&other);
-    let old_version = SchemaStore::version(&long).unwrap();
+    let old_version: i64 = long
+        .query_one("PRAGMA schema_version", [], |row| row.get(0))
+        .unwrap();
 
     let tx = write(&db.store.connection);
-    define_in(&store, &tx, &actor, &extra("", r#""a":{"type":"string"}"#)).unwrap();
+    define_new(&store, &tx, &actor, &extra("", r#""a":{"type":"string"}"#));
     tx.commit().unwrap();
     let newest = latest(&store, &read(&db.store.connection));
 
-    assert_eq!(SchemaStore::version(&long).unwrap(), old_version);
-    let old = store
-        .load(&long, old_version, SchemaState::Committed)
-        .unwrap();
+    let old = latest(&store, &long);
+    assert_ne!(old.version, newest.version);
+    assert_eq!(
+        long.query_one("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        old_version
+    );
     assert!(!old.schema.tables.contains_key("sales.extra"));
     assert!(select(&long, &old, "a").is_err());
     assert!(std::sync::Arc::ptr_eq(
@@ -1463,11 +1485,10 @@ fn compiled_definitions_change_only_with_the_ddl() {
     let project = Project::new();
     let (db, actor, _) = item(&project);
     let compile = |definition: &Definition| {
-        let store = SchemaStore::default();
         let tx = write(&db.store.connection);
-        define_in(&store, &tx, &actor, definition).unwrap();
-        let version = SchemaStore::version(&tx).unwrap();
-        let compiled = store.load(&tx, version, SchemaState::Uncommitted).unwrap();
+        let schema = SchemaStore::default().transaction();
+        define_in(&schema, &tx, &actor, definition).unwrap();
+        let compiled = schema.load(&tx).unwrap();
         let ddl: String = tx
             .query_one(
                 "SELECT sql FROM sqlite_schema WHERE name = 'sales.extra'",
@@ -1523,12 +1544,63 @@ fn a_failed_load_stores_nothing() {
         .unwrap();
     for _ in 0..2 {
         let tx = read(&db.store.connection);
-        let version = SchemaStore::version(&tx).unwrap();
-        assert!(store.load(&tx, version, SchemaState::Committed).is_err());
+        let schema = store.transaction();
+        assert!(schema.load(&tx).is_err());
+        assert!(schema.failed());
     }
     db.store
         .connection
         .execute(r#"ALTER TABLE "sales.item" DROP COLUMN other"#, [])
         .unwrap();
     latest(&store, &read(&db.store.connection));
+}
+
+/// Names of one connection which the authorizer must not take for a CTE.
+fn names(db: &rusqlite::Connection) -> BTreeSet<String> {
+    let mut statement = db
+        .prepare(
+            "SELECT lower(name) FROM main.sqlite_schema WHERE type IN ('table', 'view')
+             UNION SELECT lower(name) FROM temp.sqlite_schema WHERE type IN ('table', 'view')
+             UNION SELECT lower(name) FROM pragma_module_list",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn compiled_names_cover_every_connection() {
+    let project = Project::new();
+    let (mut db, actor, mut registry, _) = watched_item(&project);
+    let plain = second(&mut db);
+    let compiled = latest(&SchemaStore::default(), &read(&plain));
+    db.capture_write(
+        CaptureStrategy::PersistentHeap,
+        &actor,
+        &mut registry,
+        &[statement(
+            r#"INSERT INTO "sales.item" (id, done, amount) VALUES ($1, 1, 10)"#,
+            vec![Scalar::Text(A.to_owned())],
+        )],
+    )
+    .unwrap();
+    let pool = crate::storage::transactions::Pool::open(&mut db).unwrap();
+    let pooled = pool.connections().next().unwrap();
+    for connection in [&db.store.connection, pooled] {
+        // SQLite registers some modules at their first use.
+        for module in ["json_each", "json_tree", "jsonb_each", "jsonb_tree"] {
+            let _ = connection.prepare(&format!("SELECT * FROM {module}('[]')"));
+        }
+        let names = names(connection);
+        let missing = names
+            .iter()
+            .filter(|name| !compiled.schema.non_ctes.contains(*name))
+            .collect::<Vec<_>>();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    assert!(names(&db.store.connection).contains("koapp_capture_ctl"));
+    pool.close().unwrap();
 }

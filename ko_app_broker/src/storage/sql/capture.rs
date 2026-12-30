@@ -8,10 +8,9 @@ use uuid::Uuid;
 use crate::ivm_plan::SourceSpec;
 
 use super::super::{catalog::bounded_text, function_error};
-use super::{
-    Scalar, check_transaction,
-    schema::{Table, tables},
-};
+use super::{Scalar, schema::Table};
+#[cfg(test)]
+use super::{check_transaction, schema::tables};
 
 mod allowance;
 pub(in crate::storage) mod job;
@@ -23,6 +22,7 @@ pub(in crate::storage) use allowance::{Allowance, Charge};
 
 const MAX_MUTATIONS: usize = 10_000;
 pub(super) const HEAP: &str = "koapp_capture";
+pub(super) use reused::CONTROL;
 const HEAP_DDL: &str = "CREATE TABLE koapp_capture (source TEXT, old_id TEXT, new_id TEXT)";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -274,6 +274,7 @@ fn verify_access(
     }
 }
 
+#[cfg(test)]
 pub fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     check_transaction(tx)?;
     let tables = tables(tx)?;
@@ -296,6 +297,7 @@ pub(in crate::storage) fn install_baseline(
         .collect())
 }
 
+#[cfg(test)]
 fn create_baseline(
     tx: &Transaction<'_>,
     triggers: &BTreeMap<String, (&str, String)>,
@@ -310,6 +312,7 @@ fn create_baseline(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
     check_transaction(tx)?;
     let tables = tables(tx)?;

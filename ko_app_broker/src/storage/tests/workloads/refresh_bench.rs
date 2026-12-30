@@ -49,12 +49,14 @@ fn release_refresh_cost_benchmark() {
             )
         })
         .unwrap();
+        let schema = db.store.schema.clone();
         let mut samples: [Vec<std::time::Duration>; 6] = Default::default();
         for sample in 0..WARMUP + SAMPLES {
             let outer = thread_cpu_time();
             let marks = checked(&mut db, |tx| {
                 let start = thread_cpu_time();
-                let context = sql::QueryContext::new(tx)?;
+                let compiled = schema.transaction().load(tx)?;
+                let context = sql::QueryContext::with(tx, &compiled)?;
                 let built = thread_cpu_time();
                 let (prepared, read) = context.with_projections(
                     [Some(&spec)],

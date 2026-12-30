@@ -106,6 +106,7 @@ impl Database {
         let mut store = Store {
             connection,
             files,
+            schema: sql::SchemaStore::default(),
             capture: sql::CaptureState::default(),
         };
         let id = if let Some(id) = new_id {
@@ -146,6 +147,11 @@ impl Database {
                         .ok_or_else(|| invalid("unknown database format"))?;
                     sql::validate_contents(&snapshot).map_err(sql_error)?;
                     catalog::validate_contents(&snapshot).map_err(sql_error)?;
+                    store
+                        .schema
+                        .transaction()
+                        .load(&snapshot)
+                        .map_err(sql_error)?;
                     Ok::<_, io::Error>(id)
                 },
             )?;
@@ -373,6 +379,7 @@ fn parse_id(text: &str) -> io::Result<Uuid> {
 struct Store {
     connection: Connection,
     files: Files,
+    schema: sql::SchemaStore,
     capture: sql::CaptureState,
 }
 
@@ -522,7 +529,7 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
         ctx.get_raw(0).as_str_or_null()?.map(timestamp).transpose()
     })?;
     sql::register(db)?;
-    Ok(())
+    sql::check_settings(db)
 }
 
 fn timestamp(s: &str) -> rusqlite::Result<String> {

@@ -11,9 +11,11 @@ use uuid::Uuid;
 
 use crate::ivm_plan::execute::{Edits, Value};
 
+use super::function_error;
+
 use super::sql::{
-    Allowance, Changes, QueryContext, QueryError, QueryResult, Recorded, Scalar, Statement,
-    TableChanges,
+    Allowance, Changes, Compiled, QueryContext, QueryError, QueryResult, Recorded, Scalar,
+    SchemaVersion, Statement, TableChanges,
 };
 
 mod dirty;
@@ -27,7 +29,7 @@ mod tests;
 
 use dirty::DirtyKeys;
 use incremental::Incremental;
-use sqlite::{same_result, same_values, schema_version};
+use sqlite::{same_result, same_values};
 
 const MAX_PEER_SUBSCRIPTIONS: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 128;
@@ -117,7 +119,7 @@ pub struct WatchStats {
 #[derive(Debug)]
 pub struct Registry {
     database: Uuid,
-    observed: Option<i64>,
+    observed: Option<SchemaVersion>,
     sqlite_only: bool,
     last_token: Option<NonZeroU64>,
     peers: BTreeMap<Peer, BTreeMap<Watch, Watch>>,
@@ -245,20 +247,24 @@ impl Registry {
         })
     }
 
-    pub fn sample(&mut self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
-        match schema_version(tx, self.database) {
-            Ok(schema) => {
-                if self.observed.is_some_and(|observed| observed != schema) {
-                    self.invalidate();
-                }
-                self.observed = Some(schema);
-                Ok(())
-            }
-            Err(error) => {
-                self.invalidate();
-                Err(error)
-            }
+    /// `compiled` is from the snapshot of `tx`.
+    pub(in crate::storage) fn sample(
+        &mut self,
+        tx: &Transaction<'_>,
+        compiled: &Compiled,
+    ) -> rusqlite::Result<()> {
+        if tx.is_autocommit() || compiled.database != self.database {
+            self.invalidate();
+            return Err(function_error("watch database identity changed"));
         }
+        if self
+            .observed
+            .is_some_and(|observed| observed != compiled.version)
+        {
+            self.invalidate();
+        }
+        self.observed = Some(compiled.version);
+        Ok(())
     }
 
     pub fn invalidate(&mut self) {
@@ -362,9 +368,10 @@ impl Registry {
         }
     }
 
-    pub fn watch(
+    pub(in crate::storage) fn watch(
         &mut self,
         tx: &Transaction<'_>,
+        compiled: &Compiled,
         peer: Peer,
         service: &Service,
         statement: Statement,
@@ -382,7 +389,7 @@ impl Registry {
             Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,
         };
         let watch = token.into();
-        self.sample(tx).map_err(WatchError::Storage)?;
+        self.sample(tx, compiled).map_err(WatchError::Storage)?;
         let existing = self.views.iter().find_map(|(&key, view)| {
             (view.service == *service
                 && view.statement.sql == statement.sql
@@ -390,7 +397,7 @@ impl Registry {
             .then_some(key)
         });
         let (key, result) = if let Some(key) = existing {
-            self.refresh(tx, key)?;
+            self.refresh(tx, compiled, key)?;
             let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
             let reset = view.reset(watch)?;
             view.members = view.members.saturating_add(1);
@@ -409,7 +416,7 @@ impl Registry {
             let available = available
                 .checked_sub(view.retained_bytes())
                 .ok_or(WatchError::Limit)?;
-            let context = QueryContext::new(tx).map_err(WatchError::Storage)?;
+            let context = QueryContext::with(tx, compiled).map_err(WatchError::Storage)?;
             (view.state, view.state_bytes) = rebuild(
                 &context,
                 &view.statement,
@@ -429,17 +436,18 @@ impl Registry {
         Ok(result)
     }
 
-    pub fn next(
+    pub(in crate::storage) fn next(
         &mut self,
         tx: &Transaction<'_>,
+        compiled: &Compiled,
         peer: Peer,
         watch: Watch,
         after: Option<Version>,
     ) -> Result<Next, WatchError> {
         let key = self.view_id(peer, watch)?;
         self.view(key)?.check_version(after)?;
-        self.sample(tx).map_err(WatchError::Storage)?;
-        if let Err(error) = self.refresh(tx, key) {
+        self.sample(tx, compiled).map_err(WatchError::Storage)?;
+        if let Err(error) = self.refresh(tx, compiled, key) {
             if matches!(
                 error,
                 WatchError::Rejected | WatchError::Limit | WatchError::Exhausted
@@ -527,13 +535,23 @@ impl Registry {
         self.account();
     }
 
-    fn refresh(&mut self, tx: &Transaction<'_>, key: Watch) -> Result<(), WatchError> {
-        let result = self.refresh_view(tx, key);
+    fn refresh(
+        &mut self,
+        tx: &Transaction<'_>,
+        compiled: &Compiled,
+        key: Watch,
+    ) -> Result<(), WatchError> {
+        let result = self.refresh_view(tx, compiled, key);
         self.account();
         result
     }
 
-    fn refresh_view(&mut self, tx: &Transaction<'_>, key: Watch) -> Result<(), WatchError> {
+    fn refresh_view(
+        &mut self,
+        tx: &Transaction<'_>,
+        compiled: &Compiled,
+        key: Watch,
+    ) -> Result<(), WatchError> {
         let view = self.view(key)?;
         if !view.state.is_dirty() {
             return Ok(());
@@ -543,7 +561,7 @@ impl Registry {
         {
             None
         } else {
-            Some(QueryContext::new(tx).map_err(WatchError::Storage)?)
+            Some(QueryContext::with(tx, compiled).map_err(WatchError::Storage)?)
         };
         let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
         let old_bytes = std::mem::take(&mut view.state_bytes);
@@ -606,7 +624,9 @@ impl Registry {
                     None => {
                         let context = match context {
                             Some(context) => context,
-                            None => QueryContext::new(tx).map_err(WatchError::Storage)?,
+                            None => {
+                                QueryContext::with(tx, compiled).map_err(WatchError::Storage)?
+                            }
                         };
                         (
                             rebuild(&context, &view.statement, true, available, &mut self.stats)?,

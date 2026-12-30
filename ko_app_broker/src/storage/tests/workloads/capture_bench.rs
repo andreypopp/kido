@@ -107,7 +107,9 @@ impl Run {
             let client = Consumer::new(
                 checked(db, |tx| {
                     sql::verify_owner(tx, actor)?;
-                    Ok(registry.watch(tx, peer, actor, bind(query)).unwrap())
+                    Ok(registry
+                        .watch(tx, &sql::compiled(tx), peer, actor, bind(query))
+                        .unwrap())
                 })
                 .unwrap(),
             );
@@ -773,7 +775,9 @@ fn release_bulk_commit_hold_benchmark() {
         let peer = Peer::new(NonZeroU64::MIN);
         let mut client = watched.then(|| {
             let reset = checked(&mut db, |tx| {
-                Ok(registry.watch(tx, peer, &actor, bind(query)).unwrap())
+                Ok(registry
+                    .watch(tx, &sql::compiled(tx), peer, &actor, bind(query))
+                    .unwrap())
             })
             .unwrap();
             assert_eq!(

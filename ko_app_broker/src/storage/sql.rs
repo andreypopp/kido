@@ -1,6 +1,6 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use rusqlite::{Transaction, config::DbConfig};
+use rusqlite::{Connection, Transaction, config::DbConfig};
 use uuid::Uuid;
 
 use super::{function_error, read_id};
@@ -19,19 +19,20 @@ pub(super) use capture::job::{
 pub(super) use capture::{Allowance, Charge};
 #[cfg(test)]
 pub(super) use capture::{CapturePhase, CaptureStrategy};
-pub use capture::{
-    Changes, Image, Recorded, RowChange, TableChanges, begin_capture, finish_capture,
-};
+pub use capture::{Changes, Image, Recorded, RowChange, TableChanges};
+#[cfg(test)]
+pub use capture::{begin_capture, finish_capture};
 pub(super) use check::register;
 pub use query::{Mode, QueryResult, Scalar, Statement};
-pub(super) use query::{
-    Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,
-};
+pub(super) use query::{Projection, QueryContext, QueryError};
+#[cfg(test)]
+pub(super) use query::{execute_batch_checked, execute_checked};
 pub(super) use schema::{DEFINITIONS_DDL, column_spec, validate_contents, verify_owner};
-pub use schema::{
-    Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType, active_definitions,
-    define,
-};
+pub use schema::{Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType};
+#[cfg(test)]
+pub use schema::{active_definitions, define};
+pub(super) use schema::{define_in, defined};
+pub(super) use store::{Compiled, SchemaStore, SchemaTx, SchemaVersion};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Rejection {
@@ -56,6 +57,7 @@ impl From<Rejection> for rusqlite::Error {
     }
 }
 
+#[cfg(test)]
 pub fn execute(
     tx: &Transaction<'_>,
     statement: &Statement,
@@ -64,6 +66,7 @@ pub fn execute(
     execute_checked(tx, statement, mode).map_err(QueryError::into_sql)
 }
 
+#[cfg(test)]
 pub fn execute_batch(
     tx: &Transaction<'_>,
     statements: &[Statement],
@@ -71,16 +74,12 @@ pub fn execute_batch(
     execute_batch_checked(tx, statements).map_err(QueryError::into_sql)
 }
 
-/// The store does this check only when it compiles a schema version. Code of ko
-/// that changes a setting or a limit on an open connection must restore it and
-/// check it, or drop the connection. Service SQL cannot: the authorizer refuses
-/// PRAGMA.
-pub(super) fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<Uuid> {
-    if tx.is_autocommit()
-        || tx.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML)?
-        || !tx.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)?
+/// Every connection passes this check once, when it opens.
+pub(super) fn check_settings(db: &Connection) -> rusqlite::Result<()> {
+    if db.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML)?
+        || !db.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)?
     {
-        return Err(function_error("invalid SQL transaction"));
+        return Err(function_error("invalid SQL connection settings"));
     }
     for (name, expected) in [
         ("foreign_keys", 1),
@@ -89,9 +88,17 @@ pub(super) fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<Uuid> 
         ("trusted_schema", 0),
         ("writable_schema", 0),
     ] {
-        if tx.pragma_query_value(None, name, |row| row.get::<_, i64>(0))? != expected {
+        if db.pragma_query_value(None, name, |row| row.get::<_, i64>(0))? != expected {
             return Err(function_error("invalid SQL connection settings"));
         }
+    }
+    Ok(())
+}
+
+/// The check of the database for a schema version that the store does not have.
+pub(super) fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<Uuid> {
+    if tx.is_autocommit() {
+        return Err(function_error("invalid SQL transaction"));
     }
     let mut statement = tx.prepare("PRAGMA database_list")?;
     let mut rows = statement.query([])?;
@@ -101,6 +108,12 @@ pub(super) fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<Uuid> 
         }
     }
     read_id(tx)?.ok_or_else(|| function_error("invalid SQL database identity"))
+}
+
+#[cfg(test)]
+pub(super) fn compiled(tx: &Transaction<'_>) -> std::sync::Arc<Compiled> {
+    #[allow(clippy::unwrap_used)]
+    SchemaStore::default().transaction().load(tx).unwrap()
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
-use rusqlite::Transaction;
+use rusqlite::{Transaction, TransactionState};
 use uuid::Uuid;
 
 use super::super::function_error;
@@ -12,17 +13,15 @@ use super::{check_transaction, query, schema};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::storage) struct SchemaVersion(i64);
 
-/// `Committed` says that the transaction ran no DDL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::storage) enum SchemaState {
-    Committed,
-    Uncommitted,
-}
-
 #[derive(Debug)]
 pub(super) struct Schema {
     /// The definitions have no title and no description.
     pub(super) tables: BTreeMap<String, schema::Table>,
+    /// Each table and view of `main` and `temp` and each virtual table module of any
+    /// connection, in lower case. A security check depends on this set being complete:
+    /// the authorizer takes an empty read of another name for a read of a CTE.
+    /// SQLite registers a `pragma_` module at its first use on a connection, so the
+    /// set can miss one. The check must refuse that prefix by itself.
     pub(super) non_ctes: BTreeSet<String>,
 }
 
@@ -34,14 +33,8 @@ pub(in crate::storage) struct Compiled {
 }
 
 impl Compiled {
-    pub(super) fn read(
-        tx: &Transaction<'_>,
-        version: SchemaVersion,
-    ) -> rusqlite::Result<Arc<Self>> {
+    fn read(tx: &Transaction<'_>, version: SchemaVersion) -> rusqlite::Result<Arc<Self>> {
         let database = check_transaction(tx)?;
-        if SchemaStore::version(tx)? != version {
-            return Err(function_error("SQL schema version changed"));
-        }
         Ok(Arc::new(Self {
             version,
             database,
@@ -51,8 +44,8 @@ impl Compiled {
 }
 
 /// The compiled schemas of one database, for all its connections.
-#[derive(Debug, Default)]
-pub(in crate::storage) struct SchemaStore(Mutex<Versions>);
+#[derive(Debug, Clone, Default)]
+pub(in crate::storage) struct SchemaStore(Arc<Mutex<Versions>>);
 
 #[derive(Debug, Default)]
 struct Versions {
@@ -90,30 +83,71 @@ impl Versions {
 }
 
 impl SchemaStore {
-    pub(in crate::storage) fn version(tx: &Transaction<'_>) -> rusqlite::Result<SchemaVersion> {
+    /// Call this when a transaction starts, and use the result for this transaction only.
+    pub(in crate::storage) fn transaction(&self) -> SchemaTx {
+        SchemaTx {
+            store: self.clone(),
+            ddl: Cell::new(false),
+            failed: Cell::new(false),
+        }
+    }
+
+    fn get(&self, version: SchemaVersion) -> rusqlite::Result<Option<Arc<Compiled>>> {
+        Ok(self.lock()?.get(version))
+    }
+
+    fn lock(&self) -> rusqlite::Result<MutexGuard<'_, Versions>> {
+        self.0
+            .lock()
+            .map_err(|_| function_error("SQL schema store poisoned"))
+    }
+}
+
+/// The schema of one transaction.
+#[derive(Debug)]
+pub(in crate::storage) struct SchemaTx {
+    store: SchemaStore,
+    ddl: Cell<bool>,
+    failed: Cell<bool>,
+}
+
+impl SchemaTx {
+    pub(in crate::storage) fn load(&self, tx: &Transaction<'_>) -> rusqlite::Result<Arc<Compiled>> {
+        let result = self.compiled(tx);
+        if result.is_err() {
+            self.failed.set(true);
+        }
+        result
+    }
+
+    pub(in crate::storage) fn failed(&self) -> bool {
+        self.failed.get()
+    }
+
+    /// Call this before the first DDL. The transaction then stores nothing.
+    pub(super) fn mark_ddl(&self) {
+        self.ddl.set(true);
+    }
+
+    fn compiled(&self, tx: &Transaction<'_>) -> rusqlite::Result<Arc<Compiled>> {
         if tx.is_autocommit() {
             return Err(function_error("invalid SQL transaction"));
         }
-        tx.prepare_cached("PRAGMA main.schema_version")?
+        let version = tx
+            .prepare_cached("PRAGMA main.schema_version")?
             .query_one([], |row| row.get(0))
-            .map(SchemaVersion)
-    }
-
-    /// `version` is the result of `Self::version` in the same transaction.
-    pub(in crate::storage) fn load(
-        &self,
-        tx: &Transaction<'_>,
-        version: SchemaVersion,
-        state: SchemaState,
-    ) -> rusqlite::Result<Arc<Compiled>> {
-        let poisoned = |_| function_error("SQL schema store poisoned");
-        if let Some(stored) = self.0.lock().map_err(poisoned)?.get(version) {
+            .map(SchemaVersion)?;
+        if self.ddl.get() {
+            return Compiled::read(tx, version);
+        }
+        if let Some(stored) = self.store.get(version)? {
             return Ok(stored);
         }
         let compiled = Compiled::read(tx, version)?;
-        Ok(match state {
-            SchemaState::Committed => self.0.lock().map_err(poisoned)?.insert(compiled),
-            SchemaState::Uncommitted => compiled,
-        })
+        // A write transaction can hold DDL that another `SchemaTx` marked.
+        if tx.transaction_state(Some("main"))? == TransactionState::Write {
+            return Ok(compiled);
+        }
+        Ok(self.store.lock()?.insert(compiled))
     }
 }

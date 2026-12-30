@@ -15,7 +15,7 @@ use super::super::{catalog::bounded_text, function_error};
 use super::{
     capture,
     schema::without_annotations,
-    store::{Compiled, Schema, SchemaStore},
+    store::{Compiled, Schema},
 };
 
 const MAX_SQL: usize = 64 * 1024;
@@ -81,7 +81,7 @@ pub(super) fn schema(
     )?;
     let mut rows = statement.query([])?;
     // The capture tables are the only objects in `temp`.
-    let mut non_ctes = BTreeSet::from([capture::HEAP.to_owned(), "koapp_capture_ctl".to_owned()]);
+    let mut non_ctes = BTreeSet::from([capture::HEAP.to_owned(), capture::CONTROL.to_owned()]);
     let mut remaining = MAX_SCHEMA_NAME_BYTES;
     while let Some(row) = rows.next()? {
         let name = bounded_text(row, 0, MAX_SQL)?;
@@ -382,6 +382,7 @@ pub(in crate::storage) enum QueryError {
 }
 
 impl QueryError {
+    #[cfg(test)]
     pub(super) fn into_sql(self) -> rusqlite::Error {
         match self {
             Self::Statement(error) | Self::Storage(error) => error,
@@ -396,33 +397,32 @@ pub(in crate::storage) struct QueryContext<'tx, 'conn> {
 }
 
 impl<'tx, 'conn> QueryContext<'tx, 'conn> {
+    #[cfg(test)]
     pub(in crate::storage) fn new(tx: &'tx Transaction<'conn>) -> rusqlite::Result<Self> {
-        let compiled = Compiled::read(tx, SchemaStore::version(tx)?)?;
+        let compiled = super::store::SchemaStore::default()
+            .transaction()
+            .load(tx)?;
         Self::with(tx, &compiled)
     }
 
     /// `compiled` is from the snapshot of `tx`.
     pub(in crate::storage) fn with(
         tx: &'tx Transaction<'conn>,
-        compiled: &Arc<Compiled>,
+        compiled: &Compiled,
+    ) -> rusqlite::Result<Self> {
+        let capture = capture::access(tx, &compiled.schema.tables)?;
+        Self::with_capture(tx, compiled, capture)
+    }
+
+    pub(super) fn with_capture(
+        tx: &'tx Transaction<'conn>,
+        compiled: &Compiled,
+        capture: capture::Access,
     ) -> rusqlite::Result<Self> {
         if tx.is_autocommit() {
             return Err(function_error("invalid SQL transaction"));
         }
         let schema = compiled.schema.clone();
-        let capture = capture::access(tx, &schema.tables)?;
-        Ok(Self {
-            tx,
-            policy: Arc::new(Policy { schema, capture }),
-        })
-    }
-
-    pub(super) fn with_capture(
-        tx: &'tx Transaction<'conn>,
-        tables: BTreeMap<String, super::schema::Table>,
-        capture: capture::Access,
-    ) -> rusqlite::Result<Self> {
-        let schema = schema(tx, tables)?;
         Ok(Self {
             tx,
             policy: Arc::new(Policy { schema, capture }),
@@ -492,6 +492,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     }
 }
 
+#[cfg(test)]
 pub(in crate::storage) fn execute_checked(
     tx: &Transaction<'_>,
     statement: &Statement,
@@ -560,6 +561,7 @@ impl QueryContext<'_, '_> {
     }
 }
 
+#[cfg(test)]
 pub(in crate::storage) fn execute_batch_checked(
     tx: &Transaction<'_>,
     statements: &[Statement],
