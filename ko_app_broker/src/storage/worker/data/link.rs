@@ -13,7 +13,7 @@ use ko_wire::protocol::tools::{
 };
 
 use super::frame::{self, Input, Output};
-use super::{Failure, Reply, Request, TxOp, TxResult, invalid};
+use super::{Failure, Reply, Request, TxOp, TxResult, checked_statement, invalid};
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 const PEERS: usize = 128;
@@ -196,11 +196,17 @@ impl DataLink {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
-        let expected = match &op {
-            TxOp::Begin => TxExpected::Begin,
-            TxOp::Execute { .. } => TxExpected::Execute,
-            TxOp::Commit => TxExpected::Commit,
-            TxOp::Rollback => TxExpected::Rollback,
+        let (expected, op) = match op {
+            TxOp::Begin => (TxExpected::Begin, TxOp::Begin),
+            TxOp::Execute { actor, statement } => (
+                TxExpected::Execute,
+                TxOp::Execute {
+                    actor,
+                    statement: checked_statement(statement).map_err(|_| invalid())?,
+                },
+            ),
+            TxOp::Commit => (TxExpected::Commit, TxOp::Commit),
+            TxOp::Rollback => (TxExpected::Rollback, TxOp::Rollback),
         };
         let request = Request::PrepareTx {
             sequence: receipt.1,
@@ -391,7 +397,9 @@ impl DataLink {
         }
         self.receive_available()?;
         if self.active.as_ref().is_some_and(|job| {
-            matches!(job.state, State::Sent | State::Discarded) && job.deadline <= now
+            (matches!(job.state, State::Sent | State::Discarded)
+                || matches!(job.expected, JobKind::Tx(TxExpected::Rollback)))
+                && job.deadline <= now
         }) || self.parked.values().any(|job| job.deadline <= now)
         {
             return Err(io::ErrorKind::TimedOut.into());
@@ -537,7 +545,14 @@ impl DataLink {
                     result: Ok(outcome),
                 })
             }
-            (Reply::Error { kind: Failure::Cancelled, .. }, JobKind::Tx(_), State::Sent) => {
+            (
+                Reply::Error {
+                    kind: Failure::Cancelled,
+                    ..
+                },
+                JobKind::Tx(_),
+                State::Sent,
+            ) => {
                 return Err(invalid());
             }
             (Reply::Error { kind, .. }, _, State::Sent)

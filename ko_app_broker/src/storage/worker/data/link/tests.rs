@@ -367,28 +367,38 @@ fn tx_dispatch_precedes_and_preserves_known_commit_completion() {
 
 #[test]
 fn tx_wrong_reply_after_dispatch_is_unknown() {
-    let (mut link, _, mut child) = fixture();
-    let end = super::super::super::until(FRAME_TIME).unwrap();
-    let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit, end).unwrap();
-    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
-    assert_eq!(link.take_dispatched(), Some(receipt));
-    reply(
-        &mut child,
-        Reply::TxResult {
-            sequence: receipt.1,
+    let wrong_replies: [fn(NonZeroU64) -> Reply; 3] = [
+        |sequence| Reply::TxResult {
+            sequence,
             outcome: TxResult::RolledBack,
         },
-    );
-    assert_eq!(
-        link.turn(Instant::now(), |_| unreachable!())
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-    let completion = link.take_tx_completion().unwrap();
-    assert_eq!(completion.receipt, receipt);
-    assert_eq!(completion.result.unwrap_err(), Failure::UnknownOutcome);
-    assert!(link.take_tx_completion().is_none());
+        |_| Reply::TxResult {
+            sequence: NonZeroU64::MAX,
+            outcome: TxResult::Committed,
+        },
+        |sequence| Reply::Error {
+            sequence,
+            kind: Failure::Cancelled,
+        },
+    ];
+    for wrong_reply in wrong_replies {
+        let (mut link, _, mut child) = fixture();
+        let end = super::super::super::until(FRAME_TIME).unwrap();
+        let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit, end).unwrap();
+        link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+        assert_eq!(link.take_dispatched(), Some(receipt));
+        reply(&mut child, wrong_reply(receipt.1));
+        assert_eq!(
+            link.turn(Instant::now(), |_| unreachable!())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        let completion = link.take_tx_completion().unwrap();
+        assert_eq!(completion.receipt, receipt);
+        assert_eq!(completion.result.unwrap_err(), Failure::UnknownOutcome);
+        assert!(link.take_tx_completion().is_none());
+    }
 }
 
 #[test]

@@ -71,36 +71,51 @@ enum Reply {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum TxOp {
+    #[serde(deserialize_with = "decode_empty")]
     Begin,
     Execute {
         actor: Service,
         #[serde(deserialize_with = "decode_statement")]
         statement: Statement,
     },
+    #[serde(deserialize_with = "decode_empty")]
     Commit,
+    #[serde(deserialize_with = "decode_empty")]
     Rollback,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum TxResult {
+    #[serde(deserialize_with = "decode_empty")]
     Begun,
     Executed {
         #[serde(deserialize_with = "decode_query")]
         result: Query,
     },
+    #[serde(deserialize_with = "decode_empty")]
     Committed,
+    #[serde(deserialize_with = "decode_empty")]
     RolledBack,
 }
 
+fn decode_empty<'de, D: Deserializer<'de>>(decoder: D) -> Result<(), D::Error> {
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(decoder).map(|_| ())
+}
+
 fn decode_statement<'de, D: Deserializer<'de>>(decoder: D) -> Result<Statement, D::Error> {
-    let op = Operation::Execute {
-        statement: Statement::deserialize(decoder)?,
-    };
-    op.validate().map_err(de::Error::custom)?;
+    checked_statement(Statement::deserialize(decoder)?).map_err(de::Error::custom)
+}
+
+fn checked_statement(statement: Statement) -> Result<Statement, &'static str> {
+    let op = Operation::Execute { statement };
+    op.validate()?;
     match op {
         Operation::Execute { statement } => Ok(statement),
-        _ => Err(de::Error::custom("expected execute operation")),
+        _ => Err("expected execute operation"),
     }
 }
 
@@ -117,4 +132,40 @@ fn decode_query<'de, D: Deserializer<'de>>(decoder: D) -> Result<Query, D::Error
 
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use ko_wire::protocol::decode;
+
+    use super::*;
+
+    #[test]
+    fn transaction_unit_records_reject_extra_fields() {
+        assert!(matches!(
+            decode::<TxOp>(br#"{"type":"begin"}"#),
+            Ok(TxOp::Begin)
+        ));
+        assert!(matches!(
+            decode::<TxResult>(br#"{"type":"committed"}"#),
+            Ok(TxResult::Committed)
+        ));
+        assert!(decode::<TxOp>(br#"{"type":"begin","clock":1}"#).is_err());
+        assert!(decode::<TxResult>(br#"{"type":"committed","key":1}"#).is_err());
+    }
+
+    #[test]
+    fn transaction_payloads_obey_data_envelope_limits() {
+        let sql = "x".repeat(65_537);
+        let execute = format!(
+            r#"{{"type":"execute","actor":{{"id":"55555555-5555-4555-8555-555555555555","name":"notes"}},"statement":{{"sql":"{sql}","params":[]}}}}"#
+        );
+        assert!(decode::<TxOp>(execute.as_bytes()).is_err());
+        assert!(
+            decode::<TxResult>(
+                br#"{"type":"executed","result":{"columns":["n"],"rows":[],"row_count":"1"}}"#
+            )
+            .is_err()
+        );
+    }
 }

@@ -11,8 +11,9 @@ use ko_wire::protocol::tools::{
 
 use crate::admission::Grant;
 use crate::ipc::until;
-use crate::storage::data::{DataLink, Dispatch, Failure, PeerHandle, Receipt};
-use crate::tools::{PeerKey, Ticket, Tools};
+use crate::storage::data::{DataLink, Dispatch, Failure, PeerHandle, Receipt, TxOp, TxResult};
+use crate::tools::{PeerKey, Ticket, Tools, TransactionResult};
+use crate::transactions::{Job as TxJob, Operation as TxOperation};
 
 #[derive(Debug, Clone, Copy)]
 enum Work {
@@ -39,6 +40,9 @@ pub(super) struct Data {
     peers: BTreeMap<PeerKey, PeerHandle>,
     jobs: BTreeMap<Receipt, Job>,
     reclaim: VecDeque<(PeerKey, Watch)>,
+    transaction: Option<(Receipt, TxJob)>,
+    rollback: Option<(TxJob, Instant)>,
+    prefer_transaction: bool,
     loss: Option<Loss>,
 }
 
@@ -51,6 +55,9 @@ impl Data {
             peers: BTreeMap::new(),
             jobs: BTreeMap::new(),
             reclaim: VecDeque::new(),
+            transaction: None,
+            rollback: None,
+            prefer_transaction: true,
             loss: None,
         }
     }
@@ -59,7 +66,11 @@ impl Data {
         if self.failed() {
             None
         } else {
-            self.link.deadline()
+            self.link
+                .deadline()
+                .into_iter()
+                .chain(self.rollback.map(|(_, end)| end))
+                .min()
         }
     }
 
@@ -104,21 +115,38 @@ impl Data {
         Ok(changed)
     }
 
-    fn advance(&mut self, grant: &mut Grant, tools: &mut Tools) {
+    fn advance(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<()> {
+        let pending = if self.rollback.is_some() {
+            Dispatch::Stale
+        } else {
+            Dispatch::Pending
+        };
         let result = self.link.turn(Instant::now(), |receipt| {
-            let Some(job) = self.jobs.get(&receipt) else {
-                return Err(io::ErrorKind::InvalidData.into());
-            };
+            let transaction = self.transaction.filter(|(active, _)| *active == receipt);
+            if let Some((_, job)) = transaction
+                && job.operation() == TxOperation::Rollback
+            {
+                return Ok(if tools.rollback_current(job) {
+                    Dispatch::Live
+                } else {
+                    Dispatch::Stale
+                });
+            }
             if grant.refresh()?.is_none() {
-                return Ok(Dispatch::Pending);
+                return Ok(pending);
             }
             grant.verify()?;
             let Some(lease) = grant.refresh()? else {
-                return Ok(Dispatch::Pending);
+                return Ok(pending);
             };
-            let current = match job.work {
-                Work::Client { ticket, .. } => tools.data_current(ticket, lease),
-                Work::Reclaim => tools.data_peer_current(job.peer, lease),
+            let current = if let Some((_, job)) = transaction {
+                tools.transaction_current(job, lease)
+            } else {
+                let job = self.jobs.get(&receipt).ok_or(io::ErrorKind::InvalidData)?;
+                match job.work {
+                    Work::Client { ticket, .. } => tools.data_current(ticket, lease),
+                    Work::Reclaim => tools.data_peer_current(job.peer, lease),
+                }
             };
             Ok(if current {
                 Dispatch::Live
@@ -126,14 +154,32 @@ impl Data {
                 Dispatch::Stale
             })
         });
+        if let Some(receipt) = self.link.take_dispatched() {
+            let (_, job) = self
+                .transaction
+                .filter(|(active, _)| *active == receipt)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            tools.transaction_dispatched(job)?;
+        }
         if let Err(error) = result {
             self.loss = Some(Loss::Data(error));
         }
+        Ok(())
     }
 
     fn settle(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<bool> {
         let mut changed = false;
-        while let Some(lease) = grant.refresh()? {
+        loop {
+            if let Some(completion) = self.link.take_tx_completion() {
+                let (_, job) = self
+                    .transaction
+                    .take()
+                    .filter(|(receipt, _)| *receipt == completion.receipt)
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                self.complete_transaction(tools, job, completion.result)?;
+                changed = true;
+                continue;
+            }
             let Some(completion) = self.link.take_completion() else {
                 break;
             };
@@ -151,7 +197,13 @@ impl Data {
                         Ok(Outcome::Reset { watch, .. }) if initial_watch => Some(*watch),
                         _ => None,
                     };
-                    if !tools.complete_data(ticket, completion.result.map_err(error_kind), lease)?
+                    let result = completion.result.map_err(error_kind);
+                    let delivered = if let Some(lease) = grant.refresh()? {
+                        tools.complete_data(ticket, result, lease)?
+                    } else {
+                        tools.queue_data(ticket, result)?
+                    };
+                    if !delivered
                         && let Some(watch) = watch
                         && self.peers.contains_key(&job.peer)
                     {
@@ -166,6 +218,46 @@ impl Data {
             }
         }
         Ok(changed)
+    }
+
+    fn complete_transaction(
+        &mut self,
+        tools: &mut Tools,
+        job: TxJob,
+        result: Result<TxResult, Failure>,
+    ) -> io::Result<()> {
+        let rollback = job.operation() == TxOperation::Rollback;
+        let result = match result {
+            Ok(TxResult::Begun) => TransactionResult::Begun,
+            Ok(TxResult::Executed { result }) => TransactionResult::Executed(result),
+            Ok(TxResult::Committed) => TransactionResult::Committed,
+            Ok(TxResult::RolledBack) => TransactionResult::RolledBack,
+            Err(Failure::Cancelled) if !rollback => return tools.reject_unsent(job),
+            Err(failure) if rollback => {
+                if !self.failed() {
+                    self.loss = Some(Loss::Control(io::ErrorKind::InvalidData.into()));
+                }
+                if failure == Failure::Cancelled {
+                    return tools.reject_unsent(job);
+                }
+                TransactionResult::Unconfirmed
+            }
+            Err(Failure::UnknownOutcome) => TransactionResult::Unconfirmed,
+            Err(failure) => TransactionResult::Rejected(error_kind(failure)),
+        };
+        tools.complete_transaction(job, result)
+    }
+
+    fn reserve_rollback(&mut self, tools: &mut Tools) -> io::Result<()> {
+        if self.rollback.is_none()
+            && let Some(job) = tools.take_rollback()
+        {
+            self.rollback = Some((job, until(Duration::from_secs(5))?));
+        }
+        if self.rollback.is_some_and(|(_, end)| end <= Instant::now()) {
+            self.loss = Some(Loss::Control(io::ErrorKind::TimedOut.into()));
+        }
+        Ok(())
     }
 
     pub(super) fn turn(
@@ -199,41 +291,59 @@ impl Data {
         if self.failed() {
             return self.drain(grant, tools);
         }
+        self.reserve_rollback(tools)?;
+        if self.failed() {
+            return self.drain(grant, tools);
+        }
         let capacity = self.link.capacity();
-        self.advance(grant, tools);
+        self.advance(grant, tools)?;
         if self.failed() {
             return self.drain(grant, tools);
         }
         resume |= !capacity && self.link.capacity();
         resume |= self.settle(grant, tools)?;
+        if self.failed() {
+            return self.drain(grant, tools);
+        }
         let changed = self.local(tools)?;
         resume |= changed;
+        self.reserve_rollback(tools)?;
+        if self.failed() {
+            return self.drain(grant, tools);
+        }
         let admitted = if self.link.capacity() {
             self.admit(grant, tools)?
         } else {
             false
         };
         let after_admission = self.local(tools)?;
-        if changed || admitted || after_admission {
+        self.reserve_rollback(tools)?;
+        if self.failed() {
+            return self.drain(grant, tools);
+        }
+        if changed || admitted || after_admission || self.rollback.is_some() {
             let capacity = self.link.capacity();
-            self.advance(grant, tools);
+            self.advance(grant, tools)?;
             if self.failed() {
                 return self.drain(grant, tools);
             }
             resume |= !capacity && self.link.capacity();
             resume |= self.settle(grant, tools)?;
+            if self.failed() {
+                return self.drain(grant, tools);
+            }
             resume |= self.local(tools)?;
         }
-        Ok(resume || admitted || after_admission)
+        Ok(resume
+            || admitted
+            || after_admission
+            || (self.rollback.is_some() && self.link.capacity()))
     }
 
     fn drain(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<bool> {
         for _ in 0..16 {
             self.settle(grant, tools)?;
             self.local(tools)?;
-            if grant.refresh()?.is_none() {
-                return Ok(false);
-            }
             if matches!(self.loss, Some(Loss::Control(_))) {
                 if matches!(self.link.receive_available(), Ok(true)) {
                     continue;
@@ -244,7 +354,11 @@ impl Data {
                 }
                 continue;
             }
+            if let Some((job, _)) = self.rollback.take() {
+                tools.reject_unsent(job)?;
+            }
             if self.jobs.is_empty()
+                && self.transaction.is_none()
                 && let Some(Loss::Data(error)) = self.loss.take()
             {
                 return Err(error);
@@ -255,6 +369,15 @@ impl Data {
     }
 
     fn admit(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<bool> {
+        if let Some((job, end)) = self.rollback.take() {
+            if tools.rollback_current(job) {
+                let receipt = self.link.submit_tx(job.key(), TxOp::Rollback, end)?;
+                self.transaction = Some((receipt, job));
+            } else {
+                tools.reject_unsent(job)?;
+            }
+            return Ok(true);
+        }
         let Some(lease) = grant.refresh()? else {
             return Ok(false);
         };
@@ -284,9 +407,16 @@ impl Data {
             }
             return Ok(true);
         }
+        if self.prefer_transaction && self.admit_transaction(tools, lease)? {
+            return Ok(true);
+        }
         let Some(call) = tools.take_data(lease) else {
-            return self.local(tools);
+            return Ok(
+                (!self.prefer_transaction && self.admit_transaction(tools, lease)?)
+                    || self.local(tools)?,
+            );
         };
+        self.prefer_transaction = true;
         let peer = if let Some(peer) = self.peers.get(&call.peer) {
             *peer
         } else {
@@ -314,6 +444,31 @@ impl Data {
                 work,
             },
         );
+        Ok(true)
+    }
+
+    fn admit_transaction(
+        &mut self,
+        tools: &mut Tools,
+        lease: &crate::lease::Lease,
+    ) -> io::Result<bool> {
+        let Some(call) = tools.take_transaction(lease) else {
+            return Ok(false);
+        };
+        let job = call.job;
+        self.prefer_transaction = false;
+        let op = match (job.operation(), call.execute) {
+            (TxOperation::Begin, None) => TxOp::Begin,
+            (TxOperation::Execute(_), Some((actor, statement))) => {
+                TxOp::Execute { actor, statement }
+            }
+            (TxOperation::Commit, None) => TxOp::Commit,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        match self.link.submit_tx(job.key(), op, job.deadline()) {
+            Ok(receipt) => self.transaction = Some((receipt, job)),
+            Err(_) => tools.reject_unsent(job)?,
+        }
         Ok(true)
     }
 }
@@ -380,6 +535,11 @@ mod tests {
         },
         Retire {
             peer: u64,
+        },
+        PrepareTx {
+            sequence: u64,
+            key: u64,
+            op: TxOp,
         },
     }
 
@@ -548,6 +708,50 @@ mod tests {
             assert_eq!(byte, [expected]);
         }
 
+        fn prepare_tx(&mut self) -> (u64, u64, TxOp) {
+            let WorkerRequest::PrepareTx { sequence, key, op } = read(&mut self.worker) else {
+                panic!("expected transaction preparation")
+            };
+            (sequence, key, op)
+        }
+
+        fn tx_result(&mut self, sequence: u64, outcome: &TxResult) {
+            send(
+                self.worker.get_ref(),
+                &format!(
+                    r#"{{"type":"tx_result","sequence":{sequence},"outcome":{}}}"#,
+                    protocol::json(outcome)
+                ),
+            );
+            self.turn().unwrap();
+        }
+
+        fn begin(
+            &mut self,
+            peer: &mut BufReader<UnixStream>,
+        ) -> (u64, ko_wire::protocol::tools::transaction::Handle) {
+            use ko_wire::protocol::tools::transaction::Outcome as TxOutcome;
+
+            send(
+                peer.get_ref(),
+                r#"{"type":"transaction","id":2,"op":{"type":"begin"}}"#,
+            );
+            self.turn().unwrap();
+            let (sequence, key, op) = self.prepare_tx();
+            assert!(matches!(op, TxOp::Begin));
+            self.decision(b'+');
+            self.tx_result(sequence, &TxResult::Begun);
+            let Reply::Transaction {
+                id: reply,
+                outcome: TxOutcome::Begun { tx },
+            } = read(peer)
+            else {
+                panic!("expected transaction handle")
+            };
+            assert_eq!(reply, id(2));
+            (key, tx)
+        }
+
         fn pending(&mut self) {
             self.observer.write_all(b"{").unwrap();
             assert!(self.grant.refresh().unwrap().is_none());
@@ -578,7 +782,7 @@ mod tests {
             h.peer_turn();
             assert!(h.data.admit(&mut h.grant, &mut h.tools).unwrap());
             h.pending();
-            h.data.advance(&mut h.grant, &mut h.tools);
+            h.data.advance(&mut h.grant, &mut h.tools).unwrap();
             let (sequence, worker_peer, _, _) = prepare(&mut h.worker);
             assert!(h.worker.buffer().is_empty());
             assert_eq!(h.data.link.interest(), ko_sys::event::Interest::Read);
@@ -586,13 +790,13 @@ mod tests {
                 h.tools.set_host(None);
             }
             h.live();
-            h.data.advance(&mut h.grant, &mut h.tools);
+            h.data.advance(&mut h.grant, &mut h.tools).unwrap();
             h.decision(decision);
             if decision == b'+' {
                 h.pending();
                 send(h.worker.get_ref(), &result(sequence, &executed()));
-                assert!(!h.turn().unwrap());
-                assert_eq!(h.data.jobs.len(), 1);
+                h.turn().unwrap();
+                assert!(h.data.jobs.is_empty());
                 h.live();
                 h.turn().unwrap();
                 assert_eq!(
@@ -614,6 +818,93 @@ mod tests {
                 assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
             }
         }
+        h.stop();
+    }
+
+    #[test]
+    fn rollback_preempts_a_prepare_while_the_observer_is_pending() {
+        use ko_wire::protocol::tools::transaction::Outcome as TxOutcome;
+
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.connect();
+        let (key, tx) = h.begin(&mut peer);
+        send(peer.get_ref(), &request(3, "execute"));
+        h.peer_turn();
+        assert!(h.data.admit(&mut h.grant, &mut h.tools).unwrap());
+        send(
+            peer.get_ref(),
+            &format!(
+                r#"{{"type":"transaction","id":4,"op":{{"type":"rollback","tx":{}}}}}"#,
+                protocol::json(&tx)
+            ),
+        );
+        h.peer_turn();
+        h.data.reserve_rollback(&mut h.tools).unwrap();
+        assert!(h.data.rollback.is_some());
+        h.pending();
+        h.turn().unwrap();
+        let (discarded, _, _, _) = prepare(&mut h.worker);
+        h.decision(b'-');
+        send(
+            h.worker.get_ref(),
+            &format!(r#"{{"type":"error","sequence":{discarded},"kind":"cancelled"}}"#),
+        );
+        h.turn().unwrap();
+        let (sequence, rollback_key, op) = h.prepare_tx();
+        assert!(sequence > discarded);
+        assert_eq!(rollback_key, key);
+        assert!(matches!(op, TxOp::Rollback));
+        h.decision(b'+');
+        h.tx_result(sequence, &TxResult::RolledBack);
+        assert!(h.data.transaction.is_none());
+        h.live();
+        h.turn().unwrap();
+        assert!(
+            matches!(read::<Reply>(&mut peer), Reply::Error { id: reply, kind: ErrorKind::Cancelled, .. } if reply == id(3))
+        );
+        assert_eq!(
+            read::<Reply>(&mut peer),
+            Reply::Transaction {
+                id: id(4),
+                outcome: TxOutcome::RolledBack {}
+            }
+        );
+        h.stop();
+    }
+
+    #[test]
+    fn committed_result_is_settled_while_the_observer_is_pending() {
+        use ko_wire::protocol::tools::transaction::Outcome as TxOutcome;
+
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.connect();
+        let (key, tx) = h.begin(&mut peer);
+        send(
+            peer.get_ref(),
+            &format!(
+                r#"{{"type":"transaction","id":3,"op":{{"type":"commit","tx":{}}}}}"#,
+                protocol::json(&tx)
+            ),
+        );
+        h.turn().unwrap();
+        let (sequence, commit_key, op) = h.prepare_tx();
+        assert_eq!(commit_key, key);
+        assert!(matches!(op, TxOp::Commit));
+        h.decision(b'+');
+        h.pending();
+        h.tx_result(sequence, &TxResult::Committed);
+        assert!(h.data.transaction.is_none());
+        h.live();
+        h.turn().unwrap();
+        assert_eq!(
+            read::<Reply>(&mut peer),
+            Reply::Transaction {
+                id: id(3),
+                outcome: TxOutcome::Committed {}
+            }
+        );
         h.stop();
     }
 
