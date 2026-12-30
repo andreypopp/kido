@@ -475,6 +475,7 @@ fn listed() -> Vec<(&'static str, Vec<Value>)> {
         ),
     ];
     statements.extend(reals());
+    statements.extend(averages());
     statements
 }
 
@@ -551,6 +552,72 @@ fn reals() -> Vec<(&'static str, Vec<Value>)> {
     ]
 }
 
+/// `avg` and `total` of integer and real columns.
+fn averages() -> Vec<(&'static str, Vec<Value>)> {
+    vec![
+        (r#"SELECT avg(amountCents) FROM "sales.order""#, vec![]),
+        (r#"SELECT total(amountCents) FROM "sales.order""#, vec![]),
+        (r#"SELECT avg(score) FROM "sales.customer""#, vec![]),
+        (r#"SELECT total(score) FROM "sales.customer""#, vec![]),
+        (
+            r#"SELECT status, avg(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT status, total(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT region, avg(score) FROM "sales.customer" GROUP BY region ORDER BY region"#,
+            vec![],
+        ),
+        (
+            r#"SELECT tag, total(x) FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+            vec![],
+        ),
+        (
+            r#"SELECT status, avg(amountCents), total(amountCents), count(amountCents), sum(amountCents), min(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT avg(score), total(score), count(score), sum(score), min(score) FROM "sales.customer""#,
+            vec![],
+        ),
+        (
+            r#"SELECT status FROM "sales.order" GROUP BY status HAVING avg(amountCents)>0.5 AND total(amountCents)<>3 ORDER BY total(amountCents), avg(amountCents) DESC, status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT tag, count(*) FROM "sales.reading" GROUP BY tag HAVING avg(x)>=?  ORDER BY avg(x), total(x), tag"#,
+            vec![real(-0.25)],
+        ),
+        (
+            r#"SELECT c.region, avg(o.amountCents), total(o.amountCents), avg(c.score), total(c.score) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+            vec![],
+        ),
+        (
+            r#"SELECT o.status, avg(c.score), total(c.score) FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY o.status ORDER BY o.status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT region, avg(score) AS a FROM "sales.customer" GROUP BY region ORDER BY a, region LIMIT 2"#,
+            vec![],
+        ),
+        (
+            r#"SELECT status, total(amountCents) AS t FROM "sales.order" GROUP BY status ORDER BY t DESC, status LIMIT 1, 1"#,
+            vec![],
+        ),
+        (
+            r#"SELECT tag, avg(x) AS a, total(x) AS t FROM "sales.reading" GROUP BY tag HAVING AVG(x)>0 AND Total(x)<>1.5 ORDER BY total(x), a, tag"#,
+            vec![],
+        ),
+        (
+            r#"SELECT avg(amountCents), total(amountCents) FROM "sales.order""#,
+            vec![],
+        ),
+    ]
+}
+
 /// The clauses over the real column.
 fn generated_reals(mut run: impl FnMut(&str, Vec<Value>)) {
     let selects = [
@@ -562,6 +629,8 @@ fn generated_reals(mut run: impl FnMut(&str, Vec<Value>)) {
         "c.region, sum(c.score) AS s, count(c.score), sum(o.amountCents) AS t",
         "c.region, min(c.score), max(c.score) AS s",
         "sum(c.score) AS s",
+        "c.region, avg(c.score) AS s",
+        "c.region, total(o.amountCents) AS s, avg(c.score)",
     ];
     let sources = [
         r#""sales.customer" AS c"#,
@@ -580,6 +649,7 @@ fn generated_reals(mut run: impl FnMut(&str, Vec<Value>)) {
         ("", vec![]),
         (" HAVING sum(c.score)>0", vec![]),
         (" HAVING sum(c.score)>?", vec![real(-0.5)]),
+        (" HAVING avg(c.score)>0", vec![]),
     ];
     let orders = [
         "",
@@ -980,4 +1050,76 @@ fn both_executors_refuse_a_huge_real_sum_and_a_negative_zero() {
             }
         }
     }
+}
+
+#[test]
+fn an_average_follows_the_count_of_values_under_the_same_sum() {
+    let states = scores(&[
+        &[("a", real(1.0))],
+        &[("b", real(0.0))],
+        &[("c", real(0.0))],
+        &[("a", Value::Null), ("b", Value::Null), ("c", Value::Null)],
+        &[("b", real(0.5))],
+    ]);
+    let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
+    let amounts = |amounts: &[&[(&str, Value)]]| -> Vec<(Data, Dirty)> {
+        let mut data = Data::default();
+        amounts
+            .iter()
+            .map(|step| {
+                let mut dirty = Dirty::new();
+                for (id, amount) in *step {
+                    let row = vec![
+                        text(id),
+                        Value::Null,
+                        amount.clone(),
+                        text("a"),
+                        Value::Bool(false),
+                        Value::Null,
+                    ];
+                    put(&mut data, &mut dirty, 0, row);
+                }
+                (data.clone(), dirty)
+            })
+            .collect()
+    };
+    let int = Value::Integer;
+    let orders = amounts(&[
+        &[("a", int(1))],
+        &[("b", int(0))],
+        &[("c", int(0))],
+        &[("a", Value::Null), ("b", Value::Null), ("c", Value::Null)],
+        &[("b", int(2))],
+    ]);
+    let order_databases: Vec<_> = orders.iter().map(|(data, _)| database(data)).collect();
+    let mut seen = Seen::default();
+    for mode in MODES {
+        for (sql, states, databases) in [
+            (
+                r#"SELECT avg(score), total(score) FROM "sales.customer""#,
+                &states,
+                &databases,
+            ),
+            (
+                r#"SELECT region, avg(score), total(score) FROM "sales.customer" GROUP BY region ORDER BY region"#,
+                &states,
+                &databases,
+            ),
+            (
+                r#"SELECT avg(amountCents), total(amountCents) FROM "sales.order""#,
+                &orders,
+                &order_databases,
+            ),
+            (
+                r#"SELECT status, avg(amountCents), total(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+                &orders,
+                &order_databases,
+            ),
+        ] {
+            let limits = Limits::default();
+            compare(sql, &[], limits, states, Some(databases), mode, &mut seen);
+        }
+    }
+    assert!(seen.errors.is_empty(), "{:?}", seen.errors);
+    assert_eq!(seen.steps, 32);
 }

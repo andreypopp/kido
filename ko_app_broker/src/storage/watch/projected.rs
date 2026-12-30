@@ -1,7 +1,8 @@
 use crate::ivm_plan::{ColumnSpec, INTEGERS, Kind, SourceSpec};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{ProjectedSource, Scalar};
+use super::Scalar;
+use crate::storage::sql::{Image, RowChange};
 
 pub(super) fn union<'a>(sources: impl Iterator<Item = &'a SourceSpec>) -> Vec<SourceSpec> {
     #[derive(Debug, Default)]
@@ -63,13 +64,18 @@ fn unique_names<'a>(names: impl Iterator<Item = &'a str>) -> bool {
 
 #[derive(Debug)]
 pub(super) struct Layout<'a> {
-    source: &'a ProjectedSource,
+    spec: &'a SourceSpec,
+    keys: &'a BTreeMap<String, RowChange>,
     indices: BTreeMap<&'a str, usize>,
 }
 
 impl<'a> Layout<'a> {
-    pub(super) fn new(name: &str, source: &'a ProjectedSource, work: &mut usize) -> Option<Self> {
-        let spec = &source.spec;
+    pub(super) fn new(
+        name: &str,
+        spec: &'a SourceSpec,
+        keys: &'a BTreeMap<String, RowChange>,
+        work: &mut usize,
+    ) -> Option<Self> {
         let bytes = spec.columns.iter().fold(0_usize, |bytes, column| {
             bytes.saturating_add(64).saturating_add(column.name.len())
         });
@@ -86,27 +92,43 @@ impl<'a> Layout<'a> {
             .enumerate()
             .map(|(index, column)| (column.name.as_str(), index))
             .collect();
-        Some(Self { source, indices })
+        Some(Self {
+            spec,
+            keys,
+            indices,
+        })
     }
 
     pub(super) fn positions(&self, spec: &SourceSpec) -> Option<Vec<usize>> {
-        if primary(&self.source.spec)? != primary(spec)? {
+        if primary(self.spec)? != primary(spec)? {
             return None;
         }
         spec.columns
             .iter()
             .map(|column| {
                 let &index = self.indices.get(column.name.as_str())?;
-                (self.source.spec.columns.get(index)? == column).then_some(index)
+                (self.spec.columns.get(index)? == column).then_some(index)
             })
             .collect()
     }
 
     pub(super) fn row(&self, id: &str, work: &mut usize) -> Option<Option<&'a [Scalar]>> {
-        let Some(row) = self.source.rows.get(id)?.as_deref() else {
-            return Some(None);
+        let row = match self.keys.get(id)? {
+            RowChange::Changed {
+                after: Image::Row(row),
+                ..
+            } => row.as_slice(),
+            RowChange::Changed {
+                after: Image::Absent,
+                ..
+            } => return Some(None),
+            RowChange::Changed {
+                after: Image::Unknown,
+                ..
+            }
+            | RowChange::Unchanged => return None,
         };
-        let spec = &self.source.spec;
+        let spec = self.spec;
         if row.len() != spec.columns.len() {
             return None;
         }

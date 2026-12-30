@@ -139,7 +139,7 @@ impl Aggregation {
                             let value = rows.get(column)?;
                             Ok(match kind {
                                 // The groups check the type of a sum.
-                                Aggregate::Sum | Aggregate::RealSum => value.clone(),
+                                Aggregate::Sum(_) | Aggregate::RealSum(_) => value.clone(),
                                 Aggregate::Count if matches!(value, Value::Null) => Value::Null,
                                 Aggregate::Count => Value::Integer(0),
                                 Aggregate::Extreme(_) => {
@@ -172,7 +172,7 @@ impl Aggregation {
                         let &(_, kind) = metrics.get(index).ok_or(ivm::Error::InvalidGroupKey)?;
                         Ok(match kind {
                             Aggregate::Count => Value::Integer(*count),
-                            Aggregate::Sum | Aggregate::RealSum | Aggregate::Extreme(_) => {
+                            Aggregate::Sum(_) | Aggregate::RealSum(_) | Aggregate::Extreme(_) => {
                                 value.clone().unwrap_or(Value::Null)
                             }
                         })

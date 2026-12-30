@@ -102,18 +102,19 @@ impl<'a> Scopes<'a> {
             .any(|column| column.name.eq_ignore_ascii_case(name))
     }
 
+    fn number(&mut self, name: syntax::Name<'_>) -> Option<Column> {
+        let column = self.column(name)?;
+        numeric(self.spec(column)?.kind).then_some(column)
+    }
+
     fn call(&mut self, expr: syntax::Expr<'_>) -> Option<Expr> {
         Some(match expr {
             syntax::Expr::Column(name) => Expr::Column(self.column(name)?),
             syntax::Expr::Count(None) => Expr::Count(None),
             syntax::Expr::Count(Some(name)) => Expr::Count(Some(self.column(name)?)),
-            syntax::Expr::Sum(name) => {
-                let column = self.column(name)?;
-                if !numeric(self.spec(column)?.kind) {
-                    return None;
-                }
-                Expr::Sum(column)
-            }
+            syntax::Expr::Sum(name) => Expr::Sum(self.number(name)?),
+            syntax::Expr::Average(name) => Expr::Average(self.number(name)?),
+            syntax::Expr::Total(name) => Expr::Total(self.number(name)?),
             syntax::Expr::Extreme(end, name) => {
                 let column = self.column(name)?;
                 if self.spec(column)?.kind == Kind::Bool {
@@ -467,7 +468,7 @@ fn block<'a>(
         let kind = match expr {
             Expr::Column(column) if group.contains(&column) => scopes.spec(column)?.kind,
             Expr::Column(_) => return None,
-            Expr::Count(_) | Expr::Sum(_) => INTEGER,
+            Expr::Count(_) | Expr::Sum(_) | Expr::Average(_) | Expr::Total(_) => INTEGER,
             Expr::Extreme(_, column) => scopes.spec(column)?.kind,
         };
         Some((expr, kind))
@@ -614,6 +615,8 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
             Expr::Count(None) => return Some(block.group.len()),
             Expr::Count(Some(column)) => Metric::Count(layout.joined(column)?),
             Expr::Sum(column) => Metric::Sum(layout.joined(column)?),
+            Expr::Average(column) => Metric::Average(layout.joined(column)?),
+            Expr::Total(column) => Metric::Total(layout.joined(column)?),
             Expr::Extreme(end, column) => Metric::Extreme(end, layout.joined(column)?),
         };
         let index = metrics

@@ -93,6 +93,8 @@ pub(super) fn lower(plan: logical::Plan) -> Option<Plan> {
                     exprs.push(match metric {
                         Metric::Count(at) => Expr::Count(Some(input.column(at)?)),
                         Metric::Sum(at) => Expr::Sum(input.column(at)?),
+                        Metric::Average(at) => Expr::Average(input.column(at)?),
+                        Metric::Total(at) => Expr::Total(input.column(at)?),
                         Metric::Extreme(end, at) => Expr::Extreme(end, input.column(at)?),
                     });
                 }
