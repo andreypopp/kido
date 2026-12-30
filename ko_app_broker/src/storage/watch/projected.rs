@@ -1,4 +1,4 @@
-use crate::ivm_plan::{ColumnSpec, Kind, SourceSpec};
+use crate::ivm_plan::{ColumnSpec, INTEGERS, Kind, SourceSpec};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ProjectedSource, Scalar};
@@ -119,7 +119,8 @@ impl<'a> Layout<'a> {
                 .all(|(value, column)| match (value, column.kind) {
                     (Scalar::Null, _) => column.nullable,
                     (Scalar::Boolean(_), Kind::Bool) => true,
-                    (Scalar::Integer(0..=9_007_199_254_740_991), Kind::NonNegativeInteger) => true,
+                    (Scalar::Integer(n), Kind::Integer) => INTEGERS.contains(n),
+                    (Scalar::Real(n), Kind::Real) => n.is_finite(),
                     (Scalar::Text(_), Kind::Text) => true,
                     _ => false,
                 })

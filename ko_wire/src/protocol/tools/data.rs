@@ -194,6 +194,7 @@ pub enum StringFormat {
 pub enum FieldType {
     Boolean {},
     Integer {},
+    Number {},
     String {
         #[serde(
             default,

@@ -152,14 +152,14 @@ pub(super) fn compile<'sql, C>(
                 let expected = match kind {
                     Kind::Text => ParameterKind::Text,
                     Kind::Bool => ParameterKind::Bool,
-                    Kind::NonNegativeInteger => ParameterKind::Integer,
+                    Kind::Integer => ParameterKind::Integer,
+                    Kind::Real => return None,
                 };
                 let test = raw.test.map(|value| {
                     match value {
                         sql::Value::Null => return Some(Operand::Null),
                         sql::Value::Int(value) => {
-                            return (kind == Kind::NonNegativeInteger)
-                                .then_some(Operand::Integer(value));
+                            return (kind == Kind::Integer).then_some(Operand::Integer(value));
                         }
                         sql::Value::Text(value) => {
                             return (kind == Kind::Text)

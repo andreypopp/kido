@@ -24,8 +24,13 @@ pub struct ColumnSpec {
 pub enum Kind {
     Text,
     Bool,
-    NonNegativeInteger,
+    Integer,
+    Real,
 }
+
+/// The integers that every client of a watch can hold exactly.
+pub(crate) const INTEGERS: std::ops::RangeInclusive<i64> =
+    -9_007_199_254_740_991..=9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterKind {
@@ -208,14 +213,14 @@ fn resolve_expression(
         sql::Expr::Count(Some(col)) => Expr::Count(Some(resolve(scopes, col)?)),
         sql::Expr::Sum(col) => {
             let col = resolve(scopes, col)?;
-            if spec(scopes, col)?.kind != Kind::NonNegativeInteger {
+            if spec(scopes, col)?.kind != Kind::Integer {
                 return None;
             }
             Expr::Sum(col)
         }
         sql::Expr::Extreme(end, col) => {
             let col = resolve(scopes, col)?;
-            if spec(scopes, col)?.kind == Kind::Bool {
+            if matches!(spec(scopes, col)?.kind, Kind::Bool | Kind::Real) {
                 return None;
             }
             Expr::Extreme(end, col)
@@ -257,6 +262,7 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
         if prior.source >= new_source
             || new.source != new_source
             || spec(&scopes, prior)?.kind != spec(&scopes, new)?.kind
+            || spec(&scopes, new)?.kind == Kind::Real
         {
             return None;
         }
@@ -312,6 +318,10 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
         };
         push(name, expr)?;
     }
+    let real = |expr, scopes: &[Scope<'_>]| matches!(expr, Expr::Column(col) if spec(scopes, col).is_some_and(|spec| spec.kind == Kind::Real));
+    if parsed.distinct && outputs.iter().any(|out| real(out.expr, &scopes)) {
+        return None;
+    }
     let aggregate = outputs
         .iter()
         .any(|out| !matches!(out.expr, Expr::Column(_)));
@@ -349,7 +359,8 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
     let mut group_by = Vec::new();
     for raw in parsed.group {
         let column = resolve(&mut scopes, raw)?;
-        if group_by.contains(&column) || shadows(raw, column) {
+        if group_by.contains(&column) || shadows(raw, column) || real(Expr::Column(column), &scopes)
+        {
             return None;
         }
         group_by.push(column);
@@ -369,7 +380,7 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
         let kind = match expr {
             Expr::Column(column) if group_by.contains(&column) => spec(&scopes, column)?.kind,
             Expr::Column(_) => return None,
-            Expr::Count(_) | Expr::Sum(_) => Kind::NonNegativeInteger,
+            Expr::Count(_) | Expr::Sum(_) => Kind::Integer,
             Expr::Extreme(_, column) => spec(&scopes, column)?.kind,
         };
         Some((expr, kind))
@@ -405,6 +416,9 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
     let mut order_by = Vec::new();
     for raw in parsed.order {
         let expr = resolve_expression(&mut scopes, raw.expr, &outputs)?;
+        if real(expr, &scopes) {
+            return None;
+        }
         match expr {
             Expr::Column(column)
                 if (aggregate || !group_by.is_empty()) && !group_by.contains(&column) =>

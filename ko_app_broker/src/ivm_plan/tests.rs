@@ -27,7 +27,7 @@ fn sales() -> [SourceSpec; 2] {
             &[
                 ("id", Text, false),
                 ("customerId", Text, false),
-                ("amountCents", NonNegativeInteger, false),
+                ("amountCents", Integer, false),
                 ("status", Text, false),
                 ("dueAt", Text, true),
             ],
@@ -238,7 +238,7 @@ fn grouped_count_keeps_hidden_keys() {
     let mut measurements = source(
         "measurements",
         &[
-            ("amount", Kind::NonNegativeInteger, false),
+            ("amount", Kind::Integer, false),
             ("region", Kind::Text, true),
             ("id", Kind::Text, false),
             ("label", Kind::Text, true),
@@ -507,7 +507,7 @@ fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
         &[
             ("id", Kind::Text, false),
             ("ref", Kind::Text, true),
-            ("n", Kind::NonNegativeInteger, false),
+            ("n", Kind::Integer, false),
         ],
     )];
     let sql = "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.ref=b.id ORDER BY a.id";

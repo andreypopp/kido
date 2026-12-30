@@ -28,7 +28,7 @@ fn sales() -> [SourceSpec; 2] {
             &[
                 ("id", Text, false),
                 ("customerId", Text, false),
-                ("amountCents", NonNegativeInteger, true),
+                ("amountCents", Integer, true),
                 ("status", Text, false),
                 ("dueAt", Text, true),
             ],
@@ -109,10 +109,7 @@ fn real_values_are_identified_by_bits_and_must_be_finite() {
 fn a_real_source_value_or_parameter_is_refused_at_every_position() {
     let spec = [source(
         "t",
-        &[
-            ("id", Kind::Text, false),
-            ("n", Kind::NonNegativeInteger, true),
-        ],
+        &[("id", Kind::Text, false), ("n", Kind::Integer, true)],
         0,
     )];
     let real = Value::Real(Real::new(1.0).unwrap());

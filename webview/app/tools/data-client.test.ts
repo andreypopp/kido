@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dataClient, type DataPort, type SqlScalar, type SqlStatement } from "./data-client.ts";
 import { MAX_BATCH, MAX_PARAMS, type DataOperation, type DataResult } from "./data-wire.ts";
+import { nullable, num, obj, opt } from "./definitions.ts";
 
 type Reset = Extract<DataResult, { type: "reset" }>;
 const reset: Reset = { type: "reset", watch: "1", version: "1", columns: ["n"],
@@ -253,4 +254,36 @@ test("limits starting watches and releases a slot on teardown", async () => {
   const extra = client.watch("extra");
   await extra[Symbol.asyncIterator]().next();
   await Promise.all([...watches, extra].map(watch => watch.close()));
+});
+
+test("sends number columns from the schema builders as they are", async () => {
+  const { client, calls } = fake(async () => ({ type: "defined" }));
+  await client.define("t", obj({ a: num(), b: opt(num()), c: nullable(num()), d: opt(nullable(num())) }));
+  await client.define("h", { type: "object", properties: { e: { anyOf: [{ type: "null" }, { type: "number" }] } },
+    required: ["e"], additionalProperties: false });
+  const number = { type: "number" };
+  const either = { anyOf: [number, { type: "null" }] };
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ type: "define", definition: { name: "t", schema: {
+    type: "object", properties: { a: number, b: number, c: either, d: either },
+    required: ["a", "c"], additionalProperties: false,
+  } } }, { type: "define", definition: { name: "h", schema: {
+    type: "object", properties: { e: { anyOf: [{ type: "null" }, number] } },
+    required: ["e"], additionalProperties: false,
+  } } }]);
+});
+
+test("returns real and negative integer cells as numbers", async () => {
+  const cells = [{ type: "real", value: "3ff0000000000000" }, { type: "real", value: "3ff8000000000000" },
+    { type: "integer", value: "-3" }] as const;
+  const columns = ["one", "half", "negative"];
+  const { client } = fake(async op => {
+    if (op.type === "execute") return { type: "executed", result: { columns, rows: [[...cells]], row_count: "1" } };
+    if (op.type === "watch") return { type: "reset", watch: "1", version: "1", columns, items: [{ key: "1", row: [...cells] }] };
+    return { type: "unwatched", watch: "1" };
+  });
+  const expected = { one: 1, half: 1.5, negative: -3 };
+  assert.deepEqual((await client.execute("select")).rows, [expected]);
+  const watch = client.watch("select");
+  assert.deepEqual(await watch[Symbol.asyncIterator]().next(), { done: false, value: [expected] });
+  await watch.close();
 });

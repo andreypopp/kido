@@ -84,11 +84,13 @@ the group operator. Keep the state of a hidden group, because a later
 change can make it visible. A group that crosses the boundary enters or
 leaves the ordered result as an ordinary insertion or retraction.
 
-Only nonnegative integer amounts are eligible for an incremental sum.
-If the total fits a signed SQLite integer, every partial sum of the
-current rows fits too, in any scan order. A check of the total alone
-would not establish this for mixed signs. The caller must also check
-the range of the result codec.
+An incremental sum accepts signed integers. For each group, keep the
+sum and the magnitude, which is the sum of the absolute values. If the
+magnitude fits a signed SQLite integer, every partial sum of the
+current rows fits too, in any scan order. Otherwise fail the step.
+With mixed signs a total can fit while SQLite reports an overflow for
+a partial sum, and that depends on the scan order. The caller must also
+check the range of the column type and of the result codec.
 
 An equality join indexes both inputs by join key. Join the left changes
 with the old right input and the right changes with the new left input.

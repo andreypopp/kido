@@ -6,8 +6,8 @@ use rusqlite::{Row, Rows, types::ValueRef};
 
 use crate::ivm::Error;
 use crate::ivm_plan::{
-    Kind, SourceSpec,
-    execute::{Change, Edits, Executable, Limits, Live, Value},
+    INTEGERS, Kind, SourceSpec,
+    execute::{Change, Edits, Executable, Limits, Live, Real, Value},
 };
 
 use super::super::{
@@ -160,7 +160,7 @@ pub(super) fn value(scalar: &Scalar) -> Option<Value> {
         Scalar::Boolean(value) => Value::Bool(*value),
         Scalar::Integer(value) => Value::Integer(*value),
         Scalar::Text(value) => Value::Text(Rc::from(value.as_str())),
-        Scalar::Real(_) => return None,
+        Scalar::Real(value) => Value::Real(Real::new(*value)?),
     })
 }
 
@@ -343,9 +343,8 @@ fn decode(
             Ok(match (row.get_ref(index)?, column.kind) {
                 (ValueRef::Null, _) if column.nullable => Value::Null,
                 (ValueRef::Integer(n @ (0 | 1)), Kind::Bool) => Value::Bool(n == 1),
-                (ValueRef::Integer(n @ 0..=9_007_199_254_740_991), Kind::NonNegativeInteger) => {
-                    Value::Integer(n)
-                }
+                (ValueRef::Integer(n), Kind::Integer) if INTEGERS.contains(&n) => Value::Integer(n),
+                (ValueRef::Real(n), Kind::Real) => Value::Real(Real::new(n).ok_or_else(invalid)?),
                 (ValueRef::Text(text), Kind::Text) => {
                     Value::Text(Rc::from(std::str::from_utf8(text).map_err(|_| invalid())?))
                 }

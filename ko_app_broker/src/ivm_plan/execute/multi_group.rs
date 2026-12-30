@@ -21,6 +21,7 @@ pub(super) enum Aggregate {
 struct Metric {
     values: i128,
     sum: i128,
+    magnitude: i128,
 }
 
 #[derive(Clone, Debug)]
@@ -49,13 +50,17 @@ impl WideTotals {
             }
             metric.values = metric.values.checked_add(weight).ok_or(Error::Overflow)?;
             if *kind == Aggregate::Sum {
-                let Value::Integer(value @ 0..) = value else {
+                let Value::Integer(value) = value else {
                     return Err(Error::InvalidValue);
                 };
                 let change = weight
                     .checked_mul(i128::from(*value))
                     .ok_or(Error::Overflow)?;
                 metric.sum = metric.sum.checked_add(change).ok_or(Error::Overflow)?;
+                let size = weight
+                    .checked_mul(i128::from(value.unsigned_abs()))
+                    .ok_or(Error::Overflow)?;
+                metric.magnitude = metric.magnitude.checked_add(size).ok_or(Error::Overflow)?;
             }
         }
         Ok(())
@@ -78,10 +83,16 @@ impl WideTotals {
             .map(|(index, (metric, kind))| {
                 if metric.values < 0
                     || metric.values > self.count
-                    || metric.sum < 0
-                    || metric.values == 0 && metric.sum != 0
+                    || metric.magnitude < 0
+                    || metric.sum.unsigned_abs() > metric.magnitude.unsigned_abs()
+                    || metric.values == 0 && (metric.sum != 0 || metric.magnitude != 0)
                 {
                     return Err(Error::Underflow);
+                }
+                // SQLite fails on an intermediate overflow, which depends on the row
+                // order. No order can overflow when the magnitude fits.
+                if metric.magnitude > i128::from(i64::MAX) {
+                    return Err(Error::Overflow);
                 }
                 let value = match *kind {
                     Aggregate::Count => None,

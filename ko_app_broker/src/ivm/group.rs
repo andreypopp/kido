@@ -18,20 +18,22 @@ struct Accumulator {
     nulls: i128,
     values: i128,
     sum: i128,
+    magnitude: i128,
 }
 
 impl Accumulator {
     fn add(&mut self, value: Option<i64>, weight: i64) -> Result<(), Error> {
         let weight = i128::from(weight);
         if let Some(value) = value {
-            if value < 0 {
-                return Err(Error::InvalidValue);
-            }
             self.values = self.values.checked_add(weight).ok_or(Error::Overflow)?;
             let change = weight
                 .checked_mul(i128::from(value))
                 .ok_or(Error::Overflow)?;
             self.sum = self.sum.checked_add(change).ok_or(Error::Overflow)?;
+            let size = weight
+                .checked_mul(i128::from(value.unsigned_abs()))
+                .ok_or(Error::Overflow)?;
+            self.magnitude = self.magnitude.checked_add(size).ok_or(Error::Overflow)?;
         } else {
             self.nulls = self.nulls.checked_add(weight).ok_or(Error::Overflow)?;
         }
@@ -39,9 +41,18 @@ impl Accumulator {
     }
 
     fn totals(self) -> Result<Totals, Error> {
-        if self.nulls < 0 || self.values < 0 || self.sum < 0 || (self.values == 0 && self.sum != 0)
+        if self.nulls < 0
+            || self.values < 0
+            || self.magnitude < 0
+            || self.sum.unsigned_abs() > self.magnitude.unsigned_abs()
+            || (self.values == 0 && (self.sum != 0 || self.magnitude != 0))
         {
             return Err(Error::Underflow);
+        }
+        // SQLite fails on an intermediate overflow, which depends on the row
+        // order. No order can overflow when the magnitude fits.
+        if self.magnitude > i128::from(i64::MAX) {
+            return Err(Error::Overflow);
         }
         let count = self.nulls.checked_add(self.values).ok_or(Error::Overflow)?;
         Ok(Totals {
@@ -145,6 +156,13 @@ mod tests {
             // Some sums are above 2^53, where f64 is not exact.
             if rng.below(3) == 0 {
                 value.checked_add((1 << 53) + 1).unwrap()
+            } else {
+                value
+            }
+        });
+        let value = value.map(|value| {
+            if rng.below(2) == 0 {
+                value.checked_neg().unwrap()
             } else {
                 value
             }
@@ -256,6 +274,63 @@ mod tests {
     }
 
     #[test]
+    fn mixed_signs_keep_their_net_sum() {
+        for (values, sum) in [
+            ([5, -5], 0),
+            ([-7, 5], -2),
+            ([i64::MAX - 1, -1], i64::MAX - 2),
+        ] {
+            let mut groups = Group::new();
+            let totals = Totals {
+                count: 2,
+                sum: Some(sum),
+            };
+            assert_eq!(
+                groups.step(&batch(values.map(|value| (((), Some(value)), 1)))),
+                Ok(batch([(((), totals), 1)]))
+            );
+        }
+    }
+
+    #[test]
+    fn a_magnitude_overflow_leaves_every_group_unchanged() {
+        let mut groups = Group::new();
+        let first = Totals {
+            count: 1,
+            sum: Some(1),
+        };
+        let huge = Totals {
+            count: 1,
+            sum: Some(i64::MAX),
+        };
+        groups
+            .step(&batch([((1, Some(1)), 1), ((2, Some(i64::MAX)), 1)]))
+            .unwrap();
+        assert_eq!(
+            groups.step(&batch([((1, Some(2)), 1), ((2, Some(-i64::MAX)), 1)])),
+            Err(Error::Overflow)
+        );
+        assert_eq!(
+            groups.step(&batch([((1, Some(1)), -1), ((2, Some(i64::MAX)), -1)])),
+            Ok(changes(&[(1, first), (2, huge)], &[]))
+        );
+        groups.step(&batch([((2, Some(i64::MAX)), 1)])).unwrap();
+        assert_eq!(
+            groups.step(&batch([((2, Some(i64::MAX)), -1), ((2, Some(-4)), 1)])),
+            Ok(changes(
+                &[(2, huge)],
+                &[(
+                    2,
+                    Totals {
+                        count: 1,
+                        sum: Some(-4)
+                    }
+                )]
+            ))
+        );
+    }
+
+    #[test]
     fn global_totals_and_null_groups() {
         let mut global = Group::global(());
         let zero = Totals {
@@ -304,7 +379,29 @@ mod tests {
         );
         assert_eq!(
             groups.step(&batch([((None, Some(-1)), 1)])),
-            Err(Error::InvalidValue)
+            Ok(batch([(
+                (
+                    None,
+                    Totals {
+                        count: 1,
+                        sum: Some(-1)
+                    }
+                ),
+                1
+            )]))
+        );
+        assert_eq!(
+            groups.step(&batch([((None, Some(-1)), -1)])),
+            Ok(batch([(
+                (
+                    None,
+                    Totals {
+                        count: 1,
+                        sum: Some(-1)
+                    }
+                ),
+                -1
+            )]))
         );
         assert_eq!(
             groups.step(&batch([
