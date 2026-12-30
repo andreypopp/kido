@@ -1,68 +1,87 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU64;
-use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use ko_sys::event::Interest;
+use ko_sys::event::Wake;
 use ko_wire::protocol::tools::{
     Service,
     data::{Operation, Outcome, Version, Watch},
 };
 use uuid::Uuid;
 
-use super::frame::{Input, Output};
+use super::frame::Output;
 use super::job::{self, Next};
-use super::{Failure, Reply, Request, ToolOp, TxOp, TxResult, invalid};
+use super::{Failure, Reply, ToolOp, TxOp, TxResult, invalid};
 use crate::storage::{
     Database,
+    cancel::Cancel,
+    catalog::ServiceMetadata,
+    checkpoint::{Checkpoint, Gauge, Step},
+    memory, sql, sql_error,
     transactions::{Key, LIFETIME, Slots},
     watch::{Peer, Registry},
+    worker,
 };
 
-const PARKED: usize = 128;
-const PER_PEER: usize = 16;
-const DECISION_TIME: Duration = Duration::from_secs(40);
 const WAIT_TIME: Duration = Duration::from_secs(20);
+/// No new work makes output while the link holds more than this.
+pub(super) const UNSENT: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
-struct Prepared {
-    sequence: NonZeroU64,
-    work: Work,
-    decision: Decision,
-    end: Instant,
-}
-
-#[derive(Debug)]
-enum Work {
+pub(in crate::storage::worker) enum Work {
     Job {
+        sequence: NonZeroU64,
         peer: NonZeroU64,
         actor: Service,
         op: Operation,
     },
     Tool {
-        peer: NonZeroU64,
+        sequence: NonZeroU64,
         actor: Service,
+        peer: NonZeroU64,
         op: ToolOp,
     },
     Tx {
-        key: Key,
+        sequence: NonZeroU64,
+        key: NonZeroU64,
         op: TxOp,
     },
+    /// An `Enroll` or `Auth` record of the control socket.
+    Catalog(worker::Request),
 }
 
-impl Work {
-    fn belongs_to(&self, wanted: NonZeroU64) -> bool {
-        matches!(self, Self::Job { peer, .. } | Self::Tool { peer, .. } if *peer == wanted)
-    }
-}
-
+/// From the link thread.
 #[derive(Debug)]
-enum Decision {
-    Waiting,
-    Cleanup,
-    Dispatch,
+pub(in crate::storage::worker) enum ToStorage {
+    /// The one job of the schedule. `FromStorage::Done` ends it.
+    Queued(Work, Cancel),
+    /// An `Unwatch` or a rollback that does not wait for the schedule.
+    Direct(Work),
+    /// Cancels a parked `Next`.
+    Cancel(NonZeroU64),
+    Retire(NonZeroU64),
+    /// The unsent output is below the limit again.
+    Resume,
+    /// A read ended while a checkpoint waits.
+    ReadEnded,
+}
+
+/// To the link thread.
+#[derive(Debug)]
+pub(in crate::storage::worker) enum FromStorage {
+    Data(Output),
+    Parked(NonZeroU64, Output),
+    /// The end of a parked `Next`.
+    Answered(NonZeroU64, Output),
+    Catalog(worker::Reply),
+    Done,
+    /// Start no new read for a time, so that a checkpoint can restart the WAL.
+    Hold,
+    Release,
 }
 
 #[derive(Debug)]
@@ -74,40 +93,51 @@ struct Waiter {
     cutoff: Instant,
 }
 
+/// A statement that makes the storage thread panic.
+#[cfg(test)]
+pub(super) const PANIC: &str = r#"INSERT INTO "example.item" VALUES ('koapp test panic')"#;
+/// A statement that makes a read thread panic.
+#[cfg(test)]
+pub(super) const READ_PANIC: &str = "SELECT 'koapp test panic'";
+
+/// The part of the storage process that runs SQL.
 pub(in crate::storage::worker) struct Child<'pool> {
-    stream: UnixStream,
     slots: Slots<'pool>,
     registry: Registry,
-    input: Input,
-    output: Option<(Output, Instant)>,
-    control: VecDeque<(NonZeroU64, Failure)>,
-    staged: Option<Prepared>,
     parked: BTreeMap<NonZeroU64, Waiter>,
-    previous: Option<NonZeroU64>,
-}
-
-impl AsFd for Child<'_> {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.stream.as_fd()
-    }
+    refreshed: Option<NonZeroU64>,
+    link: Sender<FromStorage>,
+    wake: Arc<Wake>,
+    unsent: Arc<AtomicUsize>,
+    /// The link thread sets it when it ends.
+    stop: Cancel,
+    checkpoint: Checkpoint,
+    gauge: Arc<Gauge>,
 }
 
 impl<'pool> Child<'pool> {
     pub(in crate::storage::worker) fn new(
-        stream: UnixStream,
         database: Uuid,
         slots: Slots<'pool>,
+        link: Sender<FromStorage>,
+        wake: Arc<Wake>,
+        unsent: Arc<AtomicUsize>,
+        stop: Cancel,
+        gauge: Arc<Gauge>,
     ) -> Self {
+        let memory = ko_sys::host::memory_limit().ok();
+        let allowance = sql::Allowance::new(memory::watch_bytes(memory));
         Self {
-            stream,
             slots,
-            registry: Registry::new(database),
-            input: Input::default(),
-            output: None,
-            control: VecDeque::new(),
-            staged: None,
+            registry: Registry::with_allowance(database, allowance),
             parked: BTreeMap::new(),
-            previous: None,
+            refreshed: None,
+            link,
+            wake,
+            unsent,
+            stop,
+            checkpoint: Checkpoint::default(),
+            gauge,
         }
     }
 
@@ -115,230 +145,176 @@ impl<'pool> Child<'pool> {
         self.slots.abort_all()
     }
 
-    pub(in crate::storage::worker) fn interest(&self) -> Interest {
-        Interest::of(true, self.output.is_some())
-    }
-
-    pub(in crate::storage::worker) fn deadline(&self, sql: bool) -> Option<Instant> {
-        let work = self.output.is_none()
-            && (!self.control.is_empty()
-                || sql
-                    && self
-                        .staged
-                        .as_ref()
-                        .is_some_and(|job| matches!(job.decision, Decision::Dispatch))
-                || sql && self.parked.values().any(|entry| self.needs_refresh(entry)));
-        [
-            (self.input.buffered() || work).then(Instant::now),
-            self.input.deadline(),
-            self.slots.next_deadline(),
-            self.output.as_ref().map(|(_, end)| *end),
-            self.staged.as_ref().map(|job| job.end),
-            (self.output.is_none() && sql)
-                .then(|| self.parked.values().map(|waiter| waiter.cutoff).min())
-                .flatten(),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-    }
-
-    pub(in crate::storage::worker) fn turn(
+    /// Runs until the link thread ends.
+    pub(in crate::storage::worker) fn serve(
         &mut self,
         database: &mut Database,
-        now: Instant,
-        timeout: Duration,
-        sql: bool,
+        inbox: &Receiver<ToStorage>,
     ) -> io::Result<()> {
-        self.slots.expire(now)?;
-        if self.staged.as_ref().is_some_and(|job| job.end <= now) {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        if let Some((output, end)) = &mut self.output {
-            if *end <= now {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            if output.write(&self.stream)? {
-                self.output = None;
-            }
-        }
-        self.read(timeout)?;
-        if self.output.is_some() {
-            return Ok(());
-        }
-        if let Some((sequence, kind)) = self.control.pop_front() {
-            return self.send(Reply::Error { sequence, kind }, timeout);
-        }
-        if !sql {
-            return Ok(());
-        }
-        if self
-            .staged
-            .as_ref()
-            .is_some_and(|job| matches!(job.decision, Decision::Dispatch))
+        database.store.cancel = self.stop.clone();
+        #[cfg(test)]
+        if let Some(limits) =
+            crate::storage::checkpoint::injected::take(&database.store.files.state)
         {
-            let job = self.staged.take().ok_or_else(invalid)?;
-            return self.dispatch(database, job, timeout);
+            self.checkpoint = Checkpoint::new(limits);
         }
-        if let Some((&sequence, _)) = self
-            .parked
-            .iter()
-            .find(|(_, entry)| entry.cutoff <= now || self.needs_refresh(entry))
-        {
-            return self.refresh(database, sequence, now, timeout);
+        loop {
+            self.slots.expire(Instant::now())?;
+            let message = match inbox.try_recv() {
+                Ok(message) => Some(message),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            };
+            let busy = message.is_some();
+            if let Some(message) = message {
+                self.handle(database, message)?;
+            }
+            self.checkpoint(database)?;
+            if self.refresh_one(database)? || busy {
+                continue;
+            }
+            let deadline = [
+                self.slots.next_deadline(),
+                self.parked
+                    .values()
+                    .map(|waiter| waiter.cutoff)
+                    .min()
+                    .filter(|_| self.has_room()),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let message = match deadline {
+                Some(end) => inbox.recv_timeout(end.saturating_duration_since(Instant::now())),
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match message {
+                Ok(message) => self.handle(database, message)?,
+                Err(RecvTimeoutError::Timeout) => (),
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
         }
-        Ok(())
     }
 
-    fn read(&mut self, timeout: Duration) -> io::Result<()> {
-        if let Some(job) = self
-            .staged
-            .as_mut()
-            .filter(|job| matches!(job.decision, Decision::Waiting))
-        {
-            match self.input.byte(&self.stream)? {
-                None => (),
-                Some(b'+') => job.decision = Decision::Dispatch,
-                Some(b'!') => job.decision = Decision::Cleanup,
-                Some(b'-') => {
-                    let sequence = job.sequence;
-                    self.staged = None;
-                    self.cancelled(sequence)?;
-                }
-                Some(_) => return Err(invalid()),
+    fn checkpoint(&mut self, database: &Database) -> io::Result<()> {
+        let transaction = self.slots.next_deadline().is_some();
+        let step = self
+            .checkpoint
+            .run(&database.store.connection, transaction, &self.gauge)
+            .map_err(sql_error)?;
+        self.gauge
+            .wanted
+            .store(self.checkpoint.waits(), Ordering::SeqCst);
+        match step {
+            Step::Hold => self.post(FromStorage::Hold),
+            Step::Restarted => self.post(FromStorage::Release),
+            Step::Kept if self.gauge.running.load(Ordering::SeqCst) == 0 => {
+                self.post(FromStorage::Release)
             }
-            return Ok(());
+            Step::Kept | Step::Nothing => Ok(()),
         }
-        let request = self.input.record(&self.stream, timeout)?;
-        if request.is_some()
-            && let Some(job) = self
-                .staged
-                .as_mut()
-                .filter(|job| matches!(job.decision, Decision::Cleanup))
-        {
-            match &request {
-                Some(Request::Cancel { target }) if *target != job.sequence => (),
-                Some(Request::Retire { peer }) if !job.work.belongs_to(*peer) => (),
-                _ => return Err(invalid()),
+    }
+
+    fn handle(&mut self, database: &mut Database, message: ToStorage) -> io::Result<()> {
+        match message {
+            ToStorage::Queued(work, cancel) => {
+                // The SQL of a `Watch` or `Next` does not get the job's flag: an interrupted
+                // refresh invalidates the watches of all apps.
+                database.store.cancel = if matches!(work, Work::Tool { .. })
+                    || matches!(&work, Work::Job { op, .. }
+                        if !matches!(op, Operation::Watch { .. } | Operation::Next { .. }))
+                {
+                    cancel.clone()
+                } else {
+                    self.stop.clone()
+                };
+                let result = self.run(database, work, &cancel);
+                database.store.cancel = self.stop.clone();
+                result?;
+                self.post(FromStorage::Done)
             }
-            job.decision = Decision::Waiting;
-        }
-        match request {
-            Some(Request::Prepare {
-                sequence,
-                peer,
-                actor,
-                op,
-            }) => self.prepare(sequence, Work::Job { peer, actor, op })?,
-            Some(Request::PrepareTool {
-                sequence,
-                peer,
-                actor,
-                op,
-            }) => {
-                self.prepare(sequence, Work::Tool { peer, actor, op })?;
+            ToStorage::ReadEnded => {
+                self.checkpoint.retry();
+                Ok(())
             }
-            Some(Request::PrepareTx { sequence, key, op }) => {
-                self.prepare(
-                    sequence,
-                    Work::Tx {
-                        key: Key::new(key),
-                        op,
-                    },
-                )?;
-            }
-            Some(Request::Cancel { target }) => {
-                if self.parked.remove(&target).is_some() {
-                    self.cancelled(target)?;
-                } else if self.staged.as_ref().is_some_and(|job| {
-                    job.sequence == target && matches!(&job.work, Work::Job { .. })
-                }) {
-                    self.staged = None;
-                    self.cancelled(target)?;
+            ToStorage::Direct(work) => self.run(database, work, &Cancel::new()),
+            ToStorage::Cancel(sequence) => {
+                if self.parked.remove(&sequence).is_some() {
+                    self.answer(sequence, error(sequence, Failure::Cancelled))?;
                 }
+                Ok(())
             }
-            Some(Request::Retire { peer }) => {
+            ToStorage::Retire(peer) => {
                 self.registry.retire_peer(Peer::new(peer));
-                self.cancel_waiters(peer, None)?;
-                if self.staged.as_ref().is_some_and(
-                    |job| matches!(&job.work, Work::Job { peer: owner, .. } if *owner == peer),
-                ) {
-                    let job = self.staged.take().ok_or_else(invalid)?;
-                    self.cancelled(job.sequence)?;
-                }
+                self.cancel_waiters(peer, None)
             }
-            None => (),
+            ToStorage::Resume => Ok(()),
         }
-        Ok(())
     }
 
-    fn prepare(&mut self, sequence: NonZeroU64, work: Work) -> io::Result<()> {
-        if self.staged.is_some() || Some(sequence) <= self.previous {
-            return Err(invalid());
+    fn run(&mut self, database: &mut Database, work: Work, cancel: &Cancel) -> io::Result<()> {
+        #[cfg(test)]
+        if let Work::Job {
+            op: Operation::Execute { statement },
+            ..
+        } = &work
+        {
+            assert_ne!(statement.sql, PANIC, "the test panics the storage thread");
+            super::probe::started(&format!("write {}", statement.sql));
         }
-        self.previous = Some(sequence);
-        self.staged = Some(Prepared {
-            sequence,
-            work,
-            decision: Decision::Waiting,
-            end: super::super::until(DECISION_TIME)?,
-        });
-        Ok(())
-    }
-
-    fn cancelled(&mut self, sequence: NonZeroU64) -> io::Result<()> {
-        push_cancelled(&mut self.control, sequence)
-    }
-
-    fn cancel_waiters(&mut self, peer: NonZeroU64, watch: Option<Watch>) -> io::Result<()> {
-        for (sequence, _) in self.parked.extract_if(.., |_, entry| {
-            entry.peer == peer && watch.is_none_or(|watch| entry.watch == watch)
-        }) {
-            push_cancelled(&mut self.control, sequence)?;
+        match work {
+            Work::Catalog(request) => {
+                let reply = catalog(database, request)?;
+                self.post(FromStorage::Catalog(reply))
+            }
+            Work::Tool {
+                sequence,
+                actor,
+                op,
+                ..
+            } => {
+                let output = job::tool(database, &mut self.registry, sequence, &actor, op)?;
+                self.queue(output)
+            }
+            Work::Tx { sequence, key, op } => {
+                self.transaction(database, sequence, Key::new(key), op)
+            }
+            Work::Job {
+                sequence,
+                peer,
+                actor,
+                op,
+            } => self.data(database, (sequence, peer), actor, op, cancel),
         }
-        Ok(())
     }
 
-    fn dispatch(
+    fn data(
         &mut self,
         database: &mut Database,
-        job: Prepared,
-        timeout: Duration,
+        (sequence, peer): (NonZeroU64, NonZeroU64),
+        actor: Service,
+        op: Operation,
+        cancel: &Cancel,
     ) -> io::Result<()> {
-        let sequence = job.sequence;
-        let (peer, actor, op) = match job.work {
-            Work::Job { peer, actor, op } => (peer, actor, op),
-            Work::Tool { actor, op, .. } => {
-                let output = job::tool(database, &mut self.registry, sequence, &actor, op)?;
-                return self.queue(output, timeout);
-            }
-            Work::Tx { key, op } => return self.transaction(database, sequence, key, op, timeout),
-        };
+        if matches!(op, Operation::Watch { .. } | Operation::Next { .. }) && cancel.is_cancelled() {
+            return self.queue(error(sequence, Failure::Cancelled)?);
+        }
         match op {
             Operation::Unwatch { watch } => {
                 self.registry.unwatch(Peer::new(peer), watch);
                 self.cancel_waiters(peer, Some(watch))?;
-                self.send(
-                    Reply::Result {
-                        sequence,
-                        outcome: Outcome::Unwatched { watch },
-                    },
-                    timeout,
-                )
+                self.send(&Reply::Result {
+                    sequence,
+                    outcome: Outcome::Unwatched { watch },
+                })
             }
             Operation::Next { watch, after } => {
-                let same_peer = self.parked.values().filter(|entry| entry.peer == peer);
-                if self.parked.len() >= PARKED
-                    || same_peer.clone().count() >= PER_PEER
-                    || same_peer.clone().any(|entry| entry.watch == watch)
+                if self
+                    .parked
+                    .values()
+                    .any(|entry| entry.peer == peer && entry.watch == watch)
                 {
-                    return self.send(
-                        Reply::Error {
-                            sequence,
-                            kind: Failure::Busy,
-                        },
-                        timeout,
-                    );
+                    return self.queue(error(sequence, Failure::Busy)?);
                 }
                 match job::next(
                     database,
@@ -359,10 +335,12 @@ impl<'pool> Child<'pool> {
                                 cutoff: super::super::until(WAIT_TIME)?,
                             },
                         );
-                        self.send(Reply::Parked { sequence }, timeout)
+                        let output = Output::record(&Reply::Parked { sequence })?;
+                        self.count(&output);
+                        self.post(FromStorage::Parked(sequence, output))
                     }
-                    Next::Ready(output) => self.queue(output, timeout),
-                    Next::Error(kind) => self.send(Reply::Error { sequence, kind }, timeout),
+                    Next::Ready(output) => self.queue(output),
+                    Next::Error(kind) => self.queue(error(sequence, kind)?),
                 }
             }
             op => {
@@ -373,10 +351,25 @@ impl<'pool> Child<'pool> {
                     Peer::new(peer),
                     &actor,
                     op,
+                    cancel,
                 )?;
-                self.queue(output, timeout)
+                self.queue(output)
             }
         }
+    }
+
+    fn cancel_waiters(&mut self, peer: NonZeroU64, watch: Option<Watch>) -> io::Result<()> {
+        let gone: Vec<_> = self
+            .parked
+            .extract_if(.., |_, entry| {
+                entry.peer == peer && watch.is_none_or(|watch| entry.watch == watch)
+            })
+            .map(|(sequence, _)| sequence)
+            .collect();
+        for sequence in gone {
+            self.answer(sequence, error(sequence, Failure::Cancelled))?;
+        }
+        Ok(())
     }
 
     fn transaction(
@@ -385,7 +378,6 @@ impl<'pool> Child<'pool> {
         sequence: NonZeroU64,
         key: Key,
         op: TxOp,
-        timeout: Duration,
     ) -> io::Result<()> {
         let execute = matches!(&op, TxOp::Execute { .. });
         let result = match op {
@@ -410,22 +402,16 @@ impl<'pool> Child<'pool> {
         };
         match result {
             Ok(outcome) => match Output::record(&Reply::TxResult { sequence, outcome }) {
-                Ok(output) => self.queue(output, timeout),
+                Ok(output) => self.queue(output),
                 Err(_) if execute => {
                     self.slots
                         .end(database, &mut self.registry, key, false)?
                         .map_err(|_| invalid())?;
-                    self.send(
-                        Reply::Error {
-                            sequence,
-                            kind: Failure::Refused,
-                        },
-                        timeout,
-                    )
+                    self.queue(error(sequence, Failure::Refused)?)
                 }
                 Err(error) => Err(error),
             },
-            Err(kind) => self.send(Reply::Error { sequence, kind }, timeout),
+            Err(kind) => self.queue(error(sequence, kind)?),
         }
     }
 
@@ -435,15 +421,32 @@ impl<'pool> Child<'pool> {
             .unwrap_or(true)
     }
 
-    fn refresh(
-        &mut self,
-        database: &mut Database,
-        sequence: NonZeroU64,
-        now: Instant,
-        timeout: Duration,
-    ) -> io::Result<()> {
+    fn has_room(&self) -> bool {
+        self.unsent.load(Ordering::SeqCst) <= UNSENT
+    }
+
+    /// Looks at one parked `Next` that can have a result, in turn.
+    fn refresh_one(&mut self, database: &mut Database) -> io::Result<bool> {
+        if !self.has_room() {
+            return Ok(false);
+        }
+        let now = Instant::now();
+        let ready =
+            |(_, entry): &(&NonZeroU64, &Waiter)| entry.cutoff <= now || self.needs_refresh(entry);
+        let after = self.refreshed;
+        let Some(sequence) = self
+            .parked
+            .iter()
+            .filter(|(sequence, _)| Some(**sequence) > after)
+            .find(ready)
+            .or_else(|| self.parked.iter().find(ready))
+            .map(|(sequence, _)| *sequence)
+        else {
+            return Ok(false);
+        };
+        self.refreshed = Some(sequence);
         let entry = self.parked.get(&sequence).ok_or_else(invalid)?;
-        let reply = match job::next(
+        let output = match job::next(
             database,
             &mut self.registry,
             Peer::new(entry.peer),
@@ -451,111 +454,243 @@ impl<'pool> Child<'pool> {
             sequence,
             (entry.watch, entry.after),
         )? {
-            Next::Current(version) if entry.cutoff <= now => Reply::Result {
+            Next::Current(version) if entry.cutoff <= now => Output::record(&Reply::Result {
                 sequence,
                 outcome: Outcome::Idle {
                     watch: entry.watch,
                     version,
                 },
-            },
-            Next::Current(_) => return Ok(()),
-            Next::Ready(output) => {
-                self.parked.remove(&sequence);
-                return self.queue(output, timeout);
-            }
-            Next::Error(kind) => Reply::Error { sequence, kind },
+            })?,
+            Next::Current(_) => return Ok(true),
+            Next::Ready(output) => output,
+            Next::Error(kind) => error(sequence, kind)?,
         };
         self.parked.remove(&sequence);
-        self.send(reply, timeout)
+        self.answer(sequence, Ok(output))?;
+        Ok(true)
     }
 
-    fn send(&mut self, reply: Reply, timeout: Duration) -> io::Result<()> {
-        self.queue(Output::record(&reply)?, timeout)
+    fn count(&self, output: &Output) {
+        self.unsent.fetch_add(output.len(), Ordering::SeqCst);
     }
 
-    fn queue(&mut self, output: Output, timeout: Duration) -> io::Result<()> {
-        if self.output.is_some() {
-            return Err(invalid());
+    fn answer(&self, sequence: NonZeroU64, output: io::Result<Output>) -> io::Result<()> {
+        let output = output?;
+        self.count(&output);
+        self.post(FromStorage::Answered(sequence, output))
+    }
+
+    fn send(&self, reply: &Reply) -> io::Result<()> {
+        self.queue(Output::record(reply)?)
+    }
+
+    fn queue(&self, output: Output) -> io::Result<()> {
+        self.count(&output);
+        self.post(FromStorage::Data(output))
+    }
+
+    fn post(&self, message: FromStorage) -> io::Result<()> {
+        // A link thread that ended closes the inbox: `serve` then returns.
+        if self.link.send(message).is_ok() {
+            self.wake.wake();
         }
-        self.output = Some((output, super::super::until(timeout)?));
         Ok(())
     }
 }
 
-fn push_cancelled(
-    control: &mut VecDeque<(NonZeroU64, Failure)>,
-    sequence: NonZeroU64,
-) -> io::Result<()> {
-    if control.len() >= PARKED.saturating_add(1) {
-        return Err(invalid());
-    }
-    control.push_back((sequence, Failure::Cancelled));
-    Ok(())
+pub(super) fn error(sequence: NonZeroU64, kind: Failure) -> io::Result<Output> {
+    Output::record(&Reply::Error { sequence, kind })
+}
+
+fn catalog(database: &mut Database, request: worker::Request) -> io::Result<worker::Reply> {
+    let (sequence, result) = match request {
+        worker::Request::Enroll {
+            sequence,
+            name,
+            secret,
+            title,
+            description,
+        } => (
+            sequence,
+            database.enroll(&name, &secret, title.as_ref(), description.as_ref()),
+        ),
+        worker::Request::Auth {
+            sequence,
+            credential,
+            title,
+            description,
+        } => (
+            sequence,
+            database.authenticate(&credential, title.as_ref(), description.as_ref()),
+        ),
+        worker::Request::Open { .. } | worker::Request::Close {} => return Err(invalid()),
+    };
+    let result = result
+        .map_err(|error| io::Error::new(error.kind(), "dashboard storage operation failed"))?;
+    Ok(match result {
+        Ok(ServiceMetadata {
+            service,
+            title,
+            description,
+        }) => worker::Reply::Accepted {
+            sequence,
+            service,
+            title,
+            description,
+        },
+        Err(kind) => worker::Reply::Rejected { sequence, kind },
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
 
-    use ko_wire::protocol;
+    use std::sync::mpsc;
 
     use super::*;
     use crate::storage::{tests::Project, transactions::Pool};
 
+    fn database(project: &Project) -> (Database, Service) {
+        let mut database = project.open();
+        let actor = database
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        (database, actor)
+    }
+
+    fn operation(json: &str) -> Operation {
+        ko_wire::protocol::decode(json.as_bytes()).unwrap()
+    }
+
     #[test]
-    fn transaction_expires_behind_output_and_sequences_cannot_be_reused() {
+    fn a_cancelled_watch_is_removed_and_leaves_other_watches_alone() {
+        let project = Project::new();
+        let (mut db, actor) = database(&project);
+        let mut registry = Registry::new(db.id());
+        let peer = |n: u64| Peer::new(NonZeroU64::new(n).unwrap());
+        let mut run = |registry: &mut Registry, n: u64, op, cancel: &Cancel| {
+            job::execute(
+                &mut db,
+                registry,
+                NonZeroU64::MIN,
+                peer(n),
+                &actor,
+                op,
+                cancel,
+            )
+            .unwrap()
+        };
+        let live = Cancel::new();
+        let define = operation(
+            r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}}"#,
+        );
+        run(&mut registry, 1, define, &live);
+        let watch =
+            r#"{"type":"watch","statement":{"sql":"SELECT id FROM \"sales.item\"","params":[]}}"#;
+        let mut output = run(&mut registry, 1, operation(watch), &live);
+        let (sender, receiver) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(output.write(&sender).unwrap());
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(receiver), &mut line).unwrap();
+        let Ok(Reply::Result {
+            outcome:
+                Outcome::Reset {
+                    watch: token,
+                    version,
+                    ..
+                },
+            ..
+        }) = ko_wire::protocol::decode(line.as_bytes())
+        else {
+            panic!("expected a watch")
+        };
+        let before = registry.stats();
+        let cancelled = Cancel::new();
+        cancelled.cancel();
+        let output = run(&mut registry, 2, operation(watch), &cancelled);
+        let expected = error(NonZeroU64::MIN, Failure::Cancelled).unwrap();
+        assert_eq!(output.len(), expected.len());
+        let after = registry.stats();
+        // One reset is the first result of the watch that is then removed.
+        assert_eq!(
+            (after.resets, after.reseeds, after.retained_bytes),
+            (before.resets + 1, before.reseeds, before.retained_bytes)
+        );
+        assert!(
+            !registry
+                .needs_refresh(peer(1), token, Some(version))
+                .unwrap()
+        );
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn a_fatal_error_stays_fatal_when_the_job_is_cancelled() {
+        let project = Project::new();
+        let (mut db, actor) = database(&project);
+        let other = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        other.execute_batch("DELETE FROM koapp_database").unwrap();
+        drop(other);
+        let cancel = Cancel::new();
+        cancel.cancel();
+        db.store.cancel = cancel.clone();
+        let mut registry = Registry::new(db.id());
+        let op = operation(r#"{"type":"execute","statement":{"sql":"SELECT 1","params":[]}}"#);
+        let result = job::execute(
+            &mut db,
+            &mut registry,
+            NonZeroU64::MIN,
+            Peer::new(NonZeroU64::MIN),
+            &actor,
+            op,
+            &cancel,
+        );
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_transaction_expires_while_no_message_arrives() {
         let project = Project::new();
         let mut database = project.open();
         let mut pool = Pool::open(&mut database).unwrap();
-        let (mut client, stream) = UnixStream::pair().unwrap();
-        stream.set_nonblocking(true).unwrap();
-        let mut child = Child::new(stream, database.id(), pool.slots());
+        let (sender, receiver) = mpsc::channel();
+        let mut child = Child::new(
+            database.id(),
+            pool.slots(),
+            sender,
+            Arc::new(Wake::new().unwrap()),
+            Arc::default(),
+            Cancel::new(),
+            Arc::default(),
+        );
         let number = NonZeroU64::MIN;
-        let key = Key::new(number);
-        let timeout = Duration::from_secs(40);
-        let request = Request::PrepareTx {
+        let begin = Work::Tx {
             sequence: number,
             key: number,
             op: TxOp::Begin,
         };
-        writeln!(client, "{}", protocol::json(&request)).unwrap();
         child
-            .turn(&mut database, Instant::now(), timeout, true)
-            .unwrap();
-        assert_eq!(child.slots.next_deadline(), None);
-        let retire = Request::Retire { peer: number };
-        write!(client, "!{}\n+", protocol::json(&retire)).unwrap();
-        for _ in 0..2 {
-            child
-                .turn(&mut database, Instant::now(), timeout, true)
-                .unwrap();
-            assert_eq!(child.slots.next_deadline(), None);
-        }
-        child
-            .turn(&mut database, Instant::now(), timeout, true)
+            .handle(&mut database, ToStorage::Queued(begin, Cancel::new()))
             .unwrap();
         let expiry = child.slots.next_deadline().unwrap();
-        assert!(child.output.is_some());
-        super::super::super::tests::fill_output(&child.stream);
-        assert_eq!(child.deadline(false), Some(expiry));
-        child.turn(&mut database, expiry, timeout, false).unwrap();
-        assert!(child.output.is_some());
+        assert!(matches!(receiver.try_recv(), Ok(FromStorage::Data(_))));
+        assert!(matches!(receiver.try_recv(), Ok(FromStorage::Done)));
+        child.slots.expire(expiry).unwrap();
         assert_eq!(child.slots.next_deadline(), None);
         assert_eq!(
             child
                 .slots
-                .end(&mut database, &mut child.registry, key, true)
+                .end(&mut database, &mut child.registry, Key::new(number), true)
                 .unwrap(),
             Err(Failure::Refused)
-        );
-
-        writeln!(client, "{}", protocol::json(&request)).unwrap();
-        assert_eq!(
-            child
-                .turn(&mut database, Instant::now(), timeout, true)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
         );
         child.close().unwrap();
         pool.close().unwrap();

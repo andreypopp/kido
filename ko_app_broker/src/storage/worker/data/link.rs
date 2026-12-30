@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -12,17 +12,22 @@ use ko_wire::protocol::tools::{
     data::{Operation, Outcome, Version, Watch},
 };
 
-use super::frame::{self, Input, Output};
+use super::frame::{Input, Output};
 use super::{
     Failure, Reply, Request, ToolOp, ToolResult, TxOp, TxResult, checked_statement, invalid,
 };
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 const PEERS: usize = 128;
-const PARKED: usize = 128;
+/// The storage process keeps each request until its job ends or parks. No new request is taken
+/// while the requests that it keeps have this many bytes. A rollback is always taken.
+const HELD: usize = 64 * 1024 * 1024;
+/// The time for a record that is partly sent or partly received.
 const FRAME_TIME: Duration = Duration::from_secs(10);
-const ADMISSION_TIME: Duration = Duration::from_secs(25);
-const DECISION_TIME: Duration = Duration::from_secs(35);
+const PING_EVERY: Duration = Duration::from_secs(10);
+const PONG_TIME: Duration = Duration::from_secs(30);
+/// Replies that one turn reads.
+const RECORDS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Receipt(NonZeroU64, NonZeroU64);
@@ -47,8 +52,11 @@ pub struct Completion<T = Outcome> {
 struct Job {
     receipt: Receipt,
     expected: JobKind,
-    deadline: Instant,
+    /// The end of the wait for `go`.
+    deadline: Option<Instant>,
     cancelled: bool,
+    /// Zero after `Parked`.
+    bytes: usize,
     state: State,
 }
 
@@ -56,7 +64,7 @@ struct Job {
 enum JobKind {
     Data(PeerHandle, Expected),
     Tool(PeerHandle, ToolExpected),
-    Tx(TxExpected),
+    Tx(NonZeroU64, TxExpected),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,10 +83,23 @@ enum Finished {
 
 #[derive(Debug)]
 enum State {
-    Writing(Output, Instant),
-    Deciding { pending: bool, frame_end: Instant },
-    Sent,
+    /// The prepare record is not started.
+    Queued(Output),
+    Writing,
+    Prepared,
+    /// A `cancel` or `retire` record ends the job: it gets no `go`.
     Discarded,
+    /// The first byte of `go` is sent.
+    Sent,
+    Parked,
+}
+
+#[derive(Debug)]
+struct Record {
+    output: Output,
+    end: Instant,
+    /// The job of a prepare record.
+    prepare: Option<Receipt>,
 }
 
 #[derive(Debug)]
@@ -88,15 +109,36 @@ pub struct DataLink {
     sequence: u64,
     generation: u64,
     peers: BTreeMap<PeerHandle, Service>,
-    active: Option<Job>,
-    parked: BTreeMap<Receipt, Job>,
-    cancels: BTreeSet<Receipt>,
-    retires: BTreeSet<PeerHandle>,
-    cleanup: Option<(Output, Instant)>,
+    jobs: BTreeMap<Receipt, Job>,
+    writing: Option<Record>,
+    control: VecDeque<Request>,
+    prepares: VecDeque<Receipt>,
+    prepared: BTreeSet<Receipt>,
+    /// Bytes of the requests of the jobs that did not end or park.
+    held: usize,
+    /// `HELD`, except in a test.
+    limit: usize,
+    /// A `go` waits for room in the socket.
+    go_blocked: bool,
     input: Input,
-    completion: Option<Finished>,
-    dispatched: Option<Receipt>,
+    completions: VecDeque<Finished>,
+    dispatched: VecDeque<Receipt>,
+    /// The control socket waits for a reply.
+    catalog: bool,
+    /// The caller cannot take a tool completion now.
+    tools_held: bool,
+    ping: Option<Heartbeat>,
+    pings: u64,
+    ping_every: Duration,
+    pong_time: Duration,
     failed: bool,
+}
+
+#[derive(Debug)]
+struct Heartbeat {
+    send: Instant,
+    /// Set while a sent ping has no `pong`.
+    fail: Option<Instant>,
 }
 
 fn next(value: &mut u64) -> io::Result<NonZeroU64> {
@@ -129,14 +171,23 @@ impl DataLink {
             sequence: 0,
             generation: 0,
             peers: BTreeMap::new(),
-            active: None,
-            parked: BTreeMap::new(),
-            cancels: BTreeSet::new(),
-            retires: BTreeSet::new(),
-            cleanup: None,
+            jobs: BTreeMap::new(),
+            writing: None,
+            control: VecDeque::new(),
+            prepares: VecDeque::new(),
+            prepared: BTreeSet::new(),
+            held: 0,
+            limit: HELD,
+            tools_held: false,
+            go_blocked: false,
             input: Input::default(),
-            completion: None,
-            dispatched: None,
+            completions: VecDeque::new(),
+            dispatched: VecDeque::new(),
+            catalog: false,
+            ping: None,
+            pings: 0,
+            ping_every: PING_EVERY,
+            pong_time: PONG_TIME,
             failed: false,
         })
     }
@@ -144,6 +195,11 @@ impl DataLink {
     #[cfg(test)]
     pub(crate) fn fixture(stream: UnixStream) -> io::Result<Self> {
         Self::new(stream)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn heartbeat(&mut self, every: Duration, fail: Duration) {
+        (self.ping_every, self.pong_time) = (every, fail);
     }
 
     pub fn open_peer(&mut self, actor: Service) -> io::Result<PeerHandle> {
@@ -156,64 +212,65 @@ impl DataLink {
     }
 
     pub fn capacity(&self) -> bool {
-        !self.failed
-            && self.active.is_none()
-            && self.completion.is_none()
-            && self.dispatched.is_none()
-            && self.cleanup.is_none()
-            && self.cancels.is_empty()
-            && self.retires.is_empty()
+        !self.failed && self.held < self.limit
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn parked(&self, receipt: Receipt) -> bool {
+        self.jobs
+            .get(&receipt)
+            .is_some_and(|job| matches!(job.state, State::Parked))
+    }
+
+    /// A held tool completion does not make `deadline` now.
+    pub(crate) fn hold_tools(&mut self, hold: bool) {
+        self.tools_held = hold;
+    }
+
+    /// Whether the control socket waits for a reply, which also needs the heartbeat.
+    pub(crate) fn watch_catalog(&mut self, outstanding: bool) {
+        self.catalog = outstanding;
     }
 
     pub fn submit(
         &mut self,
         peer: PeerHandle,
         op: Operation,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> io::Result<Receipt> {
-        if !self.capacity() {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let actor = self
-            .peers
-            .get(&peer)
-            .filter(|_| !self.retires.contains(&peer))
-            .ok_or_else(invalid)?;
+        let actor = self.peers.get(&peer).ok_or_else(invalid)?.clone();
         op.validate().map_err(|_| invalid())?;
-        let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
         let expected = Expected::from(&op);
-        let request = Request::Prepare {
-            sequence: receipt.1,
-            peer: peer.1,
-            actor: actor.clone(),
-            op,
-        };
-        self.stage(receipt, JobKind::Data(peer, expected), request, deadline)
+        self.stage(JobKind::Data(peer, expected), deadline.into(), |sequence| {
+            Request::Prepare {
+                sequence,
+                peer: peer.1,
+                actor,
+                op,
+            }
+        })
     }
 
     pub(crate) fn submit_tool(
         &mut self,
         peer: PeerHandle,
         op: ToolOp,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> io::Result<Receipt> {
-        if !self.capacity() {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let actor = self.peers.get(&peer).ok_or_else(invalid)?;
-        let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
+        let actor = self.peers.get(&peer).ok_or_else(invalid)?.clone();
         let expected = match &op {
             ToolOp::Register { .. } => ToolExpected::Register,
             ToolOp::Search { .. } => ToolExpected::Search,
             ToolOp::Describe { name } => ToolExpected::Describe(name.clone()),
         };
-        let request = Request::PrepareTool {
-            sequence: receipt.1,
-            peer: peer.1,
-            actor: actor.clone(),
-            op,
-        };
-        self.stage(receipt, JobKind::Tool(peer, expected), request, deadline)
+        self.stage(JobKind::Tool(peer, expected), deadline.into(), |sequence| {
+            Request::PrepareTool {
+                sequence,
+                peer: peer.1,
+                actor,
+                op,
+            }
+        })
     }
 
     pub(crate) fn submit_tx(
@@ -222,10 +279,6 @@ impl DataLink {
         op: TxOp,
         deadline: Instant,
     ) -> io::Result<Receipt> {
-        if !self.capacity() {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
         let (expected, op) = match op {
             TxOp::Begin => (TxExpected::Begin, TxOp::Begin),
             TxOp::Execute { actor, statement } => (
@@ -238,97 +291,141 @@ impl DataLink {
             TxOp::Commit => (TxExpected::Commit, TxOp::Commit),
             TxOp::Rollback => (TxExpected::Rollback, TxOp::Rollback),
         };
-        let request = Request::PrepareTx {
-            sequence: receipt.1,
-            key,
-            op,
-        };
-        self.stage(receipt, JobKind::Tx(expected), request, deadline)
+        self.stage(JobKind::Tx(key, expected), Some(deadline), |sequence| {
+            Request::PrepareTx { sequence, key, op }
+        })
     }
 
     fn stage(
         &mut self,
-        receipt: Receipt,
         expected: JobKind,
-        request: Request,
-        deadline: Instant,
+        deadline: Option<Instant>,
+        request: impl FnOnce(NonZeroU64) -> Request,
     ) -> io::Result<Receipt> {
-        let encoded = Output::record(&request)?;
-        self.active = Some(Job {
+        let rollback = matches!(expected, JobKind::Tx(_, TxExpected::Rollback));
+        if self.failed || !rollback && !self.capacity() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
+        let output = Output::record(&request(receipt.1))?;
+        let bytes = output.len();
+        self.held = self.held.saturating_add(bytes);
+        self.prepares.push_back(receipt);
+        self.jobs.insert(
             receipt,
-            expected,
-            deadline,
-            cancelled: false,
-            state: State::Writing(encoded, super::super::until(FRAME_TIME)?),
-        });
+            Job {
+                receipt,
+                expected,
+                deadline,
+                bytes,
+                cancelled: false,
+                state: State::Queued(output),
+            },
+        );
         Ok(receipt)
     }
 
     pub fn cancel(&mut self, receipt: Receipt) -> io::Result<()> {
-        if let Some(job) = self.active.as_mut().filter(|job| job.receipt == receipt) {
-            job.cancelled = true;
-            if matches!(job.state, State::Sent) && job.is_next() {
-                self.cancels.insert(receipt);
-            }
-        } else if let Some(job) = self.parked.get_mut(&receipt) {
-            job.cancelled = true;
-            self.cancels.insert(receipt);
+        let Some(job) = self.jobs.get_mut(&receipt) else {
+            return Ok(());
+        };
+        if std::mem::replace(&mut job.cancelled, true) {
+            return Ok(());
+        }
+        match &job.state {
+            State::Queued(_) => self.drop_queued(receipt),
+            State::Prepared => self.discard(receipt),
+            State::Sent | State::Parked if !job.is_tx() => self
+                .control
+                .push_back(Request::Cancel { target: receipt.1 }),
+            State::Writing | State::Discarded | State::Sent | State::Parked => (),
         }
         Ok(())
     }
 
     pub fn retire_peer(&mut self, peer: PeerHandle) -> io::Result<()> {
-        if self.peers.contains_key(&peer) {
-            self.retires.insert(peer);
-            if let Some(job) = self
-                .active
-                .as_mut()
-                .filter(|job| matches!(job.expected, JobKind::Data(found, _) | JobKind::Tool(found, _) if found == peer))
-            {
-                job.cancelled = true;
+        if self.peers.remove(&peer).is_none() {
+            return Ok(());
+        }
+        let jobs: Vec<_> = self
+            .jobs
+            .values()
+            .filter(|job| job.peer() == Some(peer))
+            .map(|job| job.receipt)
+            .collect();
+        for receipt in jobs {
+            let Some(job) = self.jobs.get_mut(&receipt) else {
+                continue;
+            };
+            job.cancelled = true;
+            match job.state {
+                State::Queued(_) => self.drop_queued(receipt),
+                State::Prepared => {
+                    job.state = State::Discarded;
+                    self.prepared.remove(&receipt);
+                }
+                _ => (),
             }
         }
+        self.control.push_back(Request::Retire { peer: peer.1 });
         Ok(())
     }
 
+    /// Ends a job of which no byte is sent.
+    fn drop_queued(&mut self, receipt: Receipt) {
+        let Some(job) = self.jobs.remove(&receipt) else {
+            return;
+        };
+        self.held = self.held.saturating_sub(job.bytes);
+        self.prepares.retain(|queued| *queued != receipt);
+        self.completions.push_back(job.error(Failure::Cancelled));
+    }
+
+    fn discard(&mut self, receipt: Receipt) {
+        if let Some(job) = self.jobs.get_mut(&receipt) {
+            job.state = State::Discarded;
+            self.prepared.remove(&receipt);
+            self.control
+                .push_back(Request::Cancel { target: receipt.1 });
+        }
+    }
+
     pub fn interest(&self) -> Interest {
-        if self.failed || self.dispatched.is_some() {
+        if self.failed {
             return Interest::of(false, false);
         }
-        let staged = self
-            .active
-            .as_ref()
-            .is_some_and(|job| matches!(job.state, State::Writing(..) | State::Deciding { .. }));
-        let write = if self.cleanup.is_some() {
-            true
-        } else if staged {
-            self.active.as_ref().is_some_and(|job| {
-                job.cancelled
-                    || !matches!(job.state, State::Deciding { pending: true, .. })
-                    || !self.cancels.is_empty()
-                    || !self.retires.is_empty()
-            })
-        } else {
-            !self.cancels.is_empty() || !self.retires.is_empty()
-        };
-        Interest::of(self.completion.is_none(), write)
+        let write = self.writing.is_some()
+            || !self.control.is_empty()
+            || !self.prepares.is_empty()
+            || self.go_blocked;
+        Interest::of(true, write)
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        let active = self.active.as_ref().map(|job| match job.state {
-            State::Writing(_, end) | State::Deciding { frame_end: end, .. } if job.cancelled => end,
-            State::Writing(_, end) | State::Deciding { frame_end: end, .. } => {
-                job.deadline.min(end)
-            }
-            _ => job.deadline,
-        });
+        let waiting = self
+            .jobs
+            .values()
+            .filter(|job| !job.cancelled && matches!(job.state, State::Queued(_) | State::Prepared))
+            .filter_map(|job| job.deadline)
+            .min();
+        let heartbeat = self
+            .ping
+            .as_ref()
+            .map(|ping| ping.fail.map_or(ping.send, |fail| ping.send.min(fail)));
+        let outstanding = self.ping.is_some() != self.outstanding();
         [
-            active,
-            self.dispatched.is_some().then(Instant::now),
+            waiting,
+            heartbeat,
+            self.writing.as_ref().map(|record| record.end),
             self.input.deadline(),
-            (self.completion.is_none() && self.input.buffered()).then(Instant::now),
-            self.cleanup.as_ref().map(|(_, end)| *end),
-            self.parked.values().map(|job| job.deadline).min(),
+            (self.input.buffered()
+                || self
+                    .completions
+                    .iter()
+                    .any(|done| !(self.tools_held && matches!(done, Finished::Tool(_))))
+                || !self.dispatched.is_empty()
+                || outstanding)
+                .then(Instant::now),
         ]
         .into_iter()
         .flatten()
@@ -345,12 +442,10 @@ impl DataLink {
     }
 
     pub(crate) fn tool_completion_ready(&self) -> bool {
-        matches!(self.completion, Some(Finished::Tool(_)))
-            || self.failed
-                && self
-                    .active
-                    .as_ref()
-                    .is_some_and(|job| job.kind() == Kind::Tool)
+        self.completions
+            .iter()
+            .any(|finished| matches!(finished, Finished::Tool(_)))
+            || self.failed && self.jobs.values().any(|job| job.kind() == Kind::Tool)
     }
 
     pub(crate) fn take_tool_completion(&mut self) -> Option<Completion<ToolResult>> {
@@ -368,36 +463,33 @@ impl DataLink {
     }
 
     fn take_finished(&mut self, kind: Kind) -> Option<Finished> {
-        if self.dispatched.is_some() {
+        // A transaction reports its dispatch before its completion.
+        if kind == Kind::Tx && !self.dispatched.is_empty() {
             return None;
         }
-        if let Some(completion) = &self.completion {
-            let finished = match completion {
+        if let Some(index) = self.completions.iter().position(|finished| {
+            kind == match finished {
                 Finished::Data(_) => Kind::Data,
                 Finished::Tool(_) => Kind::Tool,
                 Finished::Tx(_) => Kind::Tx,
-            };
-            return if finished == kind {
-                self.completion.take()
-            } else {
-                None
-            };
+            }
+        }) {
+            return self.completions.remove(index);
         }
         if !self.failed {
             return None;
         }
-        let job = if self.active.as_ref().is_some_and(|job| job.kind() == kind) {
-            self.active.take()?
-        } else if kind == Kind::Data {
-            self.parked.pop_first()?.1
-        } else {
-            return None;
-        };
+        let receipt = self
+            .jobs
+            .values()
+            .find(|job| job.kind() == kind)
+            .map(|job| job.receipt)?;
+        let job = self.jobs.remove(&receipt)?;
         Some(job.error(job.lost()))
     }
 
     pub(crate) fn take_dispatched(&mut self) -> Option<Receipt> {
-        self.dispatched.take()
+        self.dispatched.pop_front()
     }
 
     pub(crate) fn fail(&mut self) {
@@ -408,15 +500,16 @@ impl DataLink {
         if self.failed {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        if self.completion.is_some() || self.dispatched.is_some() {
-            return Ok(false);
-        }
         let pending = self.input.pending_bytes();
-        if let Some(reply) = self.input.record(&self.stream, FRAME_TIME)? {
+        let mut received = false;
+        for _ in 0..RECORDS {
+            let Some(reply) = self.input.record(&self.stream, FRAME_TIME)? else {
+                break;
+            };
             self.receive(reply)?;
-            return Ok(true);
+            received = true;
         }
-        Ok(self.input.pending_bytes() != pending)
+        Ok(received || self.input.pending_bytes() != pending)
     }
 
     /// Also call this after local changes, including when a pending lease
@@ -433,127 +526,213 @@ impl DataLink {
         result
     }
 
+    fn outstanding(&self) -> bool {
+        self.catalog || !self.jobs.is_empty()
+    }
+
     fn advance(
         &mut self,
         now: Instant,
         verify: &mut impl FnMut(Receipt) -> io::Result<Dispatch>,
     ) -> io::Result<()> {
-        if self.dispatched.is_some() {
-            return Ok(());
+        if self.failed {
+            return Err(io::ErrorKind::BrokenPipe.into());
         }
         self.receive_available()?;
-        if self.active.as_ref().is_some_and(|job| {
-            (matches!(job.state, State::Sent | State::Discarded)
-                || matches!(job.expected, JobKind::Tx(TxExpected::Rollback)))
-                && job.deadline <= now
-        }) || self.parked.values().any(|job| job.deadline <= now)
-        {
-            return Err(io::ErrorKind::TimedOut.into());
+        let late: Vec<_> = self
+            .jobs
+            .values()
+            .filter(|job| {
+                !job.cancelled
+                    && job.deadline.is_some_and(|end| end <= now)
+                    && matches!(job.state, State::Queued(_) | State::Prepared)
+            })
+            .map(|job| job.receipt)
+            .collect();
+        for receipt in late {
+            self.cancel(receipt)?;
         }
-        if self.cleanup.is_some() {
-            return self.write_cleanup(now);
-        }
-        if let Some(job) = self.active.as_mut() {
-            if let State::Writing(output, frame_end) = &mut job.state {
-                if *frame_end <= now {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                job.cancelled |= job.deadline <= now;
-                if job.cancelled && !output.started() && self.completion.is_none() {
-                    self.completion = Some(job.error(Failure::Cancelled));
-                    self.active = None;
-                    return Ok(());
-                }
-                if !output.write(&self.stream)? {
-                    return Ok(());
-                }
-                job.deadline = job.deadline.min(super::super::until(ADMISSION_TIME)?);
-                job.state = State::Deciding {
-                    pending: false,
-                    frame_end: super::super::until(DECISION_TIME)?,
-                };
-            }
-            if let State::Deciding { pending, frame_end } = &mut job.state {
-                if *frame_end <= now {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                let decision = if job.cancelled {
-                    Dispatch::Stale
-                } else {
-                    verify(job.receipt)?
-                };
-                job.cancelled |= job.deadline <= Instant::now() || decision == Dispatch::Stale;
-                *pending = !job.cancelled && decision == Dispatch::Pending;
-                if !*pending {
-                    let byte = if job.cancelled { b'-' } else { b'+' };
-                    let timeout = if job.cancelled {
-                        FRAME_TIME
-                    } else if job.is_next() {
-                        Duration::from_secs(30)
-                    } else {
-                        Duration::from_secs(15)
-                    };
-                    if frame::send(&self.stream, &[byte])? == 1 {
-                        job.state = if job.cancelled {
-                            State::Discarded
-                        } else {
-                            if job.is_tx() {
-                                self.dispatched = Some(job.receipt);
-                            }
-                            State::Sent
-                        };
-                        job.deadline = super::super::until(timeout)?;
-                    }
-                    return Ok(());
-                }
-                if self.cancels.is_empty() && self.retires.is_empty()
-                    || frame::send(&self.stream, b"!")? == 0
-                {
-                    return Ok(());
-                }
-            }
-        }
-        {
-            let request = if let Some(peer) = self.retires.pop_first() {
-                self.peers.remove(&peer);
-                Some(Request::Retire { peer: peer.1 })
-            } else {
-                self.cancels
-                    .pop_first()
-                    .map(|receipt| Request::Cancel { target: receipt.1 })
-            };
-            if let Some(request) = request {
-                self.cleanup = Some((Output::record(&request)?, super::super::until(FRAME_TIME)?));
-            }
-        }
-        self.write_cleanup(now)
+        self.heartbeat_due(now)?;
+        self.write(now, verify)
     }
 
-    fn write_cleanup(&mut self, now: Instant) -> io::Result<()> {
-        if let Some((frame, deadline)) = &mut self.cleanup {
-            if *deadline <= now {
-                return Err(io::ErrorKind::TimedOut.into());
+    fn heartbeat_due(&mut self, now: Instant) -> io::Result<()> {
+        if !self.outstanding() {
+            self.ping = None;
+            return Ok(());
+        }
+        let after = |time: Duration| now.checked_add(time).ok_or_else(invalid);
+        let Some(ping) = &mut self.ping else {
+            self.ping = Some(Heartbeat {
+                send: after(self.ping_every)?,
+                fail: None,
+            });
+            return Ok(());
+        };
+        if ping.fail.is_some_and(|fail| fail <= now) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if ping.send <= now {
+            ping.send = after(self.ping_every)?;
+            if ping.fail.is_none() {
+                ping.fail = Some(after(self.pong_time)?);
             }
-            if frame.write(&self.stream)? {
-                self.cleanup = None
-            }
+            self.control.push_back(Request::Ping {
+                sequence: next(&mut self.pings)?,
+            });
         }
         Ok(())
     }
 
+    /// Writes until the socket takes no more. A `cancel`, `retire` or `ping` goes first, then
+    /// each `go`, then the prepare records.
+    fn write(
+        &mut self,
+        now: Instant,
+        verify: &mut impl FnMut(Receipt) -> io::Result<Dispatch>,
+    ) -> io::Result<()> {
+        loop {
+            if let Some(record) = &mut self.writing {
+                if !record.output.write(&self.stream)? {
+                    if record.end <= now {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    return Ok(());
+                }
+                let prepare = record.prepare;
+                self.writing = None;
+                if let Some(receipt) = prepare {
+                    self.written(receipt);
+                }
+                continue;
+            }
+            if let Some(request) = self.control.pop_front() {
+                self.writing = Some(Record {
+                    output: Output::record(&request)?,
+                    end: super::super::until(FRAME_TIME)?,
+                    prepare: None,
+                });
+            } else if !self.go(now, verify)? {
+                let Some(receipt) = self.prepares.pop_front() else {
+                    return Ok(());
+                };
+                let job = self.jobs.get_mut(&receipt).ok_or_else(invalid)?;
+                let State::Queued(output) = std::mem::replace(&mut job.state, State::Writing)
+                else {
+                    return Err(invalid());
+                };
+                self.writing = Some(Record {
+                    output,
+                    end: super::super::until(FRAME_TIME)?,
+                    prepare: Some(receipt),
+                });
+            } else if self.go_blocked {
+                return Ok(());
+            }
+        }
+    }
+
+    fn written(&mut self, receipt: Receipt) {
+        // A reply for an unfinished record is refused, so the job is still there.
+        if let Some(job) = self.jobs.get_mut(&receipt) {
+            job.state = State::Prepared;
+            self.prepared.insert(receipt);
+            if job.cancelled {
+                if job
+                    .peer()
+                    .is_some_and(|peer| !self.peers.contains_key(&peer))
+                {
+                    // The `retire` record ends it.
+                    job.state = State::Discarded;
+                    self.prepared.remove(&receipt);
+                } else {
+                    self.discard(receipt);
+                }
+            }
+        }
+    }
+
+    /// Verifies the first prepared job that can start and sends its `go`. Returns `false` if no
+    /// job was verified, and sets `go_blocked` if the socket takes no byte.
+    fn go(
+        &mut self,
+        now: Instant,
+        verify: &mut impl FnMut(Receipt) -> io::Result<Dispatch>,
+    ) -> io::Result<bool> {
+        self.go_blocked = false;
+        // A job that waits for the lease holds back the later jobs of its peer.
+        let mut waiting = BTreeSet::new();
+        let prepared: Vec<_> = self.prepared.iter().copied().collect();
+        for receipt in prepared {
+            let job = self.jobs.get(&receipt).ok_or_else(invalid)?;
+            let lane = job.lane();
+            if waiting.contains(&lane) {
+                continue;
+            }
+            let decision = verify(receipt)?;
+            let late = self.jobs.get(&receipt).is_none_or(|job| {
+                job.deadline
+                    .is_some_and(|end| end <= Instant::now().max(now))
+            });
+            match decision {
+                Dispatch::Pending if !late => {
+                    waiting.insert(lane);
+                    continue;
+                }
+                Dispatch::Live if !late => (),
+                _ => {
+                    if let Some(job) = self.jobs.get_mut(&receipt) {
+                        job.cancelled = true;
+                    }
+                    self.discard(receipt);
+                    return Ok(true);
+                }
+            }
+            let mut output = Output::record(&Request::Go {
+                sequence: receipt.1,
+            })?;
+            let done = output.write(&self.stream)?;
+            if !output.started() {
+                self.go_blocked = true;
+                return Ok(true);
+            }
+            let job = self.jobs.get_mut(&receipt).ok_or_else(invalid)?;
+            job.state = State::Sent;
+            if job.is_tx() {
+                self.dispatched.push_back(receipt);
+            }
+            self.prepared.remove(&receipt);
+            if !done {
+                self.writing = Some(Record {
+                    output,
+                    end: super::super::until(FRAME_TIME)?,
+                    prepare: None,
+                });
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn receive(&mut self, reply: Reply) -> io::Result<()> {
         let sequence = match &reply {
-            Reply::Parked { sequence } => {
-                let job = self.active.take().ok_or_else(invalid)?;
-                if job.receipt.1 != *sequence
-                    || !matches!(job.state, State::Sent)
-                    || !job.is_next()
-                    || self.parked.len() >= PARKED
-                {
-                    self.active = Some(job);
+            Reply::Pong { sequence } => {
+                if sequence.get() > self.pings {
                     return Err(invalid());
                 }
-                self.parked.insert(job.receipt, job);
+                if let Some(ping) = &mut self.ping {
+                    ping.fail = None;
+                }
+                return Ok(());
+            }
+            Reply::Parked { sequence } => {
+                let receipt = Receipt(self.epoch, *sequence);
+                let job = self.jobs.get_mut(&receipt).ok_or_else(invalid)?;
+                if !matches!(job.state, State::Sent) || !job.is_next() {
+                    return Err(invalid());
+                }
+                job.state = State::Parked;
+                self.held = self.held.saturating_sub(std::mem::take(&mut job.bytes));
                 return Ok(());
             }
             Reply::Result { sequence, .. }
@@ -566,35 +745,27 @@ impl DataLink {
             Reply::Error { sequence, .. } => *sequence,
         };
         let receipt = Receipt(self.epoch, sequence);
-        let active = self
-            .active
-            .as_ref()
-            .is_some_and(|job| job.receipt == receipt);
-        let job = if active {
-            self.active.as_ref()
-        } else {
-            self.parked.get(&receipt)
-        }
-        .ok_or_else(invalid)?;
-        let completion = match (reply, &job.expected, &job.state) {
-            (Reply::Result { outcome, .. }, JobKind::Data(_, expected), State::Sent)
-                if expected.matches(&outcome) =>
+        let job = self.jobs.get(&receipt).ok_or_else(invalid)?;
+        let sent = matches!(job.state, State::Sent | State::Parked);
+        let completion = match (reply, &job.expected) {
+            (Reply::Result { outcome, .. }, JobKind::Data(_, expected))
+                if sent && expected.matches(&outcome) =>
             {
                 Finished::Data(Completion {
                     receipt,
                     result: Ok(outcome),
                 })
             }
-            (Reply::TxResult { outcome, .. }, JobKind::Tx(expected), State::Sent)
-                if expected.matches(&outcome) =>
+            (Reply::TxResult { outcome, .. }, JobKind::Tx(_, expected))
+                if sent && expected.matches(&outcome) =>
             {
                 Finished::Tx(Completion {
                     receipt,
                     result: Ok(outcome),
                 })
             }
-            (Reply::ToolResult { outcome, .. }, JobKind::Tool(_, expected), State::Sent)
-                if expected.matches(&outcome) =>
+            (Reply::ToolResult { outcome, .. }, JobKind::Tool(_, expected))
+                if sent && expected.matches(&outcome) =>
             {
                 Finished::Tool(Completion {
                     receipt,
@@ -606,29 +777,22 @@ impl DataLink {
                     kind: Failure::Cancelled,
                     ..
                 },
-                JobKind::Tx(_) | JobKind::Tool(..),
-                State::Sent,
-            ) => {
-                return Err(invalid());
-            }
-            (Reply::Error { kind, .. }, _, State::Sent)
-            | (
+                JobKind::Tx(..),
+            ) if sent => return Err(invalid()),
+            (Reply::Error { kind, .. }, _) if sent => job.error(kind),
+            (
                 Reply::Error {
                     kind: kind @ Failure::Cancelled,
                     ..
                 },
                 _,
-                State::Discarded,
-            ) => job.error(kind),
+            ) if matches!(job.state, State::Discarded) => job.error(kind),
             _ => return Err(invalid()),
         };
-        if active {
-            self.active = None
-        } else {
-            self.parked.remove(&receipt);
+        if let Some(job) = self.jobs.remove(&receipt) {
+            self.held = self.held.saturating_sub(job.bytes);
         }
-        self.cancels.remove(&receipt);
-        self.completion = Some(completion);
+        self.completions.push_back(completion);
         Ok(())
     }
 }
@@ -642,7 +806,22 @@ impl Job {
         match self.expected {
             JobKind::Data(..) => Kind::Data,
             JobKind::Tool(..) => Kind::Tool,
-            JobKind::Tx(_) => Kind::Tx,
+            JobKind::Tx(..) => Kind::Tx,
+        }
+    }
+
+    fn peer(&self) -> Option<PeerHandle> {
+        match self.expected {
+            JobKind::Data(peer, _) | JobKind::Tool(peer, _) => Some(peer),
+            JobKind::Tx(..) => None,
+        }
+    }
+
+    /// The peer or the transaction: its jobs get their `go` in order.
+    fn lane(&self) -> (Option<PeerHandle>, Option<NonZeroU64>) {
+        match self.expected {
+            JobKind::Tx(key, _) => (None, Some(key)),
+            _ => (self.peer(), None),
         }
     }
 
@@ -651,7 +830,7 @@ impl Job {
     }
 
     fn lost(&self) -> Failure {
-        if matches!(self.state, State::Sent) {
+        if matches!(self.state, State::Sent | State::Parked) {
             Failure::UnknownOutcome
         } else {
             Failure::Cancelled

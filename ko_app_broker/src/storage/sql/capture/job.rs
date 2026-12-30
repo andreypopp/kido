@@ -4,9 +4,10 @@ use ko_wire::protocol::tools::Service;
 use rusqlite::{Connection, Transaction};
 
 use super::super::{
-    Mode, QueryContext, QueryError, QueryResult, Statement, check_transaction,
+    Mode, QueryContext, QueryError, QueryResult, Statement,
     query::{batch_budget, statement_budget},
-    schema::{Table, tables, verify_owner},
+    schema::{Table, verify_owner},
+    store::Compiled,
 };
 use super::{
     Access, CapturePhase, Changes, Charge, Recorded,
@@ -78,12 +79,13 @@ impl Database {
         preflight: impl FnOnce(Vec<QueryResult>) -> Result<T, E>,
     ) -> Result<WriteResult<T>, TxnFailure<WriteError<E>>> {
         let id = self.id();
+        let schema = self.store.schema.transaction();
         phase.emit(CapturePhase::Entry);
         let result = self
             .store
             .checked_capture_transaction(budget, |tx, capture| {
-                let database = check_transaction(tx).map_err(WriteError::Transaction)?;
-                if database != id {
+                let compiled = schema.load(tx).map_err(WriteError::Transaction)?;
+                if compiled.database != id {
                     return Err(WriteError::Transaction(function_error(
                         "SQL database identity changed",
                     )));
@@ -92,11 +94,14 @@ impl Database {
                 let (plan, write) = job;
                 let write = write.ok_or(WriteError::InvalidInput)?;
                 let WriteResult { value, capture } = capture
-                    .write(tx, plan, registry, write, &mut phase)
+                    .write(tx, &compiled, plan, registry, write, &mut phase)
                     .map_err(WriteError::Query)?;
                 let value = preflight(value).map_err(WriteError::Preflight)?;
                 Ok(WriteResult { value, capture })
             });
+        if schema.failed() {
+            registry.invalidate();
+        }
         if result.is_ok() {
             phase.emit(CapturePhase::Committed);
         }
@@ -108,6 +113,10 @@ impl Database {
 pub(in crate::storage) struct CaptureState {
     manifest: Option<Arc<Manifest>>,
     callback: Option<Callback>,
+    /// The `temp.schema_version` at which `manifest` passed a check that ended in a commit.
+    trusted: Option<i64>,
+    /// The version that the commit check of the running transaction saw.
+    passed: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -116,16 +125,17 @@ pub(in crate::storage) struct CaptureTxn<'state> {
     pending: Option<Arc<Manifest>>,
 }
 
-fn verify_layout(tx: &Transaction<'_>, manifest: Option<&Manifest>) -> rusqlite::Result<()> {
-    if let Some(manifest) = manifest {
-        manifest.verify_idle(tx)
-    } else {
-        tx.query_one(
-            "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
-            [],
-            |_| Ok(()),
-        )
-    }
+fn verify_empty(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.query_one(
+        "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
+        [],
+        |_| Ok(()),
+    )
+}
+
+fn temp_version(tx: &Transaction<'_>) -> rusqlite::Result<i64> {
+    tx.prepare_cached("PRAGMA temp.schema_version")?
+        .query_one([], |row| row.get(0))
 }
 
 impl CaptureState {
@@ -133,8 +143,8 @@ impl CaptureState {
         &mut self,
         tx: &Transaction<'_>,
     ) -> rusqlite::Result<CaptureTxn<'_>> {
-        if let Some(manifest) = self.manifest.as_deref() {
-            manifest.verify_idle(tx)?;
+        if let Some(manifest) = self.manifest.clone() {
+            self.check(tx, &manifest)?;
         }
         if let Some(callback) = &self.callback {
             callback.verify_idle()?;
@@ -143,6 +153,23 @@ impl CaptureState {
             pending: self.manifest.clone(),
             state: self,
         })
+    }
+
+    /// The full check reads each trigger of each table. It is not necessary when this
+    /// installation is the trusted one and `temp` did not change since then. The
+    /// heap method also has rows to check.
+    fn check(&mut self, tx: &Transaction<'_>, manifest: &Arc<Manifest>) -> rusqlite::Result<i64> {
+        let trusted = self.trusted.take();
+        let version = temp_version(tx)?;
+        let installed = self
+            .manifest
+            .as_ref()
+            .is_some_and(|installed| Arc::ptr_eq(installed, manifest));
+        if !(installed && manifest.method == Method::Rust && trusted == Some(version)) {
+            manifest.verify_idle(tx)?;
+        }
+        self.trusted = trusted.filter(|_| installed);
+        Ok(version)
     }
 
     fn resume(&mut self, pending: Option<Arc<Manifest>>) -> CaptureTxn<'_> {
@@ -159,6 +186,8 @@ pub(in crate::storage) struct PinnedCapture {
     pending: Option<Arc<Manifest>>,
     recording: Option<Recording>,
     wrote: bool,
+    /// A write statement ran, also one that changed no row, which `wrote` does not count.
+    write_ran: bool,
 }
 
 impl PinnedCapture {
@@ -168,12 +197,13 @@ impl PinnedCapture {
     ) -> rusqlite::Result<Self> {
         let pending = state.transaction(tx)?.pending;
         if pending.is_none() {
-            verify_layout(tx, None)?;
+            verify_empty(tx)?;
         }
         Ok(Self {
             pending,
             recording: None,
             wrote: false,
+            write_ran: false,
         })
     }
 
@@ -186,11 +216,12 @@ impl PinnedCapture {
         &mut self,
         state: &mut CaptureState,
         tx: &Transaction<'_>,
+        compiled: &Compiled,
         registry: &Registry,
         statement: &Statement,
     ) -> Result<QueryResult, QueryError> {
         let mut bytes = statement_budget(statement)?;
-        let tables = tables(tx).map_err(QueryError::Storage)?;
+        let tables = &compiled.schema.tables;
         let mut capture = state.resume(self.pending.take());
         let result = (|| {
             if self.recording.is_none() {
@@ -198,9 +229,9 @@ impl PinnedCapture {
                     // The registry can name tables which are newer than this snapshot.
                     let mut specs = registry.capture_projection();
                     specs.retain(|recorded| tables.contains_key(&recorded.spec.name));
-                    let projection = projection(tx, &tables, specs).map_err(QueryError::Storage)?;
+                    let projection = projection(tx, tables, specs).map_err(QueryError::Storage)?;
                     let manifest = capture
-                        .install(tx, &tables, Some((Method::Rust, projection)))
+                        .install(tx, tables, Some((Method::Rust, projection)))
                         .map_err(QueryError::Storage)?;
                     if let Some(manifest) = manifest {
                         let callback = capture.callback(tx).map_err(QueryError::Storage)?;
@@ -218,7 +249,7 @@ impl PinnedCapture {
                 _ => Access::Baseline(None),
             };
             let query =
-                QueryContext::with_capture(tx, tables, access).map_err(QueryError::Storage)?;
+                QueryContext::with_capture(tx, compiled, access).map_err(QueryError::Storage)?;
             let armed = match self.recording.take() {
                 Some(recording) => Some(
                     capture
@@ -230,7 +261,7 @@ impl PinnedCapture {
             };
             // Counted after the trigger install: its DDL is not a write of the service.
             let changes = tx.total_changes();
-            let result = query.run(statement, Mode::Execute, &mut bytes)?;
+            let result = query.run_in_transaction(statement, &mut bytes, &mut self.write_ran)?;
             self.wrote |= tx.total_changes() > changes;
             if let Some(armed) = armed {
                 self.recording = Some(armed.suspend().map_err(QueryError::Storage)?);
@@ -293,19 +324,33 @@ impl Write<'_> {
 }
 
 impl CaptureTxn<'_> {
-    pub(in crate::storage) fn verify_commit(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    pub(in crate::storage) fn verify_commit(
+        &mut self,
+        tx: &Transaction<'_>,
+    ) -> rusqlite::Result<()> {
         if let Some(callback) = &self.state.callback {
             callback.verify_idle()?;
         }
-        verify_layout(tx, self.pending.as_deref())
+        self.state.passed = match &self.pending {
+            Some(manifest) => Some(self.state.check(tx, manifest)?),
+            None => {
+                verify_empty(tx)?;
+                None
+            }
+        };
+        Ok(())
     }
 
     pub(in crate::storage) fn complete(self, committed: bool) -> rusqlite::Result<()> {
         if let Some(callback) = &self.state.callback {
             callback.after_transaction()?;
         }
+        let passed = self.state.passed.take();
         if committed {
             self.state.manifest = self.pending;
+            self.state.trusted = passed;
+        } else {
+            self.state.trusted = None;
         }
         Ok(())
     }
@@ -355,6 +400,7 @@ impl CaptureTxn<'_> {
     fn write(
         &mut self,
         tx: &Transaction<'_>,
+        compiled: &Compiled,
         plan: Plan,
         registry: &mut Registry,
         write: Write<'_>,
@@ -366,7 +412,7 @@ impl CaptureTxn<'_> {
         let watched = registry.has_watches();
         let sample = |registry: &mut Registry| {
             if watched {
-                registry.sample(tx).map_err(|error| {
+                registry.sample(tx, compiled).map_err(|error| {
                     registry.invalidate();
                     QueryError::Storage(error)
                 })?;
@@ -400,9 +446,9 @@ impl CaptureTxn<'_> {
             Write::One(statement) => statement_budget(statement)?,
             Write::Batch(statements) => batch_budget(statements)?,
         };
-        let tables = tables(tx).map_err(QueryError::Storage)?;
+        let tables = &compiled.schema.tables;
         if self.pending.is_none() {
-            verify_layout(tx, None).map_err(QueryError::Storage)?;
+            verify_empty(tx).map_err(QueryError::Storage)?;
         }
         phase.emit(Checked);
         sample(registry)?;
@@ -416,15 +462,15 @@ impl CaptureTxn<'_> {
             _ => None,
         };
         let projection = if watched && plan == Plan::Projected {
-            projection(tx, &tables, registry.capture_projection()).map_err(QueryError::Storage)?
+            projection(tx, tables, registry.capture_projection()).map_err(QueryError::Storage)?
         } else {
             Default::default()
         };
         let manifest = self
-            .install(tx, &tables, method.map(|method| (method, projection)))
+            .install(tx, tables, method.map(|method| (method, projection)))
             .map_err(QueryError::Storage)?;
         if let (Some(method), Some(manifest)) = (method, manifest) {
-            let query = QueryContext::with_capture(tx, tables, Access::Reused(manifest.clone()))
+            let query = QueryContext::with_capture(tx, compiled, Access::Reused(manifest.clone()))
                 .map_err(QueryError::Storage)?;
             let (results, captured) = match method {
                 Method::Heap => {
@@ -454,12 +500,12 @@ impl CaptureTxn<'_> {
         }
         #[cfg(test)]
         let accessors = watched
-            .then(|| install_baseline(tx, &tables))
+            .then(|| install_baseline(tx, tables))
             .transpose()
             .map_err(QueryError::Storage)?;
         #[cfg(not(test))]
         let accessors = None;
-        let query = QueryContext::with_capture(tx, tables, Access::Baseline(accessors))
+        let query = QueryContext::with_capture(tx, compiled, Access::Baseline(accessors))
             .map_err(QueryError::Storage)?;
         phase.emit(Armed);
         let results = write.checked(&query, &mut bytes)?;
@@ -479,6 +525,54 @@ mod tests {
 
     use super::*;
     use crate::storage::{TxnFailure, tests::Project};
+
+    #[test]
+    fn the_skip_of_the_trigger_check_needs_a_commit_of_the_installation() {
+        let project = Project::new();
+        let mut db = project.open();
+        let budget = Duration::from_secs(8);
+        db.store
+            .transaction(budget, |tx| tx.execute("CREATE TABLE t (id TEXT)", []))
+            .unwrap();
+        let install = |db: &mut Database, commit: bool| {
+            let mut seen = 0;
+            let result = db.store.checked_capture_transaction(budget, |tx, capture| {
+                capture.uninstall(tx)?;
+                capture.pending = Some(Manifest::install(
+                    tx,
+                    Method::Rust,
+                    vec!["t".into()],
+                    Default::default(),
+                )?);
+                seen = temp_version(tx)?;
+                if commit {
+                    Ok(())
+                } else {
+                    Err(rusqlite::Error::QueryReturnedNoRows)
+                }
+            });
+            assert_eq!(result.is_ok(), commit);
+            seen
+        };
+        let first = install(&mut db, true);
+        assert_eq!(db.store.capture.trusted, Some(first));
+        let rolled_back = install(&mut db, false);
+        assert_eq!(db.store.capture.trusted, None);
+        let next = install(&mut db, true);
+        assert_eq!(next, rolled_back);
+        assert_eq!(db.store.capture.trusted, Some(next));
+        db.store
+            .connection
+            .execute_batch(
+                r#"CREATE TEMP TRIGGER rogue AFTER DELETE ON main.t BEGIN SELECT 1; END"#,
+            )
+            .unwrap();
+        let result = db
+            .store
+            .checked_capture_transaction(budget, |_, _| Ok::<_, rusqlite::Error>(()));
+        assert!(matches!(result, Err(TxnFailure::Storage(_))));
+        assert_eq!(db.store.capture.trusted, None);
+    }
 
     #[test]
     fn unfinished_rust_arm_blocks_commit_even_after_drop_with_no_rows() {

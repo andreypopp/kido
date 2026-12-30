@@ -4,10 +4,15 @@ use ko_wire::protocol::{
     decode, json,
     tools::{Service, ServiceId, ServiceName},
 };
-use rusqlite::{ErrorCode, Transaction, params};
+use rusqlite::{Transaction, params};
 
 use super::super::{catalog::bounded_text, function_error};
-use super::{Rejection, capture, check, check_transaction};
+#[cfg(test)]
+use super::check_transaction;
+#[cfg(test)]
+use super::store::SchemaStore;
+use super::store::{Compiled, SchemaTx};
+use super::{Rejection, capture, check};
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
     source TEXT PRIMARY KEY NOT NULL,
@@ -52,11 +57,10 @@ pub(in crate::storage) fn verify_owner(
     tx: &Transaction<'_>,
     service: &Service,
 ) -> rusqlite::Result<()> {
-    tx.query_one(
-        "SELECT 1 FROM main.koapp_services WHERE name = ?1 AND id = ?2",
-        params![service.name.as_ref(), service.id.as_ref()],
-        |_| Ok(()),
-    )
+    tx.prepare_cached("SELECT 1 FROM main.koapp_services WHERE name = ?1 AND id = ?2")?
+        .query_one(params![service.name.as_ref(), service.id.as_ref()], |_| {
+            Ok(())
+        })
 }
 
 pub(in crate::storage) fn column_spec(
@@ -244,21 +248,7 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, 
     Ok(tables)
 }
 
-pub(in crate::storage) fn validate_contents(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    tables(tx)?;
-    let invalid = || function_error("invalid database integrity");
-    tx.query_one("PRAGMA main.integrity_check", [], |row| {
-        if bounded_text(row, 0, 2)? != "ok" {
-            return Err(invalid());
-        }
-        Ok(())
-    })
-    .map_err(|error| match error.sqlite_error_code() {
-        Some(ErrorCode::ConstraintViolation | ErrorCode::Unknown) => invalid(),
-        _ => error,
-    })
-}
-
+#[cfg(test)]
 pub fn active_definitions(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, Definition>> {
     check_transaction(tx)?;
     Ok(tables(tx)?
@@ -267,7 +257,7 @@ pub fn active_definitions(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<Str
         .collect())
 }
 
-fn without_annotations(definition: &Definition) -> Definition {
+pub(super) fn without_annotations(definition: &Definition) -> Definition {
     let mut bare = definition.clone();
     bare.schema.title = None;
     bare.schema.description = None;
@@ -281,16 +271,37 @@ fn without_annotations(definition: &Definition) -> Definition {
     bare
 }
 
+#[cfg(test)]
 pub fn define(
     tx: &Transaction<'_>,
     owner: &Service,
     definition: &Definition,
 ) -> rusqlite::Result<()> {
-    check_transaction(tx)?;
-    let tables = tables(tx)?;
-    if capture::verified(tx, &tables)?.is_some() {
-        return Err(function_error("cannot define a table during capture"));
-    }
+    let schema = SchemaStore::default().transaction();
+    define_in(&schema, tx, owner, definition)
+}
+
+#[derive(Debug)]
+enum Difference {
+    None,
+    Annotations {
+        source: String,
+        json: String,
+    },
+    Table {
+        source: String,
+        table: Table,
+        json: String,
+    },
+}
+
+fn difference(
+    compiled: &Compiled,
+    tx: &Transaction<'_>,
+    owner: &Service,
+    definition: &Definition,
+) -> rusqlite::Result<Difference> {
+    let tables = &compiled.schema.tables;
     verify_owner(tx, owner)?;
     let (source, table) =
         Table::compile(owner.clone(), definition.clone()).map_err(|_| Rejection::Invalid)?;
@@ -300,27 +311,83 @@ pub fn define(
     }
     if let Some(existing) = tables.get(&source) {
         if existing.owner != table.owner
-            || without_annotations(&existing.definition) != without_annotations(&table.definition)
+            || existing.definition != without_annotations(&table.definition)
         {
             return Err(Rejection::Conflict.into());
         }
-        if existing.definition != table.definition {
+        // `Compiled` holds no annotations.
+        let stored = tx
+            .prepare_cached("SELECT definition FROM main.koapp_definitions WHERE source = ?1")?
+            .query_one([&source], |row| bounded_text(row, 0, MAX_DEFINITION_BYTES))?;
+        return Ok(if stored == json {
+            Difference::None
+        } else {
+            Difference::Annotations { source, json }
+        });
+    }
+    if tables.len() >= MAX_DEFINITIONS {
+        return Err(Rejection::Invalid.into());
+    }
+    Ok(Difference::Table {
+        source,
+        table,
+        json,
+    })
+}
+
+/// Whether the table exists with exactly this definition. It writes nothing.
+pub(in crate::storage) fn defined(
+    schema: &SchemaTx,
+    tx: &Transaction<'_>,
+    owner: &Service,
+    definition: &Definition,
+) -> rusqlite::Result<bool> {
+    let compiled = schema.load(tx)?;
+    Ok(matches!(
+        difference(&compiled, tx, owner, definition)?,
+        Difference::None
+    ))
+}
+
+pub(in crate::storage) fn define_in(
+    schema: &SchemaTx,
+    tx: &Transaction<'_>,
+    owner: &Service,
+    definition: &Definition,
+) -> rusqlite::Result<()> {
+    let compiled = schema.load(tx)?;
+    let difference = difference(&compiled, tx, owner, definition)?;
+    if matches!(difference, Difference::None) {
+        return Ok(());
+    }
+    if capture::verified(tx, &compiled.schema.tables)?.is_some() {
+        return Err(function_error("cannot define a table during capture"));
+    }
+    match difference {
+        Difference::None => (),
+        Difference::Annotations { source, json } => {
             tx.execute(
                 "UPDATE main.koapp_definitions SET definition = ?2 WHERE source = ?1",
                 params![source, json],
             )?;
         }
-        return Ok(());
+        Difference::Table {
+            source,
+            table,
+            json,
+        } => {
+            schema.mark_ddl();
+            for ddl in table.schema.iter().filter_map(|entry| entry.ddl.as_ref()) {
+                tx.execute(ddl, [])?;
+            }
+            tx.execute(
+                "INSERT INTO main.koapp_definitions VALUES (?1, ?2, ?3, ?4)",
+                params![source, owner.name.as_ref(), owner.id.as_ref(), json],
+            )?;
+            if schema.load(tx)?.version == compiled.version {
+                return Err(function_error("table creation kept the schema version"));
+            }
+        }
     }
-    if tables.len() >= MAX_DEFINITIONS {
-        return Err(Rejection::Invalid.into());
-    }
-    for ddl in table.schema.iter().filter_map(|entry| entry.ddl.as_ref()) {
-        tx.execute(ddl, [])?;
-    }
-    tx.execute(
-        "INSERT INTO main.koapp_definitions VALUES (?1, ?2, ?3, ?4)",
-        params![source, owner.name.as_ref(), owner.id.as_ref(), json],
-    )?;
     Ok(())
 }

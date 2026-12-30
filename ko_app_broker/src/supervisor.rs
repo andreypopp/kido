@@ -177,12 +177,6 @@ impl Supervisor<'_> {
             .chain(deadline)
             .chain(self.services.wake(now))
             .chain(self.proofs.iter().map(|(_, proof)| proof.deadline()))
-            .chain(
-                self.storage
-                    .as_ref()
-                    .filter(|_| !self.data.as_ref().is_some_and(data::Data::failed))
-                    .and_then(|(link, _)| link.catalog_deadline()),
-            )
             .chain(self.data.as_ref().and_then(data::Data::deadline))
             .min();
         for (_, proof) in &self.proofs {
@@ -272,6 +266,11 @@ impl Supervisor<'_> {
         let (Some(data), Some(tools)) = (&mut self.data, &mut self.tools) else {
             return control.map(|()| false);
         };
+        data.watch_catalog(
+            self.storage
+                .as_ref()
+                .is_some_and(|(link, _)| link.catalog_outstanding()),
+        );
         let result = data.turn(&mut self.grant, tools, control.err());
         if data.failed()
             && let Some((_, watch)) = &self.storage

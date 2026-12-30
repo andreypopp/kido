@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ko_sys::clock::thread_cpu_time;
 
+use super::super::step::clock;
 use super::super::{Change, Executable, Limits, Live, Value};
 use super::sqlite::{Data, Dirty, changes, put, specs, text};
 use crate::ivm::BatchMode;
@@ -228,6 +229,62 @@ fn release_step_benchmark() {
             for (name, sql) in QUERIES {
                 step_case(&mut out, rep, size, name, sql);
             }
+        }
+    }
+}
+
+/// The median time of each part of a step. `rest` is mostly the release of the
+/// deltas of the step.
+#[test]
+#[ignore = "release benchmark"]
+fn release_stage_benchmark() {
+    release_only();
+    let mut out = std::io::stdout().lock();
+    let (name, sql) = QUERIES[2];
+    writeln!(
+        out,
+        "rows query scenario total scan join node sink ordered edits rest (median step CPU us)"
+    )
+    .unwrap();
+    for size in [100_000, 1_000_000] {
+        for (scenario, label) in [(Scenario::One, "one"), (Scenario::Hot, "hot")] {
+            let mut data = data(size);
+            let compile = || Executable::compile(sql, &[], &specs(), raised()).unwrap();
+            let inputs = compile().inputs().to_vec();
+            let first = changes(&inputs, &data, None).into_iter().map(Ok);
+            let mut live = compile().seed(first).unwrap();
+            let samples = if scenario == Scenario::Hot && size >= 1_000_000 {
+                20
+            } else {
+                100
+            };
+            let mut columns: Vec<Times> = (0..8).map(|_| Times(Vec::new())).collect();
+            for step in 0..samples {
+                let dirty = edit(&mut data, scenario, step);
+                let mode = BatchMode::for_dirty_keys(dirty.len());
+                let batch: Vec<_> = changes(&inputs, &data, Some(&dirty))
+                    .into_iter()
+                    .map(Ok)
+                    .collect();
+                clock::start();
+                let ((next, edits), total) = timed(|| live.step_with_mode(batch, mode).unwrap());
+                drop(edits);
+                live = next;
+                let parts = clock::times();
+                columns[0].0.push(total);
+                let mut rest = total;
+                for (column, time) in columns[1..].iter_mut().zip(parts) {
+                    column.0.push(time);
+                    rest = rest.saturating_sub(time);
+                }
+                columns[7].0.push(rest);
+            }
+            let medians: Vec<_> = columns
+                .iter_mut()
+                .map(|column| format!("{:.2}", column.at(50)))
+                .collect();
+            writeln!(out, "{size} {name} {label} {}", medians.join(" ")).unwrap();
+            out.flush().unwrap();
         }
     }
 }

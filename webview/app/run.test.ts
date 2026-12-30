@@ -111,12 +111,14 @@ test("page-only run rejects incompatible options before loading plugins", { time
   await assert.rejects(stat(cache), { code: "ENOENT" });
 });
 
-test("run publishes and reuses a source install", { timeout: 20000 }, async t => {
+// More than 20 starts in sequence, each with its own limit, so only the limit of the suite applies.
+test("run publishes and reuses a source install", async t => {
   const cwd = await scratch(t);
   const tooling = join(cwd, "tooling/app");
   await mkdir(tooling, { recursive: true });
-  for (const file of await readdir(import.meta.dirname, { withFileTypes: true })) {
-    if (file.isFile()) await cp(join(import.meta.dirname, file.name), join(tooling, file.name));
+  // Everything, so that an import from another directory needs no change here.
+  for (const name of await readdir(import.meta.dirname)) {
+    if (name !== "node_modules" && name !== "build") await cp(join(import.meta.dirname, name), join(tooling, name), { recursive: true });
   }
   await cp(join(import.meta.dirname, "../document.ts"), join(tooling, "../document.ts"));
   await cp(join(import.meta.dirname, "../index.ts"), join(tooling, "../index.ts"));

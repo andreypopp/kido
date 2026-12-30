@@ -1448,10 +1448,10 @@ that has authority for that step. A nested call can use a different
 service identity with the same root key.
 
 The prepare record cannot start an operation. Check the job and lease
-again before writing `+`. If the write would block, repeat the check
-on the next attempt. Notify the transaction owner of dispatch only
-after the write succeeds and before processing another cancellation or
-reply. An unsent commit can still be cancelled. After dispatch, consume
+again before writing the `go` record. If the socket takes no byte, repeat
+the check on the next attempt. Notify the transaction owner of dispatch
+only after the first byte is sent and before processing another
+cancellation or reply. An unsent commit can still be cancelled. After dispatch, consume
 the commit result once, even if the caller leaves. Do not retry the
 commit or try to undo it when its outcome is unknown.
 
@@ -1460,16 +1460,14 @@ example, an `execute` that never reached the worker can still require
 rollback. Give mandatory rollback priority over ordinary jobs. It uses
 the private key and does not require the original connection or a live
 client ticket. The supervisor must not treat a discarded job as proof
-that the worker closed the transaction. An authorized job already on
-the link keeps its turn and its settlement deadline. If a partial
-observer record blocks an unsent job and rollback must proceed,
-discard the prepare before sending the rollback.
+that the worker closed the transaction. A job that waits for the lease
+does not hold back the rollback of another transaction. If rollback must
+proceed, first discard each prepared job of the same transaction.
 
 An incomplete observer record does not prevent this cleanup. While
 it waits for a complete record, the supervisor can account for a
 storage result and put a reply in the bounded transport queue. It
-cannot send the reply to a client. This leaves the storage link free
-for rollback even when a watch result arrives first.
+cannot send the reply to a client.
 
 ### Supervision of the service host
 
@@ -1509,7 +1507,25 @@ write side of the private socket. Keep the read side open during
 cleanup so that a report in progress does not get a broken pipe.
 Allow five seconds for cleanup. Stop the process group before reaping
 its leader. Complete this step before closing storage or releasing the
-project grant.
+project grant. If the host ends before it reports `started`, the message
+is “Service host did not start.”
+
+The host must not outlive the broker, which can be killed at any time.
+Two mechanisms make sure of it, and neither needs the broker:
+
+- The host ends its own process group as the last step of each stop, so
+  that child processes of a service end with it.
+- A worker thread, `webview/app/dashboard-services/watchdog.ts`, acts
+  even if a service blocks the main thread. It reads the pipe on
+  descriptor 4. Only the broker holds the write end, until it has reaped
+  the host. Thus the pipe does not end on a normal stop. When it ends,
+  the thread waits four seconds and then ends the process group. The
+  host reads its first record only after this thread is ready, within
+  the same five seconds. No service code runs without it.
+
+A child process that a service moves to its own process group is not
+covered. `webview/app/signals.ts` is the one module of `webview/app`
+that sends a signal. It can only reach a group that its process leads.
 
 ## Dashboard storage
 
@@ -1562,7 +1578,8 @@ the request. If the ticket expires after a partial write, the supervisor
 must close that connection without sending the line feed. It cannot
 start a new request on a stream that contains part of an old one.
 After a complete write it must read the result, even if the peer left.
-The worker has ten seconds to complete the exchange. A missing or
+An operation can wait for other storage work without a time limit; the
+heartbeat of descriptor 5 finds a worker that hangs. A missing or
 incorrect reply stops the dashboard, not only the peer.
 
 Descriptor 5 carries service data, tool registration and tool discovery.
@@ -1578,13 +1595,64 @@ different handles. A receipt identifies one job on this link. Neither
 value is a client request ID. Retire the handle when the connection
 loses access. Drain each receipt once, even after retirement.
 
-The first record prepares an operation. It does not authorize the child
-to run it. Before the final byte, check the lease, the ticket and the
-deadline again. Send `+` to dispatch the operation or `-` to discard it.
-The admission deadline no longer applies after dispatch. Allow 30 seconds
-for a request for the next watch result and 15 seconds for other jobs.
-A lost connection after dispatch can leave the outcome unknown. Never
+The link carries many jobs at once. The first record of a job prepares
+it. It does not authorize the child to run it. Immediately before the
+first byte of the `go` record, check the lease, the ticket and the
+deadline again. From that byte on, the job counts as dispatched and the
+admission deadline no longer applies. A prepared job without `go` does not
+start and does not hold back the jobs of other peers. The jobs of one
+peer or one transaction run in the order of their `go` records.
+
+A dispatched job has no time limit on the link. While a job is open, the
+supervisor sends a `ping` at intervals. If the child does not answer one,
+the supervisor stops the dashboard. With no open job there is no ping. A
+lost connection after dispatch can leave the outcome unknown. Never
 repeat the operation to find out if it committed.
+
+The child has three kinds of threads. The link thread in
+`ko_app_broker/src/storage/worker/data/relay.rs` owns both sockets and
+the order of the jobs. It runs no SQL, so it answers a `ping` or a
+`cancel` while a statement runs. The storage thread owns the database,
+the transactions and the watches and runs one job at a time. It alone
+writes, commits and makes checkpoints. The read threads in
+`ko_app_broker/src/storage/worker/data/read.rs` run the statements that
+only read, each on its own `query_only` connection.
+
+The storage process must not start another process, and the supervisor
+must have one thread only. While a process starts, the kernel holds a copy
+of each descriptor, also of a close-on-exec one. A socket or a lock that
+another thread closes at that time stays open until the exec.
+
+The child does not find the class of a statement from its text. It
+prepares the statement on a read connection and asks SQLite if the
+statement only reads. One that writes stops before its first step and
+moves to the storage thread. Until the class is known, the later requests
+of the same connection wait, so that a read sees each earlier write of
+its connection. A batch only reads if each of its statements does. The
+child remembers the class of a text. A wrong entry is harmless, because
+the read connection refuses the write. The last free reader is for a
+service that has no running read.
+
+SQLite makes no checkpoint inside a commit. The storage thread makes one
+between jobs, if the WAL is large enough and no job waits, or if the WAL
+is much larger. It resets the WAL only while no read and no transaction
+runs. If the WAL grows more, the link thread holds new reads for at most
+one second. The limits are in `ko_app_broker/src/storage/checkpoint.rs`.
+
+`changes()`, `total_changes()` and `last_insert_rowid()` are values of
+one connection, which other apps also use. They work in a batch and in
+`transact()`. A single `execute` and a watch refuse them. `changes()` and
+`last_insert_rowid()` also need an earlier write statement in the same
+batch or transaction.
+
+A `cancel` works in each state of a job. A job that has not started ends
+as cancelled. A running statement stops, and its write is rolled back.
+After the commit starts, the real result counts. A dispatched job of a
+transaction ignores a `cancel`: its owner requests a rollback instead.
+The first read and the refresh of a watch do not stop, because an
+interrupted refresh would rebuild the watches of all services. A storage
+error stays fatal even if its job is cancelled. If the supervisor
+disconnects, the child stops the running statement of any job.
 
 The same dispatch rule applies to a transaction across tool calls.
 The private request carries a storage key, not the public handle. For
@@ -1592,7 +1660,7 @@ an execution it also carries the authenticated service identity. To
 discard a prepared request is to leave the transaction unchanged. If
 the call has ended, the supervisor must still request rollback by key.
 Retiring a peer does not identify which call to roll back. Once the
-supervisor sends the dispatch byte for a commit, it must wait for the
+supervisor sends `go` for a commit, it must wait for the
 outcome and must not send a rollback.
 
 Cancellation does not retire the connection. When the caller takes the
@@ -2036,11 +2104,10 @@ The project can supply an existing database. Before it reads the
 identities, the owner checks the definitions of all private tables.
 A matching table name and column list are not sufficient: a view can
 supply a false identity, and a trigger can change other data during
-enrollment. At open, the owner checks all service rows and the
-integrity of the catalog and its indexes in one read snapshot with a
-progress budget. Each write transaction checks the schema again and
-compares the database identity with the one from open. It checks only
-the service rows that the operation addresses. Invalid stored values
+enrollment. At open, the owner checks all service and tool rows in one
+read snapshot (see "What open checks"). Each write transaction checks
+the schema again and compares the database identity with the one from
+open. It checks only the service rows that the operation addresses. Invalid stored values
 are database errors, not evidence that a name is available.
 
 Enrollment reserves a name and assigns a random service ID. The
@@ -2123,10 +2190,29 @@ A different definition cannot replace the table. Creation of the table,
 its checks and its catalog entry is one transaction.
 
 `ko_app_broker/src/storage/sql/schema.rs` generates strict tables from
-closed object schemas. On open and before service SQL, storage checks
-the owner and compares the physical schema with the objects it would
-create from the stored definitions. The name of a table alone never
-grants access.
+closed object schemas. Storage compares the physical schema with the
+objects it would create from the stored definitions. The name of a table
+alone never grants access.
+
+The checks have three times. When the database opens, storage checks the
+physical schema and the catalogs. For a
+`schema_version` that it has not seen, it checks the private schema, the
+database identity and the physical schema again, and it compiles the
+definitions (`ko_app_broker/src/storage/sql/store.rs`). In each
+transaction it reads `schema_version` first and takes the compiled
+definitions for that version. It also checks the owner of the service.
+
+It is safe to skip the comparison for a known version. Only the broker
+writes the database, and each DDL statement changes `schema_version`. A
+version that a transaction did not commit is never stored: `define`
+marks the transaction before its first DDL statement, and a compile in
+a write transaction is not stored. The compiled definitions have no `title` and no `description`, so a change
+of those needs no new version.
+
+Each connection checks its settings when it opens. Only code of the
+broker can change a setting or a limit later, and it must restore it and
+check it, or drop the connection. The authorizer refuses `PRAGMA` in
+service SQL.
 
 A column constraint is a SQLite `CHECK` clause.
 `ko_app_broker/src/storage/sql/check.rs` makes it from the field type.
@@ -2135,14 +2221,16 @@ Each keyword other than `title` and `description` calls the function
 `koapp_valid`, and the canonical field type is a JSON argument of that
 call in the DDL. The function accepts the same values as pi-schema.
 NULL passes; `NOT NULL` is a separate property of the column. SQLite
-applies the constraints on writes and checks the stored rows during the
-integrity check at open. It does not replace the text. Each constraint
+applies the constraints on writes only; open does not check the stored
+rows again. It does not replace the text. Each constraint
 has the name `service.table.field`, so that the SQLite error names the
 column.
 
 The DDL does not contain annotations. A repeated `define` that differs
 only in `title` or `description` updates the stored definition. Any
-other difference is a conflict.
+other difference is a conflict. An identical `define` compares in a read
+transaction and writes nothing, so it does not wait for the write lock
+and it does not invalidate the watches.
 
 The exact stored text identifies a row. A declared `INT`
 column is a boolean. A declared `INTEGER` column holds a signed
@@ -2187,6 +2275,26 @@ has `USING`, `NATURAL` or a JSON table function and also a literal such
 as `'rtree'` or `'koapp_x'` in another place is refused. Pass such a
 value as a parameter.
 
+### What open checks
+
+Open checks the database identity, the format (`user_version`), the
+catalog, and the table definitions against `sqlite_schema`. It runs
+`PRAGMA integrity_check` on the four `koapp_*` tables and their indexes
+only. SQLite recovers the WAL. The cost of the checks grows with the number of
+tables, services and tools, not with the number of rows, so open has no
+deadline of its own. SQLite reads the whole WAL to recover it. The
+start deadline of the supervisor (10 s for the complete start) still
+applies: if it ends, the start fails and the supervisor kills the storage
+process. The WAL stays as it was, and the next start recovers it again.
+
+Open does not run `PRAGMA integrity_check` on the whole database, as
+stock SQLite does not. Thus, for a service table, open does not find a wrong value, a wrong index or a damaged page
+that another program or the disk made. A statement that reads a wrong
+value gets the value, or an error if it cannot convert it. A statement
+that reads a damaged page gets `SQLITE_CORRUPT` or `SQLITE_NOTADB`,
+which ends the storage process with an error that names the code. The
+broker does not change or delete the files to repair them.
+
 ### Change capture
 
 `ko_app_broker/src/storage/sql/capture.rs` records changes between the
@@ -2214,13 +2322,14 @@ constraint. An outer conflict policy must not discard a change. Rollback
 to a savepoint removes its records. Storage combines repeated keys when
 it reads the log.
 
-The worker shares the verified table definitions across capture setup,
-statement execution and collection. This check is valid only inside the
-same transaction, after the first read fixes its snapshot. It cannot
-span a definition change. The service cannot supply a physical schema,
-a trigger, a capture method or a verified transaction. The storage comparison stops at the
-transaction boundary. It excludes reply encoding and transport for all
-methods. The worker still checks the encoded reply before commit.
+One transaction uses one set of compiled definitions for capture setup,
+statement execution and collection. A transaction across tool calls
+keeps its set, because its snapshot cannot change after the first read
+and service SQL cannot change the schema. The service cannot supply a
+physical schema, a trigger, a capture method or a compiled definition.
+The storage comparison stops at the transaction boundary. It excludes
+reply encoding and transport for all methods. The worker still checks
+the encoded reply before commit.
 
 The reusable methods keep temporary triggers on one connection. The
 first observed write installs them. An installation does not mean that
@@ -2228,6 +2337,10 @@ capture is active. Check the exact temporary objects and the idle state
 before reuse. A change to the set of sources or the columns to collect
 requires a new installation. A rollback must leave the previous
 installation usable. Never adopt unexpected temporary objects.
+The exact check of a Rust recorder installation reads each trigger.
+Storage skips it when `temp.schema_version` equals the version of the
+last check of this installation that ended in a commit. The first check
+after an installation and after any failed transaction is complete.
 
 For comparison, a second reusable method writes a temporary log and
 empties it after each capture. The production method calls a private

@@ -1,7 +1,9 @@
 import { realpathSync } from "node:fs";
 import { Socket } from "node:net";
 import { isAbsolute, resolve } from "node:path";
+import { Worker } from "node:worker_threads";
 import { checkProject, type Approved } from "../dashboard-trust.ts";
+import { endOwnGroup } from "../signals.ts";
 import { hostTools } from "../tools/client.ts";
 import { socketPath } from "../tools/socket.ts";
 import { isInstance, isSecret, isSession, isUuid } from "../tools/wire.ts";
@@ -51,6 +53,13 @@ function bootstrap(value: unknown) {
   return { project, binding };
 }
 
+// A service can leave child processes. The broker ends the group too, but the end of the pane can
+// kill the broker before it gets there.
+function exit(code: number): never {
+  endOwnGroup();
+  process.exit(code);
+}
+
 function run() {
   const control = new Socket({ fd: 3, readable: true, writable: true, allowHalfOpen: true });
   const writer = output((line, done) => { control.write(line, done); }, fail);
@@ -72,13 +81,13 @@ function run() {
     clearInterval(heartbeat);
     writer.stop();
     control.pause();
-    const grace = setTimeout(() => process.exit(1), closeMs);
+    const grace = setTimeout(() => exit(1), closeMs);
     void (async () => {
       try { await host?.close(); }
       catch { failed = true; }
       clearTimeout(grace);
       control.destroy();
-      process.exit(failed ? 1 : 0);
+      exit(failed ? 1 : 0);
     })();
   }
 
@@ -110,7 +119,12 @@ function run() {
   }
 
   control.on("error", fail).on("close", fail).on("end", () => stop(!host));
-  control.on("data", input.read);
+  // No service code runs before the watchdog does.
+  const watchdog = new Worker(new URL("./watchdog.ts", import.meta.url));
+  watchdog.on("error", fail).on("exit", fail).once("message", () => {
+    watchdog.unref();
+    if (!stopping) control.on("data", input.read);
+  });
   for (const signal of ["SIGINT", "SIGHUP", "SIGTERM"] as const) process.on(signal, () => stop(false));
   process.on("uncaughtException", fail);
   process.on("unhandledRejection", fail);

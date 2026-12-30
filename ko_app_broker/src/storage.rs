@@ -1,8 +1,10 @@
+use std::cell::RefCell;
 use std::fs::{DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
@@ -16,6 +18,9 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::admission::{Pinned, Target};
 
+mod cancel;
+mod checkpoint;
+mod memory;
 pub mod sql;
 pub mod watch;
 pub(crate) mod worker;
@@ -87,14 +92,14 @@ impl Database {
                 .mode(0o600)
                 .open(&path)?,
         };
-        let mut files = Files {
+        let files = Files {
             state,
             database,
             wal,
             journal,
             root,
             directory,
-            stale: false,
+            stale: AtomicBool::new(false),
         };
         let entropy = File::open("/dev/urandom")?;
         let new_id = if empty {
@@ -103,10 +108,16 @@ impl Database {
             None
         };
         let connection = files.connect(entropy)?;
+        let sizes = memory::sizes(ko_sys::host::memory_limit().ok());
+        connection
+            .pragma_update(None, "cache_size", sizes.primary_cache)
+            .map_err(sql_error)?;
         let mut store = Store {
             connection,
-            files,
+            files: Arc::new(files),
+            schema: sql::SchemaStore::default(),
             capture: sql::CaptureState::default(),
+            cancel: cancel::Cancel::new(),
         };
         let id = if let Some(id) = new_id {
             let mode: String = store
@@ -122,33 +133,38 @@ impl Database {
                     row.get::<_, i64>(0)
                 })
                 .map_err(sql_error)?;
-            store.files.pin_created_wal()?;
-            store.transaction(Duration::from_secs(8), |tx| {
-                tx.execute(DATABASE_DDL, [])?;
-                tx.execute(catalog::SERVICES_DDL, [])?;
-                tx.execute(catalog::TOOLS_DDL, [])?;
-                tx.execute(sql::DEFINITIONS_DDL, [])?;
-                tx.execute(
-                    "INSERT INTO koapp_database VALUES (1, ?1)",
-                    [id.to_string()],
-                )?;
-                tx.pragma_update(None, "user_version", FORMAT)
-            })?;
+            store.pin_created_wal()?;
+            let tx = store.connection.transaction().map_err(sql_error)?;
+            for ddl in [
+                DATABASE_DDL,
+                catalog::SERVICES_DDL,
+                catalog::TOOLS_DDL,
+                sql::DEFINITIONS_DDL,
+            ] {
+                tx.execute(ddl, []).map_err(sql_error)?;
+            }
+            tx.execute(
+                "INSERT INTO koapp_database VALUES (1, ?1)",
+                [id.to_string()],
+            )
+            .map_err(sql_error)?;
+            tx.pragma_update(None, "user_version", FORMAT)
+                .map_err(sql_error)?;
+            tx.commit().map_err(sql_error)?;
+            store.files.verify()?;
             id
         } else {
             let snapshot = store.connection.transaction().map_err(sql_error)?;
-            let id = with_deadline(
-                &snapshot,
-                crate::ipc::until(Duration::from_secs(8))?,
-                || {
-                    let id = read_id(&snapshot)
-                        .map_err(sql_error)?
-                        .ok_or_else(|| invalid("unknown database format"))?;
-                    sql::validate_contents(&snapshot).map_err(sql_error)?;
-                    catalog::validate_contents(&snapshot).map_err(sql_error)?;
-                    Ok::<_, io::Error>(id)
-                },
-            )??;
+            let id = read_id(&snapshot)
+                .map_err(sql_error)?
+                .ok_or_else(|| invalid("unknown database format"))?;
+            // No check here reads the rows of a service table, so no deadline applies.
+            store
+                .schema
+                .transaction()
+                .load(&snapshot)
+                .map_err(sql_error)?;
+            catalog::validate_contents(&snapshot).map_err(sql_error)?;
             snapshot.commit().map_err(sql_error)?;
             let mode: String = store
                 .connection
@@ -157,7 +173,7 @@ impl Database {
             if mode != "wal" {
                 return Err(invalid("database is not in WAL mode"));
             }
-            store.files.pin_created_wal()?;
+            store.pin_created_wal()?;
             id
         };
         Ok(Self { store, id })
@@ -168,8 +184,11 @@ impl Database {
     }
 
     fn close(self) -> io::Result<()> {
-        let mut store = self.store;
+        let store = self.store;
         store.files.require_no_pool()?;
+        if Arc::strong_count(&store.files) != 1 {
+            return Err(io::Error::other("a read connection is still open"));
+        }
         let checkpoint = store.files.verify().and_then(|()| {
             let busy: i64 = store
                 .connection
@@ -208,7 +227,7 @@ struct Files {
     journal: Option<File>,
     root: Pinned,
     directory: Arc<DirectoryLock>,
-    stale: bool,
+    stale: AtomicBool,
 }
 
 impl Files {
@@ -222,7 +241,7 @@ impl Files {
         Ok(())
     }
 
-    fn connect(&mut self, entropy: File) -> io::Result<Connection> {
+    fn connect(&self, entropy: File) -> io::Result<Connection> {
         self.verify()?;
         let connection = Connection::open_with_flags(
             self.state.join("db"),
@@ -233,8 +252,8 @@ impl Files {
         Ok(connection)
     }
 
-    fn verify(&mut self) -> io::Result<()> {
-        if self.stale {
+    fn verify(&self) -> io::Result<()> {
+        if self.stale.load(Ordering::SeqCst) {
             return Err(invalid("database paths changed"));
         }
         let result = (|| {
@@ -252,7 +271,9 @@ impl Files {
             }
             Ok(())
         })();
-        self.stale = result.is_err();
+        if result.is_err() {
+            self.stale.store(true, Ordering::SeqCst);
+        }
         result
     }
 
@@ -372,18 +393,31 @@ fn parse_id(text: &str) -> io::Result<Uuid> {
 #[derive(Debug)]
 struct Store {
     connection: Connection,
-    files: Files,
+    /// The read connections share it.
+    files: Arc<Files>,
+    schema: sql::SchemaStore,
     capture: sql::CaptureState,
+    /// The flag of the job that the storage thread runs.
+    cancel: cancel::Cancel,
 }
 
 enum TxnFailure<E> {
     BeginBusy,
+    /// The job was cancelled before `COMMIT`, so it had no effect.
+    Cancelled,
     Rejected(E),
     Commit(rusqlite::Error),
     Storage(io::Error),
 }
 
 impl Store {
+    fn pin_created_wal(&mut self) -> io::Result<()> {
+        Arc::get_mut(&mut self.files)
+            .ok_or_else(|| invalid("database files are shared"))?
+            .pin_created_wal()
+    }
+
+    #[cfg(test)]
     fn transaction<T>(
         &mut self,
         budget: Duration,
@@ -392,6 +426,7 @@ impl Store {
         self.checked_transaction(TransactionBehavior::Immediate, budget, work)
             .map_err(|error| match error {
                 TxnFailure::BeginBusy => io::Error::other("database is locked"),
+                TxnFailure::Cancelled => io::Error::other("database job was cancelled"),
                 TxnFailure::Rejected(error) | TxnFailure::Commit(error) => sql_error(error),
                 TxnFailure::Storage(error) => error,
             })
@@ -439,24 +474,43 @@ impl Store {
         let result = crate::ipc::until(budget)
             .map_err(TxnFailure::Storage)
             .and_then(|deadline| {
-                with_deadline(db, deadline, || {
-                    let scoped = capture.insert(
-                        self.capture
-                            .transaction(&tx)
-                            .map_err(|error| TxnFailure::Storage(sql_error(error)))?,
-                    );
-                    let result = work(&tx, scoped);
-                    self.files.verify().map_err(TxnFailure::Storage)?;
-                    let value = result.map_err(TxnFailure::Rejected)?;
-                    scoped
-                        .verify_commit(&tx)
-                        .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
-                    tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
-                    Ok(value)
-                })
+                let cancel = self.cancel.clone();
+                with_interrupt(
+                    db,
+                    move || Instant::now() >= deadline || cancel.stops(),
+                    || {
+                        let scoped = capture.insert(
+                            self.capture
+                                .transaction(&tx)
+                                .map_err(|error| TxnFailure::Storage(sql_error(error)))?,
+                        );
+                        let result = work(&tx, scoped);
+                        self.files.verify().map_err(TxnFailure::Storage)?;
+                        let value = result.map_err(TxnFailure::Rejected)?;
+                        scoped
+                            .verify_commit(&tx)
+                            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+                        if self.cancel.is_cancelled() {
+                            return Err(TxnFailure::Cancelled);
+                        }
+                        db.progress_handler(10_000, Some(move || Instant::now() >= deadline))
+                            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+                        tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
+                        Ok(value)
+                    },
+                )
                 .map_err(TxnFailure::Storage)?
             });
         finish_transaction(db, Some(tx)).map_err(TxnFailure::Storage)?;
+        // `sql_error` gives an interrupt this kind. The caller decides for `Rejected`.
+        let result = match result {
+            Err(TxnFailure::Storage(error))
+                if self.cancel.interrupted() && error.kind() == io::ErrorKind::TimedOut =>
+            {
+                Err(TxnFailure::Cancelled)
+            }
+            result => result,
+        };
         if let Some(capture) = capture {
             capture
                 .complete(result.is_ok())
@@ -476,9 +530,33 @@ fn finish_transaction(db: &Connection, tx: Option<Transaction<'_>>) -> io::Resul
     Ok(())
 }
 
+thread_local! {
+    static STOP: RefCell<Option<cancel::Cancel>> = const { RefCell::new(None) };
+}
+
+/// The flag also stops the SQL of a transaction, which does not get the flag of a job.
+fn with_stop<T>(stop: cancel::Cancel, work: impl FnOnce() -> T) -> T {
+    STOP.set(Some(stop));
+    let result = work();
+    STOP.set(None);
+    result
+}
+
 fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> io::Result<T> {
-    db.progress_handler(10_000, Some(move || Instant::now() >= deadline))
-        .map_err(sql_error)?;
+    let stop = STOP.with_borrow(Clone::clone);
+    with_interrupt(
+        db,
+        move || Instant::now() >= deadline || stop.as_ref().is_some_and(cancel::Cancel::stops),
+        work,
+    )
+}
+
+fn with_interrupt<T>(
+    db: &Connection,
+    stop: impl FnMut() -> bool + Send + 'static,
+    work: impl FnOnce() -> T,
+) -> io::Result<T> {
+    db.progress_handler(10_000, Some(stop)).map_err(sql_error)?;
     let result = work();
     // `work` can commit, so an error here must not replace its result. The old deadline stays.
     let _ = db.progress_handler(0, None::<fn() -> bool>);
@@ -505,7 +583,7 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
             .map(|id| id.to_string())
             .map_err(|_| function_error("cannot generate UUID"))
     })?;
-    Ok(())
+    sql::check_settings(db)
 }
 
 /// Everything that changes the result of an expression.
@@ -533,6 +611,7 @@ fn configure_expressions(db: &Connection) -> rusqlite::Result<()> {
         ctx.get_raw(0).as_str_or_null()?.map(timestamp).transpose()
     })?;
     sql::register(db)?;
+    checkpoint::watch(db);
     Ok(())
 }
 
@@ -565,6 +644,13 @@ fn invalid(message: &'static str) -> io::Error {
 fn sql_error(error: rusqlite::Error) -> io::Error {
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::OperationInterrupted) => io::ErrorKind::TimedOut.into(),
+        // Other work can free what these want.
+        Some(code @ (rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::OutOfMemory)) => {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                format!("database operation failed: {code:?}"),
+            )
+        }
         Some(code) => io::Error::other(format!("database operation failed: {code:?}")),
         None => invalid("invalid database data"),
     }

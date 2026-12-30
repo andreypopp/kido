@@ -118,8 +118,6 @@ struct Taken {
     ticket: Ticket,
     id: RequestId,
     cancel: Cancel,
-    deadline: Instant,
-    admission: Instant,
     kind: TakenKind,
 }
 
@@ -252,9 +250,6 @@ impl Peer {
             self.partial,
             self.output.front().and_then(|out| out.deadline),
             self.pending.front().and_then(|job| job.deadline),
-            self.data
-                .as_ref()
-                .and_then(|data| data.taken.iter().map(|job| job.deadline).min()),
         ]
         .into_iter()
         .flatten()
@@ -367,11 +362,12 @@ impl Peer {
             self.scanned = self.scanned.saturating_sub(self.consumed);
             self.consumed = 0;
         }
-        self.pending.push_back(Pending {
-            id,
-            op,
-            deadline: Instant::now().checked_add(TIMEOUT),
-        });
+        // A data request waits for as long as its work takes.
+        let deadline = match &op {
+            LiveOp::Data { .. } => None,
+            _ => Instant::now().checked_add(TIMEOUT),
+        };
+        self.pending.push_back(Pending { id, op, deadline });
         Ok(())
     }
 
@@ -385,20 +381,12 @@ impl Peer {
             return None;
         };
         let Pending {
-            op: LiveOp::Data { op, .. },
+            op: LiveOp::Data { .. },
             ..
         } = self.pending.front()?
         else {
             return None;
         };
-        let now = Instant::now();
-        let admission = now.checked_add(Duration::from_secs(5))?;
-        let settlement = if matches!(op.as_ref(), DataOp::Data(Operation::Next { .. })) {
-            40
-        } else {
-            25
-        };
-        let deadline = now.checked_add(Duration::from_secs(settlement))?;
         let Pending {
             id,
             op: LiveOp::Data { op, .. },
@@ -413,8 +401,6 @@ impl Peer {
         data.taken.push(Taken {
             ticket,
             id,
-            admission,
-            deadline,
             cancel: Cancel::None,
             kind: match op.as_ref() {
                 DataOp::Data(op) => TakenKind::Data {
@@ -431,7 +417,6 @@ impl Peer {
                 name: row.name.clone(),
             },
             op: *op,
-            deadline: admission,
         })
     }
 
@@ -448,11 +433,9 @@ impl Peer {
     pub(super) fn data_current(&self, ticket: Ticket) -> bool {
         self.mux()
             && self.data.as_ref().is_some_and(|data| {
-                data.taken.iter().any(|job| {
-                    job.ticket == ticket
-                        && job.cancel == Cancel::None
-                        && Instant::now() < job.admission
-                })
+                data.taken
+                    .iter()
+                    .any(|job| job.ticket == ticket && job.cancel == Cancel::None)
             })
     }
 
@@ -581,17 +564,6 @@ impl Peer {
         };
         self.data_reply(&reply, room)?;
         Ok(!reclaim)
-    }
-
-    #[cfg(test)]
-    pub(super) fn expire_data_admission(&mut self) {
-        self.data
-            .as_mut()
-            .unwrap()
-            .taken
-            .first_mut()
-            .unwrap()
-            .admission = Instant::now();
     }
 
     pub(super) fn close_after_reply(&mut self) {

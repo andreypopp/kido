@@ -444,6 +444,12 @@ fn compare(
 fn listed() -> Vec<(&'static str, Vec<Value>)> {
     let int = Value::Integer;
     let mut statements = vec![
+        // One row can change both sides of the join, and a group can lose
+        // and get back the same rows in one step.
+        (
+            r#"SELECT a.status, count(*), sum(b.amountCents) FROM "sales.order" AS a JOIN "sales.order" AS b ON a.id=b.id GROUP BY a.status ORDER BY a.status"#,
+            vec![],
+        ),
         (r#"SELECT id FROM "sales.order" ORDER BY id"#, vec![]),
         (r#"select * from "sales.customer" order by ID desc"#, vec![]),
         (
@@ -885,6 +891,133 @@ fn generated_statements_match_sqlite() {
 }
 
 #[test]
+fn a_streamed_join_matches_when_both_sides_of_a_key_change() {
+    let order = |id: &str, customer: &str, amount| {
+        vec![
+            text(id),
+            text(customer),
+            Value::Integer(amount),
+            text("a"),
+            Value::Bool(false),
+            Value::Null,
+        ]
+    };
+    let customer = |id: &str, region: &str| vec![text(id), text(region), text("n"), Value::Null];
+    let mut data = Data::default();
+    let mut states = Vec::new();
+    let mut step = |edit: &dyn Fn(&mut Data, &mut Dirty)| {
+        let mut dirty = Dirty::new();
+        edit(&mut data, &mut dirty);
+        states.push((data.clone(), dirty));
+    };
+    step(&|data, dirty| {
+        put(data, dirty, 0, order("o1", "c1", 1));
+        put(data, dirty, 0, order("o2", "c1", 2));
+        put(data, dirty, 1, customer("c1", "north"));
+    });
+    // Both sides of one key change.
+    step(&|data, dirty| {
+        put(data, dirty, 0, order("o1", "c1", 5));
+        put(data, dirty, 1, customer("c1", "south"));
+    });
+    // Both sides lose a row of the key.
+    step(&|data, dirty| {
+        remove(data, dirty, 0, "o1");
+        remove(data, dirty, 1, "c1");
+    });
+    // Both sides get one back.
+    step(&|data, dirty| {
+        put(data, dirty, 0, order("o1", "c1", 3));
+        put(data, dirty, 1, customer("c1", "west"));
+    });
+    // One side moves to the key of a new row of the other side.
+    step(&|data, dirty| {
+        put(data, dirty, 0, order("o2", "c2", 2));
+        put(data, dirty, 1, customer("c2", "north"));
+        remove(data, dirty, 0, "o1");
+    });
+    let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
+    for sql in [
+        r#"SELECT c.region, count(*) AS n, sum(o.amountCents) AS cents FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+        r#"SELECT count(*), sum(b.amountCents) FROM "sales.order" AS a JOIN "sales.order" AS b ON a.id=b.id"#,
+    ] {
+        for mode in MODES {
+            let mut seen = Seen::default();
+            compare(
+                sql,
+                &[],
+                Limits::default(),
+                &states,
+                Some(&databases),
+                mode,
+                &mut seen,
+            );
+            assert_eq!(seen.steps, states.len() - 1, "{sql} {mode:?}");
+        }
+    }
+}
+
+/// One changed key gives the nodes after the join more than 64 entries, so
+/// they are sorted in a step which starts with trees.
+#[test]
+fn one_changed_key_with_many_pairs_matches_in_both_modes() {
+    let order = |n: u32, amount| {
+        vec![
+            text(format!("o{n:04}")),
+            text("c0"),
+            Value::Integer(amount),
+            text(["a", "b"][n as usize % 2]),
+            Value::Bool(false),
+            Value::Null,
+        ]
+    };
+    let customer = |region: &str| vec![text("c0"), text(region), text("n"), Value::Null];
+    let mut data = Data::default();
+    let mut states = Vec::new();
+    let mut step = |edit: &dyn Fn(&mut Data, &mut Dirty)| {
+        let mut dirty = Dirty::new();
+        edit(&mut data, &mut dirty);
+        states.push((data.clone(), dirty));
+    };
+    step(&|data, dirty| {
+        for n in 0..150 {
+            put(data, dirty, 0, order(n, i64::from(n)));
+        }
+        put(data, dirty, 1, customer("north"));
+    });
+    step(&|data, dirty| put(data, dirty, 1, customer("south")));
+    step(&|data, dirty| put(data, dirty, 0, order(7, 1000)));
+    step(&|data, dirty| remove(data, dirty, 1, "c0"));
+    step(&|data, dirty| put(data, dirty, 1, customer("west")));
+    let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
+    let join = r#"FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id"#;
+    let left = r#"FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id"#;
+    for sql in [
+        format!("SELECT o.id, c.region {join} ORDER BY c.region, o.id"),
+        format!("SELECT o.id, c.region {join} ORDER BY o.id LIMIT 20 OFFSET 5"),
+        format!("SELECT DISTINCT o.status, c.region {join} ORDER BY o.status, c.region"),
+        format!(
+            "SELECT c.region, o.id, max(o.amountCents) {left} GROUP BY c.region, o.id ORDER BY c.region, o.id"
+        ),
+        format!("SELECT o.id, sum(o.amountCents) {join} GROUP BY o.id ORDER BY o.id"),
+    ] {
+        for mode in MODES {
+            let mut seen = Seen::default();
+            compare(
+                &sql,
+                &[],
+                Limits::default(),
+                &states,
+                Some(&databases),
+                mode,
+                &mut seen,
+            );
+            assert_eq!(seen.steps, states.len() - 1, "{sql} {mode:?}");
+        }
+    }
+}
+
+#[test]
 fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
     use crate::ivm_plan::logical::{Metric, Plan, Sink};
     use crate::ivm_plan::{JoinKind, Predicate};
@@ -1162,7 +1295,7 @@ fn each_limit_stops_the_trace_at_its_exact_value() {
         |limits, n| limits.result_bytes = n,
     ];
     // In the order of the fields. Zero means that no value stops the statement.
-    let cases: [(&str, [(usize, usize); 7]); 10] = [
+    let cases: [(&str, [(usize, usize); 7]); 13] = [
         (
             r#"SELECT id FROM "sales.order" WHERE status='a' ORDER BY id"#,
             [
@@ -1192,7 +1325,7 @@ fn each_limit_stops_the_trace_at_its_exact_value() {
             [
                 (16, 1),
                 (30036, 9),
-                (47155, 11),
+                (48435, 11),
                 (7, 11),
                 (10, 9),
                 (20, 9),
@@ -1281,6 +1414,42 @@ fn each_limit_stops_the_trace_at_its_exact_value() {
                 (2, 0),
                 (6, 0),
                 (684, 10),
+            ],
+        ),
+        (
+            r#"SELECT c.region, count(*) AS n, sum(o.amountCents) AS cents FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+            [
+                (16, 1),
+                (25566, 1),
+                (20947, 11),
+                (7, 11),
+                (2, 0),
+                (6, 0),
+                (692, 0),
+            ],
+        ),
+        (
+            r#"SELECT a.status, count(*), sum(b.amountCents) FROM "sales.order" AS a JOIN "sales.order" AS b ON a.id=b.id GROUP BY a.status ORDER BY a.status"#,
+            [
+                (28, 7),
+                (36812, 7),
+                (42584, 11),
+                (18, 5),
+                (3, 0),
+                (9, 0),
+                (788, 0),
+            ],
+        ),
+        (
+            r#"SELECT a.id, b.status FROM "sales.order" AS a JOIN "sales.order" AS b ON a.id=b.id ORDER BY a.id, b.id"#,
+            [
+                (28, 7),
+                (44082, 7),
+                (94848, 11),
+                (13, 11),
+                (14, 7),
+                (28, 7),
+                (2058, 7),
             ],
         ),
     ];

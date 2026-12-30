@@ -172,13 +172,9 @@ impl<'a> CatalogWrites<'a> {
                     pragma_value,
                 } => match pragma_name {
                     "foreign_key_list" => true,
-                    "database_list"
-                    | "user_version"
-                    | "foreign_keys"
-                    | "recursive_triggers"
-                    | "ignore_check_constraints"
-                    | "trusted_schema"
-                    | "writable_schema" => pragma_value.is_none(),
+                    "database_list" | "user_version" | "schema_version" | "module_list" => {
+                        pragma_value.is_none()
+                    }
                     _ => false,
                 },
                 _ => false,
@@ -217,6 +213,7 @@ impl Store {
         })
         .map_err(|failure| match failure {
             TxnFailure::BeginBusy => TxnFailure::BeginBusy,
+            TxnFailure::Cancelled => TxnFailure::Cancelled,
             TxnFailure::Rejected(Ok(error)) => TxnFailure::Rejected(error),
             TxnFailure::Rejected(Err(error)) => TxnFailure::Storage(sql_error(error)),
             TxnFailure::Commit(error) => TxnFailure::Commit(error),
@@ -234,6 +231,7 @@ impl Store {
             Ok(value) => Ok(value),
             Err(TxnFailure::BeginBusy) => Ok(Err(CatalogRejection::Busy)),
             Err(TxnFailure::Rejected(error) | TxnFailure::Commit(error)) => Err(sql_error(error)),
+            Err(TxnFailure::Cancelled) => Err(io::Error::other("catalog job was cancelled")),
             Err(TxnFailure::Storage(error)) => Err(error),
         }
     }
@@ -320,6 +318,19 @@ pub(super) fn validate_schema(db: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(super) fn validate_contents(db: &Connection) -> rusqlite::Result<()> {
+    // Authentication relies on the indexes. These tables do not grow with service rows.
+    db.query_one(
+        "SELECT 1 WHERE NOT EXISTS (
+             SELECT 1 FROM (
+                 SELECT * FROM pragma_integrity_check('koapp_database') UNION ALL
+                 SELECT * FROM pragma_integrity_check('koapp_services') UNION ALL
+                 SELECT * FROM pragma_integrity_check('koapp_definitions') UNION ALL
+                 SELECT * FROM pragma_integrity_check('koapp_tools')
+             ) WHERE integrity_check != 'ok'
+         )",
+        [],
+        |_| Ok(()),
+    )?;
     let mut statement = db.prepare(
         "SELECT name, id, digest, title, description FROM main.koapp_services NOT INDEXED",
     )?;
