@@ -65,43 +65,90 @@ struct Binding<'a> {
     grant: &'a HostGrant,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A control or format character (Cc or Cf), as `dashboard-host.ts` tests it.
+fn unprintable(c: char) -> bool {
+    c.is_control()
+        || matches!(u32::from(c),
+            0xad | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 | 0x180e |
+            0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f |
+            0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f |
+            0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f)
+}
+
+/// One line of text from service code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Line(String);
+
+impl TryFrom<String> for Line {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.is_empty() || text.len() > 1024 || text.chars().any(unprintable) {
+            return Err("invalid line");
+        }
+        Ok(Self(text))
+    }
+}
+
+impl From<Line> for String {
+    fn from(line: Line) -> Self {
+        line.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Stack(String);
+
+impl TryFrom<String> for Stack {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.is_empty()
+            || text.len() > 4096
+            || text.split('\n').count() > 20
+            || text.chars().any(|c| c != '\n' && unprintable(c))
+        {
+            return Err("invalid stack");
+        }
+        Ok(Self(text))
+    }
+}
+
+impl From<Stack> for String {
+    fn from(stack: Stack) -> Self {
+        stack.0
+    }
+}
+
+/// A row of the Services view which is not a connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Failure {
-    Failed { path: String, error: FailureMessage },
+pub enum Notice {
+    Failed {
+        path: String,
+        error: Line,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stack: Option<Stack>,
+    },
+    Starting {
+        path: String,
+        step: Line,
+    },
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FailureMessage {
-    #[serde(rename = "Expected an exported main() function.")]
-    MissingMain,
-    #[serde(rename = "Expected main() to return an object or void.")]
-    InvalidMain,
-    #[serde(rename = "Expected close to be a function.")]
-    InvalidClose,
-    #[serde(rename = "Service build timed out.")]
-    BuildTimeout,
-    #[serde(rename = "Service startup timed out.")]
-    StartupTimeout,
-    #[serde(rename = "Expected a stable, regular service file.")]
-    UnstableFile,
-    #[serde(rename = "Service path is outside the approved directories")]
-    OutsideApproval,
-    #[serde(rename = "Service build failed.")]
-    Build,
-    #[serde(rename = "Service could not start or stop.")]
-    StartOrStop,
-    #[serde(rename = "Additional service failures omitted.")]
-    Omitted,
-    #[serde(rename = "Service host did not start.", skip_deserializing)]
-    HostNotStarted,
-    #[serde(rename = "Service host stopped.", skip_deserializing)]
-    HostStopped,
-}
+impl Notice {
+    pub(crate) fn host(error: &'static str) -> Self {
+        Self::Failed {
+            path: ".koapp/services".into(),
+            error: Line(error.into()),
+            stack: None,
+        }
+    }
 
-impl Failure {
     fn valid(&self) -> bool {
-        let Self::Failed { path, .. } = self;
+        let (Self::Failed { path, .. } | Self::Starting { path, .. }) = self;
         let directory = ".koapp/services";
         if path == directory {
             return true;
@@ -115,14 +162,7 @@ impl Failure {
             && !name
                 .split(|c: char| !c.is_ascii_hexdigit())
                 .any(|run| run.len() >= 32)
-            && !name.chars().any(|c| {
-                c.is_control()
-                    || matches!(u32::from(c),
-                0xad | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 | 0x180e |
-                0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f |
-                0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f |
-                0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f)
-            })
+            && !name.chars().any(unprintable)
     }
 }
 
@@ -130,7 +170,13 @@ impl Failure {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
     Started {},
-    Report { failures: Vec<Failure> },
+    Report {
+        failures: Vec<Notice>,
+    },
+    /// An uncaught error: the host ends after it.
+    Fatal {
+        failure: Notice,
+    },
     Alive {},
 }
 
@@ -165,7 +211,9 @@ struct Link {
     phase: Phase,
     partial: Vec<u8>,
     partial_deadline: Option<Instant>,
-    failures: Vec<Failure>,
+    failures: Vec<Notice>,
+    /// Stays when the link is detached.
+    fatal: Option<Box<Notice>>,
     startup: Duration,
     heartbeat: Duration,
 }
@@ -206,6 +254,7 @@ impl Link {
             partial: Vec::new(),
             partial_deadline: None,
             failures: Vec::new(),
+            fatal: None,
             startup,
             heartbeat,
         })
@@ -249,9 +298,14 @@ impl Link {
                     *deadline = after(now, self.heartbeat)?
                 }
                 (Phase::Active { .. }, Reply::Report { failures })
-                    if failures.len() <= 2048 && failures.iter().all(Failure::valid) =>
+                    if failures.len() <= 2048 && failures.iter().all(Notice::valid) =>
                 {
                     self.failures = failures;
+                }
+                (Phase::Active { .. }, Reply::Fatal { failure })
+                    if matches!(failure, Notice::Failed { .. }) && failure.valid() =>
+                {
+                    self.fatal = Some(Box::new(failure));
                 }
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
@@ -311,6 +365,22 @@ impl Link {
             current && matches!(&self.phase, Phase::Starting { output, .. } if !output.is_empty());
         poll.interest(token, Interest::of(true, writing));
         Ok(())
+    }
+
+    /// Reads what an ended host left in the socket.
+    fn drain(&mut self) {
+        let mut buffer = [0; 8192];
+        for _ in 0..32 {
+            let Ok(count @ 1..) = fd::read(self.stream.as_fd(), &mut buffer) else {
+                break;
+            };
+            if buffer
+                .get(..count)
+                .is_none_or(|input| self.receive(input).is_err())
+            {
+                break;
+            }
+        }
     }
 
     fn detach(&mut self, poll: &mut Poll) {
@@ -430,6 +500,7 @@ impl Services {
     pub fn turn(&mut self, poll: &mut Poll, events: &Events, current: bool) -> io::Result<()> {
         let result = self.child.peek_exit().and_then(|exit| {
             if exit.is_some() {
+                self.link.drain();
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             self.link.turn(poll, events, current)
@@ -448,12 +519,16 @@ impl Services {
         self.child.peek_exit().map(|exit| exit.is_some())
     }
 
-    pub fn failures(&self) -> &[Failure] {
+    pub fn failures(&self) -> &[Notice] {
         &self.link.failures
     }
 
     pub(crate) fn started(&self) -> bool {
         matches!(self.link.phase, Phase::Active { .. })
+    }
+
+    pub(crate) fn fatal(&mut self) -> Option<Notice> {
+        self.link.fatal.take().map(|fatal| *fatal)
     }
 
     pub fn stop(self, poll: &mut Poll) -> (Program, Held) {
@@ -568,6 +643,60 @@ mod tests {
         link.turn(poll, events, true)
     }
 
+    fn line(text: &str) -> Line {
+        Line::try_from(text.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn shared_cases_of_the_report_text() {
+        #[derive(Serialize, Deserialize)]
+        struct Cases {
+            accept: Vec<String>,
+            reject: Vec<String>,
+        }
+        let cases: Cases = protocol::decode(include_bytes!(
+            "../../webview/app/dashboard-services/report-cases.json"
+        ))
+        .unwrap();
+        for text in cases.accept {
+            assert!(Line::try_from(text.clone()).is_ok(), "{text:?}");
+            assert!(Stack::try_from(text.clone()).is_ok(), "{text:?}");
+        }
+        for text in cases.reject {
+            assert!(Line::try_from(text.clone()).is_err(), "{text:?}");
+            assert!(Stack::try_from(text.clone()).is_err(), "{text:?}");
+        }
+        let long = "x".repeat(1025);
+        assert!(Line::try_from(long).is_err());
+        assert!(Line::try_from(String::new()).is_err());
+        assert!(Stack::try_from("x".repeat(4096)).is_ok());
+        assert!(Stack::try_from("x".repeat(4097)).is_err());
+        assert!(Stack::try_from(["x"; 20].join("\n")).is_ok());
+        assert!(Stack::try_from(["x"; 21].join("\n")).is_err());
+    }
+
+    #[test]
+    fn a_fatal_failure_stays_after_the_link_ends() {
+        let mut poll = Poll::new();
+        let (mut link, mut peer) = link_fixture(&mut poll);
+        link.receive(STARTED).unwrap();
+        peer.write_all(concat!(
+            r#"{"type":"fatal","failure":{"kind":"failed","path":".koapp/services/a.ts","error":"boom","stack":"a\nb"}}"#,
+            "\n"
+        ).as_bytes()).unwrap();
+        drop(peer);
+        link.drain();
+        link.detach(&mut poll);
+        assert_eq!(
+            link.fatal.as_deref(),
+            Some(&Notice::Failed {
+                path: ".koapp/services/a.ts".into(),
+                error: line("boom"),
+                stack: Some(Stack::try_from("a\nb".to_owned()).unwrap()),
+            })
+        );
+    }
+
     #[test]
     fn split_coalesced_replies_replace_and_clear_failures() {
         let mut poll = Poll::new();
@@ -584,9 +713,10 @@ mod tests {
         step(&mut link, &mut poll, &mut events).unwrap();
         assert_eq!(
             link.failures,
-            [Failure::Failed {
+            [Notice::Failed {
                 path: ".koapp/services/new.ts".into(),
-                error: FailureMessage::StartOrStop
+                error: line("Service could not start or stop."),
+                stack: None,
             }]
         );
         peer.write_all(b"{\"type\":\"report\",\"failures\":[]}\n")
@@ -610,7 +740,8 @@ mod tests {
             b"{\"type\":\"started\"}\n{\"type\":\"started\"}\n",
             b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"live\",\"path\":\"x\",\"error\":\"y\"}]}\n",
             b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\"x\",\"error\":\"y\",\"extra\":true}]}\n",
-            b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/tasks.ts\",\"error\":\"Raw exception text\"}]}\n",
+            b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/tasks.ts\",\"error\":\"a\\ud800\"}]}\n",
+            b"{\"type\":\"started\"}\n{\"type\":\"fatal\",\"failure\":{\"kind\":\"starting\",\"path\":\".koapp/services\",\"step\":\"Connect\"}}\n",
             b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/a\\u200b.ts\",\"error\":\"Service build failed.\"}]}\n",
             b"{\"type\":\"started\"}\n{\"type\":\"report\",\"failures\":[{\"kind\":\"failed\",\"path\":\".koapp/services/0123456789abcdef0123456789abcdef.ts\",\"error\":\"Service build failed.\"}]}\n",
         ] {

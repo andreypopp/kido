@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
-import { arr, bool, nullable, obj, opt, str, tool, type ClientOf } from "./definitions.ts";
+import { arr, bool, nullable, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient, invokeCalls, type InvokePort } from "./invoke-client.ts";
 import { transactionClient } from "./transactions.ts";
 import { decodeJson, type InvokeEvent, type InvokeOperation, type InvokeOutcome } from "./invoke-wire.ts";
@@ -20,7 +20,7 @@ const calendar = {
     async run(args, ctx) { return { ...args, id: caller.id, createdBy: ctx.caller.id }; } }),
   list: tool({ description: "List events.", input: obj({}), output: arr(event), async run() { return []; } }),
 };
-type Calendar = ClientOf<typeof calendar>;
+type Calendar = typeof calendar;
 
 function invocation(n: number, name: string, args: object = {}): Extract<InvokeEvent, { type: "invoke" }> {
   return { type: "invoke", invocation: n.toString(16).padStart(32, "0"), caller, name, args: JSON.stringify(args) };

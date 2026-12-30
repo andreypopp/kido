@@ -1,4 +1,4 @@
-import type { Json, JsonSchema, Operations, Options, ToolName } from "./definitions.ts";
+import type { ClientOf, Json, JsonSchema, Operations, Options, ServiceDefinition, ToolName, Tools } from "./definitions.ts";
 import { interruptible } from "./interruptible.ts";
 import { decodeJson, encodeJson, isInvokeOperation, isInvokeOutcome, type InvokeOperation, type InvokeOutcome } from "./invoke-wire.ts";
 import type { TxHandle } from "./transaction-wire.ts";
@@ -40,7 +40,7 @@ export function invokeCalls(port: InvokePort, scope: AbortSignal, current?: () =
     const { result } = await requestInvoke(port, { type: "call", name, args: encodeJson(args) }, "called", signal, { current });
     return decodeJson(result) as Json;
   };
-  return { call, client: <T>(service: string) => clientProxy<T>(call, service) };
+  return { call, client: <S extends ServiceDefinition | Tools>(service: string) => clientProxy<ClientOf<S>>(call, service) };
 }
 
 export function clientProxy<T>(call: Operations["call"], service: string): T {

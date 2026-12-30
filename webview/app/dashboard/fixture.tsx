@@ -39,6 +39,7 @@ const presets = {
   movedFocus: { services: { kind: 'live', rows: [...Array.from({ length: 30 }, (_, i) => ({ ...live.rows[1], key: `client-${i}`, name: `client-${i}` })), ...live.rows] } },
   issues: { issues: [{ id: 'broken.ts', message: 'Cannot read entry: <example>' }] },
   emptyServices: { services: { kind: 'live', rows: [] } },
+  stacked: { services: { kind: 'live', rows: [live.rows[0], { kind: 'failed', path: '/Users/user/Workspace/agenda/.koapp/services/todo.ts', error: 'start(): no such column: dueTO', stack: 'Error: start(): no such column: dueTO\n    at Object.start (.koapp/services/todo.ts:42:19)\n    at runDefinition (/usr/local/share/kido/webview/app/tools/service.ts:131:35)' }, { kind: 'starting', path: '/Users/user/Workspace/agenda/.koapp/services/mail.ts', step: 'Define table "Message" and its indexes' }] } },
   onlyFailure: { services: { kind: 'live', rows: [live.rows[2]] } },
   longFailure: { services: { kind: 'live', rows: [{ ...live.rows[2], error: longError }] } },
   longerFailures: { services: { kind: 'live', rows: [{ ...live.rows[2], error: `${longError}\nCaused by a missing import.` }, { ...live.rows[2], path: '/project/.koapp/services/another.ts', error: longError }] } },

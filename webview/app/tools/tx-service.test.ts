@@ -103,7 +103,7 @@ test("service transaction carries fresh child frames and each call uses the send
     context = ctx;
     assert.deepEqual(ctx.caller, planner);
     assert.equal(Object.hasOwn(ctx, "finish"), false);
-    const remote = ctx.client<ClientOf<typeof leafTools>>("calendar");
+    const remote = ctx.client<typeof leafTools>("calendar");
     assert.equal(await remote, remote);
     await ctx.transact(async tx => {
       assert.equal(tx.signal.aborted, false);
@@ -121,7 +121,7 @@ test("service transaction carries fresh child frames and each call uses the send
     const result = await consumer.service.transact(async tx => {
       assert.equal("tx" in tx, false);
       await tx.execute("consumer scoped", [true]);
-      return tx.client<ClientOf<typeof providerTools>>("todo").add();
+      return tx.client<typeof providerTools>("todo").add();
     });
     assert.equal(result, todo.id);
     await consumer.service.execute("consumer direct", [null]);
@@ -137,7 +137,7 @@ test("service transaction carries fresh child frames and each call uses the send
     assert.equal(context.signal.aborted, true);
     await assert.rejects(context.search());
     await assert.rejects(context.describe("calendar.add"));
-    await assert.rejects(context.client<ClientOf<typeof leafTools>>("calendar").add());
+    await assert.rejects(context.client<typeof leafTools>("calendar").add());
   } finally {
     await Promise.all([leaf.service.close(), provider.service.close(), consumer.service.close()]);
   }
@@ -157,14 +157,14 @@ test("provider selects the transaction at dispatch, commits each callback, and r
     if (op.type === "rollback" && shouldInterrupt) rolledBack.resolve();
   });
   const tools = { add: tool({ ...contract, async run(_args, ctx): Promise<string> {
-    const remote = ctx.client<ClientOf<typeof tools>>("todo");
+    const remote = ctx.client<typeof tools>("todo");
     const stale = await ctx.transact(async tx => {
       await tx.execute("callback");
       if (shouldInterrupt) {
         running.resolve(tx.signal);
         await blocked.promise;
       }
-      return tx.client<ClientOf<typeof tools>>("todo");
+      return tx.client<typeof tools>("todo");
     });
     await assert.rejects(stale.add(), /transaction callback has returned/);
     await ctx.execute("after callback");
@@ -201,14 +201,14 @@ test("provider selects the transaction at dispatch, commits each callback, and r
 test("outer objects refuse work inside a callback of a service, and only there", { timeout: 2000 }, async () => {
   const f = fixture(planner);
   const other = fixture(todo, id(200));
-  const remote = f.service.client<ClientOf<Remote>>("todo");
+  const remote = f.service.client<Remote>("todo");
   const outer = (): [() => unknown, string][] => [
     [() => f.service.execute("x"), "Use tx.execute inside transact()."],
     [() => other.service.execute("x"), "Use tx.execute inside transact()."],
     [() => f.service.executeBatch([{ sql: "x" }]), "Use tx.execute for each statement inside transact()."],
     [() => f.service.call("todo.add", {}), "Use tx.call inside transact()."],
     [() => remote.add(), "Use tx.client inside transact()."],
-    [() => f.service.client<ClientOf<Remote>>("todo").add(), "Use tx.client inside transact()."],
+    [() => f.service.client<Remote>("todo").add(), "Use tx.client inside transact()."],
     [() => f.service.transact(async () => {}), "Do not nest transact(). Use the tx of the outer callback."],
     [() => f.service.define("T", obj({})), "Do this before transact()."],
     [() => f.service.register({}), "Do this before transact()."],
@@ -250,7 +250,7 @@ test("a callback refuses the context, but not a handler which it calls in the sa
     return "leaf";
   } }) };
   const providerTools = { add: tool({ ...contract, async run(_args, ctx) {
-    const remote = ctx.client<ClientOf<typeof leafTools>>("calendar");
+    const remote = ctx.client<typeof leafTools>("calendar");
     await ctx.transact(async () => {
       for (const work of [() => ctx.execute("x"), () => ctx.call("calendar.add", {}), () => remote.add(), () => ctx.transact(async () => {})]) {
         await assert.rejects(async () => work(), error => { refused.push((error as Error).message); return true; });
@@ -264,7 +264,7 @@ test("a callback refuses the context, but not a handler which it calls in the sa
     await provider.service.register(providerTools);
     await leaf.service.ready();
     await provider.service.ready();
-    assert.equal(await consumer.service.transact(tx => tx.client<ClientOf<typeof leafTools>>("calendar").add()), "leaf");
+    assert.equal(await consumer.service.transact(tx => tx.client<typeof leafTools>("calendar").add()), "leaf");
     assert.equal((await provider.dispatch(planner, "add").result).type, "success");
     assert.deepEqual(refused, ["Use tx.execute inside transact().", "Use tx.call inside transact().",
       "Use tx.client inside transact().", "Do not nest transact(). Use the tx of the outer callback."]);

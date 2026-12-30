@@ -7,7 +7,7 @@ import { endOwnGroup } from "../signals.ts";
 import { hostTools } from "../tools/client.ts";
 import { socketPath } from "../tools/socket.ts";
 import { isInstance, isSecret, isSession, isUuid } from "../tools/wire.ts";
-import { initInput, output, type Failures } from "./control.ts";
+import { fatalLine, initInput, output, type Rows } from "./control.ts";
 import { serviceHost } from "./host.ts";
 
 const closeMs = 3900;
@@ -69,8 +69,18 @@ function run() {
   let host: ReturnType<typeof serviceHost> | undefined;
   let stopping = false;
   let failed = false;
+  let root = "";
+  let dying = false;
 
   function fail() { stop(true); }
+
+  function uncaught(error: unknown) {
+    if (dying) return;
+    dying = true;
+    failed = true;
+    if (!host || stopping) { fail(); return; }
+    writer.fatal(fatalLine(root, host.fatal(error)), fail);
+  }
 
   function stop(fatal: boolean) {
     failed ||= fatal;
@@ -93,10 +103,12 @@ function run() {
 
   function activate(value: unknown) {
     const { project, binding } = bootstrap(value);
-    let report: Failures | undefined;
+    let report: Rows | undefined;
+    root = project.root;
     const worker = serviceHost(project, {
       tools: scope => hostTools(binding, scope),
-      report: failures => { report = failures; },
+      secrets: [binding.grant],
+      report: rows => { report = rows; },
     });
     host = worker;
     async function scan() {
@@ -126,8 +138,8 @@ function run() {
     if (!stopping) control.on("data", input.read);
   });
   for (const signal of ["SIGINT", "SIGHUP", "SIGTERM"] as const) process.on(signal, () => stop(false));
-  process.on("uncaughtException", fail);
-  process.on("unhandledRejection", fail);
+  process.on("uncaughtException", uncaught);
+  process.on("unhandledRejection", uncaught);
 }
 
 if (import.meta.main) {

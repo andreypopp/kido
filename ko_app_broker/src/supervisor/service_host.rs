@@ -1,7 +1,6 @@
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use ko_sys::pid::Program;
@@ -11,7 +10,7 @@ use ko_wire::protocol::tools::{DatabaseId, HostGrant};
 
 use super::Supervisor;
 use crate::ipc::until;
-use crate::services::{Failure, FailureMessage, Held, Launch, Services};
+use crate::services::{Held, Launch, Notice, Services};
 
 #[derive(Debug)]
 pub(super) enum Host {
@@ -21,11 +20,11 @@ pub(super) enum Host {
         child: Program,
         held: Held,
         phase: Stop,
-        started: bool,
+        notices: Vec<Notice>,
     },
     Failed {
         result: io::Result<()>,
-        started: bool,
+        notices: Vec<Notice>,
     },
 }
 
@@ -37,17 +36,7 @@ pub(super) enum Stop {
 }
 
 const GRACE: Duration = Duration::from_secs(5);
-fn host_failure(error: FailureMessage) -> [Failure; 1] {
-    [Failure::Failed {
-        path: ".koapp/services".into(),
-        error,
-    }]
-}
-
-static STOPPED: LazyLock<[Failure; 1]> =
-    LazyLock::new(|| host_failure(FailureMessage::HostStopped));
-static NOT_STARTED: LazyLock<[Failure; 1]> =
-    LazyLock::new(|| host_failure(FailureMessage::HostNotStarted));
+const NOT_STARTED: &str = "Service host did not start.";
 
 impl Host {
     pub(super) fn wake(&self, now: Instant) -> Option<Instant> {
@@ -105,7 +94,7 @@ impl Supervisor<'_> {
                 self.revoke_host();
                 self.services = Host::Failed {
                     result: Ok(()),
-                    started: false,
+                    notices: vec![Notice::host(NOT_STARTED)],
                 };
                 self.refresh()?;
                 self.grant.verify()?;
@@ -138,14 +127,23 @@ impl Supervisor<'_> {
     fn begin_service_stop(&mut self) -> io::Result<()> {
         self.revoke_host();
         let phase = Stop::Grace(until(GRACE)?);
-        if let Host::Running(host) = std::mem::replace(&mut self.services, Host::Off) {
-            let started = host.started();
+        if let Host::Running(mut host) = std::mem::replace(&mut self.services, Host::Off) {
+            let stopped = if host.started() {
+                "Service host stopped."
+            } else {
+                NOT_STARTED
+            };
+            let notices = host
+                .fatal()
+                .into_iter()
+                .chain([Notice::host(stopped)])
+                .collect();
             let (child, held) = host.stop(self.grant.poll());
             self.services = Host::Stopping {
                 child,
                 held,
                 phase,
-                started,
+                notices,
             };
         }
         Ok(())
@@ -183,7 +181,7 @@ impl Supervisor<'_> {
                 child,
                 held,
                 phase,
-                started,
+                notices,
             } = std::mem::replace(&mut self.services, Host::Off)
         {
             let result = child.reap().map(drop);
@@ -193,18 +191,17 @@ impl Supervisor<'_> {
                     Stop::Expired { error, .. } => Err(error),
                     _ => result,
                 },
-                started,
+                notices,
             };
         }
         Ok(())
     }
 
-    pub(super) fn service_failures(&self) -> &[Failure] {
+    pub(super) fn service_failures(&self) -> &[Notice] {
         match &self.services {
             Host::Running(host) => host.failures(),
             Host::Off => &[],
-            Host::Failed { started, .. } | Host::Stopping { started, .. } if *started => &*STOPPED,
-            Host::Failed { .. } | Host::Stopping { .. } => &*NOT_STARTED,
+            Host::Failed { notices, .. } | Host::Stopping { notices, .. } => notices,
         }
     }
 
