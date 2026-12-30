@@ -6,6 +6,7 @@ publish.workspace = true
 
 [features]
 fuzz = []
+koapp = []
 
 [dependencies]
 ko_config = { path = "../ko_config" }

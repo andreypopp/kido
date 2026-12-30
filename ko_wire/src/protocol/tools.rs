@@ -125,6 +125,8 @@ macro_rules! checked {
     };
 }
 
+pub mod data;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
 pub struct Version;

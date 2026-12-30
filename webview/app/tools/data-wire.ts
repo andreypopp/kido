@@ -1,0 +1,216 @@
+export type Cell = { type: "null" } | { type: "bool"; value: boolean }
+  | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string };
+export type FieldType = { type: "boolean" } | { type: "integer" } | {
+  type: "string"; format?: "uuid" | "date-time"; minLength?: number; pattern?: string;
+};
+type NullType = { type: "null" };
+export type Field = FieldType | { anyOf: [FieldType, NullType] | [NullType, FieldType] };
+export type Definition = { name: string; schema: {
+  type: "object"; properties: Record<string, Field>; required: string[]; additionalProperties: false;
+} };
+export type Statement = { sql: string; params: Cell[] };
+export type Query = { columns: string[]; rows: Cell[][]; row_count: string };
+type Item = { key: string; row: Cell[] };
+type Put = Item & { after?: string };
+export type DataOperation = { type: "define"; definition: Definition }
+  | { type: "execute"; statement: Statement } | { type: "watch"; statement: Statement }
+  | { type: "execute_batch"; statements: Statement[] }
+  | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string };
+export type DataResult = { type: "defined" } | { type: "executed"; result: Query }
+  | { type: "batch"; results: Query[] }
+  | { type: "reset"; watch: string; version: string; columns: string[]; items: Item[] }
+  | { type: "patch"; watch: string; from: string; to: string; remove: string[]; put: Put[] }
+  | { type: "idle"; watch: string; version: string } | { type: "unwatched"; watch: string };
+
+const KIB = 1024;
+const MIB = 1024 * KIB;
+const bytes = (value: string) => Buffer.byteLength(value);
+const compact = (value: object) => bytes(JSON.stringify(value));
+const DATA_BYTES = 16 * MIB - 64 * KIB;
+const RESULT_BYTES = 8 * MIB;
+const BATCH_INPUT_BYTES = 8 * MIB;
+const MAX_COLUMNS = 128;
+const MAX_ROWS = 10000;
+const MAX_CELLS = 250000;
+const MAX_BATCH = 32;
+const text = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
+const id = (value: unknown): value is string => text(value) && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(value);
+const decimal = (value: unknown): value is string => text(value) && /^(?:0|[1-9][0-9]{0,19})$/u.test(value);
+const token = (value: unknown): value is string => decimal(value) && value !== "0"
+  && BigInt(value) <= 18446744073709551615n;
+const count = (value: unknown): value is string => decimal(value) && BigInt(value) <= 9223372036854775807n;
+const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object"
+  && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+function shape(value: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
+  return required.every(field => Object.hasOwn(value, field))
+    && Object.keys(value).every(field => required.includes(field) || optional.includes(field));
+}
+function array<T>(value: unknown, limit: number, check: (item: unknown) => item is T): value is T[] {
+  if (!Array.isArray(value) || value.length > limit) return false;
+  for (let i = 0; i < value.length; i++) if (!Object.hasOwn(value, i) || !check(value[i])) return false;
+  return true;
+}
+const unique = (values: string[]) => new Set(values).size === values.length;
+
+function cell(value: unknown): value is Cell {
+  if (!record(value)) return false;
+  if (value.type === "null") return shape(value, ["type"]);
+  if (!shape(value, ["type", "value"])) return false;
+  const payload = value.value;
+  switch (value.type) {
+    case "bool": return typeof payload === "boolean";
+    case "text": return text(payload);
+    case "integer": return text(payload) && /^(?:0|-?[1-9][0-9]{0,18})$/u.test(payload)
+      && BigInt(payload) >= -9223372036854775808n && BigInt(payload) <= 9223372036854775807n;
+    case "real": return text(payload) && /^(?![7f]ff)[0-9a-f]{16}$/u.test(payload);
+    default: return false;
+  }
+}
+
+function fieldType(value: unknown): value is FieldType {
+  if (!record(value)) return false;
+  if (value.type === "boolean" || value.type === "integer") return shape(value, ["type"]);
+  return value.type === "string" && shape(value, ["type"], ["format", "minLength", "pattern"])
+    && (!Object.hasOwn(value, "format") || value.format === "uuid" || value.format === "date-time")
+    && (!Object.hasOwn(value, "minLength") || typeof value.minLength === "number"
+      && Number.isInteger(value.minLength) && value.minLength >= 0 && value.minLength <= 2147483647)
+    && (!Object.hasOwn(value, "pattern") || text(value.pattern));
+}
+const nullType = (value: unknown): value is NullType => record(value) && value.type === "null" && shape(value, ["type"]);
+function field(value: unknown): value is Field {
+  if (fieldType(value)) return true;
+  if (!record(value) || !shape(value, ["anyOf"]) || !Array.isArray(value.anyOf) || value.anyOf.length !== 2) return false;
+  const [a, b] = value.anyOf;
+  return (nullType(a) && fieldType(b)) || (fieldType(a) && nullType(b));
+}
+function definition(value: unknown): value is Definition {
+  if (!record(value) || !shape(value, ["name", "schema"]) || !id(value.name)) return false;
+  const schema = value.schema;
+  if (!record(schema) || !shape(schema, ["type", "properties", "required", "additionalProperties"])
+    || schema.type !== "object" || schema.additionalProperties !== false || !record(schema.properties)
+    || !array(schema.required, MAX_COLUMNS, id) || !unique(schema.required)) return false;
+  const entries = Object.entries(schema.properties);
+  const properties = schema.properties;
+  return entries.length > 0 && entries.length <= MAX_COLUMNS && entries.every(([name, value]) => id(name) && field(value))
+    && schema.required.every(name => Object.hasOwn(properties, name)) && compact(value) <= 32 * KIB;
+}
+
+function statementCharge(value: unknown): number | undefined {
+  if (!record(value) || !shape(value, ["sql", "params"]) || !text(value.sql)) return;
+  const sql = bytes(value.sql);
+  if (sql > 64 * KIB || !array(value.params, 256, cell)) return;
+  const params = value.params.reduce((total, cell) => total + 16 + textBytes(cell), 0);
+  if (params <= MIB) return 32 + sql + params;
+}
+function batchFits(value: unknown, budget: number, charge: (entry: unknown) => number | undefined): boolean {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_BATCH) return false;
+  for (const entry of value) {
+    const cost = charge(entry);
+    if (cost === undefined || cost > budget) return false;
+    budget -= cost;
+  }
+  return true;
+}
+const textBytes = (cell: Cell): number => cell.type === "text" ? bytes(cell.value) : 0;
+function columnCharge(value: unknown): { width: number; charge: number } | undefined {
+  if (!array(value, MAX_COLUMNS, text) || !unique(value)) return;
+  let charge = 0;
+  for (const column of value) {
+    const size = bytes(column);
+    if (size > 256) return;
+    charge += 32 + 6 * size;
+  }
+  return { width: value.length, charge };
+}
+function rowsCharge<T>(entries: T[], width: number, rowOf: (entry: T) => Cell[], charge: number): number | undefined {
+  if (entries.length * width > MAX_CELLS) return;
+  for (const entry of entries) {
+    const row = rowOf(entry);
+    if (row.length !== width) return;
+    charge += row.reduce((total, cell) => total + 32 + 6 * textBytes(cell), 32);
+    if (charge > RESULT_BYTES) return;
+  }
+  return charge;
+}
+const row = (value: unknown): value is Cell[] => array(value, MAX_COLUMNS, cell);
+function queryCharge(value: unknown): number | undefined {
+  if (!record(value) || !shape(value, ["columns", "rows", "row_count"])
+    || !array(value.rows, MAX_ROWS, row) || !count(value.row_count)) return;
+  const columns = columnCharge(value.columns);
+  if (!columns || (columns.width === 0 ? value.rows.length !== 0 : value.row_count !== String(value.rows.length))) return;
+  return rowsCharge(value.rows, columns.width, row => row, columns.charge);
+}
+const item = (value: unknown): value is Item => record(value) && shape(value, ["key", "row"])
+  && token(value.key) && row(value.row);
+const put = (value: unknown): value is Put => record(value) && shape(value, ["key", "row"], ["after"])
+  && token(value.key) && row(value.row) && (!Object.hasOwn(value, "after") || token(value.after));
+
+function operationShape(value: unknown): value is DataOperation {
+  if (!record(value)) return false;
+  switch (value.type) {
+    case "define": return shape(value, ["type", "definition"]) && definition(value.definition);
+    case "execute": case "watch": return shape(value, ["type", "statement"]) && statementCharge(value.statement) !== undefined;
+    case "execute_batch": return shape(value, ["type", "statements"]) && batchFits(value.statements, BATCH_INPUT_BYTES, statementCharge);
+    case "next": return shape(value, ["type", "watch"], ["after"]) && token(value.watch)
+      && (!Object.hasOwn(value, "after") || token(value.after));
+    case "unwatch": return shape(value, ["type", "watch"]) && token(value.watch);
+    default: return false;
+  }
+}
+
+function resultShape(value: unknown): value is DataResult {
+  if (!record(value)) return false;
+  switch (value.type) {
+    case "defined": return shape(value, ["type"]);
+    case "executed": return shape(value, ["type", "result"]) && queryCharge(value.result) !== undefined;
+    case "batch": return shape(value, ["type", "results"]) && batchFits(value.results, RESULT_BYTES, queryCharge);
+    case "reset": {
+      if (!shape(value, ["type", "watch", "version", "columns", "items"]) || !token(value.watch)
+        || !token(value.version) || !array(value.items, MAX_ROWS, item)) return false;
+      const columns = columnCharge(value.columns);
+      const keys = new Set<string>();
+      return columns !== undefined && value.items.every(({ key }) => !keys.has(key) && keys.add(key))
+        && rowsCharge(value.items, columns.width, item => item.row, columns.charge) !== undefined;
+    }
+    case "patch": {
+      if (!shape(value, ["type", "watch", "from", "to", "remove", "put"]) || !token(value.watch)
+        || !token(value.from) || !token(value.to) || BigInt(value.to) !== BigInt(value.from) + 1n
+        || !array(value.remove, MAX_ROWS, token) || !array(value.put, MAX_ROWS, put)) return false;
+      const pending = new Set<string>();
+      for (const put of value.put) pending.add(put.key);
+      const removed = new Set(value.remove);
+      const predecessors = new Set<string | undefined>();
+      const width = value.put[0]?.row.length ?? 0;
+      return pending.size === value.put.length && removed.size === value.remove.length
+        && value.put.every(put => {
+          if (predecessors.has(put.after) || put.after !== undefined && (pending.has(put.after) || removed.has(put.after))) return false;
+          predecessors.add(put.after);
+          pending.delete(put.key);
+          removed.delete(put.key);
+          return true;
+        }) && rowsCharge(value.put, width, put => put.row, 0) !== undefined;
+    }
+    case "idle": return shape(value, ["type", "watch", "version"]) && token(value.watch) && token(value.version);
+    case "unwatched": return shape(value, ["type", "watch"]) && token(value.watch);
+    default: return false;
+  }
+}
+
+export function isDataOperation(value: unknown): value is DataOperation {
+  return operationShape(value) && compact(value) <= DATA_BYTES;
+}
+
+export function isDataResult(value: unknown): value is DataResult {
+  return resultShape(value) && compact(value) <= DATA_BYTES;
+}
+
+export function matchesData(operationType: DataOperation["type"], result: DataResult): boolean {
+  switch (operationType) {
+    case "define": return result.type === "defined";
+    case "execute": return result.type === "executed";
+    case "execute_batch": return result.type === "batch";
+    case "watch": return result.type === "reset";
+    case "next": return result.type === "reset" || result.type === "patch" || result.type === "idle";
+    case "unwatch": return result.type === "unwatched";
+  }
+}
