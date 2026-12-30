@@ -9,9 +9,10 @@ use ko_wire::ids::PaneId;
 use ko_wire::protocol::tools::{
     ClientHello, ErrorKind, FrameLimit, Reply, Request, RequestId, ServerHello, Service,
     ServiceRowFields,
+    data::{Operation, Outcome},
 };
 
-use super::{Call, Proof, Ticket, message};
+use super::{Call, DataCall, PeerKey, Proof, Ticket, message};
 use crate::lease::{Lease, Membership};
 
 pub(super) const PRE_AUTH_BYTES: usize = FrameLimit::PreAuth.bytes();
@@ -83,9 +84,9 @@ pub(super) struct Peer {
     consumed: usize,
     scanned: usize,
     partial: Option<Instant>,
-    stalled: Option<Instant>,
     pending: VecDeque<Pending>,
     output: VecDeque<Output>,
+    data: Option<DataPeer>,
 }
 
 impl std::fmt::Debug for Peer {
@@ -97,9 +98,33 @@ impl std::fmt::Debug for Peer {
 }
 
 #[derive(Debug)]
+struct DataPeer {
+    key: PeerKey,
+    taken: Vec<Taken>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cancel {
+    None,
+    Requested,
+    Reported,
+}
+
+#[derive(Debug)]
+struct Taken {
+    ticket: Ticket,
+    id: RequestId,
+    cancel: Cancel,
+    deadline: Instant,
+    admission: Instant,
+    watch: bool,
+}
+
+#[derive(Debug)]
 struct Output {
     bytes: Vec<u8>,
     written: usize,
+    deadline: Option<Instant>,
     kind: OutputKind,
 }
 
@@ -107,6 +132,7 @@ struct Output {
 enum OutputKind {
     Serial,
     Ordinary,
+    Data,
     Cancelled,
     Ack,
 }
@@ -124,10 +150,11 @@ struct Pending {
     deadline: Option<Instant>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(super) enum LiveOp {
     Ready,
     List,
+    Data { op: Box<Operation>, bytes: usize },
 }
 
 impl Peer {
@@ -144,9 +171,9 @@ impl Peer {
             consumed: 0,
             scanned: 0,
             partial: None,
-            stalled: None,
             pending: VecDeque::new(),
             output: VecDeque::new(),
+            data: None,
         }
     }
 
@@ -191,8 +218,11 @@ impl Peer {
         [
             self.deadline,
             self.partial,
-            self.stalled,
+            self.output.front().and_then(|out| out.deadline),
             self.pending.front().and_then(|job| job.deadline),
+            self.data
+                .as_ref()
+                .and_then(|data| data.taken.iter().map(|job| job.deadline).min()),
         ]
         .into_iter()
         .flatten()
@@ -208,6 +238,20 @@ impl Peer {
     }
 
     pub(super) fn dispatchable(&self) -> bool {
+        self.runnable() && !self.data_next()
+    }
+
+    pub(super) fn data_ready(&self) -> bool {
+        self.runnable() && self.data_next()
+    }
+
+    fn data_next(&self) -> bool {
+        self.pending
+            .front()
+            .is_some_and(|job| matches!(job.op, LiveOp::Data { .. }))
+    }
+
+    fn runnable(&self) -> bool {
         self.mux()
             && !self.buffered()
             && self.output.iter().all(|out| out.kind.reserved())
@@ -215,17 +259,34 @@ impl Peer {
     }
 
     pub(super) fn ordinary(&self) -> usize {
-        self.pending.len().saturating_add(
-            self.output
-                .iter()
-                .filter(|out| matches!(out.kind, OutputKind::Ordinary | OutputKind::Cancelled))
-                .count(),
-        )
+        self.pending
+            .len()
+            .saturating_add(self.data.as_ref().map_or(0, |data| data.taken.len()))
+            .saturating_add(
+                self.output
+                    .iter()
+                    .filter(|out| {
+                        matches!(
+                            out.kind,
+                            OutputKind::Ordinary | OutputKind::Data | OutputKind::Cancelled
+                        )
+                    })
+                    .count(),
+            )
     }
 
     pub(super) fn admit(&mut self, id: RequestId, op: LiveOp) -> io::Result<()> {
         if self.ordinary() >= ACTIVE {
             return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if matches!(op, LiveOp::Data { .. }) && self.consumed > 0 {
+            self.input = self
+                .input
+                .get(self.consumed..)
+                .ok_or(io::ErrorKind::InvalidData)?
+                .to_vec();
+            self.scanned = self.scanned.saturating_sub(self.consumed);
+            self.consumed = 0;
         }
         self.pending.push_back(Pending {
             id,
@@ -237,6 +298,139 @@ impl Peer {
 
     pub(super) fn take_work(&mut self) -> Option<(RequestId, LiveOp)> {
         self.pending.pop_front().map(|job| (job.id, job.op))
+    }
+
+    pub(super) fn take_data(&mut self, ticket: Ticket, key: PeerKey) -> Option<DataCall> {
+        let Phase::Live(row) = &self.phase else {
+            return None;
+        };
+        let Pending {
+            op: LiveOp::Data { op, .. },
+            ..
+        } = self.pending.front()?
+        else {
+            return None;
+        };
+        let now = Instant::now();
+        let admission = now.checked_add(Duration::from_secs(5))?;
+        let settlement = if matches!(op.as_ref(), Operation::Next { .. }) {
+            40
+        } else {
+            25
+        };
+        let deadline = now.checked_add(Duration::from_secs(settlement))?;
+        let Pending {
+            id,
+            op: LiveOp::Data { op, .. },
+            ..
+        } = self.pending.pop_front()?
+        else {
+            return None;
+        };
+        let data = self.data.get_or_insert_with(|| DataPeer {
+            key,
+            taken: Vec::new(),
+        });
+        data.taken.push(Taken {
+            ticket,
+            id,
+            admission,
+            deadline,
+            cancel: Cancel::None,
+            watch: matches!(op.as_ref(), Operation::Watch { .. }),
+        });
+        Some(DataCall {
+            ticket,
+            peer: data.key,
+            actor: Service {
+                id: row.id.clone(),
+                name: row.name.clone(),
+            },
+            op: *op,
+            deadline: admission,
+        })
+    }
+
+    pub(super) fn data_key(&self) -> Option<PeerKey> {
+        self.data.as_ref().map(|data| data.key)
+    }
+
+    pub(super) fn retire_data(&mut self) -> Option<PeerKey> {
+        self.data.take().map(|data| data.key)
+    }
+
+    pub(super) fn data_current(&self, ticket: Ticket) -> bool {
+        self.mux()
+            && self.data.as_ref().is_some_and(|data| {
+                data.taken.iter().any(|job| {
+                    job.ticket == ticket
+                        && job.cancel == Cancel::None
+                        && Instant::now() < job.admission
+                })
+            })
+    }
+
+    pub(super) fn has_data(&self, ticket: Ticket) -> bool {
+        self.mux()
+            && self
+                .data
+                .as_ref()
+                .is_some_and(|data| data.taken.iter().any(|job| job.ticket == ticket))
+    }
+
+    pub(super) fn take_data_cancel(&mut self) -> Option<Ticket> {
+        let job = self
+            .data
+            .as_mut()?
+            .taken
+            .iter_mut()
+            .find(|job| job.cancel == Cancel::Requested)?;
+        job.cancel = Cancel::Reported;
+        Some(job.ticket)
+    }
+
+    pub(super) fn complete_data(
+        &mut self,
+        ticket: Ticket,
+        result: Result<Outcome, ErrorKind>,
+        room: usize,
+    ) -> io::Result<bool> {
+        let taken = &mut self.data.as_mut().ok_or(io::ErrorKind::InvalidData)?.taken;
+        let index = taken
+            .iter()
+            .position(|job| job.ticket == ticket)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let job = taken.swap_remove(index);
+        let reclaim = job.watch && job.cancel != Cancel::None && result.is_ok();
+        let result = if reclaim {
+            Err(ErrorKind::Cancelled)
+        } else {
+            result
+        };
+        let reply = match result {
+            Ok(outcome) => Reply::Data {
+                id: job.id,
+                outcome,
+            },
+            Err(kind) => Reply::Error {
+                id: job.id,
+                kind,
+                message: message(kind)?,
+            },
+        };
+        self.queue_reply(&reply, room, OutputKind::Data)?;
+        Ok(!reclaim)
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_data_admission(&mut self) {
+        self.data
+            .as_mut()
+            .unwrap()
+            .taken
+            .first_mut()
+            .unwrap()
+            .admission = Instant::now();
     }
 
     pub(super) fn close_after_reply(&mut self) {
@@ -268,6 +462,13 @@ impl Peer {
                 OutputKind::Cancelled,
             )?;
             self.pending.remove(index);
+        } else if let Some(job) = self
+            .data
+            .as_mut()
+            .and_then(|data| data.taken.iter_mut().find(|job| job.id == target))
+            && job.cancel == Cancel::None
+        {
+            job.cancel = Cancel::Requested;
         }
         self.queue_control(&Reply::CancelAck { id }, OutputKind::Ack)
     }
@@ -279,8 +480,14 @@ impl Peer {
             .count()
     }
 
-    pub(super) fn ordinary_budget(budget: usize) -> usize {
-        budget.saturating_sub(CONTROL_BYTES).min(FRAME_BYTES)
+    pub(super) fn ordinary_budget(&self, remaining: usize) -> usize {
+        remaining
+            .saturating_sub(self.output_charge())
+            .min(FRAME_BYTES)
+    }
+
+    pub(super) fn queued_input_fits(&self, budget: usize) -> bool {
+        self.input_bytes() <= budget && self.pending_bytes() <= budget.saturating_sub(CONTROL_BYTES)
     }
 
     fn limit(&self) -> FrameLimit {
@@ -292,7 +499,17 @@ impl Peer {
     }
 
     pub(super) fn input_bytes(&self) -> usize {
-        self.input.capacity()
+        self.input.capacity().saturating_add(self.pending_bytes())
+    }
+
+    fn pending_bytes(&self) -> usize {
+        self.pending
+            .iter()
+            .map(|job| match job.op {
+                LiveOp::Data { bytes, .. } => bytes,
+                LiveOp::Ready | LiveOp::List => 0,
+            })
+            .sum()
     }
 
     pub(super) fn output_charge(&self) -> usize {
@@ -363,8 +580,8 @@ impl Peer {
         &mut self,
         budget: usize,
         allowance: &mut usize,
-    ) -> io::Result<Option<Request>> {
-        let max = FRAME_BYTES.min(budget);
+    ) -> io::Result<Option<(Request, usize)>> {
+        let max = FRAME_BYTES.min(budget.saturating_sub(self.pending_bytes()));
         loop {
             let tail = self
                 .input
@@ -376,6 +593,10 @@ impl Peer {
                     .input
                     .get(self.consumed..end)
                     .ok_or(io::ErrorKind::InvalidData)?;
+                let bytes = line.len();
+                if bytes > max {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
                 let request = Request::decode(line, FrameLimit::Established)
                     .map_err(|_| io::ErrorKind::InvalidData)?;
                 self.consumed = end;
@@ -388,11 +609,11 @@ impl Peer {
                 } else {
                     self.partial = Instant::now().checked_add(TIMEOUT);
                 }
-                return Ok(Some(request));
+                return Ok(Some((request, bytes)));
             }
             self.scanned = self.input.len();
             let remaining = self.input.len().saturating_sub(self.consumed);
-            if remaining >= max {
+            if remaining > 0 && remaining >= max {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             let mut chunk = [0; 4096];
@@ -452,6 +673,10 @@ impl Peer {
         } else {
             OutputKind::Ordinary
         };
+        self.queue_reply(frame, budget, kind)
+    }
+
+    fn queue_reply(&mut self, frame: &Reply, budget: usize, kind: OutputKind) -> io::Result<()> {
         self.queue(
             frame.encode(self.limit()).map_err(io::Error::other)?,
             budget,
@@ -467,18 +692,13 @@ impl Peer {
                 .map(|out| out.bytes.capacity())
                 .sum(),
         );
-        self.queue(
-            frame
-                .encode(FrameLimit::Established)
-                .map_err(io::Error::other)?,
-            room,
-            kind,
-        )
+        self.queue_reply(frame, room, kind)
     }
 
     fn queue(&mut self, mut bytes: Vec<u8>, budget: usize, kind: OutputKind) -> io::Result<()> {
         if bytes.len() > budget
-            || (!kind.reserved() && self.output.iter().any(|out| !out.kind.reserved()))
+            || (matches!(kind, OutputKind::Ordinary | OutputKind::Serial)
+                && self.output.iter().any(|out| !out.kind.reserved()))
         {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -486,20 +706,28 @@ impl Peer {
         if bytes.capacity() > budget {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if self.output.is_empty() {
-            self.stalled = Instant::now().checked_add(TIMEOUT);
-        }
         self.output.push_back(Output {
             bytes,
             written: 0,
+            deadline: Instant::now().checked_add(TIMEOUT),
             kind,
         });
         Ok(())
     }
 
     #[cfg(test)]
-    pub(super) fn fill_buffers(&mut self, bytes: usize) {
+    pub(super) fn expire_output(&mut self) {
+        self.output.front_mut().unwrap().deadline = Some(Instant::now());
+    }
+
+    #[cfg(test)]
+    pub(super) fn fill_input(&mut self, bytes: usize) {
         self.input.reserve_exact(bytes);
+    }
+
+    #[cfg(test)]
+    pub(super) fn fill_buffers(&mut self, bytes: usize) {
+        self.fill_input(bytes);
         self.queue(vec![0; bytes], bytes, OutputKind::Ordinary)
             .unwrap();
     }
@@ -543,11 +771,6 @@ impl Peer {
             {
                 self.phase = Phase::Live(row);
             }
-            self.stalled = if self.output.is_empty() {
-                None
-            } else {
-                Instant::now().checked_add(TIMEOUT)
-            };
         }
         Ok(())
     }

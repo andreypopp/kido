@@ -15,8 +15,11 @@ use time::{OffsetDateTime, macros::format_description};
 use crate::admission::Grant;
 use crate::lease::{Lease, Membership};
 
+mod data;
 mod peer;
 mod socket;
+
+pub use data::{DataCall, PeerKey};
 
 use peer::{Access, FRAME_BYTES, IO_BYTES, Input, LiveOp, PRE_AUTH_BYTES, Peer, Phase, Work};
 use socket::Socket;
@@ -103,6 +106,7 @@ pub struct Tools {
     sequence: u64,
     peers: Vec<Peer>,
     retired: Vec<Token>,
+    data_retired: Vec<PeerKey>,
     proofs: Vec<Ticket>,
     catalog: Option<Catalog>,
 }
@@ -124,10 +128,10 @@ impl Tools {
     pub fn turn(&mut self, grant: &mut Grant, events: &Events) -> io::Result<()> {
         let Some(lease) = grant.refresh()? else {
             let now = Instant::now();
-            self.peers.retain(|peer| {
+            self.peers.retain_mut(|peer| {
                 let keep = peer.next_deadline().is_none_or(|deadline| now < deadline);
                 if !keep {
-                    self.retired.push(peer.token);
+                    retire(peer, &mut self.retired, &mut self.data_retired);
                 }
                 keep
             });
@@ -151,6 +155,7 @@ impl Tools {
         for peer in &mut self.peers {
             if matches!(peer.access, Some(Access::Host(_))) {
                 peer.revoke();
+                self.data_retired.extend(peer.retire_data());
             }
         }
     }
@@ -317,7 +322,7 @@ impl Tools {
             }
         };
         let service = metadata.service;
-        let budget = self.output_budget();
+        let budget = self.output_budget(peer);
         match expected {
             Expected::Enroll(_) => {
                 peer.reply(
@@ -392,6 +397,7 @@ impl Tools {
             sequence: 0,
             peers: Vec::new(),
             retired: Vec::new(),
+            data_retired: Vec::new(),
             proofs: Vec::new(),
             catalog: None,
         }
@@ -420,10 +426,10 @@ impl Tools {
 
     fn sweep(&mut self, lease: &Lease) {
         let valid = self.valid(lease);
-        self.peers.retain(|peer| {
+        self.peers.retain_mut(|peer| {
             let keep = valid && peer.current(lease);
             if !keep {
-                self.retired.push(peer.token);
+                retire(peer, &mut self.retired, &mut self.data_retired);
             }
             keep
         });
@@ -444,11 +450,14 @@ impl Tools {
         self.peers.get_mut(index)
     }
 
-    fn finish(&mut self, peer: Peer, keep: bool) {
+    fn finish(&mut self, mut peer: Peer, keep: bool) {
         if keep {
+            if !peer.mux() {
+                self.data_retired.extend(peer.retire_data());
+            }
             self.peers.push(peer);
         } else {
-            self.retired.push(peer.token);
+            retire(&mut peer, &mut self.retired, &mut self.data_retired);
         }
     }
 
@@ -498,6 +507,9 @@ impl Tools {
                 && (!write || ((!peer.serial() || peer.quiet(lease)) && peer.write().is_ok()))
                 && peer.current(lease);
             if keep {
+                if !peer.mux() {
+                    self.data_retired.extend(peer.retire_data());
+                }
                 self.peers.insert(index, peer);
                 index = index.saturating_add(1);
             } else {
@@ -612,8 +624,8 @@ impl Tools {
         })
     }
 
-    fn output_budget(&self) -> usize {
-        Peer::ordinary_budget(budget(self.peers.iter().map(Peer::output_charge)))
+    fn output_budget(&self, peer: &Peer) -> usize {
+        peer.ordinary_budget(budget(self.peers.iter().map(Peer::output_charge)))
     }
 
     fn welcome(&self, peer: &mut Peer) -> io::Result<()> {
@@ -633,7 +645,7 @@ impl Tools {
                 database: self.database.clone(),
                 connection: connection.clone(),
             },
-            self.output_budget(),
+            self.output_budget(peer),
         )?;
         peer.connection = Some(connection);
         peer.phase = Phase::Fresh;
@@ -647,7 +659,7 @@ impl Tools {
                 kind,
                 message: message(kind)?,
             },
-            self.output_budget(),
+            self.output_budget(peer),
         )
     }
 
@@ -658,7 +670,7 @@ impl Tools {
                 kind,
                 message: message(kind)?,
             },
-            self.output_budget(),
+            self.output_budget(peer),
         )?;
         peer.close_after_reply();
         Ok(())
@@ -785,7 +797,7 @@ impl Tools {
             .map(|peer| peer.ordinary().saturating_sub(1))
             .sum::<usize>();
         for _ in 0..TURN_FRAMES {
-            let Some(request) = peer.read_live(budget, &mut allowance)? else {
+            let Some((request, bytes)) = peer.read_live(budget, &mut allowance)? else {
                 break;
             };
             if !peer.current(lease) {
@@ -798,6 +810,10 @@ impl Tools {
             let op = match request {
                 Request::Ready { .. } => LiveOp::Ready,
                 Request::ListServices { .. } => LiveOp::List,
+                Request::Data { op, .. } => LiveOp::Data {
+                    op: Box::new(op),
+                    bytes,
+                },
                 Request::Cancel { target, .. } if target.as_ref() < id.as_ref() => {
                     peer.cancel(id, target)?;
                     continue;
@@ -809,14 +825,18 @@ impl Tools {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             peer.admit(id, op)?;
+            if !peer.queued_input_fits(budget) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
         }
         Ok(())
     }
 
     fn dispatch(&self, peer: &mut Peer) -> io::Result<()> {
         let (id, op) = peer.take_work().ok_or(io::ErrorKind::InvalidData)?;
-        let budget = self.output_budget();
+        let budget = self.output_budget(peer);
         match op {
+            LiveOp::Data { .. } => Err(io::ErrorKind::InvalidData.into()),
             LiveOp::Ready if matches!(&peer.phase, Phase::Live(row) if !row.ready) => {
                 peer.reply(&Reply::Ready { id }, budget)?;
                 if let Phase::Live(row) = &mut peer.phase {
@@ -916,6 +936,11 @@ fn accept_id(peer: &mut Peer, id: &RequestId) -> bool {
 
 fn running(peer: &Peer, ticket: Ticket) -> bool {
     matches!(peer.phase, Phase::Proof(Work::Running(t)) | Phase::Catalog(Work::Running(t)) if t == ticket)
+}
+
+fn retire(peer: &mut Peer, tokens: &mut Vec<Token>, keys: &mut Vec<PeerKey>) {
+    tokens.push(peer.token);
+    keys.extend(peer.retire_data());
 }
 
 fn budget(used: impl Iterator<Item = usize>) -> usize {

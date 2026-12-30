@@ -1368,30 +1368,70 @@ the new state. A second ready request with a new ID returns `invalid`
 without cancelling later requests. A repeated request ID, a malformed
 frame or a request in the wrong phase ends the connection.
 
+The supervisor takes a data operation only when the storage link has
+capacity. A taken operation has its own ticket. Its peer key identifies
+one authenticated connection, not a file descriptor, a client request
+ID or a service identity. The supervisor maps that key to the storage
+peer and the ticket to the storage receipt. It must check the ticket
+against a fresh lease immediately before it authorizes dispatch. This
+check does not read the peer socket. A later request can already be on
+that socket.
+
+A taken operation keeps its slot until the terminal reply drains or the
+peer leaves. It does not block all later requests. For example, while a
+`next` waits for a change, the same peer can list services or remove the
+watch. Replies can arrive out of request order. The client must use the
+request ID to match them. The client reserves an ordinary request slot
+for `unwatch`. A supervisor that must release an undelivered watch uses
+the storage link directly, not a client request slot.
+
+The queue deadline applies until the supervisor takes the operation.
+The deadline on the call then limits admission to storage, not the
+return of a result. Storage starts its own deadline at dispatch. The
+transport allows time for both steps, including the idle wait for
+`next`. Expiry of the admission deadline alone does not invalidate a
+returned result. None of these deadlines extends an input or output
+deadline.
+
+The supervisor drains cancellation and retirement notices before it
+takes more work. A call to `take_data` can itself detect a retirement
+and return no work. Before the supervisor waits, it must drain these
+new notices and try again if storage has capacity. It retires each
+storage peer when its connection ends,
+even if that peer has no outstanding operation. On shutdown it retires
+all remaining mappings before it stops the transport. After a peer
+leaves, the supervisor must still drain storage replies. It must not
+deliver them to a new connection. If the transport cannot queue a
+completed operation's reply within its output budget, it closes that
+connection. It cannot report a committed operation as `busy`.
+
 The broker rotates among peers and limits the number of frames,
 bytes and operations per turn. Before dispatch on a peer, the broker
 processes all complete frames already in that peer's input buffer.
 Thus a turn limit cannot make a request overtake a buffered
-cancellation. If complete frames or runnable work remain in memory,
-a timer resumes the work without a new socket event. An incomplete
-frame or a blocked write alone does not cause an immediate wake.
+cancellation. If complete frames or local work such as `ready` remain
+runnable in memory, a timer resumes the work without a new socket
+event. A data request alone does not cause an immediate wake. The
+supervisor must try to take work when storage capacity becomes
+available. An incomplete frame or a blocked write alone does not
+cause an immediate wake.
 
 The broker limits ordinary requests and cancellations separately.
 `ko_app_broker/src/tools.rs` and `ko_app_broker/src/tools/peer.rs`
 set the queue limits and deadlines. The broker reserves one ordinary
 slot for each possible live peer. Thus a group of blocked peers cannot
 take the last slot of another peer. A reply counts against the limit
-until the writer finishes it. The broker encodes at most one ordinary
-reply per peer at a time. The writer finishes each frame before it
-starts another. Separate input and output budgets
+until the writer finishes it. The writer finishes each frame before
+it starts another. Separate input and output budgets
 reserve room for small frames from other peers and for cancellation
 replies. If a list cannot fit, the broker can return `busy` without
 removing the authenticated connection. An overflow can close the
 connection that caused it.
 
 A partial input frame, queued work and a blocked output frame have
-separate deadlines. New input does not extend the deadline
-of a blocked reply. An idle authenticated connection has no deadline.
+separate deadlines. The output deadline starts when the broker queues
+the frame. New input and progress on earlier replies do not extend it.
+An idle authenticated connection has no deadline.
 Loss of access or disconnection discards that peer's queued work and
 output. A new connection cannot inherit them, even if it has the same
 service name or the operating system reuses a file descriptor.
@@ -1461,11 +1501,26 @@ Match the complete service name before the separator:
 a service name can itself contain a period. No list or diagnostic
 may include a pane token, grant or enrollment secret.
 
+An authenticated peer can send a `data` request. The operation and
+successful outcome use the types in `ko_wire/src/protocol/tools/data.rs`.
+The reply carries the original request ID. A failure uses the same
+error reply as other requests. The peer does not supply an actor or a
+storage handle. The broker uses the service that authenticated on that
+connection.
+
 A cancellation has its own request ID and names an earlier ID on the
 same authenticated connection. The broker acknowledges the cancellation
 with `cancel_ack`. This acknowledgment does not mean that it undid an
 operation. If the target was still queued, its own terminal reply is
-an error of kind `cancelled`. Otherwise the original result stands.
+an error of kind `cancelled`. After the supervisor takes a data
+operation, the broker forwards the cancellation and waits for the
+storage result. The acknowledgment can arrive first. A known write
+result or an unknown outcome still stands. If a cancelled `watch`
+succeeds before the transport accepts its result, the supervisor must
+release the new watch and the client receives `cancelled`. A reset from
+`next` is not a new registration. A cancellation cannot retract a reply
+that the transport has already queued.
+
 An unknown earlier ID, a completed request or a cancellation as target
 is a no-op. The broker does not keep a history of completed IDs. A
 request cannot target itself or a future ID. The error `unknown_outcome`

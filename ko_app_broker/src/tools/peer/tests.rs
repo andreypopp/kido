@@ -22,7 +22,7 @@ fn live_splitter_keeps_the_partial_deadline_and_enforces_the_input_budget() {
     let id = RequestId::try_from(2).unwrap();
     assert_eq!(
         peer.read_live(frame.len(), &mut allowance).unwrap(),
-        Some(Request::Ready { id })
+        Some((Request::Ready { id }, frame.len()))
     );
     assert_eq!(peer.partial, None);
     (&writer).write_all(frame).unwrap();
@@ -60,7 +60,7 @@ fn a_blocked_writer_keeps_one_bounded_reply_and_resumes_at_its_offset() {
     peer.write().unwrap();
     let written = peer.output.front().unwrap().written;
     assert!((1..input.len()).contains(&written));
-    let stalled = peer.stalled;
+    let stalled = peer.output.front().unwrap().deadline;
     let incoming = Request::Cancel {
         id: RequestId::try_from(3).unwrap(),
         target: RequestId::try_from(2).unwrap(),
@@ -71,7 +71,10 @@ fn a_blocked_writer_keeps_one_bounded_reply_and_resumes_at_its_offset() {
     let mut allowance = IO_BYTES;
     assert_eq!(
         peer.read_live(FRAME_BYTES, &mut allowance).unwrap(),
-        Some(incoming.clone())
+        Some((
+            incoming.clone(),
+            incoming.encode(FrameLimit::Established).unwrap().len()
+        ))
     );
     let Request::Cancel { id, target } = incoming else {
         panic!("expected cancel")
@@ -80,7 +83,8 @@ fn a_blocked_writer_keeps_one_bounded_reply_and_resumes_at_its_offset() {
         .encode(FrameLimit::Established)
         .unwrap();
     peer.cancel(id, target).unwrap();
-    assert_eq!(peer.stalled, stalled);
+    assert_eq!(peer.output.front().unwrap().deadline, stalled);
+    let ack_deadline = peer.output.back().unwrap().deadline;
     peer.write().unwrap();
     assert_eq!(peer.output.front().unwrap().written, written);
     peer.deadline = None;
@@ -92,6 +96,9 @@ fn a_blocked_writer_keeps_one_bounded_reply_and_resumes_at_its_offset() {
         assert!(Instant::now() < deadline);
         let error = reader.read_to_end(&mut received).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        if peer.output.len() == 1 {
+            assert_eq!(peer.next_deadline(), ack_deadline);
+        }
         peer.write().unwrap();
     }
     assert_eq!(received, [input.as_slice(), ack.as_slice()].concat());
