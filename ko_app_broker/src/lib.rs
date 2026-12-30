@@ -2,6 +2,7 @@
 
 pub mod admission;
 mod ipc;
+pub mod ivm;
 pub mod lease;
 pub mod services;
 pub mod storage;
