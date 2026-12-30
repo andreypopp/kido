@@ -275,11 +275,12 @@ impl DataLink {
         if self.completion.is_some() {
             return Ok(false);
         }
+        let pending = self.input.pending_bytes();
         if let Some(reply) = self.input.record(&self.stream, FRAME_TIME)? {
             self.receive(reply)?;
             return Ok(true);
         }
-        Ok(false)
+        Ok(self.input.pending_bytes() != pending)
     }
 
     /// Also call this after local changes, including when a pending lease

@@ -343,7 +343,10 @@ mod tests {
     use ko_wire::ids::Instance;
     use ko_wire::protocol::{
         self,
-        tools::{DatabaseId, Reply, RequestId, ServerHello, Service},
+        tools::{
+            DatabaseId, Reply, RequestId, ServerHello, Service,
+            data::{Cell, Query, Row},
+        },
     };
     use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -441,6 +444,7 @@ mod tests {
             tools.set_host(Some("1".repeat(64).try_into().unwrap()));
             let (link, worker) = UnixStream::pair().unwrap();
             link.set_nonblocking(true).unwrap();
+            ko_sys::sock::set_send_buffer(worker.as_fd(), 64 * 1024).unwrap();
             worker.set_read_timeout(Some(TIMEOUT)).unwrap();
             worker.set_write_timeout(Some(TIMEOUT)).unwrap();
             let data = Data::new(DataLink::fixture(link).unwrap(), &mut grant);
@@ -463,12 +467,20 @@ mod tests {
         }
 
         fn turn(&mut self) -> io::Result<bool> {
+            self.turn_with_loss(None)
+        }
+
+        fn turn_with_loss(&mut self, loss: Option<io::Error>) -> io::Result<bool> {
             self.peer_turn();
-            let result = self.data.turn(&mut self.grant, &mut self.tools, None);
-            self.tools
-                .turn(&mut self.grant, &Events::default())
-                .unwrap();
-            self.peer_turn();
+            let result = self.data.turn(&mut self.grant, &mut self.tools, loss);
+            if result.is_err() {
+                self.tools.drain_data_replies(&mut self.grant).unwrap();
+            } else {
+                self.tools
+                    .turn(&mut self.grant, &Events::default())
+                    .unwrap();
+                self.peer_turn();
+            }
             result
         }
 
@@ -685,38 +697,40 @@ mod tests {
     }
 
     #[test]
-    fn worker_loss_drains_known_results_and_unknown_parked_next() {
+    fn retirement_found_at_admission_resumes_a_queued_peer() {
         let _signals = SIGNAL_TEST.lock().unwrap();
         let mut h = Harness::new();
         let mut a = h.connect();
         let mut b = h.connect();
-        send(
-            a.get_ref(),
-            r#"{"type":"data","id":2,"op":{"type":"next","watch":"1","after":"1"}}"#,
-        );
+        send(a.get_ref(), &request(2, "execute"));
         h.turn().unwrap();
-        let (sequence, _, _, _) = prepare(&mut h.worker);
-        h.decision(b'+');
-        send(
-            h.worker.get_ref(),
-            &format!(r#"{{"type":"parked","sequence":{sequence}}}"#),
-        );
-        send(b.get_ref(), &request(2, "execute"));
-        h.turn().unwrap();
-        let (sequence, _, _, _) = prepare(&mut h.worker);
+        let (sequence, old_handle, _, _) = prepare(&mut h.worker);
         h.decision(b'+');
         send(h.worker.get_ref(), &result(sequence, &executed()));
-        h.worker.get_ref().shutdown(Shutdown::Both).unwrap();
-        let end = until(TIMEOUT).unwrap();
-        loop {
-            match h.turn() {
-                Ok(_) => assert!(Instant::now() < end),
-                Err(error) => {
-                    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
-                    break;
-                }
+        h.turn().unwrap();
+        assert_eq!(
+            read::<Reply>(&mut a),
+            Reply::Data {
+                id: id(2),
+                outcome: executed()
             }
-        }
+        );
+
+        let key = *h.data.peers.first_key_value().unwrap().0;
+        h.tools.retire_data_peer(key);
+        send(b.get_ref(), &request(2, "execute"));
+        h.peer_turn();
+        assert!(h.data.admit(&mut h.grant, &mut h.tools).unwrap());
+        assert!(h.data.jobs.is_empty());
+        assert!(h.turn().unwrap());
+        assert!(
+            matches!(read::<WorkerRequest>(&mut h.worker), WorkerRequest::Retire { peer } if peer == old_handle)
+        );
+        let (sequence, handle, _, _) = prepare(&mut h.worker);
+        h.decision(b'+');
+        assert_ne!(handle, old_handle);
+        send(h.worker.get_ref(), &result(sequence, &executed()));
+        h.turn().unwrap();
         assert_eq!(
             read::<Reply>(&mut b),
             Reply::Data {
@@ -724,14 +738,90 @@ mod tests {
                 outcome: executed()
             }
         );
-        assert!(matches!(
-            read::<Reply>(&mut a),
-            Reply::Error {
-                kind: ErrorKind::UnknownOutcome,
-                ..
-            }
-        ));
-        assert!(h.data.jobs.is_empty());
+        assert_eq!(a.read_line(&mut String::new()).unwrap(), 0);
         h.stop();
+    }
+
+    #[test]
+    fn worker_loss_drains_known_results_and_unknown_parked_next() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        for control_loss in [false, true] {
+            let mut h = Harness::new();
+            let mut a = h.connect();
+            let mut b = h.connect();
+            send(
+                a.get_ref(),
+                r#"{"type":"data","id":2,"op":{"type":"next","watch":"1","after":"1"}}"#,
+            );
+            h.turn().unwrap();
+            let (sequence, _, _, _) = prepare(&mut h.worker);
+            h.decision(b'+');
+            send(
+                h.worker.get_ref(),
+                &format!(r#"{{"type":"parked","sequence":{sequence}}}"#),
+            );
+            send(b.get_ref(), &request(2, "execute"));
+            h.turn().unwrap();
+            let (sequence, _, _, _) = prepare(&mut h.worker);
+            h.decision(b'+');
+            let known = Outcome::Executed {
+                result: Query {
+                    columns: vec!["n".to_owned()],
+                    rows: vec![Row(vec![Cell::Text {
+                        value: "x".repeat(24 * 1024),
+                    }])],
+                    row_count: "1".to_owned().try_into().unwrap(),
+                },
+            };
+            send(h.worker.get_ref(), &result(sequence, &known));
+            h.worker.get_ref().shutdown(Shutdown::Both).unwrap();
+            let mut loss = control_loss.then(|| io::Error::other("lost control"));
+            let end = until(TIMEOUT).unwrap();
+            loop {
+                match h.turn_with_loss(loss.take()) {
+                    Ok(_) => assert!(Instant::now() < end),
+                    Err(error) => {
+                        if control_loss {
+                            assert_eq!(error.to_string(), "lost control");
+                        } else {
+                            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+                        }
+                        break;
+                    }
+                }
+            }
+            assert!(matches!(
+                read::<Reply>(&mut a),
+                Reply::Error {
+                    kind: ErrorKind::UnknownOutcome,
+                    ..
+                }
+            ));
+            b.get_ref().set_nonblocking(true).unwrap();
+            let end = until(TIMEOUT).unwrap();
+            let mut line = Vec::new();
+            loop {
+                match b.read_until(b'\n', &mut line) {
+                    Ok(n) => {
+                        assert_ne!(n, 0);
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < end);
+                        h.tools.drain_data_replies(&mut h.grant).unwrap();
+                    }
+                    Err(error) => panic!("read data reply: {error}"),
+                }
+            }
+            assert_eq!(
+                protocol::decode::<Reply>(&line).unwrap(),
+                Reply::Data {
+                    id: id(2),
+                    outcome: known
+                }
+            );
+            assert!(h.data.jobs.is_empty());
+            h.stop();
+        }
     }
 }

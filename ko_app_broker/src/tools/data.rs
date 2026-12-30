@@ -6,9 +6,10 @@ use ko_wire::protocol::tools::{
     data::{Operation, Outcome},
 };
 
+use crate::admission::Grant;
 use crate::lease::Lease;
 
-use super::{Ticket, Tools, peer::Peer};
+use super::{TURN_FRAMES, Ticket, Tools, peer::Peer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PeerKey(Ticket);
@@ -68,6 +69,28 @@ impl Tools {
             let peer = self.peers.swap_remove(index);
             self.finish(peer, false);
         }
+    }
+
+    pub(crate) fn drain_data_replies(&mut self, grant: &mut Grant) -> io::Result<()> {
+        for _ in 0..TURN_FRAMES {
+            let Some(lease) = grant.refresh()? else {
+                break;
+            };
+            self.sweep(lease);
+            let mut progress = false;
+            for peer in &mut self.peers {
+                if peer.mux() {
+                    match peer.write() {
+                        Ok(wrote) => progress |= wrote,
+                        Err(_) => peer.revoke(),
+                    }
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub fn complete_data(

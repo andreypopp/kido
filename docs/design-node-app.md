@@ -1213,7 +1213,10 @@ work possible. Do not wait for a new socket event in that case.
 If the observer has an incomplete record, defer authorization and
 result delivery. Check the grant again before dispatch. If the storage
 link fails, drain its completions and stop the broker. Keep a known
-result. Do not repeat a write whose result is unknown.
+result. Do not repeat a write whose result is unknown. Before closing
+the connections, give each writable peer a chance to receive its
+queued replies. Limit this work and do not wait for a blocked peer.
+A disconnect can still prevent delivery.
 
 The supervisor records which requests create watches. A reset from
 `next` does not create one. If the transport cannot accept the first

@@ -207,6 +207,9 @@ impl Supervisor<'_> {
     }
 
     fn pump(&mut self) -> io::Result<bool> {
+        if self.data.as_ref().is_some_and(data::Data::failed) {
+            return self.turn_data(Ok(()));
+        }
         self.turn_services()?;
         let Some(tools) = &mut self.tools else {
             return Ok(false);
@@ -245,42 +248,36 @@ impl Supervisor<'_> {
             }
         }
         let catalog = if let Some((link, watch)) = &mut self.storage {
-            if self.data.as_ref().is_some_and(data::Data::failed) {
-                Ok(Progress::Idle)
-            } else {
-                let result = catalog(&mut self.grant, tools, link).map_err(io::Error::other);
-                let interest = result.as_ref().map_or(Interest::Idle, |progress| {
-                    Interest::of(true, *progress == Progress::Write)
-                });
-                self.grant.poll().interest(*watch, interest);
-                result
-            }
+            let result = catalog(&mut self.grant, tools, link).map_err(io::Error::other);
+            let interest = result.as_ref().map_or(Interest::Idle, |progress| {
+                Interest::of(true, *progress == Progress::Write)
+            });
+            self.grant.poll().interest(*watch, interest);
+            result
         } else {
             Ok(Progress::Idle)
         };
         tools.turn(&mut self.grant, &Events::default())?;
         let cancelled = matches!(catalog, Ok(Progress::Cancelled));
-        let resume = if let Some(data) = &mut self.data {
-            let result = data.turn(&mut self.grant, tools, catalog.err());
-            if data.failed()
-                && let Some((_, watch)) = &self.storage
-            {
-                self.grant.poll().interest(*watch, Interest::Idle);
-            }
-            tools.turn(&mut self.grant, &Events::default())?;
-            if result.is_err() {
-                self.grant.poll().turn(Mode::Peek, &mut self.events)?;
-                tools.turn(&mut self.grant, &self.events)?;
-            }
-            result?
-        } else {
-            catalog?;
-            if let Some((link, _)) = &self.storage {
-                link.child_alive()?;
-            }
-            false
-        };
+        let control = catalog.map(drop).and_then(|()| {
+            self.storage.as_ref().map_or(Ok(()), |(link, _)| link.child_alive())
+        });
+        let resume = self.turn_data(control)?;
         Ok(cancelled || resume)
+    }
+
+    fn turn_data(&mut self, control: io::Result<()>) -> io::Result<bool> {
+        let (Some(data), Some(tools)) = (&mut self.data, &mut self.tools) else {
+            return control.map(|()| false);
+        };
+        let result = data.turn(&mut self.grant, tools, control.err());
+        if data.failed() && let Some((_, watch)) = &self.storage {
+            self.grant.poll().interest(*watch, Interest::Idle);
+        }
+        if result.is_err() {
+            let _ = tools.drain_data_replies(&mut self.grant);
+        }
+        result
     }
 
     fn stop_tools(&mut self) -> io::Result<()> {
@@ -304,17 +301,20 @@ impl Supervisor<'_> {
     }
 
     fn refresh(&mut self) -> io::Result<Option<&Lease>> {
-        let lease = self.grant.refresh()?;
+        if self.data.as_ref().is_some_and(data::Data::failed) {
+            return Ok(None);
+        }
         if let Some((storage, _)) = &mut self.storage {
             if self.tools.is_some() {
-                if self.data.is_none() {
-                    storage.child_alive()?;
+                if let Err(error) = storage.child_alive() {
+                    self.resume |= self.turn_data(Err(error))?;
+                    return Ok(None);
                 }
             } else {
                 storage.receive_catalog()?;
             }
         }
-        Ok(lease)
+        self.grant.refresh()
     }
 
     fn verified(&mut self) -> io::Result<bool> {
