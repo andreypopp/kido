@@ -1136,6 +1136,35 @@ exit. It stops the host's process group so that an SDK command cannot
 survive a host failure. It reaps its children before it releases the grant.
 It does not stop pages that the server has already created.
 
+### Service data in the supervisor
+
+`ko_app_broker/src/supervisor/data.rs` connects the tools transport to
+service storage. The supervisor uses the same poll for the data socket
+and the catalog socket. Each has its own interests and deadline. A
+request for the next watch result can wait while another request
+changes the data, the catalog authenticates a peer or the dashboard
+opens an app. A change to the lease or the local queues can also make
+work possible. Do not wait for a new socket event in that case.
+
+If the observer has an incomplete record, defer authorization and
+result delivery. Check the grant again before dispatch. If the storage
+link fails, drain its completions and stop the broker. Keep a known
+result. Do not repeat a write whose result is unknown.
+
+The supervisor records which requests create watches. A reset from
+`next` does not create one. If the transport cannot accept the first
+reset of a new watch, the supervisor must release that watch. It sends
+`unwatch` on the same storage handle before it takes ordinary work.
+This request needs neither a client slot nor the cancelled ticket.
+If removal fails, retire that connection and its handle. If the
+connection has already closed, retirement releases all its watches.
+Do not retire another connection that uses the same service.
+
+On shutdown, stop taking work and retire the handles before stopping
+the transport. Keep the data socket open through storage shutdown.
+The close request on the catalog socket stops the worker without a
+wait for an idle watch or for the data socket to drain.
+
 ### Supervision of the service host
 
 `ko_app_broker/src/services.rs` manages a separate Node process for
