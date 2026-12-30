@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs::{DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -16,13 +17,6 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::admission::{Pinned, Target};
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired by the next step of plans/koapp-sql-limits.md"
-    )
-)]
 mod cancel;
 pub mod sql;
 pub mod watch;
@@ -115,6 +109,7 @@ impl Database {
             connection,
             files,
             capture: sql::CaptureState::default(),
+            cancel: cancel::Cancel::new(),
         };
         let id = if let Some(id) = new_id {
             let mode: String = store
@@ -382,10 +377,14 @@ struct Store {
     connection: Connection,
     files: Files,
     capture: sql::CaptureState,
+    /// The flag of the job that the storage thread runs.
+    cancel: cancel::Cancel,
 }
 
 enum TxnFailure<E> {
     BeginBusy,
+    /// The job was cancelled before `COMMIT`, so it had no effect.
+    Cancelled,
     Rejected(E),
     Commit(rusqlite::Error),
     Storage(io::Error),
@@ -400,6 +399,7 @@ impl Store {
         self.checked_transaction(TransactionBehavior::Immediate, budget, work)
             .map_err(|error| match error {
                 TxnFailure::BeginBusy => io::Error::other("database is locked"),
+                TxnFailure::Cancelled => io::Error::other("database job was cancelled"),
                 TxnFailure::Rejected(error) | TxnFailure::Commit(error) => sql_error(error),
                 TxnFailure::Storage(error) => error,
             })
@@ -447,23 +447,41 @@ impl Store {
         let result = crate::ipc::until(budget)
             .map_err(TxnFailure::Storage)
             .and_then(|deadline| {
-                with_deadline(db, deadline, || {
-                    let scoped = capture.insert(
-                        self.capture
-                            .transaction(&tx)
-                            .map_err(|error| TxnFailure::Storage(sql_error(error)))?,
-                    );
-                    let result = work(&tx, scoped);
-                    self.files.verify().map_err(TxnFailure::Storage)?;
-                    let value = result.map_err(TxnFailure::Rejected)?;
-                    scoped
-                        .verify_commit(&tx)
-                        .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
-                    tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
-                    Ok(value)
-                })
+                let cancel = self.cancel.clone();
+                with_interrupt(
+                    db,
+                    move || Instant::now() >= deadline || cancel.stops(),
+                    || {
+                        let scoped = capture.insert(
+                            self.capture
+                                .transaction(&tx)
+                                .map_err(|error| TxnFailure::Storage(sql_error(error)))?,
+                        );
+                        let result = work(&tx, scoped);
+                        self.files.verify().map_err(TxnFailure::Storage)?;
+                        let value = result.map_err(TxnFailure::Rejected)?;
+                        scoped
+                            .verify_commit(&tx)
+                            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+                        if self.cancel.is_cancelled() {
+                            return Err(TxnFailure::Cancelled);
+                        }
+                        db.progress_handler(10_000, Some(move || Instant::now() >= deadline));
+                        tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
+                        Ok(value)
+                    },
+                )
             });
         finish_transaction(db, Some(tx)).map_err(TxnFailure::Storage)?;
+        // `sql_error` gives an interrupt this kind. The caller decides for `Rejected`.
+        let result = match result {
+            Err(TxnFailure::Storage(error))
+                if self.cancel.interrupted() && error.kind() == io::ErrorKind::TimedOut =>
+            {
+                Err(TxnFailure::Cancelled)
+            }
+            result => result,
+        };
         if let Some(capture) = capture {
             capture
                 .complete(result.is_ok())
@@ -483,8 +501,33 @@ fn finish_transaction(db: &Connection, tx: Option<Transaction<'_>>) -> io::Resul
     Ok(())
 }
 
+thread_local! {
+    static STOP: RefCell<Option<cancel::Cancel>> = const { RefCell::new(None) };
+}
+
+/// The flag also stops the SQL of a transaction, which does not get the flag of a job.
+fn with_stop<T>(stop: cancel::Cancel, work: impl FnOnce() -> T) -> T {
+    STOP.set(Some(stop));
+    let result = work();
+    STOP.set(None);
+    result
+}
+
 fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> T {
-    db.progress_handler(10_000, Some(move || Instant::now() >= deadline));
+    let stop = STOP.with_borrow(Clone::clone);
+    with_interrupt(
+        db,
+        move || Instant::now() >= deadline || stop.as_ref().is_some_and(cancel::Cancel::stops),
+        work,
+    )
+}
+
+fn with_interrupt<T>(
+    db: &Connection,
+    stop: impl FnMut() -> bool + Send + 'static,
+    work: impl FnOnce() -> T,
+) -> T {
+    db.progress_handler(10_000, Some(stop));
     let result = work();
     db.progress_handler(0, None::<fn() -> bool>);
     result

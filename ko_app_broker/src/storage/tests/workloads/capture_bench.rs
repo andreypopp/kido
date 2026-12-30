@@ -419,6 +419,7 @@ fn define_extra(db: &mut Database, actor: &Service, ids: std::ops::Range<usize>)
         .unwrap_or_else(|error| match error {
             TxnFailure::Rejected(error) | TxnFailure::Commit(error) => panic!("define: {error}"),
             TxnFailure::Storage(error) => panic!("define storage: {error}"),
+            TxnFailure::Cancelled => panic!("cancelled"),
             TxnFailure::BeginBusy => panic!("define: database is locked"),
         });
 }

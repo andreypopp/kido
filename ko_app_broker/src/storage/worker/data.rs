@@ -12,9 +12,11 @@ mod child;
 mod frame;
 pub(in crate::storage) mod job;
 mod link;
+mod relay;
 
 pub(super) use child::Child;
 pub use link::{Completion, DataLink, Dispatch, PeerHandle, Receipt};
+pub(super) use relay::Relay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,11 +50,18 @@ enum Request {
         key: NonZeroU64,
         op: TxOp,
     },
+    /// The supervisor verified the prepared job: it can start.
+    Go {
+        sequence: NonZeroU64,
+    },
     Cancel {
         target: NonZeroU64,
     },
     Retire {
         peer: NonZeroU64,
+    },
+    Ping {
+        sequence: NonZeroU64,
     },
 }
 
@@ -60,6 +69,9 @@ enum Request {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
     Parked {
+        sequence: NonZeroU64,
+    },
+    Pong {
         sequence: NonZeroU64,
     },
     Result {
@@ -195,5 +207,35 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+/// Tells a test that the storage thread starts the SQL of a statement.
+#[cfg(test)]
+pub(in crate::storage) mod probe {
+    use std::collections::BTreeSet;
+    use std::sync::{Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    static STARTED: (Mutex<BTreeSet<String>>, Condvar) =
+        (Mutex::new(BTreeSet::new()), Condvar::new());
+
+    pub(super) fn started(sql: &str) {
+        let mut started = STARTED.0.lock().unwrap_or_else(PoisonError::into_inner);
+        started.insert(sql.to_owned());
+        STARTED.1.notify_all();
+    }
+
+    /// Each test uses a statement text of its own, and waits once for it.
+    pub(in crate::storage) fn wait(sql: &str) {
+        let started = STARTED.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut started, timeout) = STARTED
+            .1
+            .wait_timeout_while(started, Duration::from_secs(5), |started| {
+                !started.contains(sql)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(!timeout.timed_out(), "the statement did not start: {sql}");
+        started.remove(sql);
     }
 }

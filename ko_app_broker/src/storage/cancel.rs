@@ -5,10 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::Connection;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
 const STEPS: i32 = 1_000;
 
 #[derive(Debug, Clone, Default)]
-pub(in crate::storage) struct Cancel(Arc<AtomicBool>);
+pub(in crate::storage) struct Cancel {
+    set: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+}
 
 impl Cancel {
     pub(in crate::storage) fn new() -> Self {
@@ -16,14 +20,29 @@ impl Cancel {
     }
 
     pub(in crate::storage) fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.set.store(true, Ordering::SeqCst);
     }
 
     pub(in crate::storage) fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.set.load(Ordering::SeqCst)
+    }
+
+    /// For a progress handler: whether it stops SQL, which `interrupted` then reports.
+    pub(in crate::storage) fn stops(&self) -> bool {
+        let stops = self.is_cancelled();
+        if stops {
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+        stops
+    }
+
+    /// Whether a statement was stopped for this flag.
+    pub(in crate::storage) fn interrupted(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
 struct Handler<'a>(&'a Connection);
 
 impl Drop for Handler<'_> {
@@ -32,13 +51,14 @@ impl Drop for Handler<'_> {
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
 /// Stops the statements of `work` on `db` when `cancel` is set.
 ///
 /// Do not run `COMMIT` in `work`. Check the flag, call `COMMIT` outside, then report its real
 /// result.
 pub(in crate::storage) fn run<T>(db: &Connection, cancel: &Cancel, work: impl FnOnce() -> T) -> T {
     let flag = cancel.clone();
-    db.progress_handler(STEPS, Some(move || flag.is_cancelled()));
+    db.progress_handler(STEPS, Some(move || flag.stops()));
     let _handler = Handler(db);
     work()
 }

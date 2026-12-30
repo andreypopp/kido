@@ -1448,10 +1448,10 @@ that has authority for that step. A nested call can use a different
 service identity with the same root key.
 
 The prepare record cannot start an operation. Check the job and lease
-again before writing `+`. If the write would block, repeat the check
-on the next attempt. Notify the transaction owner of dispatch only
-after the write succeeds and before processing another cancellation or
-reply. An unsent commit can still be cancelled. After dispatch, consume
+again before writing the `go` record. If the socket takes no byte, repeat
+the check on the next attempt. Notify the transaction owner of dispatch
+only after the first byte is sent and before processing another
+cancellation or reply. An unsent commit can still be cancelled. After dispatch, consume
 the commit result once, even if the caller leaves. Do not retry the
 commit or try to undo it when its outcome is unknown.
 
@@ -1460,16 +1460,14 @@ example, an `execute` that never reached the worker can still require
 rollback. Give mandatory rollback priority over ordinary jobs. It uses
 the private key and does not require the original connection or a live
 client ticket. The supervisor must not treat a discarded job as proof
-that the worker closed the transaction. An authorized job already on
-the link keeps its turn and its settlement deadline. If a partial
-observer record blocks an unsent job and rollback must proceed,
-discard the prepare before sending the rollback.
+that the worker closed the transaction. A job that waits for the lease
+does not hold back the rollback of another transaction. If rollback must
+proceed, first discard each prepared job of the same transaction.
 
 An incomplete observer record does not prevent this cleanup. While
 it waits for a complete record, the supervisor can account for a
 storage result and put a reply in the bounded transport queue. It
-cannot send the reply to a client. This leaves the storage link free
-for rollback even when a watch result arrives first.
+cannot send the reply to a client.
 
 ### Supervision of the service host
 
@@ -1562,7 +1560,8 @@ the request. If the ticket expires after a partial write, the supervisor
 must close that connection without sending the line feed. It cannot
 start a new request on a stream that contains part of an old one.
 After a complete write it must read the result, even if the peer left.
-The worker has ten seconds to complete the exchange. A missing or
+An operation can wait for other storage work without a time limit; the
+heartbeat of descriptor 5 finds a worker that hangs. A missing or
 incorrect reply stops the dashboard, not only the peer.
 
 Descriptor 5 carries service data, tool registration and tool discovery.
@@ -1578,13 +1577,34 @@ different handles. A receipt identifies one job on this link. Neither
 value is a client request ID. Retire the handle when the connection
 loses access. Drain each receipt once, even after retirement.
 
-The first record prepares an operation. It does not authorize the child
-to run it. Before the final byte, check the lease, the ticket and the
-deadline again. Send `+` to dispatch the operation or `-` to discard it.
-The admission deadline no longer applies after dispatch. Allow 30 seconds
-for a request for the next watch result and 15 seconds for other jobs.
-A lost connection after dispatch can leave the outcome unknown. Never
+The link carries many jobs at once. The first record of a job prepares
+it. It does not authorize the child to run it. Immediately before the
+first byte of the `go` record, check the lease, the ticket and the
+deadline again. From that byte on, the job counts as dispatched and the
+admission deadline no longer applies. A prepared job without `go` does not
+start and does not hold back the jobs of other peers. The jobs of one
+peer or one transaction run in the order of their `go` records.
+
+A dispatched job has no time limit on the link. While a job is open, the
+supervisor sends a `ping` at intervals. If the child does not answer one,
+the supervisor stops the dashboard. With no open job there is no ping. A
+lost connection after dispatch can leave the outcome unknown. Never
 repeat the operation to find out if it committed.
+
+The child has two threads. The link thread in
+`ko_app_broker/src/storage/worker/data/relay.rs` owns both sockets and
+the order of the jobs. It runs no SQL, so it answers a `ping` or a
+`cancel` while a statement runs. The storage thread owns the database,
+the transactions and the watches and runs one job at a time.
+
+A `cancel` works in each state of a job. A job that has not started ends
+as cancelled. A running statement stops, and its write is rolled back.
+After the commit starts, the real result counts. A dispatched job of a
+transaction ignores a `cancel`: its owner requests a rollback instead.
+The first read and the refresh of a watch do not stop, because an
+interrupted refresh would rebuild the watches of all services. A storage
+error stays fatal even if its job is cancelled. If the supervisor
+disconnects, the child stops the running statement of any job.
 
 The same dispatch rule applies to a transaction across tool calls.
 The private request carries a storage key, not the public handle. For
@@ -1592,7 +1612,7 @@ an execution it also carries the authenticated service identity. To
 discard a prepared request is to leave the transaction unchanged. If
 the call has ended, the supervisor must still request rollback by key.
 Retiring a peer does not identify which call to roll back. Once the
-supervisor sends the dispatch byte for a commit, it must wait for the
+supervisor sends `go` for a commit, it must wait for the
 outcome and must not send a rollback.
 
 Cancellation does not retire the connection. When the caller takes the

@@ -76,37 +76,39 @@ impl Input {
         protocol::decode(&bytes).map(Some).map_err(|_| invalid())
     }
 
-    pub(super) fn byte(&mut self, stream: &UnixStream) -> io::Result<Option<u8>> {
-        if !self.read_chunk(stream)? {
-            return Ok(None);
-        }
-        let byte = self.tail.first().copied().ok_or_else(invalid)?;
-        self.tail.drain(..1);
-        Ok(Some(byte))
-    }
-
     pub(super) fn buffered(&self) -> bool {
         !self.tail.is_empty()
     }
 }
 
 #[derive(Debug)]
-pub(super) struct Output(Queue);
+pub(in crate::storage::worker) struct Output {
+    queue: Queue,
+    /// The queue drops the bytes that it has sent.
+    length: usize,
+}
 
 impl Output {
     pub(super) fn record(value: &impl Serialize) -> io::Result<Self> {
         crate::ipc::limited_record(value, LIMIT)?
-            .map(Self)
+            .map(|queue| Self {
+                length: queue.bytes.len(),
+                queue,
+            })
             .ok_or_else(invalid)
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.length
+    }
+
     pub(super) fn started(&self) -> bool {
-        self.0.written() != 0
+        self.queue.written() != 0
     }
 
     pub(super) fn write(&mut self, stream: &UnixStream) -> io::Result<bool> {
         let mut attempted = false;
-        self.0.flush_with(|pending| {
+        self.queue.flush_with(|pending| {
             if std::mem::replace(&mut attempted, true) {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
@@ -115,13 +117,6 @@ impl Output {
                 .ok_or_else(invalid)?;
             sock::send(stream.as_fd(), bytes)
         })?;
-        Ok(self.0.is_empty())
-    }
-}
-
-pub(super) fn send(stream: &UnixStream, bytes: &[u8]) -> io::Result<usize> {
-    match sock::send(stream.as_fd(), bytes) {
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(0),
-        result => result,
+        Ok(self.queue.is_empty())
     }
 }

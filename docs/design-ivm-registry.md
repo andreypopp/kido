@@ -47,7 +47,7 @@ thus be one of these:
   other than the service and tool catalogs.
 - A read. The child checks before commit that it did not write.
 
-One thread runs all storage jobs. It gives the changes of a commit to
+One storage thread runs all SQL of the storage process. It gives the changes of a commit to
 the registry before it starts the next job. SQLite permits one writer
 at a time and refuses a write from an old snapshot. The registry thus
 gets the changes in commit order, also when commits come from different

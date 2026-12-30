@@ -64,9 +64,7 @@ fn pending_prepare_is_inert_and_discarded_on_revocation() {
     assert!(child.buffer().is_empty());
     assert!(!link.interest().writes());
     link.turn(Instant::now(), |_| Ok(Dispatch::Stale)).unwrap();
-    let mut decision = [0];
-    child.read_exact(&mut decision).unwrap();
-    assert_eq!(decision, *b"-");
+    assert!(matches!(read_request(&mut child), Request::Cancel { target } if target == receipt.1));
     reply(
         &mut child,
         Reply::Error {
@@ -109,10 +107,6 @@ fn retirement_drains_after_discard_without_reusing_peer() {
     link.retire_peer(peer).unwrap();
     assert!(link.interest().writes());
     link.turn(Instant::now(), |_| unreachable!()).unwrap();
-    let mut decision = [0];
-    child.read_exact(&mut decision).unwrap();
-    assert_eq!(decision, *b"-");
-    link.turn(Instant::now(), |_| unreachable!()).unwrap();
     assert!(
         matches!(read_request(&mut child), Request::Retire { peer: retired } if retired == peer.1)
     );
@@ -150,9 +144,9 @@ fn expired_grant_after_verification_discards_the_prepare() {
     })
     .unwrap();
     assert!(matches!(read_request(&mut child), Request::Prepare { .. }));
-    let mut decision = [0];
-    child.read_exact(&mut decision).unwrap();
-    assert_eq!(decision, *b"-");
+    assert!(
+        matches!(read_request(&mut child), Request::Cancel { target } if target == NonZeroU64::MIN)
+    );
 }
 
 #[test]
@@ -174,10 +168,7 @@ fn cancelled_prefix_finishes_inert_before_the_discard_byte() {
         )
         .unwrap();
     link.turn(Instant::now(), |_| unreachable!()).unwrap();
-    assert!(matches!(
-        link.active.as_ref().unwrap().state,
-        State::Writing(..)
-    ));
+    assert!(matches!(link.jobs[&receipt].state, State::Writing));
     link.cancel(receipt).unwrap();
     let drain = std::thread::spawn(move || {
         let Request::Prepare {
@@ -188,15 +179,12 @@ fn cancelled_prefix_finishes_inert_before_the_discard_byte() {
             panic!("expected Prepare")
         };
         assert_eq!(statement.sql, sql);
-        let mut decision = [0];
-        child.read_exact(&mut decision).unwrap();
-        assert_eq!(decision, *b"-");
+        assert!(
+            matches!(read_request(&mut child), Request::Cancel { target } if target == receipt.1)
+        );
     });
     let end = super::super::super::until(FRAME_TIME).unwrap();
-    while matches!(
-        link.active.as_ref().unwrap().state,
-        State::Writing(..) | State::Deciding { .. }
-    ) {
+    while link.interest().writes() {
         use ko_sys::fd::{Waited, Want, wait};
         let left = super::super::super::remaining(end).unwrap();
         assert_eq!(
@@ -209,7 +197,7 @@ fn cancelled_prefix_finishes_inert_before_the_discard_byte() {
 }
 
 #[test]
-fn cleanup_has_bounded_credit_while_another_peer_waits_for_a_grant() {
+fn a_retire_passes_a_prepared_job_that_waits_for_a_grant() {
     let (mut link, peer, mut child) = fixture();
     let actor = link.peers.get(&peer).unwrap().clone();
     let other = link.open_peer(actor.clone()).unwrap();
@@ -232,9 +220,6 @@ fn cleanup_has_bounded_credit_while_another_peer_waits_for_a_grant() {
         Ok(Dispatch::Pending)
     })
     .unwrap();
-    let mut escape = [0];
-    child.read_exact(&mut escape).unwrap();
-    assert_eq!(escape, *b"!");
     assert!(matches!(read_request(&mut child), Request::Retire { peer } if peer == other.1));
     assert!(!link.interest().writes());
 }
@@ -243,16 +228,18 @@ fn cleanup_has_bounded_credit_while_another_peer_waits_for_a_grant() {
 fn complete_prepare_does_not_keep_its_frame_deadline() {
     let (mut link, peer, mut child) = fixture();
     let now = Instant::now();
-    let end = now.checked_add(ADMISSION_TIME).unwrap();
+    let end = now.checked_add(Duration::from_secs(25)).unwrap();
     link.submit(peer, Operation::Unwatch { watch: watch() }, end)
         .unwrap();
     link.turn(now, |_| Ok(Dispatch::Pending)).unwrap();
     read_request(&mut child);
     let later = now.checked_add(Duration::from_secs(11)).unwrap();
+    // The first turn started the heartbeat, so this turn also sends a ping.
     link.turn(later, |_| Ok(Dispatch::Live)).unwrap();
-    let mut decision = [0];
-    child.read_exact(&mut decision).unwrap();
-    assert_eq!(decision, *b"+");
+    assert!(matches!(read_request(&mut child), Request::Ping { .. }));
+    assert!(
+        matches!(read_request(&mut child), Request::Go { sequence } if sequence == NonZeroU64::MIN)
+    );
 }
 
 #[test]
@@ -280,7 +267,7 @@ fn unknown_outcome_can_only_come_from_local_link_loss() {
 }
 
 #[test]
-fn tx_dispatch_rechecks_admission_after_blocked_decision() {
+fn tx_dispatch_rechecks_admission_after_a_blocked_go() {
     let (mut link, _, mut child) = fixture();
     let key = NonZeroU64::MIN;
     let end = super::super::super::until(FRAME_TIME).unwrap();
@@ -297,7 +284,11 @@ fn tx_dispatch_rechecks_admission_after_blocked_decision() {
     for bytes in [&filler[..], &filler[..1]] {
         loop {
             assert!(Instant::now() < end);
-            let count = frame::send(&link.stream, bytes).unwrap();
+            let count = match ko_sys::sock::send(link.as_fd(), bytes) {
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+                Err(error) => panic!("{error}"),
+            };
             filled += count;
             if count == 0 {
                 break;
@@ -316,9 +307,7 @@ fn tx_dispatch_rechecks_admission_after_blocked_decision() {
         Ok(Dispatch::Stale)
     })
     .unwrap();
-    let mut decision = [0];
-    child.read_exact(&mut decision).unwrap();
-    assert_eq!(decision, *b"-");
+    assert!(matches!(read_request(&mut child), Request::Cancel { target } if target == receipt.1));
     reply(
         &mut child,
         Reply::Error {
@@ -341,9 +330,7 @@ fn tx_dispatch_precedes_and_preserves_known_commit_completion() {
     let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit, end).unwrap();
     link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
     read_request(&mut child);
-    let mut decision = [0];
-    child.read_exact(&mut decision).unwrap();
-    assert_eq!(decision, *b"+");
+    assert!(matches!(read_request(&mut child), Request::Go { sequence } if sequence == receipt.1));
     reply(
         &mut child,
         Reply::TxResult {
@@ -351,12 +338,12 @@ fn tx_dispatch_precedes_and_preserves_known_commit_completion() {
             outcome: TxResult::Committed,
         },
     );
-    assert!(!link.receive_available().unwrap());
+    assert!(link.receive_available().unwrap());
+    // The dispatch comes first.
     assert!(link.take_tx_completion().is_none());
     assert_eq!(link.take_dispatched(), Some(receipt));
     assert_eq!(link.take_dispatched(), None);
     link.cancel(receipt).unwrap();
-    assert!(link.receive_available().unwrap());
     link.fail();
     assert!(link.take_completion().is_none());
     let completion = link.take_tx_completion().unwrap();
@@ -416,4 +403,96 @@ fn replayed_completion_fails_the_link() {
     reply(&mut child, terminal());
     assert!(link.turn(Instant::now(), |_| unreachable!()).is_err());
     assert!(link.take_completion().is_none());
+}
+
+#[test]
+fn an_idle_link_sends_no_ping_and_a_missing_pong_fails_it() {
+    use ko_sys::fd::{Want, wait};
+
+    let (mut link, peer, mut child) = fixture();
+    link.heartbeat(Duration::from_millis(20), Duration::from_millis(100));
+    link.turn(Instant::now(), |_| unreachable!()).unwrap();
+    assert_eq!(link.deadline(), None);
+    let receipt = submit(&mut link, peer);
+    let start = Instant::now();
+    let error = loop {
+        if let Err(error) = link.turn(Instant::now(), |_| Ok(Dispatch::Live)) {
+            break error;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let left = link
+            .deadline()
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        wait(link.as_fd(), Want::Read, None, Some(left)).unwrap();
+    };
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(start.elapsed() >= Duration::from_millis(100));
+    assert!(matches!(read_request(&mut child), Request::Prepare { .. }));
+    assert!(matches!(read_request(&mut child), Request::Go { .. }));
+    assert!(matches!(read_request(&mut child), Request::Ping { .. }));
+    let completion = link.take_completion().unwrap();
+    assert_eq!(completion.receipt, receipt);
+    assert_eq!(completion.result.unwrap_err(), Failure::UnknownOutcome);
+}
+
+#[test]
+fn the_pong_time_starts_when_a_ping_is_sent() {
+    let (mut link, peer, mut child) = fixture();
+    submit(&mut link, peer);
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    link.turn(start, |_| Ok(Dispatch::Live)).unwrap();
+    // The supervisor was stopped for a minute: it asks before it judges.
+    link.turn(at(60), |_| unreachable!()).unwrap();
+    assert!(matches!(read_request(&mut child), Request::Prepare { .. }));
+    assert!(matches!(read_request(&mut child), Request::Go { .. }));
+    assert!(matches!(read_request(&mut child), Request::Ping { .. }));
+    link.turn(at(89), |_| unreachable!()).unwrap();
+    let error = link.turn(at(90), |_| unreachable!()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn unfinished_requests_use_the_capacity_until_they_end_or_park() {
+    let (mut link, peer, mut child) = fixture();
+    link.limit = 1;
+    let end = || super::super::super::until(FRAME_TIME).unwrap();
+    let next_op = Operation::Next {
+        watch: watch(),
+        after: None,
+    };
+    let next = link.submit(peer, next_op, end()).unwrap();
+    assert!(!link.capacity());
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    assert!(!link.capacity());
+    let unwatch = Operation::Unwatch { watch: watch() };
+    let refused = link.submit(peer, unwatch.clone(), end()).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+    let rollback = link
+        .submit_tx(NonZeroU64::MIN, TxOp::Rollback, end())
+        .unwrap();
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    reply(&mut child, Reply::Parked { sequence: next.1 });
+    reply(
+        &mut child,
+        Reply::TxResult {
+            sequence: rollback.1,
+            outcome: TxResult::RolledBack,
+        },
+    );
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    assert!(link.capacity());
+    let second = link.submit(peer, unwatch, end()).unwrap();
+    assert!(!link.capacity());
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    reply(
+        &mut child,
+        Reply::Error {
+            sequence: second.1,
+            kind: Failure::Invalid,
+        },
+    );
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    assert!(link.capacity());
 }

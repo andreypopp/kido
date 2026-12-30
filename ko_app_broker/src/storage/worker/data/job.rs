@@ -9,7 +9,9 @@ use ko_wire::protocol::tools::{
 use rusqlite::{Error, ErrorCode, Transaction, TransactionBehavior, TransactionState};
 
 use crate::storage::{
-    Database, TxnFailure, sql, sql_error,
+    Database, TxnFailure,
+    cancel::Cancel,
+    sql, sql_error,
     watch::{self, Peer, Registry, WatchError},
 };
 
@@ -118,11 +120,14 @@ fn watch_error(error: WatchError) -> Rejection {
 
 fn finish<T>(
     registry: &mut Registry,
+    interrupted: bool,
     result: Result<T, TxnFailure<Rejection>>,
 ) -> io::Result<Result<T, Failure>> {
     match result {
         Ok(value) => Ok(Ok(value)),
         Err(TxnFailure::BeginBusy) => Ok(Err(Failure::Busy)),
+        Err(TxnFailure::Cancelled) => Ok(Err(Failure::Cancelled)),
+        Err(TxnFailure::Rejected(Rejection::Job(_))) if interrupted => Ok(Err(Failure::Cancelled)),
         Err(TxnFailure::Rejected(Rejection::Job(kind))) => Ok(Err(kind)),
         Err(TxnFailure::Commit(error)) => {
             registry.invalidate();
@@ -149,11 +154,13 @@ fn encode(sequence: NonZeroU64, outcome: Outcome) -> Work<Output> {
 
 fn finish_write<T>(
     registry: &mut Registry,
+    interrupted: bool,
     result: Result<sql::WriteResult<T>, TxnFailure<sql::WriteError<Rejection>>>,
 ) -> io::Result<Result<sql::WriteResult<T>, Failure>> {
     use sql::WriteError::*;
     finish(
         registry,
+        interrupted,
         match result {
             Ok(value) => Ok(value),
             Err(TxnFailure::Rejected(error)) => Err(TxnFailure::Rejected(match error {
@@ -164,6 +171,7 @@ fn finish_write<T>(
                 Preflight(error) => error,
             })),
             Err(TxnFailure::BeginBusy) => Err(TxnFailure::BeginBusy),
+            Err(TxnFailure::Cancelled) => Err(TxnFailure::Cancelled),
             Err(TxnFailure::Commit(error)) => Err(TxnFailure::Commit(error)),
             Err(TxnFailure::Storage(error)) => Err(TxnFailure::Storage(error)),
         },
@@ -186,7 +194,7 @@ fn sealed_output(
         sql::Observer::OFF,
         |rows| encode(sequence, outcome(rows)?),
     );
-    match finish_write(registry, result)? {
+    match finish_write(registry, database.store.cancel.interrupted(), result)? {
         Ok(write) => {
             if let Some((changes, projected)) = write.capture {
                 registry.commit_projected(changes, projected);
@@ -204,6 +212,7 @@ pub(super) fn execute(
     peer: Peer,
     actor: &Service,
     op: Operation,
+    cancel: &Cancel,
 ) -> io::Result<Output> {
     let op = match op {
         Operation::Execute { statement: command } => {
@@ -296,8 +305,18 @@ pub(super) fn execute(
         }
         registry.invalidate();
     }
-    match finish(registry, result)? {
+    match finish(registry, database.store.cancel.interrupted(), result)? {
         Ok((buffer, invalidate)) => {
+            // The SQL of a watch does not get the flag, so it is read here.
+            if let Some(watch) = registration
+                && cancel.is_cancelled()
+            {
+                registry.unwatch(peer, watch);
+                return Output::record(&Reply::Error {
+                    sequence,
+                    kind: Failure::Cancelled,
+                });
+            }
             if invalidate {
                 registry.invalidate();
             }
@@ -329,7 +348,7 @@ pub(super) fn tool(
         Output::record(&Reply::ToolResult { sequence, outcome })
             .map_err(|_| Rejection::Job(Failure::Busy))
     });
-    match finish(registry, result)? {
+    match finish(registry, database.store.cancel.interrupted(), result)? {
         Ok(output) => Ok(output),
         Err(kind) => Output::record(&Reply::Error { sequence, kind }),
     }
@@ -413,7 +432,7 @@ impl Database {
             sql::Observer::timed(&mut observe),
             Ok,
         );
-        let write = finish_write(registry, result)?
+        let write = finish_write(registry, false, result)?
             .map_err(|kind| io::Error::other(format!("SQL write refused: {kind:?}")))?;
         let (changes, projected) = write
             .capture
@@ -456,7 +475,7 @@ pub(super) fn next(
     if result.is_err() && refresh_started {
         registry.invalidate();
     }
-    Ok(finish(registry, result)?.unwrap_or_else(Next::Error))
+    Ok(finish(registry, false, result)?.unwrap_or_else(Next::Error))
 }
 
 #[cfg(test)]
@@ -486,14 +505,18 @@ mod tests {
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
                 None,
             );
-            let result =
-                finish_write::<()>(&mut registry, Err(TxnFailure::Rejected(wrap(interrupted))))
-                    .unwrap();
+            let result = finish_write::<()>(
+                &mut registry,
+                false,
+                Err(TxnFailure::Rejected(wrap(interrupted))),
+            )
+            .unwrap();
             assert_eq!(result.unwrap_err(), Failure::Refused);
         }
         assert_eq!(
             finish_write::<()>(
                 &mut registry,
+                false,
                 Err(TxnFailure::Rejected(sql::WriteError::Owner(
                     Error::QueryReturnedNoRows
                 )))
@@ -505,6 +528,7 @@ mod tests {
         assert_eq!(
             finish_write::<()>(
                 &mut registry,
+                false,
                 Err(TxnFailure::Rejected(sql::WriteError::Transaction(
                     Error::QueryReturnedNoRows
                 )))
@@ -547,8 +571,20 @@ mod tests {
             params: Vec::new(),
         };
         let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
-        let mut run =
-            |op| receive(execute(&mut db, &mut registry, sequence, peer, &actor, op).unwrap());
+        let mut run = |op| {
+            receive(
+                execute(
+                    &mut db,
+                    &mut registry,
+                    sequence,
+                    peer,
+                    &actor,
+                    op,
+                    &Cancel::new(),
+                )
+                .unwrap(),
+            )
+        };
         assert!(matches!(
             run(Operation::Define { definition }),
             Reply::Result {
@@ -633,6 +669,7 @@ mod tests {
                 peer,
                 &actor,
                 Operation::Execute { statement: read },
+                &Cancel::new(),
             )
             .unwrap(),
         )
@@ -802,7 +839,7 @@ mod tests {
             params: Vec::new(),
         };
         let run = |db: &mut Database, registry: &mut Registry, op: Operation| {
-            execute(db, registry, sequence, peer, &actor, op).unwrap();
+            execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap();
         };
 
         let statement = insert("item", 1);

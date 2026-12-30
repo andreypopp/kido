@@ -19,7 +19,6 @@ type Outcome = Result<Metadata, Rejection>;
 pub(super) struct Job {
     ticket: Ticket,
     sequence: NonZeroU64,
-    deadline: Instant,
     expected: Expected,
 }
 
@@ -63,6 +62,17 @@ impl Link {
         )
     }
 
+    /// Whether the storage process owes a reply to a record of the control socket.
+    pub(crate) fn catalog_outstanding(&self) -> bool {
+        matches!(
+            self.state,
+            State::Ready {
+                exchange: Exchange::Sending { .. } | Exchange::Reading { .. },
+                ..
+            }
+        )
+    }
+
     pub(crate) fn begin_catalog(&mut self, call: Call) -> io::Result<()> {
         let State::Ready {
             exchange: exchange @ Exchange::Idle,
@@ -97,7 +107,6 @@ impl Link {
             return Err(io::ErrorKind::InvalidData.into());
         };
         loop {
-            job.check_deadline()?;
             match verify(job.ticket)? {
                 Dispatch::Pending => {
                     *exchange = Exchange::Sending { job, prefix };
@@ -112,7 +121,7 @@ impl Link {
                         "dashboard storage request was partially sent",
                     ));
                 }
-                Dispatch::Live => job.check_deadline()?,
+                Dispatch::Live => (),
             }
             if !prefix.0.is_empty() {
                 flush(&self.stream, &mut prefix.0)?;
@@ -165,16 +174,6 @@ impl Link {
             _ => None,
         }
     }
-
-    pub(crate) fn catalog_deadline(&self) -> Option<Instant> {
-        match &self.state {
-            State::Ready {
-                exchange: Exchange::Sending { job, .. } | Exchange::Reading { job, .. },
-                ..
-            } => Some(job.deadline),
-            _ => None,
-        }
-    }
 }
 
 impl Exchange {
@@ -217,7 +216,6 @@ impl Exchange {
             job: Job {
                 ticket: call.ticket,
                 sequence,
-                deadline: until(Duration::from_secs(10))?,
                 expected,
             },
             prefix: SecretRecord(prefix),
@@ -226,12 +224,8 @@ impl Exchange {
 
     pub(super) fn receive(&mut self, stream: &UnixStream) -> io::Result<()> {
         let Self::Reading { job, bytes } = self else {
-            if let Self::Sending { job, .. } = self {
-                job.check_deadline()?;
-            }
             return Ok(());
         };
-        job.check_deadline()?;
         let outcome = match receive(stream, bytes)? {
             Input::Pending => return Ok(()),
             Input::Eof => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -250,17 +244,6 @@ impl Exchange {
             Self::Sending { prefix, .. } => prefix.0.written() == 0,
             _ => true,
         }
-    }
-}
-
-impl Job {
-    fn check_deadline(&self) -> io::Result<()> {
-        if Instant::now() >= self.deadline {
-            return Err(io::Error::other(
-                "dashboard storage catalog deadline expired",
-            ));
-        }
-        Ok(())
     }
 }
 

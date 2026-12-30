@@ -224,6 +224,7 @@ impl Store {
             Ok(value) => Ok(value),
             Err(TxnFailure::BeginBusy) => Ok(Err(CatalogRejection::Busy)),
             Err(TxnFailure::Rejected(error) | TxnFailure::Commit(error)) => Err(sql_error(error)),
+            Err(TxnFailure::Cancelled) => Err(io::Error::other("catalog job was cancelled")),
             Err(TxnFailure::Storage(error)) => Err(error),
         }
     }

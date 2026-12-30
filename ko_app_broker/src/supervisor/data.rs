@@ -43,7 +43,7 @@ pub(super) struct Data {
     peers: BTreeMap<PeerKey, PeerHandle>,
     jobs: BTreeMap<Receipt, Job>,
     reclaim: VecDeque<(PeerKey, Watch)>,
-    transaction: Option<(Receipt, TxJob)>,
+    transactions: BTreeMap<Receipt, TxJob>,
     rollback: Option<TxJob>,
     prefer_transaction: bool,
     loss: Option<Loss>,
@@ -58,7 +58,7 @@ impl Data {
             peers: BTreeMap::new(),
             jobs: BTreeMap::new(),
             reclaim: VecDeque::new(),
-            transaction: None,
+            transactions: BTreeMap::new(),
             rollback: None,
             prefer_transaction: true,
             loss: None,
@@ -71,6 +71,10 @@ impl Data {
         } else {
             self.link.deadline()
         }
+    }
+
+    pub(super) fn watch_catalog(&mut self, outstanding: bool) {
+        self.link.watch_catalog(outstanding);
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -115,30 +119,31 @@ impl Data {
     }
 
     fn advance(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<()> {
-        let pending = if self.rollback.is_some() {
-            Dispatch::Stale
-        } else {
-            Dispatch::Pending
-        };
         let result = self.link.turn(Instant::now(), |receipt| {
-            let transaction = self.transaction.filter(|(active, _)| *active == receipt);
-            if let Some((_, job)) = transaction
-                && job.operation() == TxOperation::Rollback
-            {
-                return Ok(if tools.rollback_current(job) {
-                    Dispatch::Live
-                } else {
-                    Dispatch::Stale
-                });
+            let transaction = self.transactions.get(&receipt).copied();
+            if let Some(job) = transaction {
+                if job.operation() == TxOperation::Rollback {
+                    return Ok(if tools.rollback_current(job) {
+                        Dispatch::Live
+                    } else {
+                        Dispatch::Stale
+                    });
+                }
+                // It must not hold back the rollback of its transaction.
+                if self.transactions.values().any(|other| {
+                    other.key() == job.key() && other.operation() == TxOperation::Rollback
+                }) {
+                    return Ok(Dispatch::Stale);
+                }
             }
             if grant.refresh()?.is_none() {
-                return Ok(pending);
+                return Ok(Dispatch::Pending);
             }
             grant.verify()?;
             let Some(lease) = grant.refresh()? else {
-                return Ok(pending);
+                return Ok(Dispatch::Pending);
             };
-            let current = if let Some((_, job)) = transaction {
+            let current = if let Some(job) = transaction {
                 tools.transaction_current(job, lease)
             } else {
                 let job = self.jobs.get(&receipt).ok_or(io::ErrorKind::InvalidData)?;
@@ -155,10 +160,10 @@ impl Data {
                 Dispatch::Stale
             })
         });
-        if let Some(receipt) = self.link.take_dispatched() {
-            let (_, job) = self
-                .transaction
-                .filter(|(active, _)| *active == receipt)
+        while let Some(receipt) = self.link.take_dispatched() {
+            let job = *self
+                .transactions
+                .get(&receipt)
                 .ok_or(io::ErrorKind::InvalidData)?;
             tools.transaction_dispatched(job)?;
         }
@@ -172,10 +177,9 @@ impl Data {
         let mut changed = false;
         loop {
             if let Some(completion) = self.link.take_tx_completion() {
-                let (_, job) = self
-                    .transaction
-                    .take()
-                    .filter(|(receipt, _)| *receipt == completion.receipt)
+                let job = self
+                    .transactions
+                    .remove(&completion.receipt)
                     .ok_or(io::ErrorKind::InvalidData)?;
                 if let Err(error) = self.complete_transaction(tools, job, completion.result)
                     && !self.failed()
@@ -185,9 +189,13 @@ impl Data {
                 changed = true;
                 continue;
             }
+            let mut held = false;
             if self.link.tool_completion_ready() {
                 let lease = match grant.refresh() {
-                    Ok(None) if !self.failed() => break,
+                    Ok(None) if !self.failed() => {
+                        held = true;
+                        None
+                    }
                     Ok(lease) => lease,
                     Err(error) => {
                         if !self.failed() {
@@ -196,7 +204,7 @@ impl Data {
                         None
                     }
                 };
-                if let Some(completion) = self.link.take_tool_completion() {
+                if !held && let Some(completion) = self.link.take_tool_completion() {
                     let job = self
                         .jobs
                         .remove(&completion.receipt)
@@ -215,6 +223,8 @@ impl Data {
                     continue;
                 }
             }
+            // A tool result that waits for the lease does not hold back the other results.
+            self.link.hold_tools(held);
             let Some(completion) = self.link.take_completion() else {
                 break;
             };
@@ -349,7 +359,7 @@ impl Data {
         let changed = self.local(tools)?;
         resume |= changed;
         let mut reserved = self.reserve_rollback(tools);
-        let admitted = if self.link.capacity() {
+        let admitted = if self.link.capacity() || self.rollback.is_some() {
             self.admit(grant, tools)?
         } else {
             false
@@ -372,10 +382,7 @@ impl Data {
             }
             resume |= self.local(tools)?;
         }
-        Ok(resume
-            || admitted
-            || after_admission
-            || (self.rollback.is_some() && self.link.capacity()))
+        Ok(resume || admitted || after_admission || self.rollback.is_some())
     }
 
     fn drain(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<bool> {
@@ -396,7 +403,7 @@ impl Data {
                 tools.reject_unsent(job)?;
             }
             if self.jobs.is_empty()
-                && self.transaction.is_none()
+                && self.transactions.is_empty()
                 && let Some(Loss::Data(error)) = self.loss.take()
             {
                 return Err(error);
@@ -411,7 +418,9 @@ impl Data {
             if tools.rollback_current(job) {
                 let end = until(Duration::from_secs(5))?;
                 match self.link.submit_tx(job.key(), TxOp::Rollback, end) {
-                    Ok(receipt) => self.transaction = Some((receipt, job)),
+                    Ok(receipt) => {
+                        self.transactions.insert(receipt, job);
+                    }
                     Err(error) => {
                         self.loss = Some(Loss::Control(error));
                         tools.reject_unsent(job)?;
@@ -540,7 +549,9 @@ impl Data {
         };
         let deadline = job.deadline().min(until(Duration::from_secs(5))?);
         match self.link.submit_tx(job.key(), op, deadline) {
-            Ok(receipt) => self.transaction = Some((receipt, job)),
+            Ok(receipt) => {
+                self.transactions.insert(receipt, job);
+            }
             Err(_) => tools.reject_unsent(job)?,
         }
         Ok(true)
@@ -563,7 +574,7 @@ fn error_kind(failure: Failure) -> ErrorKind {
 mod tests {
     use super::*;
     use std::fs;
-    use std::io::{BufRead, BufReader, PipeWriter, Read, Write};
+    use std::io::{BufRead, BufReader, PipeWriter, Write};
     use std::net::Shutdown;
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::net::UnixStream;
@@ -610,6 +621,12 @@ mod tests {
         },
         Retire {
             peer: u64,
+        },
+        Go {
+            sequence: u64,
+        },
+        Cancel {
+            target: u64,
         },
         PrepareTool {
             sequence: u64,
@@ -783,10 +800,18 @@ mod tests {
             peer
         }
 
-        fn decision(&mut self, expected: u8) {
-            let mut byte = [0];
-            self.worker.read_exact(&mut byte).unwrap();
-            assert_eq!(byte, [expected]);
+        fn go(&mut self) {
+            assert!(matches!(
+                read::<WorkerRequest>(&mut self.worker),
+                WorkerRequest::Go { .. }
+            ));
+        }
+
+        fn discard(&mut self) {
+            assert!(matches!(
+                read::<WorkerRequest>(&mut self.worker),
+                WorkerRequest::Cancel { .. }
+            ));
         }
 
         fn prepare_tx(&mut self) -> (u64, u64, TxOp) {
@@ -820,7 +845,7 @@ mod tests {
             self.turn().unwrap();
             let (sequence, key, op) = self.prepare_tx();
             assert!(matches!(op, TxOp::Begin));
-            self.decision(b'+');
+            self.go();
             self.tx_result(sequence, &TxResult::Begun);
             let Reply::Transaction {
                 id: reply,
@@ -880,7 +905,7 @@ mod tests {
         assert!(h.worker.buffer().is_empty());
         h.live();
         h.data.advance(&mut h.grant, &mut h.tools).unwrap();
-        h.decision(b'+');
+        h.go();
         send(peer.get_ref(), r#"{"type":"ready","id":3}"#);
         h.pending();
         send(
@@ -904,6 +929,44 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_result_without_a_lease_does_not_hold_back_data() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let a = h.connect();
+        let b = h.connect();
+        send(
+            a.get_ref(),
+            r#"{"type":"invoke","id":2,"op":{"type":"register","tools":[{"name":"Run","description":"","input":"true","output":"true"}]}}"#,
+        );
+        h.turn().unwrap();
+        let WorkerRequest::PrepareTool { sequence: tool, .. } = read(&mut h.worker) else {
+            panic!("expected a tool registration");
+        };
+        h.go();
+        send(b.get_ref(), &request(2, "execute"));
+        h.turn().unwrap();
+        let (sequence, _, _, _) = prepare(&mut h.worker);
+        h.go();
+        h.pending();
+        send(
+            h.worker.get_ref(),
+            &format!(
+                r#"{{"type":"tool_result","sequence":{tool},"outcome":{{"type":"registered"}}}}"#
+            ),
+        );
+        send(h.worker.get_ref(), &result(sequence, &executed()));
+        h.turn().unwrap();
+        assert_eq!(h.data.jobs.len(), 1);
+        assert!(h.data.link.tool_completion_ready());
+        let later = Instant::now() + Duration::from_secs(1);
+        assert!(h.data.link.deadline().is_none_or(|end| end > later));
+        h.live();
+        h.turn().unwrap();
+        assert!(h.data.jobs.is_empty());
+        h.stop();
+    }
+
+    #[test]
     fn lease_recovery_rechecks_dispatch_and_settlement() {
         let _signals = SIGNAL_TEST.lock().unwrap();
         let mut h = Harness::new();
@@ -922,7 +985,11 @@ mod tests {
             }
             h.live();
             h.data.advance(&mut h.grant, &mut h.tools).unwrap();
-            h.decision(decision);
+            if decision == b'+' {
+                h.go();
+            } else {
+                h.discard();
+            }
             if decision == b'+' {
                 h.pending();
                 send(h.worker.get_ref(), &result(sequence, &executed()));
@@ -953,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn rollback_preempts_a_prepare_while_the_observer_is_pending() {
+    fn rollback_passes_a_prepare_while_the_observer_is_pending() {
         use ko_wire::protocol::tools::transaction::Outcome as TxOutcome;
 
         let _signals = SIGNAL_TEST.lock().unwrap();
@@ -974,31 +1041,33 @@ mod tests {
         assert!(h.data.reserve_rollback(&mut h.tools));
         h.pending();
         h.turn().unwrap();
-        let (discarded, _, _, _) = prepare(&mut h.worker);
-        h.decision(b'-');
-        send(
-            h.worker.get_ref(),
-            &format!(r#"{{"type":"error","sequence":{discarded},"kind":"cancelled"}}"#),
-        );
-        h.turn().unwrap();
+        // The rollback passes the job that waits for the lease.
+        let (waiting, _, _, _) = prepare(&mut h.worker);
         let (sequence, rollback_key, op) = h.prepare_tx();
-        assert!(sequence > discarded);
+        assert!(sequence > waiting);
         assert_eq!(rollback_key, key);
         assert!(matches!(op, TxOp::Rollback));
-        h.decision(b'+');
+        h.go();
         h.tx_result(sequence, &TxResult::RolledBack);
-        assert!(h.data.transaction.is_none());
+        assert!(h.data.transactions.is_empty());
         h.live();
         h.turn().unwrap();
-        assert!(
-            matches!(read::<Reply>(&mut peer), Reply::Error { id: reply, kind: ErrorKind::Cancelled, .. } if reply == id(3))
-        );
+        h.go();
+        send(h.worker.get_ref(), &result(waiting, &executed()));
+        h.turn().unwrap();
         h.peer_turn();
         assert_eq!(
             read::<Reply>(&mut peer),
             Reply::Transaction {
                 id: id(4),
                 outcome: TxOutcome::RolledBack {}
+            }
+        );
+        assert_eq!(
+            read::<Reply>(&mut peer),
+            Reply::Data {
+                id: id(3),
+                outcome: executed()
             }
         );
         h.stop();
@@ -1015,7 +1084,7 @@ mod tests {
         );
         h.peer_turn();
         h.data.turn(&mut h.grant, &mut h.tools, None).unwrap();
-        assert!(h.data.transaction.is_none());
+        assert!(h.data.transactions.is_empty());
         h.peer_turn();
         assert!(
             matches!(read::<Reply>(&mut peer), Reply::Error { id: reply, kind: ErrorKind::Refused, .. } if reply == id(2))
@@ -1042,10 +1111,10 @@ mod tests {
         let (sequence, commit_key, op) = h.prepare_tx();
         assert_eq!(commit_key, key);
         assert!(matches!(op, TxOp::Commit));
-        h.decision(b'+');
+        h.go();
         h.pending();
         h.tx_result(sequence, &TxResult::Committed);
-        assert!(h.data.transaction.is_none());
+        assert!(h.data.transactions.is_empty());
         h.live();
         h.turn().unwrap();
         assert_eq!(
@@ -1067,11 +1136,15 @@ mod tests {
         send(a.get_ref(), &request(2, "watch"));
         assert!(h.turn().unwrap());
         let (sequence, a_handle, actor, _) = prepare(&mut h.worker);
-        h.decision(b'+');
+        h.go();
         send(a.get_ref(), r#"{"type":"cancel","id":3,"target":2}"#);
         send(b.get_ref(), &request(2, "execute"));
         h.turn().unwrap();
         assert_eq!(read::<Reply>(&mut a), Reply::CancelAck { id: id(3) });
+        // The sibling work does not wait for the cancelled job.
+        h.discard();
+        let (b_sequence, b_handle, b_actor, b_op) = prepare(&mut h.worker);
+        h.go();
         let reset = protocol::decode(
             br#"{"type":"reset","watch":"1","version":"1","columns":["n"],"items":[]}"#,
         )
@@ -1079,7 +1152,7 @@ mod tests {
         send(h.worker.get_ref(), &result(sequence, &reset));
         assert!(h.turn().unwrap());
         let (sequence, cleanup, _, cleanup_op) = prepare(&mut h.worker);
-        h.decision(b'+');
+        h.go();
         assert_eq!(cleanup, a_handle);
         assert_eq!(
             cleanup_op,
@@ -1102,13 +1175,10 @@ mod tests {
         assert!(
             matches!(read::<WorkerRequest>(&mut h.worker), WorkerRequest::Retire { peer } if peer == a_handle)
         );
-        h.turn().unwrap();
-        let (sequence, b_handle, b_actor, b_op) = prepare(&mut h.worker);
-        h.decision(b'+');
         assert!(matches!(b_op, Operation::Execute { .. }));
         assert_eq!(b_actor, actor);
         assert_ne!(b_handle, a_handle);
-        send(h.worker.get_ref(), &result(sequence, &executed()));
+        send(h.worker.get_ref(), &result(b_sequence, &executed()));
         h.turn().unwrap();
         assert_eq!(a.read_line(&mut String::new()).unwrap(), 0);
         assert_eq!(
@@ -1122,7 +1192,7 @@ mod tests {
         send(again.get_ref(), &request(2, "execute"));
         h.turn().unwrap();
         let (sequence, handle, _, _) = prepare(&mut h.worker);
-        h.decision(b'+');
+        h.go();
         assert_ne!(handle, a_handle);
         assert_ne!(handle, b_handle);
         send(h.worker.get_ref(), &result(sequence, &executed()));
@@ -1146,7 +1216,7 @@ mod tests {
         send(a.get_ref(), &request(2, "execute"));
         h.turn().unwrap();
         let (sequence, old_handle, _, _) = prepare(&mut h.worker);
-        h.decision(b'+');
+        h.go();
         send(h.worker.get_ref(), &result(sequence, &executed()));
         h.turn().unwrap();
         assert_eq!(
@@ -1168,7 +1238,7 @@ mod tests {
             matches!(read::<WorkerRequest>(&mut h.worker), WorkerRequest::Retire { peer } if peer == old_handle)
         );
         let (sequence, handle, _, _) = prepare(&mut h.worker);
-        h.decision(b'+');
+        h.go();
         assert_ne!(handle, old_handle);
         send(h.worker.get_ref(), &result(sequence, &executed()));
         h.turn().unwrap();
@@ -1196,7 +1266,7 @@ mod tests {
             );
             h.turn().unwrap();
             let (sequence, _, _, _) = prepare(&mut h.worker);
-            h.decision(b'+');
+            h.go();
             send(
                 h.worker.get_ref(),
                 &format!(r#"{{"type":"parked","sequence":{sequence}}}"#),
@@ -1204,7 +1274,7 @@ mod tests {
             send(b.get_ref(), &request(2, "execute"));
             h.turn().unwrap();
             let (sequence, _, _, _) = prepare(&mut h.worker);
-            h.decision(b'+');
+            h.go();
             let known = Outcome::Executed {
                 result: Query {
                     columns: vec!["n".to_owned()],

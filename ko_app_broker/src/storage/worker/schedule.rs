@@ -19,12 +19,23 @@ pub(super) struct Owner<S> {
 /// has the `Owner` of its first job, until `end_transaction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     Execute,
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     Read,
     Write,
-    Begin { key: NonZeroU64 },
-    Transaction { key: NonZeroU64 },
-    ReadTransaction { key: NonZeroU64 },
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
+    Begin {
+        key: NonZeroU64,
+    },
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
+    Transaction {
+        key: NonZeroU64,
+    },
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
+    ReadTransaction {
+        key: NonZeroU64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +256,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         })
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     /// A running `Execute` is a read.
     pub(super) fn classified(&mut self, sequence: Sequence) {
         let Some(job) = self.jobs.get_mut(&sequence) else {
@@ -261,6 +273,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         self.refresh(id);
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     /// A running `Execute` or `Read` writes: it waits for the storage lane at its place.
     pub(super) fn move_to_storage(&mut self, sequence: Sequence, payload: T) {
         let Some(job) = self.jobs.get_mut(&sequence) else {
@@ -330,6 +343,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         self.drain(jobs)
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     /// Forgets the transaction and releases its lock. Returns its queued jobs.
     pub(super) fn end_transaction(&mut self, key: NonZeroU64) -> Vec<(Sequence, T)> {
         if self.holder == Some(key) {
@@ -345,6 +359,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         queued
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     /// Whether a `Write` or a `Begin` waits only for the write lock.
     pub(super) fn lock_waiting(&self) -> bool {
         self.holder.is_some() && !self.storage.is_empty()
