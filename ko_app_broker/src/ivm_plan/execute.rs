@@ -476,6 +476,8 @@ enum Form {
 /// The conditions that no scan could take.
 #[derive(Debug, Default)]
 struct Filters {
+    /// Columns that must have equal values. NULL equals nothing.
+    equal: Vec<(Column, Column)>,
     terms: Vec<Predicate<Atom<Column, Value>>>,
     cost: usize,
     /// The program after the joins.

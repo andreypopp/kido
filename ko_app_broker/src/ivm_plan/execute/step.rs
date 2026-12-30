@@ -97,13 +97,23 @@ impl Ledger {
 }
 
 impl Filters {
+    pub(super) fn is_empty(&self) -> bool {
+        self.equal.is_empty() && self.terms.is_empty() && self.program.is_none()
+    }
+
     /// The computed cells of a tuple, or `None` if a condition drops it.
-    fn apply(
+    pub(super) fn apply(
         &mut self,
         rows: Rows<'_>,
         ledger: &mut Ledger,
     ) -> Result<Option<Vec<Value>>, ivm::Error> {
         ledger.spend(self.cost)?;
+        for &(left, right) in &self.equal {
+            let left = rows.get(left)?;
+            if matches!(left, Value::Null) || left != rows.get(right)? {
+                return Ok(None);
+            }
+        }
         for filter in &self.terms {
             if !filter.matches(&mut |atom| Ok(atom.test.accepts(rows.get(atom.column)?)))? {
                 return Ok(None);

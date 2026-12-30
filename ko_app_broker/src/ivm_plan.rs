@@ -72,6 +72,8 @@ pub struct Column {
 pub enum JoinKind {
     Inner,
     Left,
+    Right,
+    Full,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

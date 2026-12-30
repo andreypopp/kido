@@ -102,7 +102,7 @@ pub(super) struct Table<'a> {
 pub(super) struct Join<'a> {
     pub kind: JoinKind,
     pub table: Table<'a>,
-    pub on: [Name<'a>; 2],
+    pub on: Option<Id>,
 }
 
 /// The position of a node in [`Query::nodes`].
@@ -906,33 +906,35 @@ impl<'a> Parser<'a> {
     fn joins(&mut self) -> Option<Vec<Join<'a>>> {
         let mut joins = Vec::new();
         loop {
-            let kind = if self.keyword("LEFT") {
-                self.keyword("OUTER");
-                JoinKind::Left
-            } else if self.keyword("INNER") || self.is_keyword("JOIN") {
+            let kind = if self.take(Token::Comma) {
                 JoinKind::Inner
             } else {
-                return Some(joins);
-            };
-            if !self.keyword("JOIN") {
-                return None;
-            }
-            let table = self.table()?;
-            self.keyword("ON").then_some(())?;
-            let condition = self.expr()?;
-            let node = self.nodes.get(condition)?;
-            let (Kind::Compare(Comparison::Equal), &[left, right]) = (node.kind, &node.args[..])
-            else {
-                return None;
-            };
-            let column = |id: Id| match self.nodes.get(id)?.kind {
-                Kind::Column(name) => Some(name),
-                _ => None,
+                let kind = if self.keyword("LEFT") {
+                    Some(JoinKind::Left)
+                } else if self.keyword("RIGHT") {
+                    Some(JoinKind::Right)
+                } else if self.keyword("FULL") {
+                    Some(JoinKind::Full)
+                } else {
+                    None
+                };
+                if kind.is_some() {
+                    self.keyword("OUTER");
+                } else if !(self.keyword("INNER")
+                    || self.keyword("CROSS")
+                    || self.is_keyword("JOIN"))
+                {
+                    return Some(joins);
+                }
+                if !self.keyword("JOIN") {
+                    return None;
+                }
+                kind.unwrap_or(JoinKind::Inner)
             };
             joins.push(Join {
                 kind,
-                table,
-                on: [column(left)?, column(right)?],
+                table: self.table()?,
+                on: self.condition("ON")?,
             });
         }
     }

@@ -36,7 +36,21 @@ const QUERIES: [(&str, &str); 5] = [
 
 /// Shapes that only the benchmark measures: a join with one row for each key
 /// on both sides, and a long text.
-const SHAPES: [(&str, &str, usize, usize, usize); 5] = [
+const SHAPES: [(&str, &str, usize, usize, usize); 7] = [
+    (
+        "left-condition",
+        r#"SELECT o.id, c.region, o.status, o.amountCents FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId = c.id AND c.region <> 'x' ORDER BY o.id LIMIT 100"#,
+        1_000_000,
+        1_000_000,
+        0,
+    ),
+    (
+        "full",
+        r#"SELECT a.id, b.status, a.amountCents FROM "sales.order" AS a FULL JOIN "sales.order" AS b ON a.id = b.id ORDER BY a.id, b.id LIMIT 100"#,
+        1_000_000,
+        1,
+        0,
+    ),
     (
         "chain",
         r#"SELECT a.id, c.name, b.amountCents FROM "sales.order" AS a JOIN "sales.customer" AS c ON a.customerId = c.id JOIN "sales.order" AS b ON a.id = b.id ORDER BY a.id, c.id, b.id LIMIT 100"#,

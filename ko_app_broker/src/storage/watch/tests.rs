@@ -19,6 +19,7 @@ use crate::ivm_plan::SourceSpec;
 use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 
 mod expressions;
+mod joins;
 mod start;
 mod ties;
 

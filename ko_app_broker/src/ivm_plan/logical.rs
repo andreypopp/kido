@@ -60,8 +60,19 @@ pub(super) enum Node {
         kind: JoinKind,
         left: usize,
         right: usize,
-        left_key: usize,
-        right_key: usize,
+        /// A column of `left` and one of `right`. Without a key, every pair
+        /// is a candidate.
+        key: Option<(usize, usize)>,
+        /// The condition, with `equal`, `terms` and the filter of `program`
+        /// over the columns of the output.
+        equal: Vec<(usize, usize)>,
+        terms: Vec<Predicate<Atom<usize, Operand>>>,
+        program: Option<usize>,
+    },
+    /// Drops the rows that do not have equal values, NULL equals nothing.
+    Equal {
+        input: usize,
+        equal: Vec<(usize, usize)>,
     },
     /// The output is the keys, the row count, then the metrics.
     Aggregate {

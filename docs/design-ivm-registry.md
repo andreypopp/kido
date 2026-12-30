@@ -195,12 +195,10 @@ The compiler accepts a subset of SQL:
 - Use ASCII identifiers and double quotes around a dotted table name. A
   query can include `--` line comments, `/* ... */` block comments and a
   trailing semicolon. An alias can come with or without `AS`.
-- Use a single `SELECT`. Each `JOIN` or `INNER JOIN` adds one table. At
-  most one join can be `LEFT JOIN` or `LEFT OUTER JOIN`. Each `ON` clause
-  must compare one qualified column from the new table with one from an
-  earlier input, with or without parentheses. Use equality and the same
-  column kind. Give the inputs different names. A self-join needs
-  aliases.
+- Use a single `SELECT`. Tables come together with a comma, `JOIN`,
+  `INNER JOIN`, `CROSS JOIN`, or `LEFT`, `RIGHT` or `FULL JOIN`, also
+  with `OUTER`. `ON` can be any expression or absent. Give the inputs
+  different names. A self-join needs aliases. See [Joins](#joins).
 - Select `*`, `alias.*` and expressions. Expand `*` in source order.
   Within each source, use the order of the columns in the verified
   SQLite table. The name of an output without an alias is its text.
@@ -220,11 +218,15 @@ The compiler accepts a subset of SQL:
 - With grouping, a term can use group keys, aggregates and expressions of
   them. It can also use each column of a source that a group key
   decides. A plain column in `GROUP BY` decides a source if it is the
-  primary key of that source, or if an inner join equates it to that
-  key. A `LEFT JOIN` that equates them also counts if it can pad only the
-  source with the primary key. A global aggregate has at most one row.
-  `DISTINCT` applies only to a projection without grouping or
-  aggregates, and its order terms must be selected.
+  primary key of that source. An equality of an inner join or of `WHERE`
+  decides a source if it equates its primary key with a group key or
+  with a column of a decided source. The `ON` of a `LEFT JOIN` can decide
+  only the joined source, in the same way and only without another
+  condition. It never decides a source on the left. In a query with a
+  `RIGHT` or `FULL JOIN`, only the primary key itself decides. A
+  global aggregate has at most one row. `DISTINCT` applies only to a
+  projection without grouping or aggregates, and its order terms must be
+  selected.
 - The engine itself tests a `WHERE` or `HAVING` term that compares a
   column or an aggregate with a value of its kind, by `=`, `==`, `!=`,
   `<>`, `<`, `<=`, `>` or `>=`, or that uses `IS NULL`, `IS NOT NULL` or
@@ -278,6 +280,29 @@ subscription that the caller did not receive. Handle a `WatchError` as a
 failed operation, not a successful transaction with an error as its
 return value.
 
+## Joins
+
+An equality of two columns of one kind is the key of a join. Without such
+an equality, a join compares each pair of rows. It has a plan while its
+work stays below the limit of a step. The engine never changes the order
+of the joins, so `FROM a, b, c` without an equality between `a` and `b`
+compares all their pairs.
+
+| Condition | Where it runs |
+| --- | --- |
+| `ON` of an inner join, and `WHERE` | One set of terms. An equality is a key or a part of the join of its later source. |
+| A term of this set that reads one source which no join can pad | On the rows of that source, before the joins |
+| `ON` of a `LEFT JOIN` | In the join. A term that reads only the joined source runs on its rows before the join. |
+| Each `ON` in a query with a `RIGHT` or `FULL JOIN` | In its own join, and `WHERE` runs after all joins |
+
+`USING`, `NATURAL` and joins in parentheses use SQLite. SQLite does not
+report the columns that `USING` and `NATURAL` read, so the check that a
+plan reads all of them cannot see these. An output alias or an aggregate
+in `ON`, and an outer join whose `ON` reads a later table, use SQLite too.
+
+A seed reads the joined sources of each `LEFT JOIN` first. Padded rows
+that no snapshot has then do not reach the expressions.
+
 ## Expressions
 
 The compiler collects the expressions of a query into at most one
@@ -287,6 +312,7 @@ and one filter, and SQLite computes both in one call.
 | Place | Expressions |
 | --- | --- |
 | With the rows of one source | They read only this source, and no `LEFT JOIN` can pad it. The cached row keeps the values, so SQLite computes them once for each change of the row. |
+| In a join | The terms of its `ON` that the engine does not test itself. |
 | After the joins | They read several sources, or a source that can be padded. |
 | After the aggregate | They read group keys and aggregates. |
 
@@ -311,12 +337,11 @@ These forms use SQLite:
   aggregate, and in `ORDER BY` other than `NOCASE` on a text column
 - a column that no group key decides
 - a group key that is a `CAST`, inside a larger expression
-- a query in which an expression after the aggregate uses an aggregate or
-  a computed group key, if one of the expressions there, also another
-  one, has `COLLATE`, `subtype` or a function whose name starts with
-  `json`. The check reads the program as a whole. SQLite does not see
-  the collation of the replaced value or whether it was JSON. `->` and
-  `->>` read a text and JSON in the same way, so they have a plan
+- an expression that has an aggregate or a computed group key and also
+  `COLLATE`, `subtype` or a function whose name starts with `json`.
+  SQLite does not see the collation of the replaced value or whether it
+  was JSON. Another expression of the query can have them. `->` and `->>`
+  read a text and JSON in the same way, so they have a plan
 - a group key that an expression repeats with other parentheses inside,
   as in `abs((x))` for `abs(x)`. Parentheses around the whole key are
   ignored
@@ -537,3 +562,10 @@ views that went to SQLite for each reason. Direct inputs include
 known deletions and count each logical slot of a self-join. The registry
 also reports the current retained bytes. A second subscriber can receive
 a reset without a second seed.
+
+## Testing
+
+A test that compares rows of a query or a watch compares the values that
+the app receives, as `===` does: `NULL`, texts, booleans and numbers. An
+integer `2` equals a real `2.0`. The first result of a plan is not a test:
+the registry compares it with that of SQLite by kind too.

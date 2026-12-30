@@ -40,8 +40,9 @@ impl Reads {
 
 struct Edge {
     kind: JoinKind,
-    prior: Column,
-    new: usize,
+    /// A column of an earlier source and one of the joined source.
+    key: Option<(Column, usize)>,
+    condition: Filters,
 }
 
 /// The aggregate of an integer column; a real column changes it later.
@@ -58,8 +59,10 @@ struct Grouping {
 #[derive(Default)]
 struct Parts {
     joins: Vec<Edge>,
-    filters: Vec<Predicate<Atom<Column, Value>>>,
-    filter_sizes: Vec<usize>,
+    /// The terms of each input that the scan tests, with their bytes.
+    inputs: Vec<(usize, Atom<usize, Value>, usize)>,
+    /// The conditions after the joins, but for their program.
+    filters: Filters,
     grouping: Option<Grouping>,
     having: Vec<Predicate<Atom<Field, Value>>>,
     having_cost: usize,
@@ -85,32 +88,59 @@ fn computation<T>(plan: &logical::Plan, program: usize, args: Vec<T>) -> Option<
     })
 }
 
+/// Whether the node or one below it has a program with expressions.
+fn computes(plan: &logical::Plan, at: usize) -> bool {
+    match plan.nodes.get(at) {
+        Some(&logical::Node::Compute { input, program }) => {
+            plan.programs
+                .get(program)
+                .is_none_or(|program| !program.expressions.is_empty())
+                || input < at && computes(plan, input)
+        }
+        Some(&logical::Node::Filter { input, .. }) => input < at && computes(plan, input),
+        Some(&logical::Node::Join { left, right, .. }) => {
+            left < at && computes(plan, left) || right < at && computes(plan, right)
+        }
+        _ => false,
+    }
+}
+
 /// Whether the parts keep the meaning of the order of the nodes. They run the
-/// filters on the inputs or after all joins, then one aggregate and its
-/// filters, one map and one DISTINCT, and use each result once.
-fn keeps_order(nodes: &[logical::Node]) -> bool {
-    use logical::Node::{Aggregate, Compute, Distinct, Filter, Join, Map, Scan};
+/// filters on the inputs, in the joins or after all joins, then one aggregate
+/// and its filters, one map and one DISTINCT, and use each result once.
+fn keeps_order(plan: &logical::Plan) -> bool {
+    use logical::Node::{Aggregate, Compute, Distinct, Equal, Filter, Join, Map, Scan};
+    let nodes = &plan.nodes;
     let last_join = nodes.iter().rposition(|node| matches!(node, Join { .. }));
-    let outer = nodes.iter().any(|node| {
-        matches!(
-            node,
-            Join {
-                kind: JoinKind::Left,
-                ..
-            }
-        )
-    });
     let (mut aggregated, mut mapped, mut distinct) = (false, false, false);
     let mut used = vec![0usize; nodes.len()];
+    // Whether the node only reads one source.
+    let mut single: Vec<bool> = Vec::with_capacity(nodes.len());
     for (at, node) in nodes.iter().enumerate() {
         let before_join = last_join.is_some_and(|join| at < join);
+        let below = |input: usize| single.get(input) == Some(&true);
+        single.push(match *node {
+            Scan { .. } => true,
+            Filter { input, .. } | Compute { input, .. } => below(input),
+            _ => false,
+        });
         let inputs = match *node {
             Scan { .. } => [None, None],
-            Filter { input, .. } => {
-                // A program runs after the simple filters of its place.
+            Filter { input, .. } | Equal { input, .. } => {
+                // A program runs after the simple filters of its place. Below a
+                // join, a scan runs only one atom, and the parts run any other
+                // filter after all joins.
+                let scanned = single.get(input) == Some(&true)
+                    && matches!(
+                        node,
+                        Filter {
+                            predicate: Predicate::Atom(_),
+                            ..
+                        }
+                    );
                 if mapped
                     || distinct
-                    || outer && before_join
+                    || before_join && !scanned
                     || matches!(nodes.get(input), Some(Compute { .. }))
                 {
                     return false;
@@ -129,14 +159,13 @@ fn keeps_order(nodes: &[logical::Node]) -> bool {
                 if aggregated || distinct {
                     return false;
                 }
-                // No program runs on a source that the join can pad.
-                let mut padded = (kind == JoinKind::Left).then_some(right);
-                while let Some(at) = padded {
-                    padded = match nodes.get(at) {
-                        Some(Compute { .. }) => return false,
-                        Some(&Filter { input, .. }) if input < at => Some(input),
-                        _ => None,
-                    };
+                // No expression runs on a source that the join can pad.
+                let (pads_left, pads_right) = (
+                    matches!(kind, JoinKind::Right | JoinKind::Full),
+                    matches!(kind, JoinKind::Left | JoinKind::Full),
+                );
+                if pads_left && computes(plan, left) || pads_right && computes(plan, right) {
+                    return false;
                 }
                 [Some(left), Some(right)]
             }
@@ -178,9 +207,16 @@ pub(super) fn runs(plan: &logical::Plan) -> bool {
     parts(plan, &[]).is_some()
 }
 
+fn pairs(columns: &[Reads], equal: &[(usize, usize)]) -> Option<Vec<(Column, Column)>> {
+    equal
+        .iter()
+        .map(|&(a, b)| Some((columns.get(a)?.column()?, columns.get(b)?.column()?)))
+        .collect()
+}
+
 /// Returns the parts and the columns of the last logical node.
 fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> {
-    if !keeps_order(&plan.nodes) {
+    if !keeps_order(plan) {
         return None;
     }
     let mut parts = Parts::default();
@@ -263,7 +299,8 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
             }
             logical::Node::Filter { input, predicate } => {
                 let columns = nodes.get(*input)?.clone();
-                origins.push(origins.get(*input).copied()?);
+                let origin = origins.get(*input).copied()?;
+                origins.push(origin);
                 let mut size = 0usize;
                 if parts.grouping.is_some() {
                     let term = predicate.clone().map(&mut |atom| {
@@ -281,32 +318,86 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
                             test: bind_test(atom.test, params, &mut size)?,
                         })
                     })?;
-                    parts.filters.push(term);
-                    parts.filter_sizes.push(size);
+                    match (origin, term) {
+                        (Some(source), Predicate::Atom(atom)) => parts.inputs.push((
+                            source,
+                            Atom {
+                                column: atom.column.index,
+                                test: atom.test,
+                            },
+                            size,
+                        )),
+                        (_, term) => {
+                            parts.filters.cost = parts.filters.cost.checked_add(size)?;
+                            parts.filters.terms.push(term);
+                        }
+                    }
                 }
                 columns
             }
-            &logical::Node::Join {
+            logical::Node::Equal { input, equal } => {
+                let columns = nodes.get(*input)?.clone();
+                origins.push(None);
+                parts.filters.equal.extend(pairs(&columns, equal)?);
+                columns
+            }
+            logical::Node::Join {
                 kind,
                 left,
                 right,
-                left_key,
-                right_key,
+                key,
+                equal,
+                terms,
+                program,
             } => {
-                let (left, right) = (nodes.get(left)?, nodes.get(right)?);
-                let new = right.get(right_key)?.column()?;
+                let (left, right) = (nodes.get(*left)?, nodes.get(*right)?);
+                let new = right.first()?.column()?.source;
                 // The chain reads one source after another.
-                let prior = left.get(left_key)?.column()?;
-                if new.source != parts.joins.len().checked_add(1)? || prior.source >= new.source {
+                if new != parts.joins.len().checked_add(1)? {
                     return None;
+                }
+                let key = match *key {
+                    Some((prior, at)) => {
+                        let prior = left.get(prior)?.column()?;
+                        if prior.source >= new {
+                            return None;
+                        }
+                        Some((prior, right.get(at)?.column()?.index))
+                    }
+                    None => None,
+                };
+                let columns = [left.as_slice(), right].concat();
+                let mut condition = Filters {
+                    equal: pairs(&columns, equal)?,
+                    ..Filters::default()
+                };
+                for term in terms {
+                    let mut size = 0usize;
+                    condition.terms.push(term.clone().map(&mut |atom| {
+                        Some(Atom {
+                            column: columns.get(atom.column)?.column()?,
+                            test: bind_test(atom.test, params, &mut size)?,
+                        })
+                    })?);
+                    condition.cost = condition.cost.checked_add(size)?;
+                }
+                if let Some(program) = *program {
+                    let args = plan
+                        .programs
+                        .get(program)?
+                        .args
+                        .iter()
+                        .map(|&at| columns.get(at)?.column())
+                        .collect::<Option<_>>()?;
+                    condition.program = Some(computation(plan, program, args)?);
                 }
                 origins.push(None);
                 parts.joins.push(Edge {
-                    kind,
-                    prior,
-                    new: new.index,
+                    kind: *kind,
+                    key,
+                    condition,
                 });
-                [left.as_slice(), right].concat()
+                columns
             }
             logical::Node::Aggregate {
                 input,
@@ -468,30 +559,27 @@ impl Executable {
                 program: parts.scans.remove(&inputs.len()),
             });
         }
-        let outer = parts.joins.iter().any(|join| join.kind == JoinKind::Left);
-        let mut filters = Filters {
-            program: parts.joined,
-            ..Filters::default()
-        };
-        for (term, size) in parts.filters.into_iter().zip(parts.filter_sizes) {
+        let mut filters = parts.filters;
+        filters.program = parts.joined;
+        base = base.checked_add(filters.cost)?;
+        for (source, atom, size) in parts.inputs {
             base = base.checked_add(size)?;
-            match term {
-                Predicate::Atom(atom) if !outer => {
-                    let input = inputs.get_mut(atom.column.source)?;
-                    input.filter_cost = input.filter_cost.checked_add(size)?;
-                    input.filters.push(Atom {
-                        column: atom.column.index,
-                        test: atom.test,
-                    });
-                }
-                term => {
-                    filters.cost = filters.cost.checked_add(size)?;
-                    filters.terms.push(term);
-                }
-            }
+            let input = inputs.get_mut(source)?;
+            input.filter_cost = input.filter_cost.checked_add(size)?;
+            input.filters.push(atom);
         }
+        for join in &parts.joins {
+            base = base.checked_add(join.condition.cost)?;
+        }
+        // One inner join with a key and no condition streams its pairs.
         let pair = match parts.joins.as_slice() {
-            [join] if join.kind == JoinKind::Inner => Some([join.prior.index, join.new]),
+            [
+                Edge {
+                    kind: JoinKind::Inner,
+                    key: Some((prior, new)),
+                    condition,
+                },
+            ] if condition.is_empty() => Some([prior.index, *new]),
             _ => None,
         };
         // The column types that decide how a sum is kept.
@@ -534,8 +622,8 @@ impl Executable {
         if !parts.joins.is_empty() && pair.is_none() {
             let stages = parts
                 .joins
-                .iter()
-                .map(|join| chain::Stage::new(join.kind, join.prior, join.new))
+                .into_iter()
+                .map(|join| chain::Stage::new(join.kind, join.key, join.condition))
                 .collect();
             top = sources;
             nodes.push(Node {
@@ -710,11 +798,25 @@ impl Executable {
     }
 
     /// The sources in the order in which a seed in portions should read them:
-    /// first those that a join looks up by their primary key.
+    /// first those that a LEFT JOIN can pad, so that no padded row that the
+    /// whole seed does not have reaches a program, then those that a join
+    /// looks up by their primary key.
     pub fn seed_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.sources.len()).collect();
-        order.sort_by_key(|&source| !self.is_looked_up(source));
+        order.sort_by_key(|&source| (!self.is_left_joined(source), !self.is_looked_up(source)));
         order
+    }
+
+    fn stage(&self, source: usize) -> Option<&chain::Stage> {
+        self.nodes.iter().find_map(|node| match &node.operator {
+            Operator::ChainJoin { stages } => stages.get(source.checked_sub(1)?),
+            _ => None,
+        })
+    }
+
+    fn is_left_joined(&self, source: usize) -> bool {
+        self.stage(source)
+            .is_some_and(|stage| stage.kind() == JoinKind::Left)
     }
 
     fn is_looked_up(&self, source: usize) -> bool {
@@ -726,13 +828,9 @@ impl Executable {
         match form {
             Form::Rows => false,
             Form::Keyed(at) => *at == input.pk,
-            Form::Chain => self.nodes.iter().any(|node| match &node.operator {
-                Operator::ChainJoin { stages } => source
-                    .checked_sub(1)
-                    .and_then(|stage| stages.get(stage))
-                    .is_some_and(|stage| stage.key() == input.pk),
-                _ => false,
-            }),
+            Form::Chain => self
+                .stage(source)
+                .is_some_and(|stage| stage.key() == Some(input.pk)),
         }
     }
 

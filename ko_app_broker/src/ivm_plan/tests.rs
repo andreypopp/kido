@@ -298,7 +298,7 @@ fn rejects_unmodeled_semantics() {
 }
 
 #[test]
-fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
+fn joins_of_any_condition_have_a_plan() {
     let sources = [source(
         "item",
         &[
@@ -315,7 +315,7 @@ fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
         "SELECT a.id FROM item AS a JOIN item AS b ON b.ref=b.id JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
         "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id LEFT JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
     ] {
-        assert_eq!(compile(query, &[], &sources), None, "{query}");
+        assert!(compile(query, &[], &sources).is_some(), "{query}");
     }
     let filtered =
         "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id WHERE b.n >= $1 ORDER BY a.id";
@@ -360,14 +360,6 @@ fn join_order_and_group_scope() {
             &format!(
                 "SELECT c.region AS status, COUNT(*) {base} GROUP BY status ORDER BY o.status"
             ),
-            &[],
-            &sources
-        ),
-        None
-    );
-    assert_eq!(
-        compile(
-            "SELECT o.id FROM \"sales.order\" AS o JOIN \"sales.customer\" AS c ON o.amountCents=c.id ORDER BY o.id",
             &[],
             &sources
         ),

@@ -103,6 +103,8 @@ pub(super) enum Rows<'a> {
     Single(&'a Row),
     Pair(&'a Row, &'a Row),
     Chain(&'a [Option<Row>]),
+    /// A candidate pair of a chain: a tuple and a row of the next source.
+    Joining(&'a [Option<Row>], Option<&'a Row>),
     /// A tuple with the values of the program after the joins.
     With(&'a Rows<'a>, &'a [Value]),
 }
@@ -136,6 +138,17 @@ impl<'a> Rows<'a> {
                 Some(row) => row,
                 None => return Ok(&Value::Null),
             },
+            Self::Joining(rows, new) => {
+                let row = if column.source == rows.len() {
+                    new
+                } else {
+                    rows.get(column.source).ok_or(Error::InvalidValue)?.as_ref()
+                };
+                match row {
+                    Some(row) => row,
+                    None => return Ok(&Value::Null),
+                }
+            }
             _ => return Err(Error::InvalidValue),
         };
         row.get(column.index).ok_or(Error::InvalidValue)

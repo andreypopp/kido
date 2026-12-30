@@ -106,9 +106,28 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
                 kind,
                 left,
                 right,
-                left_key,
-                right_key,
-            } => format!("{kind:?} join n{left} n{right} c{left_key}=c{right_key}"),
+                key,
+                equal,
+                terms,
+                program,
+            } => {
+                let mut text = format!("{kind:?} join n{left} n{right}");
+                if let Some((left, right)) = key {
+                    text += &format!(" c{left}=c{right}");
+                }
+                for (left, right) in equal {
+                    text += &format!(" and c{left}=c{right}");
+                }
+                for term in terms {
+                    text += &format!(" and {}", predicate(term));
+                }
+                if let Some(program) = program {
+                    let program = plan.programs.get(*program).unwrap();
+                    text += &format!(" and {:?}", program.filter);
+                }
+                text
+            }
+            Node::Equal { input, equal } => format!("equal n{input} {equal:?}"),
             Node::Aggregate {
                 input,
                 keys,
@@ -185,7 +204,7 @@ fn accepted() -> Vec<(&'static str, Vec<ParameterKind>, &'static str)> {
         (
             r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON c.id=o.customerId WHERE c.region IS NULL AND o.status<'x' ORDER BY o.id"#,
             vec![],
-            r#"scan t0 [0, 1, 3]; scan t1 [0, 1]; Left join n0 n1 c1=c0; filter n2 c4 is null; filter n3 c2 < 'x'; map n4 [0]; sink id by c0 asc first"#,
+            r#"scan t0 [0, 1, 3]; filter n0 c2 < 'x'; scan t1 [0, 1]; Left join n1 n2 c1=c0; filter n3 c4 is null; map n4 [0]; sink id by c0 asc first"#,
         ),
         (
             r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id LEFT OUTER JOIN "sales.order" AS p ON p.id=o.id ORDER BY o.id, c.id, p.id"#,
@@ -345,11 +364,9 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
         edit(one, "SELECT id", "SELECT id, status AS id"),
         edit(one, "SELECT id", "SELECT id, missing"),
         edit(joined, "AS c ON", "AS o ON"),
-        edit(joined, "o.customerId=c.id", "customerId=c.id"),
         edit(grouped, "BY status ORDER", "BY status, status ORDER"),
         edit(grouped, "SELECT status,", "SELECT status, id,"),
         // Kinds.
-        edit(joined, "o.customerId=c.id", "o.amountCents=c.id"),
         edit(grouped, "count(*)", "sum(status)"),
         edit(one, "ORDER", "HAVING id='a' ORDER"),
         // DISTINCT orders by its columns only.
@@ -357,9 +374,17 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
         edit(one, "SELECT id", "SELECT DISTINCT status"),
         // Joins.
         edit(
+            joined,
+            "o.customerId=c.id",
+            "o.customerId=c.id AND count(*)>0",
+        ),
+        edit(joined, "o.customerId=c.id", "o.customerId=c.id AND shown>0"),
+        edit(joined, "ON o.customerId=c.id", "USING (id)"),
+        edit(joined, " JOIN", " NATURAL JOIN"),
+        edit(
             r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id JOIN "sales.customer" AS d ON o.customerId=d.id ORDER BY o.id,c.id,d.id"#,
-            " JOIN \"sales.customer\" AS d",
-            " LEFT JOIN \"sales.customer\" AS d",
+            "ON o.customerId=c.id",
+            "ON o.customerId=d.id",
         ),
     ];
     let status = r#"SELECT id FROM "sales.order" WHERE status=? ORDER BY id"#.to_owned();
@@ -380,12 +405,8 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
             vec![Text],
         ),
     ]);
-    let pair = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.order" AS b ON a.id=b.id ORDER BY a.id,b.id"#;
-    cases.extend([
-        // A number column takes no other kind.
-        edit(&format!("{one} LIMIT 1"), "LIMIT 1", "LIMIT 1.0"),
-        edit(pair, "a.id=b.id", "a.x=b.amountCents"),
-    ]);
+    // A limit takes no other kind.
+    cases.push(edit(&format!("{one} LIMIT 1"), "LIMIT 1", "LIMIT 1.0"));
     cases
 }
 

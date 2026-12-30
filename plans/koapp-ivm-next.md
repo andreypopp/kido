@@ -193,6 +193,9 @@ Storage errors and deadlines are never a reason for a requery.
 
 - A nested query is an input of the evaluator, as an aggregate is now. See
   `docs/design-ivm-registry.md`, "Expressions".
+- Give each evaluator input without an affinity a `vN` name. `text()` in
+  `storage/sql/scalar.rs` finds such an input only if its name is one
+  plain word, and a missed one skips the check of the JSON subtype.
 - An aggregate, `EXISTS` and `IN` have no affinity. A scalar subquery and
   a derived column have that of their first output expression. Arms of a
   compound query must agree. `NUMERIC` uses SQLite.
@@ -226,7 +229,6 @@ total order. So do volatile functions.
 | 8. Join operator that reads a side, and its benchmark | ivm-engine-mgr | |
 | 9. Seeds in portions | ivm-sql-mgr, with the pool of tools-wire-mgr | 4, 7 |
 | 10. Such joins in plans | ivm-sql-mgr | 5, 7, 8 |
-| 11. Check JSON subtype and `COLLATE` for each expression after an aggregate, not for the whole program | ivm-sql-mgr, cases by ivm-workloads-mgr | |
 | 12. Derived tables, CTEs, outer joins, set operations, subqueries | ivm-sql-mgr, ivm-engine-mgr | 7 |
 | 13. Window functions: compute only the changed partitions again | not assigned | 12 |
 

@@ -1,14 +1,14 @@
 //! Names, parameters, kinds and the proof of a total order, from a query block
 //! to logical nodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::logical::{Fold, Guard, Metric, Node, Plan, Program, Sink, SortColumn};
 use super::scalar::{ALIAS, Affinity, Input};
 use super::syntax::{self, Bounds, Id, Item, Kind as Syntax, Literal, Name, Query, Token};
 use super::{
-    Atom, Column, ColumnSpec, Extreme, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
-    SourceSpec, Test, Window, WindowValue,
+    Atom, Column, ColumnSpec, Comparison, Extreme, JoinKind, Kind, Operand, ParameterKind,
+    Predicate, Source, SourceSpec, Test, Window, WindowValue,
 };
 
 /// What an output, order, group or HAVING term reads.
@@ -38,6 +38,8 @@ enum Function {
 enum Place {
     /// With the rows of one source.
     Scan(usize),
+    /// In the condition of the join that adds this source.
+    On(usize),
     Joined,
     /// After the aggregate.
     Grouped,
@@ -94,11 +96,128 @@ struct Computed {
     guard: Guard,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct JoinSpec {
     kind: JoinKind,
-    prior: Column,
-    new: Column,
+    /// A column of an earlier source and one of the joined source.
+    key: Option<(Column, Column)>,
+    equal: Vec<(Column, Column)>,
+    terms: Vec<Condition>,
+    /// The terms of `ON` that filter the joined source of a `LEFT JOIN`.
+    inputs: Vec<Condition>,
+    /// The `LEFT JOIN` has no other condition than one equality.
+    single: bool,
+}
+
+type Condition = Predicate<Atom<Expr, Operand>>;
+
+/// A condition of WHERE, HAVING or ON.
+#[derive(Debug)]
+enum Term {
+    /// The engine tests it.
+    Fast(Condition),
+    /// A program tests it.
+    Text(Text),
+}
+
+impl Term {
+    /// The sources that it reads.
+    fn sources(&self) -> BTreeSet<usize> {
+        fn atoms(condition: &Condition, sources: &mut BTreeSet<usize>) {
+            match condition {
+                Predicate::Atom(atom) => {
+                    if let Expr::Column(column) = atom.column {
+                        sources.insert(column.source);
+                    }
+                }
+                Predicate::And(terms) | Predicate::Or(terms) => {
+                    for term in terms {
+                        atoms(term, sources);
+                    }
+                }
+            }
+        }
+        let mut sources = BTreeSet::new();
+        match self {
+            Self::Fast(condition) => atoms(condition, &mut sources),
+            Self::Text(text) => {
+                sources.extend(text.inputs.iter().filter_map(|input| match input.1 {
+                    Expr::Column(column) => Some(column.source),
+                    _ => None,
+                }))
+            }
+        }
+        sources
+    }
+}
+
+/// Whether rows of each source can be NULL because a join found no match.
+fn padding(kinds: impl Iterator<Item = JoinKind>) -> Vec<bool> {
+    let mut padded = vec![false];
+    for kind in kinds {
+        if matches!(kind, JoinKind::Right | JoinKind::Full) {
+            padded.fill(true);
+        }
+        padded.push(matches!(kind, JoinKind::Left | JoinKind::Full));
+    }
+    padded
+}
+
+fn full(joins: &[JoinSpec]) -> bool {
+    joins
+        .iter()
+        .any(|join| matches!(join.kind, JoinKind::Right | JoinKind::Full))
+}
+
+/// Which sources have one row for each value of the given columns.
+/// `equal` are the equalities that hold in every row.
+fn decided(
+    scopes: &Scopes<'_>,
+    joins: &[JoinSpec],
+    equal: &[(Column, Column)],
+    given: &[Column],
+) -> Vec<bool> {
+    let primary = |column: Column| {
+        scopes
+            .0
+            .get(column.source)
+            .is_some_and(|scope| scope.spec.primary_key == column.index)
+    };
+    let mut decided: Vec<bool> = (0..scopes.0.len())
+        .map(|source| {
+            given
+                .iter()
+                .any(|&column| column.source == source && primary(column))
+        })
+        .collect();
+    if full(joins) {
+        return decided;
+    }
+    // Each equality as the column that decides and the one that it decides.
+    let mut facts: Vec<(Column, Column)> =
+        equal.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
+    facts.extend(
+        joins
+            .iter()
+            .filter(|join| join.kind == JoinKind::Left && join.single)
+            .filter_map(|join| join.key),
+    );
+    loop {
+        let mut changed = false;
+        for &(from, to) in &facts {
+            if primary(to)
+                && (given.contains(&from) || decided.get(from.source) == Some(&true))
+                && let Some(decided) = decided.get_mut(to.source)
+                && !*decided
+            {
+                *decided = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return decided;
+        }
+    }
 }
 
 const INTEGER: Kind = Kind::Integer;
@@ -325,6 +444,11 @@ struct Resolver<'a, 'q> {
     query: &'q Query<'a>,
     scopes: Scopes<'a>,
     joins: Vec<JoinSpec>,
+    padded: Vec<bool>,
+    /// The equalities of columns that hold in every row.
+    equal: Vec<(Column, Column)>,
+    /// The terms of WHERE that run after all joins.
+    late: Vec<(Column, Column)>,
     /// The explicit aliases of the output.
     aliases: Vec<(&'a str, Id)>,
     /// The parameter of the mark at each byte.
@@ -345,10 +469,6 @@ struct Resolver<'a, 'q> {
 impl<'a> Resolver<'a, '_> {
     fn node(&self, id: Id) -> Option<&syntax::Node<'a>> {
         self.query.nodes.get(id)
-    }
-
-    fn outer_join(&self) -> bool {
-        self.joins.iter().any(|join| join.kind == JoinKind::Left)
     }
 
     fn alias(&self, name: Name<'_>) -> Option<Id> {
@@ -408,25 +528,7 @@ impl<'a> Resolver<'a, '_> {
                 _ => None,
             })
             .collect();
-        for &key in &keys {
-            if self.primary_key(key)
-                && let Some(decided) = self.decided.get_mut(key.source)
-            {
-                *decided = true;
-            }
-        }
-        for join in self.joins.clone() {
-            for (key, other) in [(join.prior, join.new), (join.new, join.prior)] {
-                // A LEFT JOIN can pad `new`, so only `prior` decides it.
-                if keys.contains(&key)
-                    && self.primary_key(other)
-                    && (join.kind == JoinKind::Inner || other == join.new)
-                    && let Some(decided) = self.decided.get_mut(other.source)
-                {
-                    *decided = true;
-                }
-            }
-        }
+        self.decided = decided(&self.scopes, &self.joins, &self.equal, &keys);
     }
 
     fn intern(&mut self, place: Place, text: Text) -> usize {
@@ -677,10 +779,7 @@ impl<'a> Resolver<'a, '_> {
         });
         // A constant belongs to the first source.
         let source = sources.next().unwrap_or(0);
-        let padded = self
-            .joins
-            .iter()
-            .any(|join| join.kind == JoinKind::Left && join.new.source == source);
+        let padded = self.padded.get(source) != Some(&false);
         let place = if padded || sources.any(|other| other != source) {
             Place::Joined
         } else {
@@ -806,72 +905,228 @@ impl<'a> Resolver<'a, '_> {
         Some(Predicate::Atom(Atom { column, test }))
     }
 
-    /// The conditions of WHERE or HAVING that the engine tests; the others go to
-    /// the filters of the programs.
-    fn conditions(
-        &mut self,
-        root: Option<Id>,
-        grouped: bool,
-    ) -> Option<Vec<Predicate<Atom<Expr, Operand>>>> {
+    /// The terms that AND joins at the top.
+    fn conjuncts(&self, root: Id, terms: &mut Vec<Id>) -> Option<()> {
+        let node = self.node(root)?;
+        if matches!(node.kind, Syntax::And) {
+            for &arg in &node.args {
+                self.conjuncts(arg, terms)?;
+            }
+        } else {
+            terms.push(root);
+        }
+        Some(())
+    }
+
+    fn condition(&mut self, id: Id, grouped: bool) -> Option<Term> {
+        let simple = self.fast(id, &mut |resolver, id| {
+            let expr = if let Some(column) = resolver.column(id) {
+                if grouped {
+                    resolver.keyed(column)?
+                } else {
+                    Expr::Column(column)
+                }
+            } else if grouped {
+                let node = resolver.node(id)?;
+                let target = match node.kind {
+                    Syntax::Column(name) => resolver.alias(name)?,
+                    _ => id,
+                };
+                let node = resolver.node(target)?;
+                if !aggregate_call(&node.kind, node.args.len()) {
+                    return None;
+                }
+                resolver.aggregate(target)?
+            } else {
+                return None;
+            };
+            Some((expr, resolver.kind(expr)?))
+        });
+        if let Some(simple) = simple {
+            return Some(Term::Fast(simple));
+        }
+        Some(Term::Text(self.text(id, grouped)?))
+    }
+
+    /// The text of a term for a filter.
+    fn text(&mut self, id: Id, grouped: bool) -> Option<Text> {
+        let mut text = self.render(id, grouped, true)?;
+        text.text = format!("({})", text.text);
+        Some(text)
+    }
+
+    /// Adds a term to the filter of the program of a place.
+    fn filter(&mut self, place: Place, text: Text) {
+        let filter = self.filters.entry(place).or_default();
+        if !filter.text.is_empty() {
+            filter.text.push_str(" AND ");
+        }
+        filter.push(text);
+    }
+
+    /// The two columns of different sources that a term makes equal, the
+    /// earlier source first, if the engine can compare them.
+    fn equality(&mut self, id: Id) -> Option<(Column, Column)> {
+        let node = self.node(id)?;
+        let (Syntax::Compare(Comparison::Equal), &[left, right]) = (node.kind, &node.args[..])
+        else {
+            return None;
+        };
+        let (left, right) = (self.column(left)?, self.column(right)?);
+        if left.source == right.source
+            || self.scopes.spec(left)?.kind != self.scopes.spec(right)?.kind
+        {
+            return None;
+        }
+        Some(if left.source < right.source {
+            (left, right)
+        } else {
+            (right, left)
+        })
+    }
+
+    /// The conditions of each join, then those of WHERE that the engine tests;
+    /// the others go to the filters of the programs.
+    fn joined(&mut self) -> Option<Vec<Condition>> {
+        let full = full(&self.joins);
+        // The terms of WHERE, which without a RIGHT or FULL JOIN include those
+        // of each inner join.
+        let mut pool = Vec::new();
+        for (at, join) in self.query.joins.iter().enumerate() {
+            let Some(on) = join.on else {
+                continue;
+            };
+            let new = at.checked_add(1)?;
+            // An alias of the output is no name here, and no aggregate runs.
+            if aggregates(self.query, on)
+                || any(
+                    self.query,
+                    on,
+                    &|node| matches!(node.kind, Syntax::Column(name) if !self.names_column(name)),
+                )
+            {
+                return None;
+            }
+            let mut terms = Vec::new();
+            self.conjuncts(on, &mut terms)?;
+            if join.kind == JoinKind::Inner && !full {
+                pool.extend(terms);
+                continue;
+            }
+            self.outer(new, join.kind, &terms)?;
+        }
+        if let Some(filter) = self.query.filter {
+            self.conjuncts(filter, &mut pool)?;
+        }
+        let mut late = Vec::new();
+        // The equalities of each join, from which one is its key.
+        let mut equalities = vec![Vec::new(); self.joins.len()];
+        for id in pool {
+            if !full && let Some(pair) = self.equality(id) {
+                self.equal.push(pair);
+                let join = pair.1.source.checked_sub(1)?;
+                if self.joins.get(join)?.kind == JoinKind::Inner {
+                    equalities.get_mut(join)?.push(pair);
+                } else {
+                    self.late.push(pair);
+                }
+                continue;
+            }
+            match self.condition(id, false)? {
+                term if full => match term {
+                    Term::Fast(condition) => late.push(condition),
+                    Term::Text(text) => self.filter(Place::Joined, text),
+                },
+                term => {
+                    let sources = term.sources();
+                    let mut sources = sources.into_iter();
+                    let source = sources.next().unwrap_or(0);
+                    let one = sources.next().is_none() && self.padded.get(source) == Some(&false);
+                    match term {
+                        Term::Fast(condition) => late.push(condition),
+                        Term::Text(text) if one => self.filter(Place::Scan(source), text),
+                        Term::Text(text) => self.filter(Place::Joined, text),
+                    }
+                }
+            }
+        }
+        for (at, pairs) in equalities.into_iter().enumerate() {
+            if !pairs.is_empty() {
+                self.key(at, pairs)?;
+            }
+        }
+        Some(late)
+    }
+
+    /// Makes one equality the key of the join, preferably one with a primary
+    /// key, and the others a part of its condition.
+    fn key(&mut self, join: usize, mut pairs: Vec<(Column, Column)>) -> Option<()> {
+        let at = pairs
+            .iter()
+            .position(|&(a, b)| self.primary_key(a) || self.primary_key(b))
+            .unwrap_or(0);
+        let join = self.joins.get_mut(join)?;
+        join.key = Some(pairs.remove(at));
+        join.equal = pairs;
+        Some(())
+    }
+
+    /// The `ON` of a join that keeps it for itself: each term of it is a part of
+    /// the condition, but a term of a `LEFT JOIN` which reads only the joined
+    /// source filters that source.
+    fn outer(&mut self, new: usize, kind: JoinKind, terms: &[Id]) -> Option<()> {
+        let left = kind == JoinKind::Left && !full(&self.joins);
+        let join = new.checked_sub(1)?;
+        let mut pairs = Vec::new();
+        for &id in terms {
+            if let Some(pair) = self.equality(id) {
+                if pair.1.source > new {
+                    return None;
+                }
+                if pair.1.source == new {
+                    pairs.push(pair);
+                    continue;
+                }
+            }
+            let mut term = self.condition(id, false)?;
+            let sources = term.sources();
+            if sources.iter().any(|&source| source > new) {
+                return None;
+            }
+            let input = left && sources.len() == 1 && sources.contains(&new);
+            if input && matches!(term, Term::Fast(Predicate::And(_) | Predicate::Or(_))) {
+                term = Term::Text(self.text(id, false)?);
+            }
+            match term {
+                Term::Fast(condition) if input => {
+                    self.joins.get_mut(join)?.inputs.push(condition);
+                }
+                Term::Fast(condition) => self.joins.get_mut(join)?.terms.push(condition),
+                Term::Text(text) if input => self.filter(Place::Scan(new), text),
+                Term::Text(text) => self.filter(Place::On(new), text),
+            }
+        }
+        self.joins.get_mut(join)?.single = left && terms.len() == 1 && pairs.len() == 1;
+        if !pairs.is_empty() {
+            self.key(join, pairs)?;
+        }
+        Some(())
+    }
+
+    /// The conditions of HAVING that the engine tests; the others go to the
+    /// filter of its program.
+    fn having(&mut self, root: Option<Id>, grouped: bool) -> Option<Vec<Condition>> {
         let Some(root) = root else {
             return Some(Vec::new());
         };
-        let node = self.node(root)?;
-        let terms = if matches!(node.kind, Syntax::And) {
-            node.args.clone()
-        } else {
-            vec![root]
-        };
+        let mut terms = Vec::new();
+        self.conjuncts(root, &mut terms)?;
         let mut fast = Vec::new();
         for id in terms {
-            let simple = self.fast(id, &mut |resolver, id| {
-                let expr = if let Some(column) = resolver.column(id) {
-                    if grouped {
-                        resolver.keyed(column)?
-                    } else {
-                        Expr::Column(column)
-                    }
-                } else if grouped {
-                    let node = resolver.node(id)?;
-                    let target = match node.kind {
-                        Syntax::Column(name) => resolver.alias(name)?,
-                        _ => id,
-                    };
-                    let node = resolver.node(target)?;
-                    if !aggregate_call(&node.kind, node.args.len()) {
-                        return None;
-                    }
-                    resolver.aggregate(target)?
-                } else {
-                    return None;
-                };
-                Some((expr, resolver.kind(expr)?))
-            });
-            if let Some(simple) = simple {
-                fast.push(simple);
-                continue;
+            match self.condition(id, grouped)? {
+                Term::Fast(condition) => fast.push(condition),
+                Term::Text(text) => self.filter(Place::Grouped, text),
             }
-            let mut text = self.render(id, grouped, true)?;
-            text.text = format!("({})", text.text);
-            let place = if grouped {
-                Place::Grouped
-            } else {
-                let mut sources = text.inputs.iter().filter_map(|input| match input.1 {
-                    Expr::Column(column) => Some(column.source),
-                    _ => None,
-                });
-                let source = sources.next().unwrap_or(0);
-                if self.outer_join() || sources.any(|other| other != source) {
-                    Place::Joined
-                } else {
-                    Place::Scan(source)
-                }
-            };
-            let filter = self.filters.entry(place).or_default();
-            if !filter.text.is_empty() {
-                filter.text.push_str(" AND ");
-            }
-            filter.push(text);
         }
         Some(fast)
     }
@@ -987,6 +1242,10 @@ struct Order {
 struct Block<'a> {
     scopes: Scopes<'a>,
     joins: Vec<JoinSpec>,
+    /// The equalities of columns that hold in every row.
+    equal: Vec<(Column, Column)>,
+    /// The equalities that a filter after the joins tests.
+    late: Vec<(Column, Column)>,
     names: Vec<String>,
     outputs: Vec<Expr>,
     filters: Vec<Predicate<Atom<Expr, Operand>>>,
@@ -1007,14 +1266,6 @@ impl Block<'_> {
     /// Whether the order decides the place of every row.
     fn total(&self) -> Option<bool> {
         let ordered = |expr| self.order.iter().any(|order| order.expr == expr);
-        let key = |source: usize| {
-            let spec = self.scopes.0.get(source)?.spec;
-            Some(Column {
-                source,
-                index: spec.primary_key,
-            })
-        };
-        let column = |column| ordered(Expr::Column(column));
         Some(if self.grouped && self.written == 0 {
             true
         } else if self.distinct {
@@ -1027,12 +1278,18 @@ impl Block<'_> {
                 .iter()
                 .take(self.written)
                 .all(|&key| ordered(key))
-        } else if let [join] = self.joins.as_slice() {
-            let (left, right) = (key(0)?, key(1)?);
-            (column(left) && (column(right) || join.new == right))
-                || (join.kind == JoinKind::Inner && column(right) && join.prior == left)
         } else {
-            (0..self.scopes.0.len()).all(|source| key(source).is_some_and(column))
+            let given: Vec<Column> = self
+                .order
+                .iter()
+                .filter_map(|order| match order.expr {
+                    Expr::Column(column) => Some(column),
+                    _ => None,
+                })
+                .collect();
+            decided(&self.scopes, &self.joins, &self.equal, &given)
+                .into_iter()
+                .all(|decided| decided)
         })
     }
 }
@@ -1092,32 +1349,16 @@ fn block<'a>(
 ) -> Option<Block<'a>> {
     let mut scopes = Scopes(Vec::new());
     scopes.add(query.from, specs)?;
-    let mut joins: Vec<JoinSpec> = Vec::new();
+    let mut joins = Vec::new();
     for join in &query.joins {
-        if join.kind == JoinKind::Left && joins.iter().any(|old| old.kind == JoinKind::Left)
-            || join.on.iter().any(|name| name.qualifier.is_none())
-        {
-            return None;
-        }
-        let new_source = scopes.0.len();
         scopes.add(join.table, specs)?;
-        let [left, right] = join.on;
-        let (left, right) = (scopes.column(left)?, scopes.column(right)?);
-        let (prior, new) = if left.source == new_source {
-            (right, left)
-        } else {
-            (left, right)
-        };
-        if prior.source >= new_source
-            || new.source != new_source
-            || scopes.spec(prior)?.kind != scopes.spec(new)?.kind
-        {
-            return None;
-        }
         joins.push(JoinSpec {
             kind: join.kind,
-            prior,
-            new,
+            key: None,
+            equal: Vec::new(),
+            terms: Vec::new(),
+            inputs: Vec::new(),
+            single: false,
         });
     }
     let aliases: Vec<(&str, Id)> = query
@@ -1142,7 +1383,10 @@ fn block<'a>(
         query,
         decided: vec![false; scopes.0.len()],
         scopes,
+        padded: padding(joins.iter().map(|join| join.kind)),
         joins,
+        equal: Vec::new(),
+        late: Vec::new(),
         aliases,
         marks: marks(sql, params)?,
         params,
@@ -1153,7 +1397,7 @@ fn block<'a>(
         filters: BTreeMap::new(),
     };
     let outputs = outputs(&mut resolver)?;
-    let filters = resolver.conditions(query.filter, false)?;
+    let filters = resolver.joined()?;
     let grouped = !query.group.is_empty()
         || outputs
             .iter()
@@ -1201,7 +1445,7 @@ fn block<'a>(
             resolver.guard(expr, |guard| guard.equal = true);
         }
     }
-    let having = resolver.conditions(query.having, grouped)?;
+    let having = resolver.having(query.having, grouped)?;
     let window = window(query, &resolver.marks, params)?;
     let mut order = Vec::new();
     for term in &query.order {
@@ -1265,6 +1509,8 @@ fn block<'a>(
     Some(Block {
         scopes: resolver.scopes,
         joins: resolver.joins,
+        equal: resolver.equal,
+        late: resolver.late,
         names: outputs.into_iter().map(|output| output.name).collect(),
         outputs: shown,
         filters,
@@ -1327,7 +1573,7 @@ impl Block<'_> {
                         .checked_add(layout.required.get(source)?.len())?
                         .checked_add(rank),
                     Place::Joined => layout.start(layout.required.len()).checked_add(rank),
-                    Place::Grouped => None,
+                    Place::On(_) | Place::Grouped => None,
                 }
             }
             Expr::Rows | Expr::Metric(_) => None,
@@ -1391,18 +1637,25 @@ impl Block<'_> {
     }
 }
 
-fn filter(
-    plan: &mut Plan,
-    input: usize,
-    predicate: Predicate<Atom<Expr, Operand>>,
+fn positions(
+    condition: Condition,
     position: impl Fn(Expr) -> Option<usize>,
-) -> Option<usize> {
-    let predicate = predicate.map(&mut |atom| {
+) -> Option<Predicate<Atom<usize, Operand>>> {
+    condition.map(&mut |atom| {
         Some(Atom {
             column: position(atom.column)?,
             test: atom.test,
         })
-    })?;
+    })
+}
+
+fn filter(
+    plan: &mut Plan,
+    input: usize,
+    condition: Condition,
+    position: impl Fn(Expr) -> Option<usize>,
+) -> Option<usize> {
+    let predicate = positions(condition, position)?;
     Some(plan.push(Node::Filter { input, predicate }))
 }
 
@@ -1484,28 +1737,34 @@ fn build(mut block: Block<'_>, numbered: bool) -> Option<Plan> {
             window: block.window,
         },
     };
-    // A term of one column filters its input, unless an outer join can pad it.
-    let outer = block.joins.iter().any(|join| join.kind == JoinKind::Left);
-    let (mut early, late): (Vec<_>, Vec<_>) = std::mem::take(&mut block.filters)
+    // A term of one column filters its input, unless a join can pad it.
+    let padded = padding(block.joins.iter().map(|join| join.kind));
+    let full = full(&block.joins);
+    let mut early: Vec<_> = std::mem::take(&mut block.filters)
         .into_iter()
         .map(Some)
-        .partition(|term| {
-            // With one source, the terms and its program keep the same rows in
-            // either order, and the terms go first.
-            sources == 1 || !outer && matches!(term, Some(Predicate::Atom(_)))
-        });
+        .collect();
     let mut inputs = Vec::new();
     for source in 0..sources {
         let mut top = plan.push(Node::Scan { source });
+        let own = |column| match column {
+            Expr::Column(column) => layout.local(column),
+            _ => None,
+        };
         for term in &mut early {
-            if sources == 1
-                || matches!(term, Some(Predicate::Atom(atom))
-                    if matches!(atom.column, Expr::Column(column) if column.source == source))
+            if !full
+                && (sources == 1
+                    || padded.get(source) == Some(&false)
+                        && matches!(term, Some(Predicate::Atom(atom))
+                            if matches!(atom.column, Expr::Column(column) if column.source == source)))
+                && let Some(term) = term.take()
             {
-                top = filter(&mut plan, top, term.take()?, |expr| match expr {
-                    Expr::Column(column) => layout.local(column),
-                    _ => None,
-                })?;
+                top = filter(&mut plan, top, term, own)?;
+            }
+        }
+        if let Some(join) = source.checked_sub(1).and_then(|at| block.joins.get_mut(at)) {
+            for term in std::mem::take(&mut join.inputs) {
+                top = filter(&mut plan, top, term, own)?;
             }
         }
         let program = block.program(&layout, Place::Scan(source), numbered)?;
@@ -1513,16 +1772,47 @@ fn build(mut block: Block<'_>, numbered: bool) -> Option<Plan> {
     }
     let mut inputs = inputs.into_iter();
     let mut top = inputs.next()?;
-    for (join, right) in block.joins.iter().zip(inputs) {
+    for (at, right) in inputs.enumerate() {
+        let new = at.checked_add(1)?;
+        let program = block
+            .program(&layout, Place::On(new), numbered)?
+            .map(|program| {
+                plan.programs.push(program);
+                plan.programs.len().saturating_sub(1)
+            });
+        let join = block.joins.get_mut(at)?;
+        let key = match join.key {
+            Some((prior, new)) => Some((layout.joined(prior)?, layout.local(new)?)),
+            None => None,
+        };
+        let equal = join
+            .equal
+            .iter()
+            .map(|&(a, b)| Some((layout.joined(a)?, layout.joined(b)?)))
+            .collect::<Option<_>>()?;
+        let terms = std::mem::take(&mut join.terms)
+            .into_iter()
+            .map(|term| positions(term, |expr| block.row(&layout, expr)))
+            .collect::<Option<_>>()?;
         top = plan.push(Node::Join {
-            kind: join.kind,
+            kind: block.joins.get(at)?.kind,
             left: top,
             right,
-            left_key: layout.joined(join.prior)?,
-            right_key: layout.local(join.new)?,
+            key,
+            equal,
+            terms,
+            program,
         });
     }
-    for term in late.into_iter().flatten() {
+    if !block.late.is_empty() {
+        let equal = block
+            .late
+            .iter()
+            .map(|&(a, b)| Some((layout.joined(a)?, layout.joined(b)?)))
+            .collect::<Option<_>>()?;
+        top = plan.push(Node::Equal { input: top, equal });
+    }
+    for term in early.into_iter().flatten() {
         top = filter(&mut plan, top, term, |expr| block.row(&layout, expr))?;
     }
     let program = block.program(&layout, Place::Joined, numbered)?;
