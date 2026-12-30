@@ -2075,20 +2075,22 @@ whether the statement needs the lock. The worker does not inspect the
 first word of the statement or run it twice. It can report contention
 only after it knows the operation did not commit.
 
-For a single-job write with active watches, sample the database and
-start capture once, before the first statement. Check the complete
+For a single-job write with active watches, check the schema version
+and start capture once, before the first statement. Check the complete
 success reply, including its encoded size, before commit. Report the
 captured changes to the registry only after commit, even if the caller
-has gone. A successful definition invalidates the cached views.
+has gone. A successful definition invalidates the cached views. A
+transaction across tool calls runs on a separate connection and reports
+its changes in the same way.
 
 A watch starts with a reset, even for an empty result. A request for
 the next result without a version also gets a reset. If the caller
 already has the current version, the child keeps the request but
 releases the transaction and the job slot. A commit can make the
-request ready. While requests wait, the child also checks the same
-connection for external changes about once a second. After 20 seconds
-it checks the view again before it reports that the version is still
-current. It never waits with a database snapshot open.
+request ready. The child does not poll the database for changes: only
+the child writes it. After 20 seconds it checks the view again before
+it reports that the version is still current. It never waits with a
+database snapshot open.
 
 The definitions catalog is part of the database format. The owner
 creates it with the identity and service catalog, never on a later
@@ -2142,9 +2144,10 @@ mutations, not distinct keys. After 10,000 mutations, discard the list
 and request a reset. Storage refuses to commit with capture still
 active, even if the statement changed no rows. The caller must not
 publish changes until the outer commit succeeds. The triggers cover
-only this connection. They cannot detect writes from another connection.
+only their own connection. Each connection that runs service SQL has
+its own triggers.
 
-For a watched statement or atomic batch, the worker reuses temporary
+For a watched statement, batch or transaction, the worker reuses temporary
 triggers that call the Rust recorder. It collects the keys and, where
 possible, the projected values described below. A SQLite-only watch
 needs keys but no projected values. With no watches, remove an old
@@ -2179,17 +2182,24 @@ function directly. The function copies bounded data. It cannot run SQL
 or update a subscription.
 
 SQLite cannot undo a Rust callback. For this reason, Rust capture is
-available only for a complete statement or atomic batch. The caller
-cannot execute other SQL, make a savepoint or retry a statement inside
-that operation. Any failure, including a result conversion or reply
+available only if every failure aborts the whole transaction. The
+caller cannot make a savepoint or retry a statement. Any failure, including a result conversion or reply
 size error, discards the data and aborts the transaction. Code that
 needs savepoints must use the transactional log.
 
-The worker does not install these triggers on the separate connections
-for transactions across tool calls. Each successful write commit on
-one of those connections invalidates the views. The registry also
-checks for external commits on its own connection. Never compare data
-versions from two connections.
+A transaction across tool calls keeps one recording for all its
+statements, also when the services differ. The limits for mutations
+and copied values apply to the whole transaction. Between statements
+the recording is not active. The first captured statement selects the
+columns to collect. They do not change until the transaction ends. If
+a watch that opens later needs another column, the registry reads the
+row by key. A rollback, a failed statement or an expiry discards the
+recording.
+
+A transaction starts to record only while watches exist and before its
+first write. If a watch opens after that write, the commit invalidates
+the views. The watch started from a snapshot without the write and
+thus cannot miss it.
 
 The key-only callback records raw old and new IDs. The projected
 callback also collects the columns that active incremental queries
@@ -2251,10 +2261,11 @@ SQLite progress time and one second of lock wait, subject to the
 transaction deadline. Rollback succeeds if the worker has already
 removed the transaction. A commit cannot succeed on an absent key.
 
-A successful write commit makes the cached views stale. A failed
-commit with an unknown outcome also requires a refresh, not a retry.
-The worker does not publish changes for individual statements in a
-tool call or for a rollback.
+A successful write commit gives its captured changes to the watch
+registry. If capture did not cover the whole transaction, the commit
+invalidates the views. A failed commit with an unknown outcome also
+invalidates them. Do not retry it. The worker does not publish changes
+for individual statements in a tool call or for a rollback.
 
 ## Local tools protocol
 
