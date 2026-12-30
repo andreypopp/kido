@@ -378,25 +378,16 @@ fn data_mux_queues_watch_completion_without_a_lease_and_retires_on_revocation() 
     let cancelled = h.take_data(2);
     send(&peer, cancel(3, 2));
     assert_eq!(h.reply(&peer), Reply::CancelAck { id: id(3) });
-    assert_eq!(
-        h.tools.queue_data(cancelled.ticket, Ok(reset())).unwrap(),
-        false
-    );
+    assert!(!h.tools.queue_data(cancelled.ticket, Ok(reset())).unwrap());
     assert_eq!(h.reply(&peer), error(2, ErrorKind::Cancelled));
 
     send(&peer, watch(4));
     let accepted = h.take_data(4);
     h.move_peer();
-    assert_eq!(
-        h.tools.queue_data(accepted.ticket, Ok(reset())).unwrap(),
-        true
-    );
+    assert!(h.tools.queue_data(accepted.ticket, Ok(reset())).unwrap());
     h.until(|tools| tools.peers.is_empty());
     assert_eq!(h.tools.take_retired(), Some(accepted.peer));
-    assert_eq!(
-        h.tools.queue_data(accepted.ticket, Ok(reset())).unwrap(),
-        false
-    );
+    assert!(!h.tools.queue_data(accepted.ticket, Ok(reset())).unwrap());
 }
 
 #[test]
