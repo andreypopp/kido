@@ -19,11 +19,12 @@ pub(super) struct Owner<S> {
 /// has the `Owner` of its first job, until `end_transaction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     Execute,
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     Read,
     Write,
+    /// A read that runs on the storage lane. It waits for earlier writes of its peer, and no job
+    /// waits for it or for the write lock.
+    Local,
     #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     Begin {
         key: NonZeroU64,
@@ -48,7 +49,9 @@ impl Kind {
     fn lane(self) -> Lane {
         match self {
             Self::Execute | Self::Read | Self::ReadTransaction { .. } => Lane::Read,
-            Self::Write | Self::Begin { .. } | Self::Transaction { .. } => Lane::Storage,
+            Self::Write | Self::Local | Self::Begin { .. } | Self::Transaction { .. } => {
+                Lane::Storage
+            }
         }
     }
 
@@ -61,7 +64,7 @@ impl Kind {
             Self::Begin { key } | Self::Transaction { key } | Self::ReadTransaction { key } => {
                 Some(key)
             }
-            Self::Execute | Self::Read | Self::Write => None,
+            Self::Execute | Self::Read | Self::Write | Self::Local => None,
         }
     }
 }
@@ -107,6 +110,9 @@ struct Peer<S> {
     storage: BTreeSet<Sequence>,
     /// Queued reads, and the next job of each idle read transaction.
     reads: BTreeSet<Sequence>,
+    /// Queued `Local` jobs.
+    local: BTreeSet<Sequence>,
+    ready_local: Option<Sequence>,
     ready_storage: Option<Sequence>,
     ready_read: Option<Sequence>,
 }
@@ -139,9 +145,13 @@ pub(super) struct Schedule<S, T> {
     keys: BTreeMap<NonZeroU64, Key<S>>,
     /// The next `Write` or `Begin` of each peer that waits for nothing but the storage lane.
     storage: BTreeSet<Sequence>,
+    /// The next `Local` job of each peer that waits for nothing but the storage lane.
+    local: BTreeSet<Sequence>,
     /// The next read of each peer that waits for nothing but a reader.
     reads: BTreeSet<(S, Sequence)>,
     storage_running: bool,
+    /// The queued jobs of the storage lane.
+    storage_queued: usize,
     holder: Option<NonZeroU64>,
     running_reads: usize,
     service_reads: BTreeMap<S, usize>,
@@ -157,8 +167,10 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             peers: BTreeMap::new(),
             keys: BTreeMap::new(),
             storage: BTreeSet::new(),
+            local: BTreeSet::new(),
             reads: BTreeSet::new(),
             storage_running: false,
+            storage_queued: 0,
             holder: None,
             running_reads: 0,
             service_reads: BTreeMap::new(),
@@ -194,6 +206,8 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             blockers: BTreeSet::new(),
             storage: BTreeSet::new(),
             reads: BTreeSet::new(),
+            local: BTreeSet::new(),
+            ready_local: None,
             ready_storage: None,
             ready_read: None,
         });
@@ -220,10 +234,13 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         let sequence = match lane {
             Lane::Storage if self.storage_running => None,
             // The jobs of the holder wait for nothing: a job before them can wait for the lock.
-            Lane::Storage => match self.holder {
-                Some(key) => self.keys.get(&key)?.queued.first().copied(),
-                None => self.storage.first().copied(),
-            },
+            Lane::Storage => {
+                let locked = match self.holder {
+                    Some(key) => self.keys.get(&key)?.queued.first(),
+                    None => self.storage.first(),
+                };
+                locked.into_iter().chain(self.local.first()).min().copied()
+            }
             Lane::Read => self.next_read(),
         }?;
         let job = self.jobs.get_mut(&sequence)?;
@@ -256,7 +273,6 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         })
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     /// A running `Execute` is a read.
     pub(super) fn classified(&mut self, sequence: Sequence) {
         let Some(job) = self.jobs.get_mut(&sequence) else {
@@ -273,7 +289,6 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         self.refresh(id);
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     /// A running `Execute` or `Read` writes: it waits for the storage lane at its place.
     pub(super) fn move_to_storage(&mut self, sequence: Sequence, payload: T) {
         let Some(job) = self.jobs.get_mut(&sequence) else {
@@ -433,7 +448,15 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         self.refresh(id);
     }
 
+    /// Whether a job waits for the storage thread.
+    pub(super) fn storage_waits(&self) -> bool {
+        self.storage_queued > 0
+    }
+
     fn enqueue(&mut self, sequence: Sequence, id: NonZeroU64, kind: Kind) {
+        if kind.lane() == Lane::Storage {
+            self.storage_queued = self.storage_queued.saturating_add(1);
+        }
         if let Some(peer) = self.peers.get_mut(&id) {
             match kind {
                 Kind::Execute | Kind::Read => {
@@ -441,6 +464,9 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 }
                 Kind::Write | Kind::Begin { .. } => {
                     peer.storage.insert(sequence);
+                }
+                Kind::Local => {
+                    peer.local.insert(sequence);
                 }
                 Kind::Transaction { .. } | Kind::ReadTransaction { .. } => (),
             }
@@ -453,6 +479,9 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
     }
 
     fn dequeue(&mut self, sequence: Sequence, id: NonZeroU64, kind: Kind) {
+        if kind.lane() == Lane::Storage {
+            self.storage_queued = self.storage_queued.saturating_sub(1);
+        }
         if let Some(peer) = self.peers.get_mut(&id) {
             match kind {
                 Kind::Execute | Kind::Read => {
@@ -460,6 +489,9 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 }
                 Kind::Write | Kind::Begin { .. } => {
                     peer.storage.remove(&sequence);
+                }
+                Kind::Local => {
+                    peer.local.remove(&sequence);
                 }
                 Kind::Transaction { .. } | Kind::ReadTransaction { .. } => (),
             }
@@ -517,6 +549,14 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             self.storage.extend(storage);
             peer.ready_storage = storage;
         }
+        let local = ready(&peer.local);
+        if local != peer.ready_local {
+            if let Some(old) = peer.ready_local {
+                self.local.remove(&old);
+            }
+            self.local.extend(local);
+            peer.ready_local = local;
+        }
         let read = ready(&peer.reads);
         if read != peer.ready_read {
             if let Some(old) = peer.ready_read {
@@ -560,6 +600,11 @@ mod tests {
 
     fn next(table: &mut Table, lane: Lane) -> Option<u64> {
         table.next(lane).map(|start| start.payload)
+    }
+
+    fn end_ids(table: &mut Table, key: u64) -> Vec<u64> {
+        let ended = table.end_transaction(id(key));
+        ended.into_iter().map(|(_, payload)| payload).collect()
     }
 
     fn finish(table: &mut Table, sequence: u64) {
@@ -855,6 +900,7 @@ mod tests {
                 }
                 return jobs
                     .filter(|job| match self.holder {
+                        _ if job.kind == Kind::Local => self.ready(job),
                         Some(key) => !job.running && job.kind.key() == Some(key),
                         None => {
                             matches!(job.kind, Kind::Write | Kind::Begin { .. }) && self.ready(job)
@@ -942,6 +988,35 @@ mod tests {
     }
 
     #[test]
+    fn a_local_job_runs_while_a_transaction_holds_the_lock() {
+        let mut table = Table::new(4);
+        submit(&mut table, 1, 1, 1, begin(1));
+        assert_eq!(next(&mut table, Lane::Storage), Some(1));
+        finish(&mut table, 1);
+        submit(&mut table, 2, 2, 2, Kind::Write);
+        submit(&mut table, 3, 3, 3, Kind::Local);
+        submit(&mut table, 4, 2, 2, Kind::Local);
+        assert_eq!(next(&mut table, Lane::Storage), Some(3));
+        finish(&mut table, 3);
+        // The write of peer 2 waits for the lock, and its `Local` job for that write.
+        assert_eq!(next(&mut table, Lane::Storage), None);
+        assert!(table.lock_waiting());
+        assert_eq!(end_ids(&mut table, 1), Vec::<u64>::new());
+        assert_eq!(next(&mut table, Lane::Storage), Some(2));
+        finish(&mut table, 2);
+        assert_eq!(next(&mut table, Lane::Storage), Some(4));
+    }
+
+    #[test]
+    fn no_job_waits_for_a_local_job() {
+        let mut table = Table::new(4);
+        submit(&mut table, 1, 1, 1, Kind::Local);
+        submit(&mut table, 2, 1, 1, Kind::Read);
+        assert_eq!(next(&mut table, Lane::Read), Some(2));
+        assert_eq!(next(&mut table, Lane::Storage), Some(1));
+    }
+
+    #[test]
     fn random_operations_match_the_model() {
         for seed in 1..=100_u64 {
             let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
@@ -975,12 +1050,13 @@ mod tests {
                         let peer = 1 + random.below(5);
                         let service = (peer % 3) as u8;
                         let key = peer * 10 + random.below(2);
-                        let kind = match random.below(6) {
+                        let kind = match random.below(7) {
                             0 => Kind::Execute,
                             1 => Kind::Read,
                             2 => Kind::Write,
                             3 => begin(key),
                             4 => statement(key),
+                            5 => Kind::Local,
                             _ => reading(key + 100),
                         };
                         submit(&mut table, sequence, peer, service, kind);
@@ -1084,6 +1160,8 @@ mod tests {
             }
             assert!(table.jobs.is_empty() && table.peers.is_empty() && table.keys.is_empty());
             assert!(table.storage.is_empty() && table.reads.is_empty());
+            assert!(table.local.is_empty());
+            assert!(!table.storage_waits());
             assert!(table.service_reads.is_empty() && table.holder.is_none());
         }
     }

@@ -441,11 +441,7 @@ impl Data {
                 return Ok(true);
             }
             if current && let Some(peer) = self.peers.get(&key) {
-                let deadline = until(Duration::from_secs(25))?;
-                match self
-                    .link
-                    .submit(*peer, Operation::Unwatch { watch }, deadline)
-                {
+                match self.link.submit(*peer, Operation::Unwatch { watch }, None) {
                     Ok(receipt) => {
                         self.jobs.insert(
                             receipt,
@@ -505,7 +501,7 @@ impl Data {
             DataOp::Data(op) => {
                 let initial_watch = matches!(&op, Operation::Watch { .. });
                 (
-                    self.link.submit(peer, op, call.deadline)?,
+                    self.link.submit(peer, op, None)?,
                     Work::Client {
                         ticket: call.ticket,
                         initial_watch,
@@ -513,7 +509,7 @@ impl Data {
                 )
             }
             DataOp::Tool(op) => (
-                self.link.submit_tool(peer, op, call.deadline)?,
+                self.link.submit_tool(peer, op, None)?,
                 Work::Tool {
                     ticket: call.ticket,
                 },

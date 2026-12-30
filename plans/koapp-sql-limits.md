@@ -201,7 +201,10 @@ carry the ended handle; with an inherited transaction they use that one.
   commit. Document this.
 
 **Checkpoints.** Only the storage thread checkpoints, as its own job
-between other jobs. All connections have `wal_autocheckpoint=0`, and to
+between other jobs. With more than 1,000 pages in the WAL, run it when no
+other job waits; above 16,384 pages (64 MiB), run it also when jobs wait.
+A commit of 512 rows with random keys and one index writes 1,100 to 1,450
+pages, so a checkpoint after each such commit would delay the next one. All connections have `wal_autocheckpoint=0`, and to
 close a reader does not checkpoint. `RESTART` waits for readers and for a
 transaction. Run it only when none is open, else `PASSIVE`, and read the
 busy column of the result: the statement itself succeeds. Overlapping
@@ -355,14 +358,33 @@ error; `WatchStats` counts it.
 1. Link thread, read pool, checkpoints, cancel flag, several jobs on the
    link, ping, text of errors. Remove the time limits. Apart from the
    error text and `expired`, the wire to the apps does not change.
-   - 1a, new files: cancel flag, scheduler, readers, error text.
-   - 1b, link thread, several jobs on the link, `go`, ping, cancel of a
-     running job. All SQL stays on the storage thread and keeps its time
-     budgets, so this part does not need the upgrade of SQLite.
-   - 1c, readers and checkpoints; no time budgets. After the upgrade of
-     SQLite and stage A of broker-storage-mgr.
-   - 1d, the queue for write transactions, `readOnly`, `expired` and the
-     SDK. After the "has written" flag of broker-core-mgr.
+   - 1a, 1b: done. Cancel flag, scheduler, link thread, several jobs on
+     the link, `go`, ping, cancel of a running job.
+   - 1c, readers and checkpoints; no time limits for statements outside of
+     transactions. It merges after the upgrade of SQLite. It comes before
+     1d: without readers, each plain read and each watch would wait for the
+     write lock of an open transaction.
+     A statement reports after its prepare, before its first step, if it
+     only reads. A batch only reads if each of its statements does.
+     `changes()`, `total_changes()` and `last_insert_rowid()` are values of
+     one connection, so they can be wrong without an error.
+     `total_changes()` is refused everywhere: it counts the writes of the
+     broker and of other apps. The other two are valid only after a write
+     statement of the same batch or transaction, also if that statement
+     changed no row: record that `readonly()` was false, do not use the
+     has-written flag of the capture. A single `execute` outside of a
+     transaction and a watch refuse them. The error names `RETURNING`, a
+     batch and `transact()`. The authorizer finds the names, but not in a
+     trigger of the change capture. Test the two with an active watch
+     against a plain connection.
+   - 1d, the queue for write transactions, `expired`, `readOnly`, and the
+     SDK. No time limits for transactions and calls. A transaction that
+     waits for the lock must not end by a timer of Tools or of the SDK.
+   - 1e, the text of SQL errors on the wire. `define` already names each
+     `CHECK` `service.table.field`. The name gives the field, not the rule
+     that failed. A table name contains a dot, so split from the right.
+     For a refused row id, broker-storage-mgr supplies one call that
+     returns the finished text.
 2. Exact start, seeds in portions, watch counts. ivm-sql-mgr builds the
    registry side, broker-core-mgr the old values and the recorded columns.
 3. Parts, windows and temporary files. Remove the row, cell and value

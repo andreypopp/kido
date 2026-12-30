@@ -17,10 +17,13 @@ use ko_wire::protocol::tools::data::{Operation, Watch};
 
 use super::child::{FromStorage, ToStorage, UNSENT, Work, error};
 use super::frame::{Input, Output};
-use super::{Failure, Reply, Request, TxOp, invalid};
+use super::known::Known;
+use super::read::{self, Read, Readers};
+use super::{Failure, Reply, Request, ToolOp, TxOp, invalid};
 use crate::ipc::record;
 use crate::storage::cancel::Cancel;
-use crate::storage::worker::{self, schedule};
+use crate::storage::checkpoint::{Gate, Gauge};
+use crate::storage::worker::{self, schedule, threads::Outcome};
 use schedule::{Cancelled, Kind, Lane, Owner, Schedule};
 
 /// Records that one turn reads from the data socket.
@@ -35,6 +38,16 @@ struct Running {
     /// `None` for a record of the control socket.
     sequence: Option<NonZeroU64>,
     key: Option<NonZeroU64>,
+    cancel: Cancel,
+}
+
+/// A job on a read thread.
+#[derive(Debug)]
+struct Reading {
+    /// The statement texts of the job.
+    texts: Vec<String>,
+    start: Instant,
+    sequence: NonZeroU64,
     cancel: Cancel,
 }
 
@@ -69,10 +82,17 @@ pub(in crate::storage::worker) struct Relay<'a> {
     control_previous: Option<NonZeroU64>,
     previous: Option<NonZeroU64>,
     prepared: BTreeMap<NonZeroU64, Work>,
-    schedule: Schedule<(), Work>,
+    /// Its services are the names of the apps, which take turns for the readers.
+    schedule: Schedule<String, Work>,
     order: u64,
     queued: BTreeMap<NonZeroU64, Queued>,
     running: Option<Running>,
+    readers: Readers,
+    /// The jobs on read threads, by their order.
+    reading: BTreeMap<NonZeroU64, Reading>,
+    gauge: Arc<Gauge>,
+    gate: Gate,
+    known: Known,
     /// Unfinished transaction jobs of each key that are in the schedule.
     keys: BTreeMap<NonZeroU64, usize>,
     rollbacks: BTreeSet<NonZeroU64>,
@@ -87,9 +107,9 @@ impl<'a> Relay<'a> {
         record_timeout: Duration,
         storage: Sender<ToStorage>,
         replies: Receiver<FromStorage>,
-        wake: Arc<Wake>,
-        unsent: Arc<AtomicUsize>,
+        (wake, unsent): (Arc<Wake>, Arc<AtomicUsize>),
         stop: Cancel,
+        (readers, gauge): (Readers, Arc<Gauge>),
     ) -> Self {
         Self {
             control,
@@ -110,7 +130,12 @@ impl<'a> Relay<'a> {
             control_previous: None,
             previous: None,
             prepared: BTreeMap::new(),
-            schedule: Schedule::new(0),
+            schedule: Schedule::new(readers.maximum()),
+            readers,
+            reading: BTreeMap::new(),
+            gauge,
+            gate: Gate::default(),
+            known: Known::default(),
             order: 0,
             queued: BTreeMap::new(),
             running: None,
@@ -129,7 +154,9 @@ impl<'a> Relay<'a> {
             running.cancel.cancel();
         }
         self.stop.cancel();
-        result
+        // The last checkpoint needs that no read connection is open.
+        let stopped = self.readers.stop();
+        result.and_then(|closed| stopped.map(|()| closed))
     }
 
     fn serve(&mut self) -> io::Result<bool> {
@@ -147,6 +174,14 @@ impl<'a> Relay<'a> {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ok(false),
                 }
+            }
+            for order in self.readers.take_reading() {
+                if self.reading.contains_key(&order) {
+                    self.schedule.classified(order);
+                }
+            }
+            while let Some((order, outcome)) = self.readers.take() {
+                self.read(order, outcome)?;
             }
             let now = Instant::now();
             if [self.output_end, self.control_end, self.input.deadline()]
@@ -176,6 +211,7 @@ impl<'a> Relay<'a> {
                 self.control_end,
                 self.input.deadline(),
                 buffered,
+                self.gate.deadline(),
             ]
             .into_iter()
             .flatten()
@@ -338,6 +374,38 @@ impl<'a> Relay<'a> {
         Ok(())
     }
 
+    fn kind(&mut self, work: &Work) -> Kind {
+        match work {
+            Work::Job {
+                op: Operation::Execute { .. } | Operation::ExecuteBatch { .. },
+                ..
+            } => {
+                // `None`: at least one text is not known, and none is known to write.
+                let mut writes = Some(false);
+                for text in texts(work) {
+                    match self.known.writes(text) {
+                        Some(true) => return Kind::Write,
+                        Some(false) => (),
+                        None => writes = None,
+                    }
+                }
+                match writes {
+                    Some(_) => Kind::Read,
+                    None => Kind::Execute,
+                }
+            }
+            Work::Job {
+                op: Operation::Watch { .. } | Operation::Next { .. },
+                ..
+            }
+            | Work::Tool {
+                op: ToolOp::Search { .. } | ToolOp::Describe { .. },
+                ..
+            } => Kind::Local,
+            _ => Kind::Write,
+        }
+    }
+
     fn submit(&mut self, peer: NonZeroU64, work: Work) -> io::Result<()> {
         let order = self
             .order
@@ -345,7 +413,12 @@ impl<'a> Relay<'a> {
             .and_then(NonZeroU64::new)
             .ok_or_else(invalid)?;
         self.order = order.get();
-        let owner = Owner { peer, service: () };
+        let service = match &work {
+            Work::Job { actor, .. } | Work::Tool { actor, .. } => actor.name.as_ref().to_owned(),
+            // These run on the storage thread, which has no turns.
+            Work::Tx { .. } | Work::Catalog(_) => String::new(),
+        };
+        let owner = Owner { peer, service };
         if let Some((sequence, transaction)) = identity(&work) {
             let next = match &work {
                 Work::Job {
@@ -369,8 +442,9 @@ impl<'a> Relay<'a> {
                 self.rollbacks.insert(order);
             }
         }
+        let kind = self.kind(&work);
         self.schedule
-            .submit(order, owner, Kind::Write, work)
+            .submit(order, owner, kind, work)
             .map_err(|_| invalid())
     }
 
@@ -416,25 +490,82 @@ impl<'a> Relay<'a> {
     }
 
     fn dispatch(&mut self) -> io::Result<()> {
-        if self.running.is_some()
-            || (self.unsent.load(Ordering::SeqCst) > self.limit && self.rollbacks.is_empty())
+        let full = self.unsent.load(Ordering::SeqCst) > self.limit;
+        if self.running.is_none()
+            && (!full || !self.rollbacks.is_empty())
+            && let Some(start) = self.schedule.next(Lane::Storage)
         {
-            return Ok(());
+            self.running = Some(Running {
+                order: start.sequence,
+                sequence: identity(&start.payload).map(|(sequence, _)| sequence),
+                key: match &start.payload {
+                    Work::Tx { key, .. } => Some(*key),
+                    _ => None,
+                },
+                cancel: start.cancel.clone(),
+            });
+            self.rollbacks.remove(&start.sequence);
+            self.gauge
+                .queued
+                .store(self.schedule.storage_waits(), Ordering::SeqCst);
+            self.tell(ToStorage::Queued(start.payload, start.cancel))?;
         }
-        let Some(start) = self.schedule.next(Lane::Storage) else {
-            return Ok(());
+        self.gauge
+            .queued
+            .store(self.schedule.storage_waits(), Ordering::SeqCst);
+        while !full
+            && self.gate.open(Instant::now())
+            && let Some(start) = self.schedule.next(Lane::Read)
+        {
+            let (sequence, _) = identity(&start.payload).ok_or_else(invalid)?;
+            let reading = Reading {
+                texts: texts(&start.payload).map(str::to_owned).collect(),
+                start: Instant::now(),
+                sequence,
+                cancel: start.cancel.clone(),
+            };
+            self.reading.insert(start.sequence, reading);
+            self.gauge.running.fetch_add(1, Ordering::SeqCst);
+            self.readers
+                .start(start.sequence, start.cancel, start.payload);
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, order: NonZeroU64, outcome: Outcome<Read>) -> io::Result<()> {
+        let job = self.reading.remove(&order).ok_or_else(invalid)?;
+        self.gauge.running.fetch_sub(1, Ordering::SeqCst);
+        if self.gauge.wanted.load(Ordering::SeqCst) {
+            self.tell(ToStorage::ReadEnded)?;
+        }
+        let output = match outcome {
+            Outcome::Done(Read::Rows(output)) => {
+                for text in &job.texts {
+                    self.known.record(text, false);
+                }
+                output
+            }
+            Outcome::Done(Read::Failed(output)) => output,
+            Outcome::Done(Read::Writes(work)) if !job.cancel.is_cancelled() => {
+                // Which statement of a batch wrote is not known.
+                if let [text] = job.texts.as_slice() {
+                    self.known.record(text, true);
+                }
+                self.schedule.move_to_storage(order, work);
+                return Ok(());
+            }
+            Outcome::Done(Read::Writes(_)) => error(job.sequence, Failure::Cancelled)?,
+            Outcome::Done(Read::Fatal(error)) => return Err(error),
+            Outcome::Open(error) if read::can_retry(&error) => read::refused(job.sequence)?,
+            Outcome::Open(error) => return Err(error),
+            Outcome::Panicked => return Err(io::Error::other("a read thread panicked")),
+            Outcome::Returned(..) => return Err(invalid()),
         };
-        self.running = Some(Running {
-            order: start.sequence,
-            sequence: identity(&start.payload).map(|(sequence, _)| sequence),
-            key: match &start.payload {
-                Work::Tx { key, .. } => Some(*key),
-                _ => None,
-            },
-            cancel: start.cancel.clone(),
-        });
-        self.rollbacks.remove(&start.sequence);
-        self.tell(ToStorage::Queued(start.payload, start.cancel))
+        self.unsent.fetch_add(output.len(), Ordering::SeqCst);
+        self.output.push_back(output);
+        self.schedule.finish(order);
+        self.queued.remove(&job.sequence);
+        Ok(())
     }
 
     fn reply(&mut self, reply: FromStorage) -> io::Result<()> {
@@ -461,6 +592,14 @@ impl<'a> Relay<'a> {
                 self.control_output = record(&reply)?;
                 self.control_end = Some(super::super::until(self.record_timeout)?);
             }
+            FromStorage::Hold => {
+                let oldest = self.reading.values().map(|job| job.start).min();
+                self.gate.request(Instant::now(), oldest);
+                if self.reading.is_empty() {
+                    self.tell(ToStorage::ReadEnded)?;
+                }
+            }
+            FromStorage::Release => self.gate.release(),
             FromStorage::Done => {
                 let job = self.running.take().ok_or_else(invalid)?;
                 self.schedule.finish(job.order);
@@ -513,6 +652,24 @@ impl<'a> Relay<'a> {
     }
 }
 
+/// The statement texts of an `Execute` or a batch.
+fn texts(work: &Work) -> impl Iterator<Item = &str> {
+    let (one, many) = match work {
+        Work::Job {
+            op: Operation::Execute { statement },
+            ..
+        } => (Some(statement), None),
+        Work::Job {
+            op: Operation::ExecuteBatch { statements },
+            ..
+        } => (None, Some(statements)),
+        _ => (None, None),
+    };
+    one.into_iter()
+        .chain(many.into_iter().flatten())
+        .map(|statement| statement.sql.as_str())
+}
+
 /// The protocol sequence of a job of the data socket, and whether it is a transaction job.
 fn identity(work: &Work) -> Option<(NonZeroU64, bool)> {
     match work {
@@ -534,12 +691,13 @@ mod tests {
         self,
         tools::{
             Service,
-            data::{Outcome, Statement, Version},
+            data::{Cell, Outcome, RowCount, Statement, Version},
         },
     };
     use serde::{Serialize, de::DeserializeOwned};
 
     use super::*;
+    use crate::storage::checkpoint;
     use crate::storage::tests::{Project, start_worker};
 
     const ENDLESS: &str =
@@ -586,7 +744,10 @@ mod tests {
 
     impl Worker {
         fn open() -> Self {
-            let project = Project::new();
+            Self::start(Project::new())
+        }
+
+        fn start(project: Project) -> Self {
             let (control, data, thread) =
                 start_worker(project.session_lock(), Duration::from_secs(5));
             data.set_read_timeout(Some(Duration::from_secs(10)))
@@ -706,6 +867,39 @@ mod tests {
         fn dispatched(&mut self, sql: &str) {
             self.ping();
             super::super::probe::wait(sql);
+        }
+
+        /// The result or the failure of each of `count` jobs.
+        fn replies(&mut self, count: usize) -> BTreeMap<NonZeroU64, Result<Outcome, Failure>> {
+            (0..count)
+                .map(|_| match read::<Reply>(&mut self.data) {
+                    Reply::Result { sequence, outcome } => (sequence, Ok(outcome)),
+                    Reply::Error { sequence, kind } => (sequence, Err(kind)),
+                    reply => panic!("{reply:?}"),
+                })
+                .collect()
+        }
+
+        fn result(&mut self, sequence: NonZeroU64) -> Result<Outcome, Failure> {
+            self.replies(1).remove(&sequence).unwrap()
+        }
+
+        /// A read that only a cancel ends, and that runs when this returns.
+        fn endless(&mut self, peer: u64, name: &str) -> NonZeroU64 {
+            let sql = format!("{ENDLESS} /* {name} */");
+            let job = self.run(peer, statement(&sql));
+            self.dispatched(&sql);
+            job
+        }
+
+        /// A write that only a cancel ends, and that runs when this returns.
+        fn endless_write(&mut self, peer: u64, name: &str) -> NonZeroU64 {
+            let sql = format!(
+                r#"INSERT INTO "example.item" WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT '{name}' FROM c WHERE x < 0"#
+            );
+            let job = self.run(peer, statement(&sql));
+            super::super::probe::wait(&format!("write {sql}"));
+            job
         }
 
         fn close(mut self) {
@@ -879,9 +1073,9 @@ mod tests {
             Duration::from_secs(5),
             to_storage,
             replies,
-            Arc::clone(&wake),
-            Arc::clone(&unsent),
+            (Arc::clone(&wake), Arc::clone(&unsent)),
             Cancel::new(),
+            (Readers::unused(Arc::clone(&wake)), Arc::default()),
         );
         relay.limit = 0;
         std::thread::scope(|scope| {
@@ -895,7 +1089,12 @@ mod tests {
                         sequence,
                         peer: number(1),
                         actor: actor.clone(),
-                        op: statement("SELECT 1"),
+                        op: Operation::Watch {
+                            statement: Statement {
+                                sql: "SELECT 1".to_owned(),
+                                params: Vec::new(),
+                            },
+                        },
                     },
                 );
                 write(&peer, &Request::Go { sequence });
@@ -957,9 +1156,7 @@ mod tests {
     fn an_unwatch_refuses_the_queued_next_of_its_watch() {
         let mut worker = Worker::open();
         let (watch, version) = worker.watch(1);
-        let endless = format!("{ENDLESS} /* unwatch */");
-        let running = worker.run(2, statement(&endless));
-        worker.dispatched(&endless);
+        let running = worker.endless_write(2, "unwatch");
         let after = Some(version);
         let next = worker.run(1, Operation::Next { watch, after });
         let unwatch = worker.run(1, Operation::Unwatch { watch });
@@ -980,6 +1177,436 @@ mod tests {
         assert_eq!(cancelled, BTreeSet::from([next, running]));
         assert_eq!(done, BTreeSet::from([unwatch]));
         worker.close();
+    }
+
+    fn report(name: &str, value: Duration) {
+        writeln!(std::io::stderr(), "MEASURE {name}: {value:?}").unwrap();
+    }
+
+    #[test]
+    #[ignore = "a measurement, run by hand in a release build"]
+    fn measure_the_worker() {
+        const COUNT: u32 = 2000;
+        let mut worker = Worker::open();
+        let start = std::time::Instant::now();
+        for n in 0..COUNT {
+            worker.run(1, insert(n));
+            assert!(matches!(
+                read::<Reply>(&mut worker.data),
+                Reply::Result { .. }
+            ));
+        }
+        report("small INSERT", start.elapsed() / COUNT);
+        let point =
+            r#"SELECT id FROM "example.item" WHERE id = '00000000-0000-4000-8000-000000000001'"#;
+        let start = std::time::Instant::now();
+        for _ in 0..COUNT {
+            worker.run(1, statement(point));
+            assert!(matches!(
+                read::<Reply>(&mut worker.data),
+                Reply::Result { .. }
+            ));
+        }
+        report("point SELECT", start.elapsed() / COUNT);
+        let count = |rows: u64| {
+            statement(&format!(
+                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {rows}) SELECT count(*) AS n FROM c"
+            ))
+        };
+        let mut rows = 100_000;
+        let elapsed = loop {
+            let start = std::time::Instant::now();
+            worker.run(1, count(rows));
+            assert!(matches!(
+                read::<Reply>(&mut worker.data),
+                Reply::Result { .. }
+            ));
+            let elapsed = start.elapsed();
+            if elapsed > Duration::from_millis(150) {
+                break elapsed;
+            }
+            rows = rows * 3 / 2;
+        };
+        report("one long read", elapsed);
+        let start = std::time::Instant::now();
+        for peer in 1..=8 {
+            worker.run(peer, count(rows));
+        }
+        for _ in 0..8 {
+            assert!(matches!(
+                read::<Reply>(&mut worker.data),
+                Reply::Result { .. }
+            ));
+        }
+        report("8 parallel long reads, 8 connections", start.elapsed());
+        // The text is known now, so the reads of one connection do not wait for each other.
+        let start = std::time::Instant::now();
+        worker.run(1, count(rows));
+        worker.result(number(worker.sequence)).unwrap();
+        let first = std::time::Instant::now();
+        for _ in 0..8 {
+            worker.run(1, count(rows));
+        }
+        worker.replies(8);
+        report("one long read of a known text", first - start);
+        report("8 parallel long reads, 1 connection", first.elapsed());
+        let row = |n: u32| Operation::Execute {
+            statement: Statement {
+                sql: r#"INSERT INTO "example.item" VALUES ($1)"#.to_owned(),
+                params: vec![Cell::Text { value: id_of(n) }],
+            },
+        };
+        let start = std::time::Instant::now();
+        for n in 0..COUNT {
+            worker.run(1, row(COUNT + n));
+            assert!(matches!(
+                read::<Reply>(&mut worker.data),
+                Reply::Result { .. }
+            ));
+        }
+        report("small INSERT with a parameter", start.elapsed() / COUNT);
+        worker.close();
+    }
+
+    const ITEMS: &str = r#"SELECT id FROM "example.item""#;
+
+    fn rows_of(outcome: Result<Outcome, Failure>) -> usize {
+        let Ok(Outcome::Executed { result }) = outcome else {
+            panic!("{outcome:?}")
+        };
+        result.rows.len()
+    }
+
+    fn batch(statements: &[&str]) -> Operation {
+        Operation::ExecuteBatch {
+            statements: statements
+                .iter()
+                .map(|sql| Statement {
+                    sql: (*sql).to_owned(),
+                    params: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn count_of(n: u32) -> RowCount {
+        RowCount::try_from(n.to_string()).unwrap()
+    }
+
+    fn id_of(n: u32) -> String {
+        format!("00000000-0000-4000-8000-{n:012}")
+    }
+
+    #[test]
+    fn a_long_read_does_not_stop_reads_writes_or_cancels_of_others() {
+        let mut worker = Worker::open();
+        let long = worker.endless(1, "long");
+        let write = worker.run(2, insert(1));
+        assert!(worker.result(write).is_ok());
+        let read = worker.run(3, statement(ITEMS));
+        assert_eq!(rows_of(worker.result(read)), 1);
+        let other = worker.endless(4, "other");
+        worker.send(&Request::Cancel { target: other });
+        assert_eq!(worker.result(other), Err(Failure::Cancelled));
+        worker.send(&Request::Cancel { target: long });
+        assert_eq!(worker.result(long), Err(Failure::Cancelled));
+        worker.close();
+    }
+
+    #[test]
+    fn a_read_starts_after_the_earlier_writes_of_its_connection() {
+        let mut worker = Worker::open();
+        for n in 1..=50 {
+            let write = worker.run(1, insert(n));
+            let read = worker.run(1, statement(ITEMS));
+            let mut replies = worker.replies(2);
+            assert!(replies.remove(&write).unwrap().is_ok());
+            assert_eq!(rows_of(replies.remove(&read).unwrap()), n as usize);
+        }
+        let values = format!(r#"INSERT INTO "example.item" VALUES ('{}')"#, id_of(51));
+        let write = worker.run(1, batch(&[&values]));
+        let read = worker.run(1, statement(ITEMS));
+        let mut replies = worker.replies(2);
+        assert!(replies.remove(&write).unwrap().is_ok());
+        assert_eq!(rows_of(replies.remove(&read).unwrap()), 51);
+        // Another connection, after the reply of the write.
+        let write = worker.run(1, insert(52));
+        assert!(worker.result(write).is_ok());
+        let read = worker.run(2, statement(ITEMS));
+        assert_eq!(rows_of(worker.result(read)), 52);
+        worker.close();
+    }
+
+    #[test]
+    fn statements_that_write_run_once_on_the_storage_thread() {
+        let mut worker = Worker::open();
+        let returning = format!(
+            r#"INSERT INTO "example.item" VALUES ('{}') RETURNING id"#,
+            id_of(1)
+        );
+        let job = worker.run(1, statement(&returning));
+        assert_eq!(rows_of(worker.result(job)), 1);
+        let second = format!(r#"INSERT INTO "example.item" VALUES ('{}')"#, id_of(2));
+        let job = worker.run(1, batch(&[ITEMS, &second]));
+        let Ok(Outcome::Batch { results }) = worker.result(job) else {
+            panic!("expected a batch")
+        };
+        assert_eq!(results[0].rows.len(), 1);
+        assert_eq!(results[1].row_count, count_of(1));
+        let none = r#"UPDATE "example.item" SET id = id WHERE id = 'none'"#;
+        let job = worker.run(1, statement(none));
+        assert!(matches!(
+            worker.result(job),
+            Ok(Outcome::Executed { result }) if result.row_count == count_of(0)
+        ));
+        assert_eq!(worker.rows(), 2);
+        worker.close();
+    }
+
+    #[test]
+    fn a_reader_is_not_a_way_around_a_check() {
+        let mut worker = Worker::open();
+        for sql in [
+            "SELECT * FROM koapp_services",
+            "SELECT * FROM sqlite_schema",
+            "SELECT load_extension('x')",
+            "PRAGMA query_only = OFF",
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+            "ATTACH 'x' AS y",
+            "BEGIN",
+        ] {
+            let job = worker.run(1, statement(sql));
+            assert!(
+                matches!(worker.result(job), Err(Failure::Refused | Failure::Invalid)),
+                "{sql}"
+            );
+        }
+        let pragma = batch(&[
+            "SELECT 1",
+            "PRAGMA query_only = OFF",
+            "DELETE FROM koapp_services",
+        ]);
+        let job = worker.run(1, pragma);
+        assert!(worker.result(job).is_err());
+        worker.close();
+    }
+
+    #[test]
+    fn a_statement_without_a_time_limit_runs_to_its_end() {
+        let mut worker = Worker::open();
+        worker
+            .data
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        let count = |rows: u64| {
+            statement(&format!(
+                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {rows}) SELECT count(*) AS n FROM c"
+            ))
+        };
+        // Longer than the old limit of 2 s.
+        let mut rows = 1_000_000;
+        loop {
+            let start = std::time::Instant::now();
+            let job = worker.run(1, count(rows));
+            assert!(worker.result(job).is_ok());
+            if start.elapsed() > Duration::from_millis(2100) {
+                break;
+            }
+            rows *= 2;
+        }
+        worker.close();
+    }
+
+    #[test]
+    fn retire_and_eof_end_running_queued_and_moved_jobs() {
+        let mut worker = Worker::open();
+        worker.learn("retired");
+        let reading = worker.run(1, counting("retired", i64::MAX));
+        super::super::probe::wait(&counting_sql("retired"));
+        let writing = worker.endless_write(1, "retired write");
+        // It waits for the write before it.
+        let queued = worker.run(1, insert(1));
+        worker.send(&Request::Retire { peer: number(1) });
+        let replies = worker.replies(3);
+        for job in [reading, writing, queued] {
+            assert_eq!(replies[&job], Err(Failure::Cancelled));
+        }
+        // A write that runs long, so it moved from its reader.
+        let moved = worker.endless_write(2, "moved");
+        worker.send(&Request::Cancel { target: moved });
+        assert_eq!(worker.result(moved), Err(Failure::Cancelled));
+        assert_eq!(worker.rows(), 0);
+        worker.endless(3, "eof");
+        ends_fast_at_eof(worker, true);
+    }
+
+    #[test]
+    fn many_long_reads_of_one_service_leave_a_reader_for_another() {
+        let mut worker = Worker::open();
+        write(
+            &worker.control,
+            &worker::Request::Enroll {
+                sequence: number(2),
+                name: "other".to_owned().try_into().unwrap(),
+                secret: "2".repeat(64).try_into().unwrap(),
+                title: None,
+                description: None,
+            },
+        );
+        let worker::Reply::Accepted { service, .. } = read(&mut worker.control) else {
+            panic!("expected acceptance")
+        };
+        for peer in 1..=100 {
+            let sql = format!("{ENDLESS} /* many {peer} */");
+            worker.run(peer, statement(&sql));
+        }
+        let first = std::mem::replace(&mut worker.actor, service);
+        let job = worker.run(200, statement("SELECT 1"));
+        assert!(worker.result(job).is_ok());
+        worker.actor = first;
+        ends_fast_at_eof(worker, true);
+    }
+
+    /// Counts to `$1`: one text for a short read and for one that only a cancel ends.
+    fn counting(name: &str, to: i64) -> Operation {
+        Operation::Execute {
+            statement: Statement {
+                sql: counting_sql(name),
+                params: vec![Cell::Integer {
+                    value: to.to_string().try_into().unwrap(),
+                }],
+            },
+        }
+    }
+
+    fn counting_sql(name: &str) -> String {
+        format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < $1) SELECT count(*) AS n FROM c /* {name} */"
+        )
+    }
+
+    impl Worker {
+        /// Runs the short form once, so that the link knows that the text reads.
+        fn learn(&mut self, name: &str) {
+            let job = self.run(1, counting(name, 1));
+            assert!(self.result(job).is_ok());
+            super::super::probe::wait(&counting_sql(name));
+        }
+    }
+
+    #[test]
+    fn known_reads_of_one_connection_run_at_the_same_time() {
+        let mut worker = Worker::open();
+        worker.learn("together");
+        // The last reader is for another service.
+        let readers = std::thread::available_parallelism().map_or(4, |count| count.get().max(4));
+        let together = 8.min(readers - 1);
+        let jobs: Vec<_> = (0..8)
+            .map(|_| worker.run(1, counting("together", i64::MAX)))
+            .collect();
+        super::super::probe::wait_for(&counting_sql("together"), together);
+        for job in &jobs {
+            worker.send(&Request::Cancel { target: *job });
+        }
+        let replies = worker.replies(8);
+        assert!(
+            jobs.iter()
+                .all(|job| replies[job] == Err(Failure::Cancelled))
+        );
+        worker.close();
+    }
+
+    #[test]
+    fn a_long_known_read_holds_back_nothing_on_its_connection() {
+        let mut worker = Worker::open();
+        worker.learn("alone");
+        let long = worker.run(1, counting("alone", i64::MAX));
+        super::super::probe::wait(&counting_sql("alone"));
+        let short = worker.run(1, counting("alone", 1));
+        assert!(worker.result(short).is_ok());
+        let write = worker.run(1, insert(1));
+        assert!(worker.result(write).is_ok());
+        let read = worker.run(1, statement(ITEMS));
+        assert_eq!(rows_of(worker.result(read)), 1);
+        worker.send(&Request::Cancel { target: long });
+        assert_eq!(worker.result(long), Err(Failure::Cancelled));
+        worker.close();
+    }
+
+    #[test]
+    fn writes_with_reads_beside_them_keep_the_wal_small() {
+        let project = Project::new();
+        let limits = checkpoint::Limits {
+            due: 32,
+            urgent: 64,
+            force: 256,
+        };
+        checkpoint::injected::set(project.state(), limits);
+        let mut worker = Worker::start(project);
+        worker.learn("beside");
+        for n in 0..300 {
+            let read = worker.run(2, counting("beside", 1000));
+            let write = worker.run(1, insert(n));
+            let replies = worker.replies(2);
+            assert!(replies[&read].is_ok() && replies[&write].is_ok());
+        }
+        let size = std::fs::metadata(worker.project.state().join("db-wal"))
+            .unwrap()
+            .len();
+        // Each insert writes at least two pages, so without a restart it has 600.
+        assert!(size < 200 * 4120, "{size}");
+        worker.close();
+    }
+
+    #[test]
+    fn a_reader_without_descriptors_gives_busy_and_the_worker_continues() {
+        let mut worker = Worker::open();
+        super::super::read::injected::fail_open(worker.project.state(), libc::EMFILE);
+        let job = worker.run(1, statement(ITEMS));
+        assert_eq!(worker.result(job), Err(Failure::Busy));
+        assert_eq!(worker.rows(), 0);
+        worker.close();
+    }
+
+    #[test]
+    fn a_queued_read_is_cancelled_while_the_others_run() {
+        let mut worker = Worker::open();
+        worker.learn("queued");
+        // One service takes all readers but the last.
+        let readers = std::thread::available_parallelism().map_or(4, |count| count.get().max(4));
+        let running: Vec<_> = (1..readers)
+            .map(|peer| worker.run(peer as u64, counting("queued", i64::MAX)))
+            .collect();
+        super::super::probe::wait_for(&counting_sql("queued"), readers - 1);
+        let queued = worker.run(500, counting("queued", 1));
+        worker.send(&Request::Cancel { target: queued });
+        assert_eq!(worker.result(queued), Err(Failure::Cancelled));
+        for job in &running {
+            worker.send(&Request::Cancel { target: *job });
+        }
+        worker.replies(running.len());
+        worker.close();
+    }
+
+    #[test]
+    fn no_read_thread_or_connection_is_left_after_close() {
+        let mut worker = Worker::open();
+        worker.learn("left");
+        let jobs: Vec<_> = (1..=8)
+            .map(|peer| worker.run(peer, counting("left", 10_000)))
+            .collect();
+        worker.replies(jobs.len());
+        let state = worker.project.state();
+        assert!(super::super::read::injected::holds_files(&state));
+        write(&worker.control, &worker::Request::Close {});
+        // A read connection that is still open would make the close of the database fail.
+        assert_eq!(
+            read::<worker::Reply>(&mut worker.control),
+            worker::Reply::Closed {}
+        );
+        worker.thread.take().unwrap().join().unwrap().unwrap();
+        assert!(!super::super::read::injected::holds_files(&state));
     }
 
     #[test]
@@ -1024,6 +1651,14 @@ mod tests {
         worker.run(1, statement("SELECT 1"));
         let error = worker.thread.take().unwrap().join().unwrap().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_panic_of_a_read_thread_ends_the_worker() {
+        let mut worker = Worker::open();
+        worker.run(1, statement(super::super::child::READ_PANIC));
+        let error = worker.thread.take().unwrap().join().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "a read thread panicked");
     }
 
     #[test]

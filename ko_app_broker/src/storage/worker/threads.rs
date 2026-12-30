@@ -15,7 +15,7 @@ use rusqlite::config::DbConfig;
 use super::super::cancel::Cancel;
 
 /// One job of a connection.
-pub(super) type Task<R> = Box<dyn FnOnce(&mut Connection, &Cancel) -> R + Send>;
+pub(in crate::storage::worker) type Task<R> = Box<dyn FnOnce(&mut Connection, &Cancel) -> R + Send>;
 
 type Open = dyn Fn() -> io::Result<Connection> + Send + Sync;
 
@@ -25,10 +25,13 @@ enum Work<R> {
 }
 
 #[derive(Debug)]
-pub(super) enum Outcome<R> {
+pub(in crate::storage::worker) enum Outcome<R> {
     Done(R),
     /// The result of `run_with`, with the connection of the job.
-    Returned(R, Connection),
+    Returned(
+        R,
+        #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1d"))] Connection,
+    ),
     Open(io::Error),
     Panicked,
 }
@@ -161,16 +164,16 @@ impl<R: Send + 'static> Shared<R> {
 }
 
 /// The pool of read connections. Each result calls `wake`.
-pub(super) struct Threads<R>(Arc<Shared<R>>);
+pub(in crate::storage::worker) struct Threads<R: Send + 'static>(Arc<Shared<R>>);
 
-impl<R> std::fmt::Debug for Threads<R> {
+impl<R: Send + 'static> std::fmt::Debug for Threads<R> {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.debug_struct("Threads").finish_non_exhaustive()
     }
 }
 
 impl<R: Send + 'static> Threads<R> {
-    pub(super) fn new(
+    pub(in crate::storage::worker) fn new(
         open: impl Fn() -> io::Result<Connection> + Send + Sync + 'static,
         wake: Arc<Wake>,
         maximum: usize,
@@ -195,7 +198,7 @@ impl<R: Send + 'static> Threads<R> {
     }
 
     /// Runs `work` on a connection of the pool. `id` differs from the id of each unfinished job.
-    pub(super) fn run(&self, id: NonZeroU64, cancel: Cancel, work: Task<R>) {
+    pub(in crate::storage::worker) fn run(&self, id: NonZeroU64, cancel: Cancel, work: Task<R>) {
         self.submit(Job {
             id,
             cancel,
@@ -204,6 +207,7 @@ impl<R: Send + 'static> Threads<R> {
     }
 
     /// Runs `work` on the connection of the job. A panic drops the connection.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1d"))]
     pub(super) fn run_with(
         &self,
         id: NonZeroU64,
@@ -218,12 +222,16 @@ impl<R: Send + 'static> Threads<R> {
         });
     }
 
-    pub(super) fn take(&self) -> Option<(NonZeroU64, Outcome<R>)> {
+    pub(in crate::storage::worker) fn take(&self) -> Option<(NonZeroU64, Outcome<R>)> {
         self.0.lock().results.pop_front()
     }
 
     /// Cancels all jobs, joins all threads and closes all connections.
-    pub(super) fn stop(self) -> io::Result<()> {
+    pub(in crate::storage::worker) fn stop(self) -> io::Result<()> {
+        self.halt()
+    }
+
+    fn halt(&self) -> io::Result<()> {
         let (pending, results, handles) = {
             let mut state = self.0.lock();
             state.stopping = true;
@@ -253,6 +261,12 @@ impl<R: Send + 'static> Threads<R> {
         self.0.start(&mut state);
         drop(state);
         self.0.work.notify_one();
+    }
+}
+
+impl<R: Send + 'static> Drop for Threads<R> {
+    fn drop(&mut self) {
+        let _ = self.halt();
     }
 }
 

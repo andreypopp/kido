@@ -28,7 +28,6 @@ pub(crate) struct DataCall {
     pub peer: PeerKey,
     pub actor: Service,
     pub op: DataOp,
-    pub deadline: Instant,
 }
 
 impl Tools {

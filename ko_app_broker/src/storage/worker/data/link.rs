@@ -53,7 +53,7 @@ struct Job {
     receipt: Receipt,
     expected: JobKind,
     /// The end of the wait for `go`.
-    deadline: Instant,
+    deadline: Option<Instant>,
     cancelled: bool,
     /// Zero after `Parked`.
     bytes: usize,
@@ -236,12 +236,12 @@ impl DataLink {
         &mut self,
         peer: PeerHandle,
         op: Operation,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> io::Result<Receipt> {
         let actor = self.peers.get(&peer).ok_or_else(invalid)?.clone();
         op.validate().map_err(|_| invalid())?;
         let expected = Expected::from(&op);
-        self.stage(JobKind::Data(peer, expected), deadline, |sequence| {
+        self.stage(JobKind::Data(peer, expected), deadline.into(), |sequence| {
             Request::Prepare {
                 sequence,
                 peer: peer.1,
@@ -255,7 +255,7 @@ impl DataLink {
         &mut self,
         peer: PeerHandle,
         op: ToolOp,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> io::Result<Receipt> {
         let actor = self.peers.get(&peer).ok_or_else(invalid)?.clone();
         let expected = match &op {
@@ -263,7 +263,7 @@ impl DataLink {
             ToolOp::Search { .. } => ToolExpected::Search,
             ToolOp::Describe { name } => ToolExpected::Describe(name.clone()),
         };
-        self.stage(JobKind::Tool(peer, expected), deadline, |sequence| {
+        self.stage(JobKind::Tool(peer, expected), deadline.into(), |sequence| {
             Request::PrepareTool {
                 sequence,
                 peer: peer.1,
@@ -291,7 +291,7 @@ impl DataLink {
             TxOp::Commit => (TxExpected::Commit, TxOp::Commit),
             TxOp::Rollback => (TxExpected::Rollback, TxOp::Rollback),
         };
-        self.stage(JobKind::Tx(key, expected), deadline, |sequence| {
+        self.stage(JobKind::Tx(key, expected), Some(deadline), |sequence| {
             Request::PrepareTx { sequence, key, op }
         })
     }
@@ -299,7 +299,7 @@ impl DataLink {
     fn stage(
         &mut self,
         expected: JobKind,
-        deadline: Instant,
+        deadline: Option<Instant>,
         request: impl FnOnce(NonZeroU64) -> Request,
     ) -> io::Result<Receipt> {
         let rollback = matches!(expected, JobKind::Tx(_, TxExpected::Rollback));
@@ -406,7 +406,7 @@ impl DataLink {
             .jobs
             .values()
             .filter(|job| !job.cancelled && matches!(job.state, State::Queued(_) | State::Prepared))
-            .map(|job| job.deadline)
+            .filter_map(|job| job.deadline)
             .min();
         let heartbeat = self
             .ping
@@ -544,7 +544,7 @@ impl DataLink {
             .values()
             .filter(|job| {
                 !job.cancelled
-                    && job.deadline <= now
+                    && job.deadline.is_some_and(|end| end <= now)
                     && matches!(job.state, State::Queued(_) | State::Prepared)
             })
             .map(|job| job.receipt)
@@ -670,10 +670,10 @@ impl DataLink {
                 continue;
             }
             let decision = verify(receipt)?;
-            let late = self
-                .jobs
-                .get(&receipt)
-                .is_none_or(|job| job.deadline <= Instant::now().max(now));
+            let late = self.jobs.get(&receipt).is_none_or(|job| {
+                job.deadline
+                    .is_some_and(|end| end <= Instant::now().max(now))
+            });
             match decision {
                 Dispatch::Pending if !late => {
                     waiting.insert(lane);

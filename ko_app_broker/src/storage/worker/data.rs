@@ -11,11 +11,14 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 mod child;
 mod frame;
 pub(in crate::storage) mod job;
+mod known;
 mod link;
+pub(in crate::storage) mod read;
 mod relay;
 
 pub(super) use child::Child;
 pub use link::{Completion, DataLink, Dispatch, PeerHandle, Receipt};
+pub(super) use read::Readers;
 pub(super) use relay::Relay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,29 +213,34 @@ mod tests {
     }
 }
 
-/// Tells a test that the storage thread starts the SQL of a statement.
+/// Tells a test that a thread starts the SQL of a statement.
 #[cfg(test)]
 pub(in crate::storage) mod probe {
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
     use std::sync::{Condvar, Mutex, PoisonError};
     use std::time::Duration;
 
-    static STARTED: (Mutex<BTreeSet<String>>, Condvar) =
-        (Mutex::new(BTreeSet::new()), Condvar::new());
+    static STARTED: (Mutex<BTreeMap<String, usize>>, Condvar) =
+        (Mutex::new(BTreeMap::new()), Condvar::new());
 
     pub(super) fn started(sql: &str) {
         let mut started = STARTED.0.lock().unwrap_or_else(PoisonError::into_inner);
-        started.insert(sql.to_owned());
+        let count = started.entry(sql.to_owned()).or_default();
+        *count = count.saturating_add(1);
         STARTED.1.notify_all();
     }
 
-    /// Each test uses a statement text of its own, and waits once for it.
+    /// Each test uses statement texts of its own.
     pub(in crate::storage) fn wait(sql: &str) {
+        wait_for(sql, 1);
+    }
+
+    pub(in crate::storage) fn wait_for(sql: &str, starts: usize) {
         let started = STARTED.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut started, timeout) = STARTED
             .1
             .wait_timeout_while(started, Duration::from_secs(5), |started| {
-                !started.contains(sql)
+                started.get(sql).is_none_or(|count| *count < starts)
             })
             .unwrap_or_else(PoisonError::into_inner);
         assert!(!timeout.timed_out(), "the statement did not start: {sql}");

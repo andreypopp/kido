@@ -18,7 +18,10 @@ use crate::storage::{
 use super::frame::Output;
 use super::{Failure, Reply, ToolOp, invalid};
 
+/// For the SQL of a watch.
 const BUDGET: Duration = Duration::from_secs(2);
+/// Only cancel and stop end such a statement. A century, as the budget is not optional.
+const UNLIMITED: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
 pub(in crate::storage) enum Rejection {
     Job(Failure),
@@ -52,7 +55,7 @@ pub(in crate::storage) fn verify(
     Ok(())
 }
 
-fn storage(error: Error) -> Rejection {
+pub(super) fn storage(error: Error) -> Rejection {
     match error.sqlite_error_code() {
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Rejection::Job(Failure::Busy),
         _ => Rejection::Fatal(sql_error(error)),
@@ -144,12 +147,30 @@ fn finish<T>(
     }
 }
 
-fn encode(sequence: NonZeroU64, outcome: Outcome) -> Work<Output> {
+pub(super) fn encode(sequence: NonZeroU64, outcome: Outcome) -> Work<Output> {
     outcome
         .validate()
         .map_err(|_| Rejection::Job(Failure::Refused))?;
     Output::record(&Reply::Result { sequence, outcome })
         .map_err(|_| Rejection::Job(Failure::Refused))
+}
+
+pub(super) fn executed(mut rows: Vec<sql::QueryResult>) -> Work<Outcome> {
+    let result = rows
+        .pop()
+        .ok_or_else(|| Rejection::Fatal(invalid()))?
+        .try_into()
+        .map_err(|_| Rejection::Job(Failure::Refused))?;
+    Ok(Outcome::Executed { result })
+}
+
+pub(super) fn batch(rows: Vec<sql::QueryResult>) -> Work<Outcome> {
+    let results = rows
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<Result<_, _>>()
+        .map_err(|_| Rejection::Job(Failure::Refused))?;
+    Ok(Outcome::Batch { results })
 }
 
 fn finish_write<T>(
@@ -187,7 +208,7 @@ fn sealed_output(
     outcome: impl FnOnce(Vec<sql::QueryResult>) -> Work<Outcome>,
 ) -> io::Result<Output> {
     let result = database.sealed_write(
-        BUDGET,
+        UNLIMITED,
         actor,
         registry,
         (sql::CapturePlan::default(), write),
@@ -223,14 +244,7 @@ pub(super) fn execute(
                 actor,
                 sequence,
                 command.as_ref().map(sql::Write::One),
-                |mut rows| {
-                    let result = rows
-                        .pop()
-                        .ok_or_else(|| Rejection::Fatal(invalid()))?
-                        .try_into()
-                        .map_err(|_| Rejection::Job(Failure::Refused))?;
-                    Ok(Outcome::Executed { result })
-                },
+                executed,
             );
         }
         Operation::ExecuteBatch { statements } => {
@@ -245,14 +259,7 @@ pub(super) fn execute(
                 actor,
                 sequence,
                 commands.as_deref().map(sql::Write::Batch),
-                |rows| {
-                    let results = rows
-                        .into_iter()
-                        .map(TryInto::try_into)
-                        .collect::<Result<_, _>>()
-                        .map_err(|_| Rejection::Job(Failure::Refused))?;
-                    Ok(Outcome::Batch { results })
-                },
+                batch,
             );
         }
         op => op,
@@ -265,9 +272,14 @@ pub(super) fn execute(
     } else {
         TransactionBehavior::Deferred
     };
+    let budget = if matches!(&op, Operation::Define { .. }) {
+        UNLIMITED
+    } else {
+        BUDGET
+    };
     let result = database
         .store
-        .checked_primary_transaction(behavior, BUDGET, |tx, capture| {
+        .checked_primary_transaction(behavior, budget, |tx, capture| {
             verify(tx, id, Some(actor))?;
             let mut invalidate = false;
             let outcome = match op {
@@ -339,9 +351,9 @@ pub(super) fn tool(
     } else {
         TransactionBehavior::Deferred
     };
-    let result = database.store.catalog_scoped(behavior, BUDGET, |tx| {
+    let result = database.store.catalog_scoped(behavior, UNLIMITED, |tx| {
         verify(tx, id, Some(actor))?;
-        let deadline = crate::ipc::until(BUDGET).map_err(Rejection::Fatal)?;
+        let deadline = crate::ipc::until(UNLIMITED).map_err(Rejection::Fatal)?;
         let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
             .map_err(verified)?
             .map_err(Rejection::Job)?;

@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::Connection;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
 const STEPS: i32 = 1_000;
 
 #[derive(Debug, Clone, Default)]
@@ -42,7 +41,6 @@ impl Cancel {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
 struct Handler<'a>(&'a Connection);
 
 impl Drop for Handler<'_> {
@@ -51,7 +49,6 @@ impl Drop for Handler<'_> {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
 /// Stops the statements of `work` on `db` when `cancel` is set.
 ///
 /// Do not run `COMMIT` in `work`. Check the flag, call `COMMIT` outside, then report its real

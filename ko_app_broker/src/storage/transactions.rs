@@ -45,6 +45,8 @@ impl Pool {
         let mut connections = Vec::with_capacity(CAPACITY);
         for _ in 0..CAPACITY {
             let conn = files.connect(File::open("/dev/urandom")?)?;
+            conn.pragma_update(None, "cache_size", -16 * 1024)
+                .map_err(sql_error)?;
             let check = with_deadline(&conn, crate::ipc::until(OPERATION)?, || {
                 let mode: String = conn
                     .pragma_query_value(None, "journal_mode", |row| row.get(0))

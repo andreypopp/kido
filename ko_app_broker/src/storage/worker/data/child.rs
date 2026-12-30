@@ -20,6 +20,8 @@ use crate::storage::{
     Database,
     cancel::Cancel,
     catalog::ServiceMetadata,
+    checkpoint::{Checkpoint, Gauge, Step},
+    memory, sql, sql_error,
     transactions::{Key, LIFETIME, Slots},
     watch::{Peer, Registry},
     worker,
@@ -64,6 +66,8 @@ pub(in crate::storage::worker) enum ToStorage {
     Retire(NonZeroU64),
     /// The unsent output is below the limit again.
     Resume,
+    /// A read ended while a checkpoint waits.
+    ReadEnded,
 }
 
 /// To the link thread.
@@ -75,6 +79,9 @@ pub(in crate::storage::worker) enum FromStorage {
     Answered(NonZeroU64, Output),
     Catalog(worker::Reply),
     Done,
+    /// Start no new read for a time, so that a checkpoint can restart the WAL.
+    Hold,
+    Release,
 }
 
 #[derive(Debug)]
@@ -88,7 +95,10 @@ struct Waiter {
 
 /// A statement that makes the storage thread panic.
 #[cfg(test)]
-pub(super) const PANIC: &str = "SELECT 'koapp test panic'";
+pub(super) const PANIC: &str = r#"INSERT INTO "example.item" VALUES ('koapp test panic')"#;
+/// A statement that makes a read thread panic.
+#[cfg(test)]
+pub(super) const READ_PANIC: &str = "SELECT 'koapp test panic'";
 
 /// The part of the storage process that runs SQL.
 pub(in crate::storage::worker) struct Child<'pool> {
@@ -101,6 +111,8 @@ pub(in crate::storage::worker) struct Child<'pool> {
     unsent: Arc<AtomicUsize>,
     /// The link thread sets it when it ends.
     stop: Cancel,
+    checkpoint: Checkpoint,
+    gauge: Arc<Gauge>,
 }
 
 impl<'pool> Child<'pool> {
@@ -111,16 +123,21 @@ impl<'pool> Child<'pool> {
         wake: Arc<Wake>,
         unsent: Arc<AtomicUsize>,
         stop: Cancel,
+        gauge: Arc<Gauge>,
     ) -> Self {
+        let memory = ko_sys::host::memory_limit().ok();
+        let allowance = sql::Allowance::new(memory::watch_bytes(memory));
         Self {
             slots,
-            registry: Registry::new(database),
+            registry: Registry::with_allowance(database, allowance),
             parked: BTreeMap::new(),
             refreshed: None,
             link,
             wake,
             unsent,
             stop,
+            checkpoint: Checkpoint::default(),
+            gauge,
         }
     }
 
@@ -135,6 +152,12 @@ impl<'pool> Child<'pool> {
         inbox: &Receiver<ToStorage>,
     ) -> io::Result<()> {
         database.store.cancel = self.stop.clone();
+        #[cfg(test)]
+        if let Some(limits) =
+            crate::storage::checkpoint::injected::take(&database.store.files.state)
+        {
+            self.checkpoint = Checkpoint::new(limits);
+        }
         loop {
             self.slots.expire(Instant::now())?;
             let message = match inbox.try_recv() {
@@ -146,6 +169,7 @@ impl<'pool> Child<'pool> {
             if let Some(message) = message {
                 self.handle(database, message)?;
             }
+            self.checkpoint(database)?;
             if self.refresh_one(database)? || busy {
                 continue;
             }
@@ -172,6 +196,25 @@ impl<'pool> Child<'pool> {
         }
     }
 
+    fn checkpoint(&mut self, database: &Database) -> io::Result<()> {
+        let transaction = self.slots.next_deadline().is_some();
+        let step = self
+            .checkpoint
+            .run(&database.store.connection, transaction, &self.gauge)
+            .map_err(sql_error)?;
+        self.gauge
+            .wanted
+            .store(self.checkpoint.waits(), Ordering::SeqCst);
+        match step {
+            Step::Hold => self.post(FromStorage::Hold),
+            Step::Restarted => self.post(FromStorage::Release),
+            Step::Kept if self.gauge.running.load(Ordering::SeqCst) == 0 => {
+                self.post(FromStorage::Release)
+            }
+            Step::Kept | Step::Nothing => Ok(()),
+        }
+    }
+
     fn handle(&mut self, database: &mut Database, message: ToStorage) -> io::Result<()> {
         match message {
             ToStorage::Queued(work, cancel) => {
@@ -189,6 +232,10 @@ impl<'pool> Child<'pool> {
                 database.store.cancel = self.stop.clone();
                 result?;
                 self.post(FromStorage::Done)
+            }
+            ToStorage::ReadEnded => {
+                self.checkpoint.retry();
+                Ok(())
             }
             ToStorage::Direct(work) => self.run(database, work, &Cancel::new()),
             ToStorage::Cancel(sequence) => {
@@ -213,7 +260,7 @@ impl<'pool> Child<'pool> {
         } = &work
         {
             assert_ne!(statement.sql, PANIC, "the test panics the storage thread");
-            super::probe::started(&statement.sql);
+            super::probe::started(&format!("write {}", statement.sql));
         }
         match work {
             Work::Catalog(request) => {
@@ -622,6 +669,7 @@ mod tests {
             Arc::new(Wake::new().unwrap()),
             Arc::default(),
             Cancel::new(),
+            Arc::default(),
         );
         let number = NonZeroU64::MIN;
         let begin = Work::Tx {

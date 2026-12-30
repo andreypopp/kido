@@ -23,14 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 pub mod data;
 mod exchange;
 mod schedule;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired by the next step of plans/koapp-sql-limits.md"
-    )
-)]
-mod threads;
+pub(in crate::storage) mod threads;
 
 use exchange::Exchange;
 pub(crate) use exchange::{Dispatch, Progress};
@@ -560,15 +553,23 @@ fn serve(
     let wake = Arc::new(Wake::new()?);
     let unsent = Arc::new(AtomicUsize::new(0));
     let stop = Cancel::new();
+    let gauge = Arc::default();
     let stopped = stop.clone();
     let relay = data::Relay::new(
         sockets,
         record_timeout,
         to_storage,
         replies,
-        Arc::clone(&wake),
-        Arc::clone(&unsent),
+        (Arc::clone(&wake), Arc::clone(&unsent)),
         stop.clone(),
+        (
+            data::Readers::new(
+                Arc::clone(&database.store.files),
+                database.id(),
+                Arc::clone(&wake),
+            ),
+            Arc::clone(&gauge),
+        ),
     );
     thread::scope(|scope| {
         let link = thread::Builder::new()
@@ -581,6 +582,7 @@ fn serve(
             Arc::clone(&wake),
             unsent,
             stop.clone(),
+            gauge,
         );
         let serve = || with_stop(stopped, || child.serve(database, &inbox));
         let storage = catch_unwind(AssertUnwindSafe(serve))
@@ -824,6 +826,7 @@ mod tests {
         let end = until(Duration::from_secs(5)).unwrap();
         let receipt = link.submit(peer, statement(ENDLESS), end).unwrap();
         let start = Instant::now();
+        let mut cancelled = false;
         let completion = loop {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
                 .unwrap();
@@ -831,16 +834,19 @@ mod tests {
                 break completion;
             }
             assert!(start.elapsed() < Duration::from_secs(5));
+            // Only a cancel ends the query. It comes after several pong times.
+            if !cancelled && start.elapsed() > Duration::from_millis(1500) {
+                link.cancel(receipt).unwrap();
+                cancelled = true;
+            }
             let left = link
                 .deadline()
                 .unwrap()
                 .saturating_duration_since(Instant::now());
             fd::wait(link.as_fd(), Want::Read, None, Some(left)).unwrap();
         };
-        // The budget of the job ends it.
         assert_eq!(completion.receipt, receipt);
-        assert_eq!(completion.result.unwrap_err(), data::Failure::Refused);
-        assert!(start.elapsed() > Duration::from_millis(500));
+        assert_eq!(completion.result.unwrap_err(), data::Failure::Cancelled);
         send(&mut client, &Request::Close {});
         assert_eq!(receive_reply(&mut client), Reply::Closed {});
         finish(&mut client, worker).unwrap();
