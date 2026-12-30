@@ -643,6 +643,13 @@ fn invalid(message: &'static str) -> io::Error {
 fn sql_error(error: rusqlite::Error) -> io::Error {
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::OperationInterrupted) => io::ErrorKind::TimedOut.into(),
+        // Other work can free what these want.
+        Some(code @ (rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::OutOfMemory)) => {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                format!("database operation failed: {code:?}"),
+            )
+        }
         Some(code) => io::Error::other(format!("database operation failed: {code:?}")),
         None => invalid("invalid database data"),
     }

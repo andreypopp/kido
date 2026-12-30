@@ -325,6 +325,46 @@ fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
 }
 
 #[test]
+fn a_full_database_ends_the_transaction_and_keeps_the_connection() {
+    let project = Project::new();
+    let mut db = project.open();
+    let calendar = owner(&mut db, "calendar", CALENDAR);
+    let mut pool = Pool::open(&mut db).unwrap();
+    let mut slots = pool.slots();
+    let pages: i64 = db
+        .store
+        .connection
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    for slot in &slots.slots {
+        slot.connection
+            .pragma_update(None, "max_page_count", pages)
+            .unwrap();
+    }
+    assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
+    let rows = r#"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 500)
+        INSERT INTO "calendar.event" SELECT gen_random_uuid(), $1 FROM c"#;
+    let full = exec(
+        &mut slots,
+        &mut db,
+        key(1),
+        &calendar,
+        rows,
+        vec![text(DATE)],
+    );
+    assert_eq!(full.unwrap(), Err(Failure::Busy));
+    let gone = exec(&mut slots, &mut db, key(1), &calendar, "SELECT 1", vec![]);
+    assert_eq!(gone.unwrap(), Err(Failure::Refused));
+    assert_eq!(slots.begin(&mut db, key(2), deadline()).unwrap(), Ok(()));
+    let insert = r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#;
+    let params = vec![text(ITEM), text(DATE)];
+    exec(&mut slots, &mut db, key(2), &calendar, insert, params)
+        .unwrap()
+        .unwrap();
+    assert!(end(&mut slots, &mut db, key(2), true).unwrap().is_ok());
+}
+
+#[test]
 fn begin_does_not_pin_a_snapshot_and_contended_writer_releases_slot() {
     let project = Project::new();
     let mut db = project.open();

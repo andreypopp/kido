@@ -24,6 +24,40 @@ const BUDGET: Duration = Duration::from_secs(2);
 /// Only cancel and stop end such a statement. A century, as the budget is not optional.
 const UNLIMITED: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
+/// The time limit for the SQL of a watch of this database.
+fn watch_budget(database: &Database) -> Duration {
+    #[cfg(test)]
+    if let Some(budget) = injected::budget(database) {
+        return budget;
+    }
+    let _ = database;
+    BUDGET
+}
+
+/// A short time limit for one worker of a test, by the state directory of its project.
+#[cfg(test)]
+pub(super) mod injected {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use crate::storage::Database;
+
+    static BUDGETS: Mutex<BTreeMap<PathBuf, Duration>> = Mutex::new(BTreeMap::new());
+
+    #[allow(clippy::unwrap_used)]
+    pub(in crate::storage) fn set(state: PathBuf, budget: Duration) {
+        BUDGETS.lock().unwrap().insert(state, budget);
+    }
+
+    #[allow(clippy::unwrap_used)]
+    pub(super) fn budget(database: &Database) -> Option<Duration> {
+        let budgets = BUDGETS.lock().unwrap();
+        budgets.get(&database.store.files.state).copied()
+    }
+}
+
 pub(in crate::storage) enum Rejection {
     Job(Failure),
     Fatal(io::Error),
@@ -78,6 +112,10 @@ pub(in crate::storage) fn verified(error: Error) -> Rejection {
 
 fn statement(error: Error) -> Rejection {
     match error.sqlite_error_code() {
+        // Of one statement: a full disk, too little memory, or no temporary file.
+        Some(ErrorCode::DiskFull | ErrorCode::OutOfMemory | ErrorCode::CannotOpen) => {
+            Rejection::Job(Failure::Busy)
+        }
         Some(ErrorCode::ConstraintViolation) => Rejection::Job(Failure::Conflict),
         Some(ErrorCode::OperationInterrupted | ErrorCode::AuthorizationForStatementDenied) => {
             Rejection::Job(Failure::Refused)
@@ -308,7 +346,7 @@ pub(super) fn execute(
     let budget = if matches!(&op, Operation::Define { .. }) {
         UNLIMITED
     } else {
-        BUDGET
+        watch_budget(database)
     };
     let result = database
         .store
@@ -501,9 +539,10 @@ pub(super) fn next(
     let id = database.id();
     let mut refresh_started = false;
     let schema = database.store.schema.transaction();
+    let budget = watch_budget(database);
     let result = database
         .store
-        .checked_transaction(TransactionBehavior::Deferred, BUDGET, |tx| {
+        .checked_transaction(TransactionBehavior::Deferred, budget, |tx| {
             let compiled = verify(tx, &schema, id, Some(actor))?;
             registry
                 .needs_refresh(peer, watch, after)
@@ -677,6 +716,82 @@ mod tests {
         let after = (watch, Some(version));
         assert!(next(&mut db, &mut registry, peer, &actor, sequence, after).is_err());
         assert!(registry.needs_refresh(peer, watch, Some(version)).unwrap());
+    }
+
+    #[test]
+    fn a_full_database_refuses_the_job_and_nothing_more() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"},"text":{"type":"string"}},"required":["id"]}}"#).unwrap();
+        let mut run = |db: &mut Database, op| {
+            reply(
+                execute(
+                    db,
+                    &mut registry,
+                    sequence,
+                    peer,
+                    &actor,
+                    op,
+                    &Cancel::new(),
+                )
+                .unwrap(),
+            )
+        };
+        run(&mut db, Operation::Define { definition });
+        let insert = |n: u32, bytes: usize| Statement {
+            sql: format!(
+                r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-{n:012}', '{}')"#,
+                "x".repeat(bytes)
+            ),
+            params: Vec::new(),
+        };
+        let pages: i64 = db
+            .store
+            .connection
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .unwrap();
+        db.store
+            .connection
+            .pragma_update(None, "max_page_count", pages)
+            .unwrap();
+        for op in [
+            Operation::Execute {
+                statement: insert(1, 60_000),
+            },
+            Operation::ExecuteBatch {
+                statements: vec![insert(2, 1), insert(3, 60_000)],
+            },
+        ] {
+            assert!(matches!(
+                run(&mut db, op),
+                Reply::Error {
+                    kind: Failure::Busy,
+                    ..
+                }
+            ));
+            assert!(db.store.connection.is_autocommit());
+        }
+        let after = run(
+            &mut db,
+            Operation::Execute {
+                statement: insert(4, 1),
+            },
+        );
+        assert!(matches!(after, Reply::Result { .. }), "{after:?}");
+        db.close().unwrap();
     }
 
     #[test]

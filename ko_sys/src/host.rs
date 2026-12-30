@@ -18,7 +18,7 @@ pub fn name() -> io::Result<String> {
 }
 
 /// The physical memory in bytes.
-pub fn physical_memory() -> io::Result<u64> {
+fn physical_memory() -> io::Result<u64> {
     // SAFETY: sysconf takes no pointers.
     let (pages, size) = unsafe {
         (

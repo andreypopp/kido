@@ -1211,6 +1211,44 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         self.run_all(statements, batch, &mut bytes, prepared)
     }
 
+    /// Whether each statement only reads. It prepares them and runs no step, so the
+    /// statements after the first one that writes are not checked.
+    pub(in crate::storage) fn only_reads(
+        &self,
+        statements: &[Statement],
+        batch: bool,
+    ) -> Result<bool, QueryError> {
+        let counters = if batch {
+            Counters::Work { written: false }
+        } else {
+            Counters::Refused
+        };
+        for statement in statements {
+            input(statement).map_err(QueryError::Statement)?;
+            preflight(&statement.sql, &self.policy.capture)
+                .and_then(|names| names.map(|names| self.policy.joined(names)).transpose())
+                .map_err(QueryError::Statement)?;
+            let guard = authorize(
+                self.tx,
+                Mode::Execute,
+                self.policy.clone(),
+                Arc::default(),
+                counters,
+                Arc::default(),
+            )
+            .map_err(QueryError::Storage)?;
+            let readonly = self
+                .tx
+                .prepare(&statement.sql)
+                .map(|prepared| prepared.readonly());
+            drop(guard);
+            if !readonly.map_err(QueryError::Statement)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn run_all(
         &self,
         statements: &[Statement],

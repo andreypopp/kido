@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
-use rusqlite::{Transaction, TransactionState};
+use rusqlite::{ErrorCode, Transaction, TransactionState};
 use uuid::Uuid;
 
 use super::super::function_error;
@@ -125,7 +125,11 @@ pub(in crate::storage) struct SchemaTx {
 impl SchemaTx {
     pub(in crate::storage) fn load(&self, tx: &Transaction<'_>) -> rusqlite::Result<Arc<Compiled>> {
         let result = self.compiled(tx);
-        if result.is_err() {
+        // An interrupt is from a cancel or a time limit, not from the schema.
+        if result
+            .as_ref()
+            .is_err_and(|error| error.sqlite_error_code() != Some(ErrorCode::OperationInterrupted))
+        {
             self.failed.set(true);
         }
         result

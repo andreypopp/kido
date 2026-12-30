@@ -1233,6 +1233,27 @@ fn allows_builtin_functions_and_refuses_private_ones() {
     db.close().unwrap();
 }
 
+#[test]
+fn an_interrupted_load_of_the_schema_is_no_failure_of_it() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            let schema = super::SchemaStore::default().transaction();
+            tx.progress_handler(1, Some(|| true))?;
+            let loaded = schema.load(tx);
+            tx.progress_handler(0, None::<fn() -> bool>)?;
+            assert_eq!(
+                loaded.unwrap_err().sqlite_error_code(),
+                Some(rusqlite::ErrorCode::OperationInterrupted)
+            );
+            assert!(!schema.failed());
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
 // The check of the opened tables runs EXPLAIN on a reader.
 #[test]
 fn explain_of_a_write_on_a_query_only_connection_changes_nothing() {

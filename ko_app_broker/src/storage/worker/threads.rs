@@ -33,6 +33,8 @@ pub(in crate::storage::worker) enum Outcome<R> {
         #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1d"))] Connection,
     ),
     Open(io::Error),
+    /// No thread could start, and none runs.
+    NoThread,
     Panicked,
 }
 
@@ -50,6 +52,8 @@ struct State<R> {
     live: usize,
     idle: usize,
     stopping: bool,
+    #[cfg(test)]
+    fail_spawn: bool,
 }
 
 struct Shared<R> {
@@ -72,19 +76,25 @@ impl<R: Send + 'static> Shared<R> {
         }
         state.handles.retain(|handle| !handle.is_finished());
         let shared = Arc::clone(self);
-        match thread::Builder::new()
-            .name("koapp-read".to_owned())
-            .spawn(move || shared.serve())
-        {
+        let spawn = || {
+            thread::Builder::new()
+                .name("koapp-read".to_owned())
+                .spawn(move || shared.serve())
+        };
+        #[cfg(test)]
+        let spawn = || match state.fail_spawn {
+            true => Err(io::ErrorKind::WouldBlock.into()),
+            false => spawn(),
+        };
+        match spawn() {
             Ok(handle) => {
                 state.live = state.live.saturating_add(1);
                 state.handles.push(handle);
             }
             // With a live thread the job waits for it.
-            Err(error) if state.live == 0 => {
+            Err(_) if state.live == 0 => {
                 for job in std::mem::take(&mut state.pending) {
-                    let error = io::Error::new(error.kind(), error.to_string());
-                    state.results.push_back((job.id, Outcome::Open(error)));
+                    state.results.push_back((job.id, Outcome::NoThread));
                 }
                 self.wake.wake();
             }
@@ -192,6 +202,8 @@ impl<R: Send + 'static> Threads<R> {
                 live: 0,
                 idle: 0,
                 stopping: false,
+                #[cfg(test)]
+                fail_spawn: false,
             }),
             work: Condvar::new(),
         }))
@@ -397,6 +409,19 @@ mod tests {
         assert!(matches!(pool.result(), (n, Outcome::Panicked) if n == id(2)));
         pool.run(3, mark);
         assert_eq!(pool.done(), 1);
+        pool.threads.stop().unwrap();
+    }
+
+    #[test]
+    fn a_failed_start_of_a_thread_is_the_result() {
+        let project = Project::new();
+        let pool = pool(path(&project), WAIT);
+        pool.threads.0.lock().fail_spawn = true;
+        pool.run(1, |_| 0);
+        assert!(matches!(pool.result(), (n, Outcome::NoThread) if n == id(1)));
+        pool.threads.0.lock().fail_spawn = false;
+        pool.run(2, |_| 2);
+        assert_eq!(pool.done(), 2);
         pool.threads.stop().unwrap();
     }
 

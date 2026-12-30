@@ -405,7 +405,13 @@ aarch64-unknown-linux-musl'`.
 3. Parts, windows and temporary files. Remove the row, cell and value
    limits. Set the SQLite limits. Digest for SQLite watches: hash column
    names, types, lengths and values. A second member needs a new query.
+   A full disk in a statement is `busy` since 1c. In a `COMMIT`, in the
+   service catalog or in the tool catalog it still ends the process: make
+   it an error of the job there too, if SQLite confirms the rollback.
 4. Requests, calls, tools and connections. SDK queue.
+   Give each service a share of the request memory of the link (`HELD`):
+   eight endless reads with batches of 8 MiB now stop the requests of all
+   apps.
 5. Page stream and page queue.
 
 Move the lasting parts of this plan to `docs/` when a step lands.

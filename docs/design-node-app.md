@@ -1609,11 +1609,41 @@ the supervisor stops the dashboard. With no open job there is no ping. A
 lost connection after dispatch can leave the outcome unknown. Never
 repeat the operation to find out if it committed.
 
-The child has two threads. The link thread in
+The child has three kinds of threads. The link thread in
 `ko_app_broker/src/storage/worker/data/relay.rs` owns both sockets and
 the order of the jobs. It runs no SQL, so it answers a `ping` or a
 `cancel` while a statement runs. The storage thread owns the database,
-the transactions and the watches and runs one job at a time.
+the transactions and the watches and runs one job at a time. It alone
+writes, commits and makes checkpoints. The read threads in
+`ko_app_broker/src/storage/worker/data/read.rs` run the statements that
+only read, each on its own `query_only` connection.
+
+The storage process must not start another process, and the supervisor
+must have one thread only. While a process starts, the kernel holds a copy
+of each descriptor, also of a close-on-exec one. A socket or a lock that
+another thread closes at that time stays open until the exec.
+
+The child does not find the class of a statement from its text. It
+prepares the statement on a read connection and asks SQLite if the
+statement only reads. One that writes stops before its first step and
+moves to the storage thread. Until the class is known, the later requests
+of the same connection wait, so that a read sees each earlier write of
+its connection. A batch only reads if each of its statements does. The
+child remembers the class of a text. A wrong entry is harmless, because
+the read connection refuses the write. The last free reader is for a
+service that has no running read.
+
+SQLite makes no checkpoint inside a commit. The storage thread makes one
+between jobs, if the WAL is large enough and no job waits, or if the WAL
+is much larger. It resets the WAL only while no read and no transaction
+runs. If the WAL grows more, the link thread holds new reads for at most
+one second. The limits are in `ko_app_broker/src/storage/checkpoint.rs`.
+
+`changes()`, `total_changes()` and `last_insert_rowid()` are values of
+one connection, which other apps also use. They work in a batch and in
+`transact()`. A single `execute` and a watch refuse them. `changes()` and
+`last_insert_rowid()` also need an earlier write statement in the same
+batch or transaction.
 
 A `cancel` works in each state of a job. A job that has not started ends
 as cancelled. A running statement stops, and its write is rolled back.

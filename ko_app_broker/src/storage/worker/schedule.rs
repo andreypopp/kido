@@ -115,6 +115,7 @@ struct Peer<S> {
     ready_local: Option<Sequence>,
     ready_storage: Option<Sequence>,
     ready_read: Option<Sequence>,
+    ready_classify: Option<Sequence>,
 }
 
 #[derive(Debug)]
@@ -149,6 +150,10 @@ pub(super) struct Schedule<S, T> {
     local: BTreeSet<Sequence>,
     /// The next read of each peer that waits for nothing but a reader.
     reads: BTreeSet<(S, Sequence)>,
+    /// The queued `Execute` of each peer that no earlier job of it holds back.
+    classify: BTreeSet<Sequence>,
+    /// The job on the thread that only classifies. It takes no reader.
+    spare: Option<Sequence>,
     storage_running: bool,
     /// The queued jobs of the storage lane.
     storage_queued: usize,
@@ -169,6 +174,8 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             storage: BTreeSet::new(),
             local: BTreeSet::new(),
             reads: BTreeSet::new(),
+            classify: BTreeSet::new(),
+            spare: None,
             storage_running: false,
             storage_queued: 0,
             holder: None,
@@ -210,6 +217,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             ready_local: None,
             ready_storage: None,
             ready_read: None,
+            ready_classify: None,
         });
         peer.jobs.insert(sequence);
         if kind.blocks() {
@@ -243,6 +251,62 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             }
             Lane::Read => self.next_read(),
         }?;
+        self.start(sequence, lane)
+    }
+
+    /// The next job of `peer` on the storage lane, also when the job of another peer is older.
+    pub(super) fn next_of(&mut self, peer: NonZeroU64) -> Option<Start<T>> {
+        if self.storage_running {
+            return None;
+        }
+        let sequence = self.peers.get(&peer)?.ready_storage?;
+        self.start(sequence, Lane::Storage)
+    }
+
+    /// The first queued `Execute` that no reader can take, for the thread that only
+    /// classifies. It ends with `classified_read`, `move_to_storage` or `finish`.
+    pub(super) fn next_classify(&mut self) -> Option<Start<T>> {
+        if self.spare.is_some() {
+            return None;
+        }
+        let sequence = self.classify.iter().copied().find(|sequence| {
+            self.jobs
+                .get(sequence)
+                .is_some_and(|job| !self.usable(&job.owner.service))
+        })?;
+        let job = self.jobs.get_mut(&sequence)?;
+        let payload = job.payload.take()?;
+        let (id, kind, cancel) = (job.owner.peer, job.kind, job.cancel.clone());
+        self.dequeue(sequence, id, kind);
+        self.spare = Some(sequence);
+        self.refresh(id);
+        Some(Start {
+            sequence,
+            payload,
+            cancel,
+        })
+    }
+
+    /// The classified job only reads: it waits for a reader at its place.
+    pub(super) fn classified_read(&mut self, sequence: Sequence, payload: T) {
+        if self.spare != Some(sequence) {
+            return;
+        }
+        let Some(job) = self.jobs.get_mut(&sequence) else {
+            return;
+        };
+        self.spare = None;
+        job.kind = Kind::Read;
+        job.payload = Some(payload);
+        let id = job.owner.peer;
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.blockers.remove(&sequence);
+        }
+        self.enqueue(sequence, id, Kind::Read);
+        self.refresh(id);
+    }
+
+    fn start(&mut self, sequence: Sequence, lane: Lane) -> Option<Start<T>> {
         let job = self.jobs.get_mut(&sequence)?;
         let payload = job.payload.take()?;
         let (id, kind, cancel) = (job.owner.peer, job.kind, job.cancel.clone());
@@ -301,7 +365,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         job.payload = Some(payload);
         let id = job.owner.peer;
         let service = job.owner.service.clone();
-        self.free_reader(&service);
+        self.end_read(sequence, &service);
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.blockers.insert(sequence);
         }
@@ -324,7 +388,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         match job.kind.lane() {
             Lane::Storage => self.storage_running = false,
             Lane::Read => {
-                self.free_reader(&job.owner.service);
+                self.end_read(sequence, &job.owner.service);
                 if let Kind::ReadTransaction { key } = job.kind {
                     self.change_key(key, id, |key| key.reading = false);
                 }
@@ -394,13 +458,17 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         queued
     }
 
-    fn next_read(&self) -> Option<Sequence> {
+    /// Whether a reader is free for a read of `service`. The last free reader is for a
+    /// service that has no running read.
+    fn usable(&self, service: &S) -> bool {
         let free = self.readers.saturating_sub(self.running_reads);
-        if free == 0 {
+        free > 1 || (free == 1 && !self.service_reads.contains_key(service))
+    }
+
+    fn next_read(&self) -> Option<Sequence> {
+        if self.running_reads >= self.readers {
             return None;
         }
-        // The last free reader is for a service that has no running read.
-        let usable = |service: &S| free > 1 || !self.service_reads.contains_key(service);
         let mut after = self.served.clone();
         let mut wrapped = after.is_none();
         loop {
@@ -416,7 +484,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                     if wrapped && self.served.as_ref().is_some_and(|last| service > last) {
                         return None;
                     }
-                    if usable(service) {
+                    if self.usable(service) {
                         return Some(*sequence);
                     }
                     after = Some(service.clone());
@@ -430,7 +498,12 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         }
     }
 
-    fn free_reader(&mut self, service: &S) {
+    /// The job leaves its reader, or the thread that only classifies.
+    fn end_read(&mut self, sequence: Sequence, service: &S) {
+        if self.spare == Some(sequence) {
+            self.spare = None;
+            return;
+        }
         self.running_reads = self.running_reads.saturating_sub(1);
         if let Some(count) = self.service_reads.get_mut(service) {
             *count = count.saturating_sub(1);
@@ -565,6 +638,15 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             self.reads
                 .extend(read.map(|read| (peer.service.clone(), read)));
             peer.ready_read = read;
+        }
+        // A blocker in the reads is an `Execute`.
+        let classify = barrier.filter(|barrier| peer.reads.contains(barrier));
+        if classify != peer.ready_classify {
+            if let Some(old) = peer.ready_classify {
+                self.classify.remove(&old);
+            }
+            self.classify.extend(classify);
+            peer.ready_classify = classify;
         }
         if peer.jobs.is_empty() {
             self.peers.remove(&id);
@@ -872,6 +954,7 @@ mod tests {
         holder: Option<NonZeroU64>,
         served: Option<u8>,
         readers: usize,
+        spare: Option<u64>,
     }
 
     impl Model {
@@ -913,12 +996,14 @@ mod tests {
                 self.jobs
                     .iter()
                     .filter(|job| {
-                        job.running && job.kind.lane() == Lane::Read && job.service == service
+                        job.running
+                            && job.kind.lane() == Lane::Read
+                            && job.service == service
+                            && Some(job.sequence) != self.spare
                     })
                     .count()
             };
-            let busy: usize = (0..=u8::MAX).map(running).sum();
-            let free = self.readers - busy;
+            let free = self.readers - self.busy();
             jobs.filter(|job| job.kind.lane() == Lane::Read && self.ready(job))
                 .filter(|job| match job.kind {
                     Kind::ReadTransaction { .. } => !self.jobs.iter().any(|other| {
@@ -933,6 +1018,42 @@ mod tests {
                 })
                 .min()
                 .map(|(_, _, sequence)| sequence)
+        }
+    }
+
+    impl Model {
+        fn busy(&self) -> usize {
+            let reading = |job: &&Entry| {
+                job.running && job.kind.lane() == Lane::Read && Some(job.sequence) != self.spare
+            };
+            self.jobs.iter().filter(reading).count()
+        }
+
+        fn next_classify(&self) -> Option<u64> {
+            if self.spare.is_some() {
+                return None;
+            }
+            let free = self.readers - self.busy();
+            let has_read = |service: u8| {
+                self.jobs.iter().any(|job| {
+                    job.running
+                        && job.kind.lane() == Lane::Read
+                        && job.service == service
+                        && Some(job.sequence) != self.spare
+                })
+            };
+            self.jobs
+                .iter()
+                .filter(|job| job.kind == Kind::Execute && self.ready(job))
+                .filter(|job| !(free > 1 || (free == 1 && !has_read(job.service))))
+                .map(|job| job.sequence)
+                .min()
+        }
+
+        fn leave(&mut self, sequence: u64) {
+            if self.spare == Some(sequence) {
+                self.spare = None;
+            }
         }
     }
 
@@ -1044,7 +1165,7 @@ mod tests {
                         .position(|job| job.sequence == sequence)
                         .unwrap()
                 };
-                match random.below(12) {
+                match random.below(14) {
                     0..=2 => {
                         sequence += 1;
                         let peer = 1 + random.below(5);
@@ -1077,6 +1198,7 @@ mod tests {
                     5 => {
                         if let Some(job) = pick(&mut random, &model, true) {
                             finish(&mut table, job);
+                            model.leave(job);
                             model.jobs.remove(position(&model, job));
                         }
                     }
@@ -1110,7 +1232,18 @@ mod tests {
                         if let Some(job) = pick(&mut random, &model, true) {
                             let at = position(&model, job);
                             let kind = model.jobs[at].kind;
-                            if random.below(2) == 0 {
+                            if model.spare == Some(job) {
+                                if random.below(2) == 0 {
+                                    table.classified_read(id(job), job);
+                                    model.jobs[at].kind = Kind::Read;
+                                    model.jobs[at].running = false;
+                                } else {
+                                    table.move_to_storage(id(job), job);
+                                    model.jobs[at].kind = Kind::Write;
+                                    model.jobs[at].running = false;
+                                }
+                                model.spare = None;
+                            } else if random.below(2) == 0 {
                                 table.classified(id(job));
                                 if kind == Kind::Execute {
                                     model.jobs[at].kind = Kind::Read;
@@ -1120,6 +1253,16 @@ mod tests {
                                 model.jobs[at].kind = Kind::Write;
                                 model.jobs[at].running = false;
                             }
+                        }
+                    }
+                    10 | 11 => {
+                        let expected = model.next_classify();
+                        let found = table.next_classify().map(|start| start.sequence.get());
+                        assert_eq!(found, expected, "{:?}", model.jobs);
+                        if let Some(sequence) = expected {
+                            let job = model.jobs.iter_mut().find(|job| job.sequence == sequence);
+                            job.unwrap().running = true;
+                            model.spare = Some(sequence);
                         }
                     }
                     _ => {
@@ -1140,6 +1283,7 @@ mod tests {
                     progress = true;
                 }
                 model.jobs.retain(|job| !job.running);
+                model.spare = None;
                 if let Some(key) = model.holder
                     && !model.jobs.iter().any(|job| job.kind.key() == Some(key))
                 {
@@ -1161,6 +1305,7 @@ mod tests {
             assert!(table.jobs.is_empty() && table.peers.is_empty() && table.keys.is_empty());
             assert!(table.storage.is_empty() && table.reads.is_empty());
             assert!(table.local.is_empty());
+            assert!(table.classify.is_empty() && table.spare.is_none());
             assert!(!table.storage_waits());
             assert!(table.service_reads.is_empty() && table.holder.is_none());
         }

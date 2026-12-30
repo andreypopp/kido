@@ -35,16 +35,29 @@ pub(in crate::storage::worker) enum Read {
     Failed(Output),
     /// The statement writes: the job goes to the storage thread.
     Writes(Work),
+    /// The thread that only classifies found no write, so the job waits for a reader.
+    /// `reads`: each statement only reads; `false` after an error in a prepare.
+    Classified {
+        work: Work,
+        reads: bool,
+    },
     Fatal(io::Error),
 }
 
 type Opener = Box<dyn Fn() -> io::Result<Connection> + Send + Sync + 'static>;
 
 fn opener(files: Arc<Files>, database: Uuid) -> Opener {
-    Box::new(move || open(&files, database).map_err(out_of_resources))
+    Box::new(move || {
+        open(&files, database).map_err(|error| match files.verify() {
+            Ok(()) => error,
+            Err(changed) => changed,
+        })
+    })
 }
 
 type Run = dyn Fn(&mut Connection, &Cancel, &dyn Fn(), Work) -> Read + Send + Sync;
+
+type Classify = dyn Fn(&mut Connection, &Cancel, Work) -> Read + Send + Sync;
 
 /// The jobs that a reader found to only read, before their end.
 type Reading = Arc<Mutex<Vec<NonZeroU64>>>;
@@ -52,7 +65,10 @@ type Reading = Arc<Mutex<Vec<NonZeroU64>>>;
 /// The read threads of the storage process. Each result calls `wake`.
 pub(in crate::storage::worker) struct Readers {
     threads: Threads<Read>,
+    /// One thread above the maximum, which only prepares statements.
+    spare: Threads<Read>,
     run: Arc<Run>,
+    classify: Arc<Classify>,
     maximum: usize,
     reading: Reading,
     wake: Arc<Wake>,
@@ -74,13 +90,27 @@ impl Readers {
         let maximum = thread::available_parallelism().map_or(4, |count| count.get().max(4));
         #[cfg(test)]
         injected::keep(&files);
-        let open = opener(Arc::clone(&files), database);
+        #[cfg(test)]
+        let maximum = injected::maximum(&files.state).unwrap_or(maximum);
+        let open = |wake: &Arc<Wake>, maximum| {
+            let open = opener(Arc::clone(&files), database);
+            Threads::new(open, Arc::clone(wake), maximum, IDLE)
+        };
+        let (threads, spare) = (open(&wake, maximum), open(&wake, 1));
+        let classify = {
+            let (files, schema) = (Arc::clone(&files), schema.clone());
+            move |db: &mut Connection, cancel: &Cancel, work| {
+                classify(db, cancel, (&files, &schema, database), work)
+            }
+        };
         let run = move |db: &mut Connection, cancel: &Cancel, only_reads: &dyn Fn(), work| {
             run(db, cancel, (&files, &schema, database), only_reads, work)
         };
         Self {
-            threads: Threads::new(open, Arc::clone(&wake), maximum, IDLE),
+            threads,
+            spare,
             run: Arc::new(run),
+            classify: Arc::new(classify),
             maximum,
             reading: Arc::default(),
             wake,
@@ -90,14 +120,15 @@ impl Readers {
     /// For a test that runs no read.
     #[cfg(test)]
     pub(in crate::storage::worker) fn unused(wake: Arc<Wake>) -> Self {
+        let threads = || {
+            let open = || Err(io::ErrorKind::Unsupported.into());
+            Threads::new(open, Arc::clone(&wake), 4, IDLE)
+        };
         Self {
-            threads: Threads::new(
-                || Err(io::ErrorKind::Unsupported.into()),
-                Arc::clone(&wake),
-                4,
-                IDLE,
-            ),
+            threads: threads(),
+            spare: threads(),
             run: Arc::new(|_, _, _, _| Read::Fatal(invalid())),
+            classify: Arc::new(|_, _, _| Read::Fatal(invalid())),
             maximum: 4,
             reading: Arc::default(),
             wake,
@@ -125,16 +156,27 @@ impl Readers {
         );
     }
 
+    /// Finds out on the spare thread whether the statements of `work` write.
+    pub(in crate::storage::worker) fn classify(&self, id: NonZeroU64, cancel: Cancel, work: Work) {
+        let classify = Arc::clone(&self.classify);
+        self.spare.run(
+            id,
+            cancel,
+            Box::new(move |db, cancel| classify(db, cancel, work)),
+        );
+    }
+
     pub(in crate::storage::worker) fn take_reading(&self) -> Vec<NonZeroU64> {
         std::mem::take(&mut self.reading.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(in crate::storage::worker) fn take(&self) -> Option<(NonZeroU64, Outcome<Read>)> {
-        self.threads.take()
+        self.threads.take().or_else(|| self.spare.take())
     }
 
     pub(in crate::storage::worker) fn stop(self) -> io::Result<()> {
-        self.threads.stop()
+        let spare = self.spare.stop();
+        self.threads.stop().and(spare)
     }
 }
 
@@ -158,20 +200,11 @@ fn open(files: &Files, database: Uuid) -> io::Result<Connection> {
     Ok(db)
 }
 
-/// SQLite does not keep the error of the system, so this asks the system again.
-fn out_of_resources(error: io::Error) -> io::Error {
-    match File::open("/dev/null") {
-        Err(system) => system,
-        Ok(_) => error,
-    }
-}
-
 /// Whether an open error can end when other work ends.
 pub(in crate::storage::worker) fn can_retry(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM)
-    )
+    // `sql_error` gives `CannotOpen` and `OutOfMemory` of SQLite this kind.
+    error.kind() == io::ErrorKind::OutOfMemory
+        || matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
 }
 
 pub(in crate::storage::worker) fn run(
@@ -206,50 +239,76 @@ pub(in crate::storage::worker) fn run(
             actor,
             op,
         }),
-        Err(Rejection::Job(kind)) => match super::child::error(sequence, kind) {
-            Ok(output) => Read::Failed(output),
-            Err(error) => Read::Fatal(error),
-        },
-        Err(Rejection::Fatal(error)) => Read::Fatal(error),
+        Err(rejection) => failed(sequence, rejection),
     }
 }
 
-/// `None` if the job writes.
-fn query(
+fn classify(
+    db: &mut Connection,
+    cancel: &Cancel,
+    database: (&Files, &sql::SchemaStore, Uuid),
+    work: Work,
+) -> Read {
+    let Work::Job {
+        sequence,
+        peer,
+        actor,
+        op,
+    } = work
+    else {
+        return Read::Fatal(invalid());
+    };
+    let found = on_reader(db, cancel, database, &actor, |tx, compiled| {
+        let (statements, batch) = statements(&op)?;
+        let query = sql::QueryContext::with(tx, compiled)
+            .map_err(|error| job::query_error(sql::QueryError::Storage(error)))?;
+        match query.only_reads(&statements, batch) {
+            Ok(reads) => Ok(Some(reads)),
+            // The run of the job on a reader gives the error.
+            Err(sql::QueryError::Statement(_)) => Ok(None),
+            Err(error) => Err(job::query_error(error)),
+        }
+    });
+    let work = Work::Job {
+        sequence,
+        peer,
+        actor,
+        op,
+    };
+    match found {
+        Ok(Some(false)) => Read::Writes(work),
+        Ok(reads) => Read::Classified {
+            work,
+            reads: reads.is_some(),
+        },
+        Err(rejection) => failed(sequence, rejection),
+    }
+}
+
+fn failed(sequence: NonZeroU64, rejection: Rejection) -> Read {
+    match rejection {
+        Rejection::Job(kind) => match super::child::error(sequence, kind) {
+            Ok(output) => Read::Failed(output),
+            Err(error) => Read::Fatal(error),
+        },
+        Rejection::Fatal(error) => Read::Fatal(error),
+    }
+}
+
+/// Runs `work` in a transaction of the reader, which `cancel` can stop.
+fn on_reader<T>(
     db: &mut Connection,
     cancel: &Cancel,
     (files, schema, database): (&Files, &sql::SchemaStore, Uuid),
-    only_reads: &dyn Fn(),
-    sequence: NonZeroU64,
     actor: &Service,
-    op: &Operation,
-) -> Result<Option<Output>, Rejection> {
+    work: impl FnOnce(&Transaction<'_>, &sql::Compiled) -> Result<T, Rejection>,
+) -> Result<T, Rejection> {
     files.verify().map_err(Rejection::Fatal)?;
-    #[cfg(test)]
-    if let Operation::Execute { statement } = op {
-        assert_ne!(statement.sql, super::child::READ_PANIC, "the test panics");
-        super::probe::started(&statement.sql);
-    }
-    let tx = db.transaction().map_err(job::storage)?;
     let schema = schema.transaction();
+    let tx = db.transaction().map_err(job::storage)?;
     let outcome = cancel::run(&tx, cancel, || {
         let compiled = job::verify(&tx, &schema, database, Some(actor))?;
-        let (statements, batch) = match op {
-            Operation::Execute { statement } => (std::slice::from_ref(statement), false),
-            Operation::ExecuteBatch { statements } => (statements.as_slice(), true),
-            _ => return Err(Rejection::Fatal(invalid())),
-        };
-        let statements = statements
-            .iter()
-            .cloned()
-            .map(sql::Statement::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| Rejection::Job(Failure::Invalid))?;
-        match read_only(&tx, &compiled, &statements, batch, only_reads) {
-            Ok(rows) if batch => job::batch(rows).map(Some),
-            Ok(rows) => job::executed(rows).map(Some),
-            Err(error) => writes(error),
-        }
+        work(&tx, &compiled)
     })
     .map_err(job::storage)?;
     drop(tx);
@@ -258,7 +317,49 @@ fn query(
     if cancel.interrupted() && !matches!(outcome, Err(Rejection::Fatal(_))) {
         return Err(Rejection::Job(Failure::Cancelled));
     }
-    match outcome? {
+    outcome
+}
+
+/// The statements of an `Execute` or a batch, and whether it is a batch.
+fn statements(op: &Operation) -> Result<(Vec<sql::Statement>, bool), Rejection> {
+    let (statements, batch) = match op {
+        Operation::Execute { statement } => (std::slice::from_ref(statement), false),
+        Operation::ExecuteBatch { statements } => (statements.as_slice(), true),
+        _ => return Err(Rejection::Fatal(invalid())),
+    };
+    let statements = statements
+        .iter()
+        .cloned()
+        .map(sql::Statement::try_from)
+        .collect::<Result<_, _>>()
+        .map_err(|_| Rejection::Job(Failure::Invalid))?;
+    Ok((statements, batch))
+}
+
+/// `None` if the job writes.
+fn query(
+    db: &mut Connection,
+    cancel: &Cancel,
+    database: (&Files, &sql::SchemaStore, Uuid),
+    only_reads: &dyn Fn(),
+    sequence: NonZeroU64,
+    actor: &Service,
+    op: &Operation,
+) -> Result<Option<Output>, Rejection> {
+    #[cfg(test)]
+    if let Operation::Execute { statement } = op {
+        assert_ne!(statement.sql, super::child::READ_PANIC, "the test panics");
+        super::probe::started(&statement.sql);
+    }
+    let outcome = on_reader(db, cancel, database, actor, |tx, compiled| {
+        let (statements, batch) = statements(op)?;
+        match read_only(tx, compiled, &statements, batch, only_reads) {
+            Ok(rows) if batch => job::batch(rows).map(Some),
+            Ok(rows) => job::executed(rows).map(Some),
+            Err(error) => writes(error),
+        }
+    })?;
+    match outcome {
         Some(outcome) => job::encode(sequence, outcome).map(Some),
         None => Ok(None),
     }
@@ -310,6 +411,28 @@ pub(in crate::storage::worker) fn refused(sequence: NonZeroU64) -> io::Result<Ou
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use rusqlite::ffi;
+
+    use super::*;
+
+    #[test]
+    fn a_reader_that_cannot_open_for_want_of_resources_can_try_again() {
+        for (code, expected) in [
+            (ffi::SQLITE_CANTOPEN, true),
+            (ffi::SQLITE_NOMEM, true),
+            (ffi::SQLITE_CORRUPT, false),
+        ] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert_eq!(can_retry(&sql_error(error)), expected, "{code}");
+        }
+        for code in [libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+            assert!(can_retry(&io::Error::from_raw_os_error(code)), "{code}");
+        }
+    }
+}
+
 /// Errors for one worker of a test, by the state directory of its project.
 #[cfg(test)]
 pub(in crate::storage) mod injected {
@@ -338,6 +461,19 @@ pub(in crate::storage) mod injected {
             .unwrap()
             .get(state)
             .is_some_and(|files| files.strong_count() > 0)
+    }
+
+    static MAXIMUM: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+    /// The number of readers of one worker.
+    #[allow(clippy::unwrap_used)]
+    pub(in crate::storage) fn set_maximum(state: PathBuf, maximum: usize) {
+        MAXIMUM.lock().unwrap().insert(state, maximum);
+    }
+
+    #[allow(clippy::unwrap_used)]
+    pub(super) fn maximum(state: &Path) -> Option<usize> {
+        MAXIMUM.lock().unwrap().remove(state)
     }
 
     static OPEN: Mutex<BTreeMap<PathBuf, i32>> = Mutex::new(BTreeMap::new());

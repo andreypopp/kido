@@ -135,7 +135,8 @@ impl Checkpoint {
             return Ok(Step::Restarted);
         }
         self.kept = Some(commits);
-        Ok(if pages > self.limits.force && !transaction {
+        // With no reader of this process, the next commit is the next time to try.
+        Ok(if pages > self.limits.force && !transaction && !alone {
             Step::Hold
         } else {
             Step::Kept
@@ -329,6 +330,27 @@ mod tests {
             .pragma_query_value(None, "busy_timeout", |row| row.get(0))
             .unwrap();
         assert_eq!(timeout, 1000);
+    }
+
+    // A reader that the gauge does not count, such as one of another process.
+    #[test]
+    fn an_unknown_reader_holds_no_read_back_and_no_attempt_repeats() {
+        let (_project, writer, reader) = database();
+        let mut checkpoint = Checkpoint::new(SMALL);
+        reader.execute_batch("BEGIN").unwrap();
+        count(&reader);
+        for _ in 0..80 {
+            write(&writer);
+        }
+        let readers = gauge(0);
+        assert_eq!(
+            checkpoint.run(&writer, false, &readers).unwrap(),
+            Step::Kept
+        );
+        assert_eq!(
+            checkpoint.run(&writer, false, &readers).unwrap(),
+            Step::Nothing
+        );
     }
 
     #[test]

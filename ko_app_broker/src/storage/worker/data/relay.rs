@@ -24,7 +24,7 @@ use crate::ipc::record;
 use crate::storage::cancel::Cancel;
 use crate::storage::checkpoint::{Gate, Gauge};
 use crate::storage::worker::{self, schedule, threads::Outcome};
-use schedule::{Cancelled, Kind, Lane, Owner, Schedule};
+use schedule::{Cancelled, Kind, Lane, Owner, Schedule, Start};
 
 /// Records that one turn reads from the data socket.
 const RECORDS: usize = 64;
@@ -95,7 +95,8 @@ pub(in crate::storage::worker) struct Relay<'a> {
     known: Known,
     /// Unfinished transaction jobs of each key that are in the schedule.
     keys: BTreeMap<NonZeroU64, usize>,
-    rollbacks: BTreeSet<NonZeroU64>,
+    /// The peer of each queued rollback, by its order.
+    rollbacks: BTreeMap<NonZeroU64, NonZeroU64>,
     parked: BTreeSet<NonZeroU64>,
     /// Stops the SQL that does not have the flag of its job.
     stop: Cancel,
@@ -140,7 +141,7 @@ impl<'a> Relay<'a> {
             queued: BTreeMap::new(),
             running: None,
             keys: BTreeMap::new(),
-            rollbacks: BTreeSet::new(),
+            rollbacks: BTreeMap::new(),
             parked: BTreeSet::new(),
             stop,
         }
@@ -439,7 +440,7 @@ impl<'a> Relay<'a> {
             let jobs = self.keys.entry(*key).or_default();
             *jobs = jobs.saturating_add(1);
             if matches!(op, TxOp::Rollback) {
-                self.rollbacks.insert(order);
+                self.rollbacks.insert(order, peer);
             }
         }
         let kind = self.kind(&work);
@@ -491,10 +492,18 @@ impl<'a> Relay<'a> {
 
     fn dispatch(&mut self) -> io::Result<()> {
         let full = self.unsent.load(Ordering::SeqCst) > self.limit;
-        if self.running.is_none()
-            && (!full || !self.rollbacks.is_empty())
-            && let Some(start) = self.schedule.next(Lane::Storage)
-        {
+        let storage = if self.running.is_some() {
+            None
+        } else if full {
+            // Only the jobs that a queued rollback waits for.
+            let peers: Vec<_> = self.rollbacks.values().copied().collect();
+            peers
+                .into_iter()
+                .find_map(|peer| self.schedule.next_of(peer))
+        } else {
+            self.schedule.next(Lane::Storage)
+        };
+        if let Some(start) = storage {
             self.running = Some(Running {
                 order: start.sequence,
                 sequence: identity(&start.payload).map(|(sequence, _)| sequence),
@@ -513,22 +522,36 @@ impl<'a> Relay<'a> {
         self.gauge
             .queued
             .store(self.schedule.storage_waits(), Ordering::SeqCst);
-        while !full
-            && self.gate.open(Instant::now())
+        // `open` first: it also ends a hold that is over, so that no timer stays due.
+        while self.gate.open(Instant::now())
+            && !full
             && let Some(start) = self.schedule.next(Lane::Read)
         {
-            let (sequence, _) = identity(&start.payload).ok_or_else(invalid)?;
-            let reading = Reading {
-                texts: texts(&start.payload).map(str::to_owned).collect(),
-                start: Instant::now(),
-                sequence,
-                cancel: start.cancel.clone(),
-            };
-            self.reading.insert(start.sequence, reading);
-            self.gauge.running.fetch_add(1, Ordering::SeqCst);
+            self.reads(&start)?;
             self.readers
                 .start(start.sequence, start.cancel, start.payload);
         }
+        if self.gate.open(Instant::now())
+            && !full
+            && let Some(start) = self.schedule.next_classify()
+        {
+            self.reads(&start)?;
+            self.readers
+                .classify(start.sequence, start.cancel, start.payload);
+        }
+        Ok(())
+    }
+
+    fn reads(&mut self, start: &Start<Work>) -> io::Result<()> {
+        let (sequence, _) = identity(&start.payload).ok_or_else(invalid)?;
+        let reading = Reading {
+            texts: texts(&start.payload).map(str::to_owned).collect(),
+            start: Instant::now(),
+            sequence,
+            cancel: start.cancel.clone(),
+        };
+        self.reading.insert(start.sequence, reading);
+        self.gauge.running.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -546,6 +569,15 @@ impl<'a> Relay<'a> {
                 output
             }
             Outcome::Done(Read::Failed(output)) => output,
+            Outcome::Done(Read::Classified { work, reads }) if !job.cancel.is_cancelled() => {
+                if reads {
+                    for text in &job.texts {
+                        self.known.record(text, false);
+                    }
+                }
+                self.schedule.classified_read(order, work);
+                return Ok(());
+            }
             Outcome::Done(Read::Writes(work)) if !job.cancel.is_cancelled() => {
                 // Which statement of a batch wrote is not known.
                 if let [text] = job.texts.as_slice() {
@@ -554,10 +586,13 @@ impl<'a> Relay<'a> {
                 self.schedule.move_to_storage(order, work);
                 return Ok(());
             }
-            Outcome::Done(Read::Writes(_)) => error(job.sequence, Failure::Cancelled)?,
+            Outcome::Done(Read::Writes(_) | Read::Classified { .. }) => {
+                error(job.sequence, Failure::Cancelled)?
+            }
             Outcome::Done(Read::Fatal(error)) => return Err(error),
             Outcome::Open(error) if read::can_retry(&error) => read::refused(job.sequence)?,
             Outcome::Open(error) => return Err(error),
+            Outcome::NoThread => read::refused(job.sequence)?,
             Outcome::Panicked => return Err(io::Error::other("a read thread panicked")),
             Outcome::Returned(..) => return Err(invalid()),
         };
@@ -736,10 +771,12 @@ mod tests {
         NonZeroU64::new(n).unwrap()
     }
 
+    fn insert_sql(n: u32) -> String {
+        format!(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-{n:012}')"#)
+    }
+
     fn insert(n: u32) -> Operation {
-        statement(&format!(
-            r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-{n:012}')"#
-        ))
+        statement(&insert_sql(n))
     }
 
     impl Worker {
@@ -1152,6 +1189,129 @@ mod tests {
         assert_eq!(error.to_string(), "the storage thread panicked");
     }
 
+    /// A relay without a storage thread and without read threads, with its storage inbox.
+    fn link_alone(test: impl FnOnce(&mut Relay<'_>, &Receiver<ToStorage>)) {
+        let (control, _control_peer) = UnixStream::pair().unwrap();
+        let (data, _peer) = UnixStream::pair().unwrap();
+        let (to_storage, inbox) = std::sync::mpsc::channel();
+        let (_to_link, replies) = std::sync::mpsc::channel();
+        let wake = Arc::new(Wake::new().unwrap());
+        let mut relay = Relay::new(
+            (&control, &data),
+            Duration::from_secs(5),
+            to_storage,
+            replies,
+            (Arc::clone(&wake), Arc::default()),
+            Cancel::new(),
+            (Readers::unused(Arc::clone(&wake)), Arc::default()),
+        );
+        relay.limit = 0;
+        test(&mut relay, &inbox);
+    }
+
+    #[test]
+    fn an_expired_hold_ends_also_when_the_output_is_full() {
+        link_alone(|relay, _| {
+            let past = std::time::Instant::now()
+                .checked_sub(Duration::from_secs(2))
+                .unwrap();
+            relay.gate.request(past, None);
+            relay.unsent.store(1, Ordering::SeqCst);
+            relay.dispatch().unwrap();
+            assert_eq!(relay.gate.deadline(), None);
+        });
+    }
+
+    #[test]
+    fn a_queued_rollback_above_the_output_limit_starts_only_the_jobs_of_its_key() {
+        link_alone(|relay, inbox| {
+            let actor: Service = protocol::decode(SALES).unwrap();
+            let Operation::Execute { statement: command } = insert(1) else {
+                panic!("expected a statement")
+            };
+            relay
+                .go(Work::Job {
+                    sequence: number(1),
+                    peer: number(1),
+                    actor: actor.clone(),
+                    op: Operation::Watch {
+                        statement: command.clone(),
+                    },
+                })
+                .unwrap();
+            let execute = TxOp::Execute {
+                actor,
+                statement: command,
+            };
+            for (sequence, op) in [(2, execute), (3, TxOp::Rollback)] {
+                relay
+                    .go(Work::Tx {
+                        sequence: number(sequence),
+                        key: NonZeroU64::MIN,
+                        op,
+                    })
+                    .unwrap();
+            }
+            relay.unsent.store(1, Ordering::SeqCst);
+            let mut started = Vec::new();
+            for _ in 0..3 {
+                relay.dispatch().unwrap();
+                if let Ok(ToStorage::Queued(work, _)) = inbox.try_recv() {
+                    started.push(identity(&work).unwrap().0.get());
+                    relay.reply(FromStorage::Done).unwrap();
+                }
+            }
+            assert_eq!(started, [2, 3]);
+        });
+    }
+
+    #[test]
+    fn a_statement_of_unknown_class_does_not_wait_for_slow_reads() {
+        let project = Project::new();
+        super::super::read::injected::set_maximum(project.state(), 2);
+        let mut worker = Worker::start(project);
+        write(
+            &worker.control,
+            &worker::Request::Enroll {
+                sequence: number(2),
+                name: "other".to_owned().try_into().unwrap(),
+                secret: "2".repeat(64).try_into().unwrap(),
+                title: None,
+                description: None,
+            },
+        );
+        let worker::Reply::Accepted { service, .. } = read(&mut worker.control) else {
+            panic!("expected acceptance")
+        };
+        let first = worker.actor.clone();
+        // Each service holds one of the two readers.
+        worker.actor = service.clone();
+        let other = worker.endless(2, "spare other");
+        worker.actor = first.clone();
+        let held = worker.endless(1, "spare first");
+        for (n, actor, peer) in [(1, &first, 1), (2, &service, 3)] {
+            worker.actor = actor.clone();
+            let select = format!(r#"SELECT {n} AS n FROM "example.item""#);
+            let single = worker.run(peer, insert(n * 10));
+            let batched = worker.run(peer, batch(&[&select, &insert_sql(n * 10 + 1)]));
+            let replies = worker.replies(2);
+            assert!(replies[&single].is_ok(), "{replies:?}");
+            assert!(replies[&batched].is_ok(), "{replies:?}");
+        }
+        // An unknown read waits for a reader, and a write behind it does not wait.
+        worker.actor = first;
+        let read = worker.run(1, statement("SELECT 7"));
+        let write = worker.run(1, insert(3));
+        assert!(worker.result(write).is_ok());
+        worker.send(&Request::Cancel { target: held });
+        let replies = worker.replies(2);
+        assert_eq!(replies[&held], Err(Failure::Cancelled));
+        assert!(replies[&read].is_ok());
+        worker.send(&Request::Cancel { target: other });
+        assert_eq!(worker.result(other), Err(Failure::Cancelled));
+        worker.close();
+    }
+
     #[test]
     fn an_unwatch_refuses_the_queued_next_of_its_watch() {
         let mut worker = Worker::open();
@@ -1228,6 +1388,22 @@ mod tests {
             rows = rows * 3 / 2;
         };
         report("one long read", elapsed);
+        // The same SQL without the worker, with and without the handler of `cancel.rs`.
+        let Operation::Execute { statement: long } = count(rows) else {
+            panic!("expected a statement")
+        };
+        let plain = rusqlite::Connection::open_in_memory().unwrap();
+        let time = |name| {
+            let start = std::time::Instant::now();
+            let found: i64 = plain.query_row(&long.sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(found.cast_unsigned(), rows);
+            report(name, start.elapsed());
+        };
+        time("one long read, plain connection");
+        crate::storage::cancel::run(&plain, &Cancel::new(), || {
+            time("one long read, plain connection with the handler");
+        })
+        .unwrap();
         let start = std::time::Instant::now();
         for peer in 1..=8 {
             worker.run(peer, count(rows));
@@ -1393,27 +1569,17 @@ mod tests {
 
     #[test]
     fn a_statement_without_a_time_limit_runs_to_its_end() {
-        let mut worker = Worker::open();
-        worker
-            .data
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(60)))
-            .unwrap();
-        let count = |rows: u64| {
-            statement(&format!(
-                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {rows}) SELECT count(*) AS n FROM c"
-            ))
-        };
-        // Longer than the old limit of 2 s.
-        let mut rows = 1_000_000;
-        loop {
+        let project = Project::new();
+        // In place of the limit of 2 s that statements had. Only a watch has it now.
+        super::super::job::injected::set(project.state(), Duration::from_millis(1));
+        let mut worker = Worker::start(project);
+        let count = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000) SELECT count(*) AS n FROM c";
+        // On a reader, and on the storage thread with a write.
+        for op in [statement(count), batch(&[&insert_sql(1), count])] {
             let start = std::time::Instant::now();
-            let job = worker.run(1, count(rows));
+            let job = worker.run(1, op);
             assert!(worker.result(job).is_ok());
-            if start.elapsed() > Duration::from_millis(2100) {
-                break;
-            }
-            rows *= 2;
+            assert!(start.elapsed() > Duration::from_millis(1));
         }
         worker.close();
     }
@@ -1725,20 +1891,43 @@ mod tests {
 
     /// Runs `test` of this module alone in a new process of the test program.
     fn alone(test: &str) {
+        use std::io::Read as _;
+        use std::os::unix::ffi::OsStrExt;
+
+        use ko_sys::pid::{Exit, Waited};
+
         let program = std::env::current_exe().unwrap();
         let module = module_path!().split_once("::").unwrap().1;
-        let mut command = std::process::Command::new(program);
-        command
-            .args([&format!("{module}::{test}"), "--exact", "--nocapture"])
-            .env(ALONE, test);
-        let (done, output) = std::sync::mpsc::channel();
-        std::thread::spawn(move || done.send(command.output()));
-        let output = output
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap()
-            .unwrap();
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{text}");
+        let name = format!("{module}::{test}");
+        let env: Vec<Vec<u8>> = std::env::vars_os()
+            .chain([(ALONE.into(), test.into())])
+            .map(|(key, value)| [key.as_bytes(), b"=", value.as_bytes()].concat())
+            .collect();
+        let (mut output, input) = std::io::pipe().unwrap();
+        let child = ko_sys::spawn::program(
+            &program,
+            &[&name, "--exact", "--nocapture"],
+            &[(input.as_fd(), 1)],
+            ko_sys::spawn::Env::Only(&env),
+            None,
+        )
+        .unwrap();
+        drop(input);
+        let (done, text) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            output.read_to_string(&mut text).map(|_| done.send(text))
+        });
+        let deadline = Duration::from_secs(60);
+        let text = text.recv_timeout(deadline).unwrap();
+        let start = std::time::Instant::now();
+        let status = loop {
+            match child.try_wait().unwrap() {
+                Waited::Running if start.elapsed() < deadline => std::thread::yield_now(),
+                status => break status,
+            }
+        };
+        assert_eq!(status, Waited::Ended(Exit::Exited(0)), "{text}");
         assert!(text.contains("1 passed"), "{text}");
     }
 
