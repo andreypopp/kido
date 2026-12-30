@@ -5,15 +5,13 @@ group: 'koapp: data'
 order: 1
 ---
 
-<!-- PENDING: data-module -->
-
 In this tutorial you build a todo app with koapp. You write a service that keeps the todo items in a table, and a page that shows a list which updates by itself. Then you add a calendar service and save a todo item and its calendar event together, in one transaction.
 
 You need [Kido.app](../), [koapp](../koapp-getting-started/#install) and a little TypeScript and SQL. Each step ends with something that you can see.
 
 ## 1. Make the project
 
-A project is a directory with a `.koapp` directory in it. Make both parts that you need:
+A project is a directory with a `.koapp` directory in it. Make the two parts that hold your code:
 
 ```sh
 mkdir -p ~/planner/.koapp/services ~/planner/.koapp/apps
@@ -25,10 +23,6 @@ cd ~/planner
 A **service** is one TypeScript file in `.koapp/services`. It has a name, it owns tables, and it has **tools**. A tool is a function with a description, a schema for its arguments and a schema for its result. Pages, other services and agents call it by its name, here `todo.add` and `todo.list`.
 
 Make the file `.koapp/services/todo.ts`:
-
-<!-- PENDING: service-form -->
-<!-- PENDING: sql-names -->
-<!-- PENDING: indexes -->
 
 ```ts
 // .koapp/services/todo.ts
@@ -89,6 +83,7 @@ Some points about this file:
 - `obj`, `str`, `bool` and the others make a **schema**: a description of a value that koapp checks when the program runs and that TypeScript reads as a type. `Static<typeof todo>` is that type.
 - The table `Todo` of the service `todo` has the name `"todo.Todo"` in SQL: the service name, a period, and the table name as you declared it. The double quotes are necessary because of the period.
 - `id("Todo")` is the id of a row. You do not set it in the `INSERT`: the dashboard gives each new row an id such as `todo_01jgc3k9x2v7m4q8t5wz`.
+- `console.log` in a tool writes to the log of the service, which the **Services** view shows.
 - `$1` and `$2` are parameters. Their values are in the array after the SQL text. Never put a value from a user into the SQL text itself.
 - `to_timestamp` writes each date in the same form, so that `ORDER BY "dueTo"` sorts by time. [SQL and live queries](../koapp-sql/#dates-and-times) explains it.
 - `tables` gives the table `Todo` its schema and one index, for the order of the list. [Tables](../koapp-tables/#indexes-and-unique-lists) explains indexes.
@@ -106,7 +101,7 @@ The terminal asks if you trust this directory, because the service runs as your 
 
 The dashboard shows in the pane. Select **Services ›**. You see the service `todo` with its tools `todo.add` and `todo.list`. If the list shows a failure for `todo.ts`, read its reason, correct the file and save it. The dashboard loads the file again when you save it.
 
-The dashboard made the file `.koapp/db`. It holds the table.
+The dashboard made the file `.koapp/db`, which holds the table, and `.koapp/.gitignore`, which keeps the data out of git.
 
 ## 4. Write a page
 
@@ -172,7 +167,7 @@ Check the types of the page and of the service that it imports:
 koapp check .koapp/apps/todos.ts
 ```
 
-The dashboard reads `.koapp/apps` only at its start. Go to its pane, press Control-D to stop it, and run `koapp dashboard` again. The **Apps** view now has the tile `todos`. Select it. The app opens in a new tab. Add an item: it shows in the list.
+Go to the pane of the dashboard and select **‹ Apps**. After a moment the view has the tile `todos`; you do not have to start the dashboard again. Select the tile. The app opens in a new tab. Add an item: it shows in the list.
 
 ## 5. Make the list live
 
@@ -249,10 +244,6 @@ Reload the app and select a checkbox. The page does not change the list itself: 
 ## 7. A second service and one transaction
 
 Now a todo item with a date also gets an event in a calendar. The calendar is a second service with its own table. Make `.koapp/services/calendar.ts`:
-
-<!-- PENDING: service-form -->
-<!-- PENDING: sql-names -->
-<!-- PENDING: indexes -->
 
 ```ts
 // .koapp/services/calendar.ts
@@ -381,15 +372,11 @@ void attempt(showEvents);
 
 Reload the app. Add an item with the checkbox selected. The item shows in the list with its date, and the event shows in the calendar. Both live queries got the change at the commit of the one transaction.
 
-Now see what the transaction does when a step fails. In `todo.ts`, add the line `throw new Error("Stop.");` before the `return rows[0];` of `add`, and save. Add one more item with the checkbox selected. The page shows an error. The list has no new item and the calendar has no new event, although `calendar.schedule` ran without an error. Remove the line again.
+Now see what the transaction does when a step fails. In `todo.ts`, add the line `throw new Error("Stop.");` before the `return rows[0];` of `add`, and save. Add one more item with the checkbox selected. The page shows the error `Stop.`: the message of an error that a tool throws goes to its caller. The list has no new item and the calendar has no new event, although `calendar.schedule` ran without an error. Remove the line again.
 
 ## The complete files
 
 `.koapp/services/calendar.ts` is as in step 7. These are the other two files after the last step.
-
-<!-- PENDING: service-form -->
-<!-- PENDING: sql-names -->
-<!-- PENDING: indexes -->
 
 ```ts
 // .koapp/services/todo.ts

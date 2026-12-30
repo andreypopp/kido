@@ -66,7 +66,12 @@ planner/
       todo.ts           one service
       calendar.ts       one more service
     db                  the data
+    logs/
+      services.log      the output of the services
+    .gitignore          keeps the data and the logs out of git
 ```
+
+If the project has no `.koapp` directory, the dashboard makes it. It also makes `.koapp/.gitignore`, if there is none, with entries for the data and the logs. Commit `.koapp/apps` and `.koapp/services`: they are your source code.
 
 ### `.koapp/apps`
 
@@ -75,7 +80,7 @@ Each entry is one app. There are two forms:
 - A file `NAME.ts` is an app of one page. It has no other file. It can use [data and tools](../koapp-data-pages/), but it has no server functions.
 - A directory with a `page.ts` is a full koapp app, as in [Getting started](../koapp-getting-started/). An optional `app.json` gives the tile its text: `{ "name": "Trips", "description": "Plan a trip." }`.
 
-The dashboard reads this directory once, at its start. After you add an app, stop the dashboard and start it again. A link in place of a file or a directory is not accepted.
+The dashboard looks at this directory again and again while it runs. A new, changed or removed app shows in the **Apps** view after a moment, without a restart. A link in place of a file or a directory is not accepted.
 
 ### `.koapp/services`
 
@@ -89,11 +94,7 @@ The dashboard starts each service at its own start. When you save a service file
 
 The dashboard keeps all tables of all services in this one file. It is a SQLite database. Beside it you can see `db-wal` and `db-shm`, which belong to it. Do not delete only one of the three files and do not open them with another program while the dashboard runs.
 
-The data is not source code. Add these files to your `.gitignore`:
-
-```
-.koapp/db*
-```
+The data is not source code. The `.gitignore` that the dashboard makes keeps these files out of git.
 
 Only the user who made the files can read them.
 
@@ -101,9 +102,9 @@ Only the user who made the files can read them.
 
 The dashboard starts on **Apps**. Each tile is one app of `.koapp/apps`. Select a tile to open the app in a new tab of the same ko session. The dashboard stays open.
 
-<!-- PENDING: service-form -->
+**Services ›** at the top shows the services. For each service you see its name, its tools, and when it connected. A service that takes long to start shows its present step, such as `Define table "Todo" and its indexes`. A service that failed is in the list with its error: the message, the file and the part, and for an error of your code the stack with the positions in the source.
 
-**Services ›** at the top shows the services. For each service you see its name, its tools, and when it connected. A service that failed is in the list with its error: the message, the file and the part, and for an error of your code the stack with the positions in the source. The word at the top right tells you the state of the list: **Live** means that the list is current.
+Select a service to see its log: the errors of the service and each line that its code writes with `console`, with the time and the level. The log opens at its newest entries. The same text is in the file `.koapp/logs/services.log`. When that file reaches 5 MiB, the dashboard renames it to `services.log.1` and starts a new one. The word at the top right tells you the state of the list: **Live** means that the list is current.
 
 Both views have a filter. Press `/` to type in it and Escape to clear it. The arrow keys move between tiles or rows, and Return opens an app or selects a service.
 

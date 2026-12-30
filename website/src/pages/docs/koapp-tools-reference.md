@@ -5,8 +5,6 @@ group: 'koapp: data'
 order: 7
 ---
 
-<!-- PENDING: data-module -->
-
 This page lists each export of the module `ko:app/data`. The module has no package to install: koapp supplies it to a service file in `.koapp/services` and to a page.
 
 Not each export works in each place:
@@ -14,7 +12,7 @@ Not each export works in each place:
 | Place | Exports that work |
 | --- | --- |
 | A service file | `service`, `tool`, the schema functions, `id`, `newId`, and all types. A tool gets the data through its context, and `start` through its first argument. |
-| A page | `execute`, `executeBatch`, `watch`, `transact`, `client`, `call`, `search`, `describe`, `newId`, `DataWatchError`, and all types. |
+| A page | `execute`, `executeBatch`, `watch`, `transact`, `tables`, `describeTable`, `client`, `call`, `search`, `describe`, `newId`, `DataWatchError`, and all types. |
 
 An `options` argument is always optional and always has `signal?: AbortSignal`, which stops the operation.
 
@@ -22,24 +20,44 @@ An `options` argument is always optional and always has `signal?: AbortSignal`, 
 
 ### `service`
 
-<!-- PENDING: service-form -->
-
 ```ts
 service<N extends string, T extends Tools = {}>(name: N, options?: {
   title?: string;
   description?: string;
-  tables?: { [table: string]: Schema | { schema: Schema; indexes?: Index[]; unique?: Index[] } };
+  tables?: { [name: string]: Table };
   tools?: T;
-  start?: (service: RunningService, signal: AbortSignal) => void | Cleanup | Promise<void | Cleanup>;
+  start?: Start;
 }): ServiceDefinition<N, T>
+```
 
-type Index = readonly string[] | { on: readonly string[]; where: string };
+Declares a service. Its result is the default export of a file in `.koapp/services`. An option with another name is an error. See [A service file](../koapp-services/#a-service-file).
+
+### `Table`, `TableEntry`, `IndexEntry`
+
+```ts
+type Table = Schema | TableEntry;
+type TableEntry = { schema: Schema; indexes?: readonly IndexEntry[]; unique?: readonly IndexEntry[] };
+type IndexEntry = readonly string[] | { on: readonly string[]; where: string };
+```
+
+One table of a service: its schema, or its schema with the lists of its indexes. A field name in an entry can end with ` asc` or ` desc`. See [Indexes and unique lists](../koapp-tables/#indexes-and-unique-lists).
+
+### `Start`, `Cleanup`, `RunningService`
+
+```ts
+type Start = (service: RunningService, signal: AbortSignal) => void | Cleanup | Promise<void | Cleanup>;
 type Cleanup = () => void | Promise<void>;
 ```
 
-Declares a service. Its result is the default export of a file in `.koapp/services`. See [A service file](../koapp-services/#a-service-file), [Indexes and unique lists](../koapp-tables/#indexes-and-unique-lists) and [Work at the start](../koapp-services/#work-at-the-start).
+The type of the option `start`, and of the function that it can return. `RunningService`, its first argument, has `identity`, `execute`, `executeBatch`, `watch`, `transact`, `tables`, `describeTable`, `client`, `call`, `search`, `describe` and `listServices`. See [Work at the start](../koapp-services/#work-at-the-start).
 
-`RunningService`, the first argument of `start`, has `identity`, `execute`, `executeBatch`, `watch`, `transact`, `client`, `call`, `search`, `describe` and `listServices`.
+### `ServiceIdentity`, `ConnectedService`
+
+```ts
+type ServiceIdentity = { id: string; name: string };
+```
+
+`ServiceIdentity` is the type of `service.identity` in `start`, and of the owner of a table. `ConnectedService` is one entry of `service.listServices()`: a service that is connected, with its id, name, tools and `connectedAt`.
 
 ### `tool`
 
@@ -65,17 +83,17 @@ interface CallContext {
   execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options): Promise<SqlResult<R>>;
   transact<T>(work: (tx: Transaction) => Promise<T>, options?: TransactOptions): Promise<T>;
   client<S>(name: NameOf<S>): ClientOf<S>;
-  call(name: ToolName, args: JsonObject, options?: Options): Promise<Json>;
+  call(name: string, args: JsonObject, options?: Options): Promise<Json>;
   search(query?: string, options?: Options): Promise<readonly ToolSummary[]>;
-  describe(name: ToolName, options?: Options): Promise<Contract>;
+  describe(name: string, options?: Options): Promise<Contract>;
+  tables(query?: string, options?: Options): Promise<readonly TableSummary[]>;
+  describeTable(name: string, options?: Options): Promise<TableContract>;
 }
 ```
 
-See [The context of a tool](../koapp-services/#the-context-of-a-tool).
+See [The context of a tool](../koapp-services/#the-context-of-a-tool). `Operations`, `TableOperations` and `TransactionContext` are the three groups of these members, as types.
 
 ### `ClientOf`
-
-<!-- PENDING: service-form -->
 
 ```ts
 type ClientOf<S extends ServiceDefinition | Tools>
@@ -88,23 +106,25 @@ import type todo from "../services/todo.ts";
 function render(todos: ClientOf<typeof todo>) { /* ... */ }
 ```
 
-### `Tools`, `CheckedTools`
+### `ServiceDefinition`, `Tool`, `Tools`, `CheckedTools`
 
-The type of an object of tools, and a helper type that koapp uses to check it. You do not usually name them.
+The types of the result of `service()`, of the result of `tool()`, of an object of tools, and a helper type that koapp uses to check that object. You do not usually name them.
 
 ## Schemas
 
-Each function returns a schema. [Schemas](../koapp-services/#schemas) has an example, and [Field types](../koapp-tables/#field-types) lists what a table accepts. Each `options` object also takes `title` and `description`.
+Each function returns a schema, of the type `Schema`. [Schemas](../koapp-services/#schemas) has an example, and [Field types](../koapp-tables/#field-types) lists what a table accepts. Each `options` object also takes `title` and `description`.
 
 - `str(options?)`: a string. Options: `minLength`, `maxLength`, `pattern`, `format`.
 - `int(options?)`: an integer. Options: `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`.
 - `num(options?)`: a number. The same options as `int`.
 - `bool(options?)`: a boolean.
 - `lit(value, options?)`: exactly `value`: a string, a number, a boolean or `null`.
+- `oneOf(values, options?)`: one of the values of the list: `oneOf(["open", "done"])`.
 - `obj(properties, options?)`: an object with these keys and no others.
 - `arr(items, options?)`: an array of `items`. Options: `minItems`, `maxItems`, `uniqueItems`.
-- `opt(schema)`: marks a key of `obj()` as optional.
+- `opt(schema)`: marks a key of `obj()` as optional. See [Optional and nullable](../koapp-tables/#optional-and-nullable).
 - `nullable(schema, options?)`: the value of `schema`, or `null`.
+- `union(schemas, options?)`: a value that fits one of the schemas of the list.
 
 ### `Static`
 
@@ -198,7 +218,7 @@ interface Transaction {
   readonly signal: AbortSignal;
   execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options): Promise<SqlResult<R>>;
   client<S>(name: NameOf<S>): ClientOf<S>;
-  call(name: ToolName, args: JsonObject, options?: Options): Promise<Json>;
+  call(name: string, args: JsonObject, options?: Options): Promise<Json>;
 }
 ```
 
@@ -213,12 +233,57 @@ interface TransactOptions {
 
 With `readOnly: true`, the transaction reads the data of one moment, makes no writer wait, and cannot write.
 
+### `tables`
+
+```ts
+tables(query?: string, options?: Options): Promise<readonly TableSummary[]>
+```
+
+Lists the tables of all services. With `query`, lists the tables whose name, title or description, or that of a field, match it.
+
+### `describeTable`
+
+```ts
+describeTable(name: string, options?: Options): Promise<TableContract>
+```
+
+Gives one table, by its name such as `"todo.Todo"`, with its schema and indexes.
+
+```ts
+const { schema, indexes } = await describeTable("todo.Todo");
+```
+
+### `TableSummary`, `TableContract`, `Index`
+
+```ts
+type TableSummary = {
+  name: string;
+  owner: ServiceIdentity;
+  title?: string;
+  description?: string;
+  fields: { name: string; type: string }[];
+};
+type TableContract = {
+  readonly name: string;
+  readonly owner: ServiceIdentity;
+  readonly schema: JsonSchema;
+  readonly indexes: readonly Index[];
+};
+type Index = { unique: boolean; on: { field: string; desc: boolean }[]; where?: string };
+```
+
+`schema` is the JSON Schema of a row. `indexes` has the entries of both lists of the table, `indexes` and `unique`.
+
 ### `SqlScalar`, `SqlRow`, `SqlResult`, `SqlStatement`
 
 ```ts
 type SqlScalar = null | boolean | string | number;
 type SqlRow = Readonly<Record<string, SqlScalar>>;
-type SqlResult<R = SqlRow> = { readonly rows: readonly R[]; readonly rowCount: number };
+type SqlResult<R = SqlRow> = {
+  readonly columns: readonly string[];
+  readonly rows: readonly R[];
+  readonly rowCount: number;
+};
 type SqlStatement = { readonly sql: string; readonly params?: readonly SqlScalar[] };
 ```
 
@@ -248,8 +313,6 @@ A live query throws it when an update from the dashboard does not fit the result
 
 ### `client`
 
-<!-- PENDING: service-form -->
-
 ```ts
 client<S extends ServiceDefinition | Tools>(name: NameOf<S>): ClientOf<S>
 ```
@@ -265,7 +328,7 @@ await todos.add({ title: "Buy milk" });
 ### `call`
 
 ```ts
-call(name: ToolName, args: JsonObject, options?: Options): Promise<Json>
+call(name: string, args: JsonObject, options?: Options): Promise<Json>
 ```
 
 Calls a tool by its full name, `"service.tool"`.
@@ -281,7 +344,7 @@ Lists the tools of the services that run. With `query`, lists the tools that mat
 ### `describe`
 
 ```ts
-describe(name: ToolName, options?: Options): Promise<Contract>
+describe(name: string, options?: Options): Promise<Contract>
 ```
 
 Gives one tool with its schemas.
@@ -294,9 +357,7 @@ interface ToolSummary { readonly name: ToolName; readonly description: string }
 interface Contract extends ToolSummary { readonly input: JsonSchema; readonly output: JsonSchema }
 ```
 
-`input` and `output` of a `Contract` are JSON Schema objects.
-
-A `ToolName` is a string with a period. A string literal such as `"todo.add"` fits. For a name in a variable of type `string`, write `name as ToolName` after you checked it.
+`input` and `output` of a `Contract` are JSON Schema objects, of the type `JsonSchema`.
 
 ### `Json`, `JsonObject`
 
@@ -315,19 +376,27 @@ interface Options { readonly signal?: AbortSignal }
 
 ## Errors
 
-A failed operation throws an `Error` with the property `kind`. The kinds are `invalid`, `conflict`, `refused`, `unavailable`, `busy`, `expired`, `cancelled`, `unknown_outcome`, `internal` and `credential`. [Errors](../koapp-services/#errors) gives the meaning of each one. The module exports no type for this error. Read the kind in this way:
+### `ServiceError`, `ErrorKind`
 
 ```ts
-function kindOf(error: unknown): string | undefined {
-  return error instanceof Error && "kind" in error && typeof error.kind === "string" ? error.kind : undefined;
+type ServiceError = Error & { readonly kind: ErrorKind };
+type ErrorKind = "invalid" | "failed" | "conflict" | "refused" | "unavailable" | "busy"
+  | "expired" | "cancelled" | "unknown_outcome" | "internal" | "credential";
+```
+
+A failed operation throws a `ServiceError`. [Errors](../koapp-services/#errors) gives the meaning of each kind. `ServiceError` is a type and not a class, so `instanceof` does not work with it:
+
+```ts
+try {
+  await todos.add({ title: "" });
+} catch (error) {
+  if ((error as ServiceError).kind === "invalid") { /* ... */ }
 }
 ```
 
 ## SQL functions
 
 These functions are not exports. You use them in SQL text. See [Dates and times](../koapp-sql/#dates-and-times) and [Row ids](../koapp-tables/#row-ids).
-
-<!-- PENDING: sql-names -->
 
 | Function | Result |
 | --- | --- |

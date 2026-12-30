@@ -5,11 +5,7 @@ group: 'koapp: data'
 order: 5
 ---
 
-<!-- PENDING: data-module -->
-
 A page imports `ko:app/data` to call the tools of the services and to read and change their data. This works in a page of one file in `.koapp/apps`, and in an ordinary [koapp app](../koapp-getting-started/). The page needs no server module and no npm package for it.
-
-<!-- PENDING: service-form -->
 
 ```ts
 // .koapp/apps/today.ts
@@ -33,8 +29,6 @@ The page connects at its first operation. An app that you open from the dashboar
 ## Call tools
 
 `client<typeof service>(name)` gives an object with one method for each tool. The type comes from a type import of the service file:
-
-<!-- PENDING: service-form -->
 
 ```ts
 // .koapp/apps/add.ts
@@ -65,7 +59,7 @@ console.log(result);
 
 - `search(query?)` lists the tools of all services that run, each with `name` and `description`. With a query, it lists the tools that match the text.
 - `describe(name)` gives one tool with its `input` and `output` as JSON Schema.
-- `call(name, args)` calls a tool by its full name. The result is a JSON value without a type.
+- `call(name, args)` calls a tool by its full name, a string. The result is a JSON value without a type.
 
 ## Read and write data
 
@@ -80,6 +74,8 @@ const { rows } = await execute<{ done: boolean; n: number }>(
 );
 console.log(rows);
 ```
+
+To find the tables when the program runs, `tables(query?)` lists the tables of all services, each with its name, its owner and its fields. `describeTable("todo.Todo")` gives one table with its schema and its indexes.
 
 A page can write with SQL, too. For a change that has rules, call a tool of the service that owns the table: the tool applies the rules, and each page and agent gets the same behaviour.
 
@@ -129,7 +125,12 @@ The rules are those of a [transaction in a tool](../koapp-services/#transactions
 - A write transaction makes each other writer of the project wait, from its start to its end. Do a `fetch` or other slow work before it.
 - Pass `{ readOnly: true }` as the second argument to read several results of one moment. It makes nobody wait and cannot write.
 
-A page has one more risk than a tool. In a tool, `ctx.execute` inside `transact` throws at once, with a text that names the mistake. A page cannot find this mistake: an `execute` that you call in place of `tx.execute` inside the function is a different writer. It waits for your transaction, your transaction waits for it, and after ten seconds the transaction ends with the kind `expired`. If you see `expired` in a page, look for an operation in the function that does not go through `tx`.
+A page has one more risk than a tool. In a tool, `ctx.execute` inside `transact` always throws at once, with a text that names the mistake. In a page, an `execute` or `call` that does not go through `tx` throws at once only before the first `await` of your function. After an `await`, the page cannot find the mistake:
+
+- A read, such as a `SELECT` with `execute`, runs outside the transaction. It does not see the changes that the transaction made.
+- A write waits for the transaction, and the transaction waits for it. After ten seconds the transaction ends with the kind `expired` and saves nothing. The write that waited can then succeed alone.
+
+If you see `expired` in a page, look for an operation in the function that does not go through `tx`. The message of the error says so when this was the cause.
 
 ## Limits of a page
 
@@ -153,6 +154,8 @@ Thus a page with three live queries can run only one more operation at a time. D
 
 Each failed operation throws an `Error` with a `kind`. [Services and tools](../koapp-services/#errors) lists the kinds.
 
-koapp never repeats an operation by itself. If a call throws `unknown_outcome`, the write or the tool call did start, and its reply did not arrive. The change can be saved. Read the data before you repeat the call, or the user gets two rows.
+A tool that throws gives the page an error of the kind `failed` with the message of the tool. Show it to the user. The tool can have saved changes before it failed.
+
+koapp never repeats an operation by itself. If a call throws `unknown_outcome`, the reply did not arrive, and the change can be saved. For both kinds, read the data before you repeat a write, or the user gets two rows.
 
 Each operation takes `signal`, an `AbortSignal`, in its last argument. If you abort a read, it ends with the kind `cancelled`. If you abort a write or a tool call after it started, the page still waits for the real result.

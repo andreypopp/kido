@@ -5,8 +5,6 @@ group: 'koapp: data'
 order: 4
 ---
 
-<!-- PENDING: data-module -->
-
 You read and change the data with SQL. The database is SQLite, so the SQL is the SQL of SQLite. A tool uses `ctx.execute`, and a page imports `execute` from `ko:app/data`. Both work in the same way.
 
 ## `execute`
@@ -24,8 +22,9 @@ const { rows, rowCount } = await execute<Invoice>(
 console.log(rowCount, rows.map(row => row.number));
 ```
 
-`execute` runs one statement and returns an object with two parts:
+`execute` runs one statement and returns an object with three parts:
 
+- `columns`: the names of the result columns, in the order of the statement.
 - `rows`: the rows that the statement returns, each one an object with a key for each column. A statement without result columns gives an empty array.
 - `rowCount`: for a `SELECT`, or a statement with `RETURNING`, the number of rows that it returns. For each other statement, the number of rows that it changed.
 
@@ -43,7 +42,7 @@ SELECT i.id, c.id AS "customerId" FROM "billing.Invoice" i JOIN "billing.Custome
 
 ## Names in SQL
 
-- A table is `"service.Table"`, in double quotes: the name of the service, a period, and the name of the table as the service file declares it. Examples are `"todo.Todo"` and `"billing.Invoice"`.
+- A table is `"service.Table"`, in double quotes: the name of the service, a period, and the name of the table as the service file declares it. Examples are `"todo.Todo"` and `"billing.Invoice"`. SQL does not tell a capital letter from a small one in a name, so `"todo.todo"` is the same table. Error messages use the declared spelling.
 - A field has its name from the schema. The examples put double quotes around a name with a capital letter, such as `"dueTo"`.
 - Text is in single quotes: `'open'`. Text in double quotes is a name, not a value.
 
@@ -119,8 +118,6 @@ A result above the limit is an error; it is not cut. Thus put a `LIMIT` on each 
 
 ## Dates and times
 
-<!-- PENDING: sql-names -->
-
 A field with `format: "date-time"` holds text, such as `2031-06-07T10:09:10+02:00`. The table accepts each correct date-time text and keeps it as you wrote it. SQL compares and sorts this text as text. Two forms of the same moment are then different values, and `ORDER BY` can put a later time before an earlier one if the texts have different time zones.
 
 To prevent this, write each date through `to_timestamp`:
@@ -194,40 +191,38 @@ A function that depends on the time or on chance, such as `current_timestamp` or
 
 ## What makes a live query fast
 
-The dashboard keeps a live query current in one of two ways. You do not select the way, and you get the correct result with both.
+The dashboard keeps a live query current in one of two ways. You do not select the way, and you get a correct result with both.
 
-- **Fast:** the dashboard looks only at the rows that a commit changed and updates the result from them. The cost depends on the size of the change, not on the size of the table.
-- **Run again as a whole:** after each commit that changes a table of the query, the dashboard runs the complete statement again and compares the result. This is correct, but the cost grows with the table. For a small table you do not see a difference.
+- **From the changes:** the dashboard looks at the rows that a commit changed and updates the result from them.
+- **Run again as a whole:** after each commit that changes a table of the query, the dashboard runs the complete statement again and compares the result. This is correct, but it is more work for each change.
 
-The dashboard uses the fast way when the statement has this form:
+The dashboard can use the first way when the statement has this form:
 
-- One `SELECT` on one table, or on four tables at most with `JOIN` or `LEFT JOIN` (one `LEFT JOIN` at most). Each `ON` compares one field of each side with `=`.
-- The selected columns are fields, `*`, or the aggregates `COUNT`, `SUM`, `AVG`, `TOTAL`, `MIN` and `MAX` on a field, with `GROUP BY` and `HAVING`.
+- One `SELECT` on one table, or on more tables with `JOIN` or `LEFT JOIN` (one `LEFT JOIN` at most). Each `ON` compares one field of each side with `=`.
+- The selected columns are fields, `*`, or the aggregates `COUNT`, `SUM`, `AVG`, `TOTAL`, `MIN` and `MAX` on a field, with `GROUP BY` and `HAVING`. `SELECT DISTINCT` is possible for plain fields.
 - `WHERE` compares a field with a parameter or a fixed value (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IS NULL`, `IS NOT NULL`, `IN (…)`), and combines such tests with `AND`, `OR` and parentheses.
-- `ORDER BY` puts each row at one sure place: it ends with the `id` of the table. With joins, it has the `id` of each table. With `GROUP BY`, it has all the fields of the group.
-- `LIMIT` and `OFFSET` are numbers from 0 to 10,000, together with such an `ORDER BY`.
-- The text is not longer than 8,192 bytes.
+- `ORDER BY` names fields, aggregates or their names from `AS`, with `ASC`, `DESC` and `NULLS FIRST` or `NULLS LAST`. It is optional.
+- `LIMIT` and `OFFSET` are numbers or parameters.
 
 The query is run again as a whole when it has other parts, for example:
 
 - a function or a computation in the selected columns or in `WHERE`, such as `lower(title)`, `total * 2` or `LIKE`;
 - a subquery, `WITH`, `UNION` or a window function;
 - `COUNT(DISTINCT …)`;
-- a comparison of two fields in `WHERE`;
-- no `ORDER BY`, or one that leaves the order of some rows open.
+- a comparison of two fields in `WHERE`, or `NOT (…)`.
 
-Two rules give you the fast way for most lists: **end each `ORDER BY` with `id`**, and **filter with plain comparisons against parameters**. Compute a derived value, such as a formatted date, in the page.
+One rule gives you the first way for most lists: **filter with plain comparisons against parameters**, and compute a derived value, such as a formatted date, in the page.
 
-The fast way keeps data of the query in memory. If a query gets too large for it, for example a join that makes very many pairs, the dashboard changes to the other way for this query. You see no error.
+The dashboard can change the way of a query while it runs, for example when a value in the data does not fit the first way. You see no error. The result can then show tied rows in another order; the next section tells how to prevent that.
 
 ## The order of tied rows
 
-Two rows are tied when the `ORDER BY` does not decide which one comes first, for example two todo items with the same `dueTo` in `ORDER BY "dueTo"`. SQL does not define the order of tied rows.
+Two rows are tied when the `ORDER BY` does not decide which one comes first, for example two todo items with the same `dueTo` in `ORDER BY "dueTo"`. Without `ORDER BY`, all rows are tied. SQL does not define the order of tied rows.
 
 For you this means:
 
 - A live query and an `execute` of the same statement can give tied rows in a different order.
 - With `LIMIT`, they can give different rows, when the tie is at the end of the list.
-- A row of a live query that does not change keeps its place from one value to the next. But do not build on one special order.
+- A live query keeps one order of tied rows while it runs in one way. When the dashboard changes the way, the tied rows can change their order, or other tied rows can show at the end of a `LIMIT`.
 
-Add `id` as the last part of each `ORDER BY`. Then no two rows are tied, each way gives the same order, and the live query is fast.
+If the order matters, add a field that is different in each row, usually `id`, as the last part of the `ORDER BY`. Then no two rows are tied, and each way gives the same order.

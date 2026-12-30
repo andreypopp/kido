@@ -13,9 +13,10 @@ const pages = {
   'koapp-kido-app': [{ id: 'context-menus' }, { id: 'the-sidebar' }, { id: 'voice' }],
   'koapp-commands': [{ id: 'running-checking-and-building', lift: true }, { id: 'files-and-packages' }],
 } as const satisfies Record<string, readonly { id: string; lift?: true }[]>;
-// The site has its own text for these. "Data in pages" (src/pages/docs/koapp-data-pages.md)
-// is the text for the section on dashboard services.
-const omitted = ['setup', 'call-dashboard-services-from-a-page'];
+// The site has its own text for these. "Services and tools" (src/pages/docs/koapp-services.md)
+// and "Data in pages" (src/pages/docs/koapp-data-pages.md) are the text for the two sections
+// on dashboard services.
+const omitted = ['setup', 'write-a-dashboard-service', 'call-dashboard-services-from-a-page'];
 
 // A reference of the guide to a design document, as a section of the site.
 const designs: Record<string, string> = {

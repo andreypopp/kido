@@ -5,22 +5,17 @@ group: 'koapp: data'
 order: 3
 ---
 
-<!-- PENDING: data-module -->
-
 A service keeps its data in tables. You declare a table in the [service file](../koapp-services/#a-service-file) with a schema, and the dashboard makes the table in `.koapp/db` when it loads the service. You do not write `CREATE TABLE`.
-
-<!-- PENDING: service-form -->
-<!-- PENDING: indexes -->
 
 ```ts
 // .koapp/services/billing.ts
-import { arr, bool, id, int, nullable, num, obj, opt, service, str, tool } from "ko:app/data";
+import { arr, bool, id, int, nullable, num, obj, oneOf, opt, service, str, tool } from "ko:app/data";
 
 const invoice = obj({
   id: id("Invoice"),
   number: int({ minimum: 1 }),
   customerId: id("Customer"),
-  status: str({ minLength: 1 }),
+  status: oneOf(["open", "paid", "void"]),
   total: num({ minimum: 0 }),
   dueAt: str({ format: "date-time" }),
   paid: bool(),
@@ -55,7 +50,7 @@ export default service("billing", {
 });
 ```
 
-The key in `tables` is the name of the table, here `Invoice`. It is the same name that `id("Invoice")` takes. A table without indexes can give only its schema: `tables: { Invoice: invoice }`. With the long form, the entry has only the keys `schema`, `indexes` and `unique`. Another key is an error. In SQL, the table has the name of the service, a period, and this name: `"billing.Invoice"`. Write it in double quotes.
+The key in `tables` is the name of the table, here `Invoice`. It is the same name that `id("Invoice")` takes. A table without indexes can give only its schema: `tables: { Invoice: invoice }`. With the long form, the entry has only the keys `schema`, `indexes` and `unique`. Another key is an error. In SQL, the table has the name of the service, a period, and this name: `"billing.Invoice"`. Write it in double quotes. SQL does not tell a capital letter from a small one in a name, so `"billing.invoice"` is the same table, and a service cannot have two tables whose names differ only in this.
 
 A table name and a field name start with a letter or `_` and have only letters, digits and `_`, 63 characters at most. A table has 128 fields at most.
 
@@ -70,6 +65,7 @@ The schema of a table is one `obj({ ... })`. Each key is a field, and each field
 | `num()` | A number with a fraction | The same as `int()` |
 | `bool()` | `true` or `false` | |
 | `lit(value)` | Only this one value | |
+| `oneOf([...])` | One value of a fixed list of strings, numbers or booleans | |
 | `id("Table")` | A row id of that table | |
 
 `format` is one of `"date-time"`, `"date"`, `"time"`, `"uuid"`, `"email"` and `"uri"`.
@@ -95,7 +91,9 @@ paidAt: nullable(str({ format: "date-time" })),      // can be null
 
 In the table both are the same: a field that can be empty. An `INSERT` can leave such a field out. Each other field must get a value in each `INSERT`, except `id`.
 
-SQL has only one empty value, `NULL`, and a row that you read has `null` for it. This matters when you use the same schema for the table and for the `output` of a tool: a row with an empty `note` has `note: null`, and `opt(str())` does not accept `null`. For a field that a tool returns from a row, use `nullable()`, as the tutorial does for `dueTo`.
+SQL has only one empty value, `NULL`, and a row that you read has `null` for it, also for a field with `opt()`. A tool can still use the schema of the table as its `output`: koapp drops a `null` under an `opt()` key from the result of a tool. A page that reads the row with `execute` gets `null`.
+
+Thus `nullable()` says better what a table field holds. Use it for a table field that can be empty, as the tutorial does for `dueTo`.
 
 ## Row ids
 
@@ -134,8 +132,6 @@ Keep references correct in your tools: delete or update the rows that point to a
 
 ## Indexes and unique lists
 
-<!-- PENDING: indexes -->
-
 An index makes a query fast that filters or sorts by the fields of the index. Without one, the database reads each row of the table. A table of some hundred rows needs none. The `id` field always has an index.
 
 ```ts
@@ -149,21 +145,31 @@ unique: [["number"]],
 `indexes` is a list. Each entry is one index:
 
 - A list of field names makes an index on those fields, in that order. `["customerId", "dueAt desc"]` serves `WHERE "customerId" = $1 ORDER BY "dueAt" DESC`. Add ` desc` to a name for the reverse order.
-- The form `{ on: [...], where: "..." }` makes an index of only the rows for which the condition is true. It is small and fast when most queries want few rows, such as the open invoices.
+- The form `{ on: [...], where: "..." }` makes an index of only the rows for which the condition is true. It is small when most queries want few rows, such as the open invoices.
 
 `unique` is a list of the same form. Each entry names fields whose values, together, must not occur in two rows. `[["number"]]` means that no two invoices have the same number. An `INSERT` or `UPDATE` that would make a second such row fails with the kind `conflict`. With the form `{ on: [...], where: "..." }`, the rule applies only to the rows for which the condition is true.
 
-Both lists are optional. A name in a list must be a field of the table: a wrong name is an error that the **Services** view shows.
+Both lists are optional. These are errors, which the **Services** view shows:
+
+- a name that is not a field of the table,
+- a field two times in one entry, or the same entry two times,
+- a `where` that is not a condition on the fields of this table.
+
+A `where` condition is SQL. It can compare fields with fixed values and use the plain functions of SQLite. It cannot use parameters, subqueries, other tables, the date functions, `to_timestamp` or `to_uuid`.
+
+Prefer few indexes that fit your queries. Each index makes each write to the table a little slower.
 
 ## Change the indexes
 
-<!-- PENDING: indexes -->
-
-The two lists are the complete state that you want. To change the indexes, edit the lists and save the file. When the dashboard loads the service, it makes the table agree with them, before the service is ready. For a large table this can take some seconds, and the **Services** view shows the step.
+The two lists are the complete state that you want. To change the indexes, edit the lists and save the file. When the dashboard loads the service, it makes the table agree with them, before the service is ready:
 
 - An entry that is new in a list becomes a new index.
 - An entry that you removed from a list is dropped. The rows stay; only the index goes. A table for which you remove both lists loses all its indexes.
-- A new entry in `unique` is refused if the table already has two rows with the same values. Nothing changes then. Correct the rows, or remove the entry, and save again.
+- A new entry in `unique` is refused if the table already has two rows with the same values. Nothing changes then, the service does not start, and the **Services** view shows the error. Correct the rows, or remove the entry, and save again.
+
+The order of the entries in a list has no meaning.
+
+While the dashboard changes the indexes of a table, all writes of all apps wait. On a large table this can take some seconds, and the **Services** view shows the step. After the change, each live query sends its result again.
 
 ## What you cannot change yet
 
