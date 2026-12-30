@@ -2096,7 +2096,7 @@ fn signed_extremes_order_having_and_filters_match_sqlite() {
 }
 
 #[test]
-fn number_columns_stay_incremental_only_as_bare_outputs_and_counts() {
+fn number_columns_stay_incremental_and_compare_by_value() {
     let mut queries = incremental([
         r#"SELECT id, x FROM "sales.reading" ORDER BY id"#,
         r#"SELECT * FROM "sales.reading" ORDER BY id"#,
@@ -2104,38 +2104,51 @@ fn number_columns_stay_incremental_only_as_bare_outputs_and_counts() {
         r#"SELECT count(x) AS c FROM "sales.reading""#,
         r#"SELECT a.id, b.x FROM "sales.reading" AS a LEFT JOIN "sales.reading" AS b ON a.tag=b.id ORDER BY a.id, b.id"#,
     ]);
-    let refused = [
-        r#"SELECT id FROM "sales.reading" WHERE x > 0 ORDER BY id"#,
+    queries.extend(incremental([
+        r#"SELECT id FROM "sales.reading" WHERE x > 1.5 ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE x <= -3.25 OR x IN (1.0, 2e0) ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE x = 0.0 ORDER BY id"#,
         r#"SELECT id FROM "sales.reading" WHERE x IS NULL ORDER BY id"#,
-        r#"SELECT id FROM "sales.reading" WHERE x IN (1, 2) ORDER BY id"#,
-        r#"SELECT count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY c"#,
+        r#"SELECT id FROM "sales.reading" WHERE x = NULL ORDER BY id"#,
         r#"SELECT x, count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY x"#,
         r#"SELECT id FROM "sales.reading" ORDER BY x, id"#,
-        r#"SELECT x AS v, id FROM "sales.reading" ORDER BY v, id"#,
+        r#"SELECT x AS v, id FROM "sales.reading" ORDER BY v DESC, id"#,
         r#"SELECT DISTINCT x FROM "sales.reading" ORDER BY x"#,
         r#"SELECT DISTINCT * FROM "sales.reading" ORDER BY id, tag, n, x"#,
-        r#"SELECT id FROM "sales.reading" WHERE x = NULL ORDER BY id"#,
-        r#"SELECT sum(x) AS v FROM "sales.reading""#,
-        r#"SELECT min(x) AS v FROM "sales.reading""#,
-        r#"SELECT max(x) AS v FROM "sales.reading""#,
-        r#"SELECT tag, count(*) AS c FROM "sales.reading" GROUP BY tag HAVING max(x) > 1 ORDER BY tag"#,
+        r#"SELECT min(x) AS low, max(x) AS high FROM "sales.reading""#,
+        r#"SELECT tag, max(x) AS high FROM "sales.reading" GROUP BY tag HAVING max(x) > 1.0 ORDER BY tag"#,
         r#"SELECT a.id AS l, b.id AS r FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.x=b.x ORDER BY a.id, b.id"#,
-    ];
-    queries.extend(refused.map(|sql| (statement(sql, vec![]), WatchPlan::Sqlite)));
-    queries.push((
-        statement(
+    ]));
+    let parameter = statement(
+        r#"SELECT id FROM "sales.reading" WHERE x >= ? ORDER BY id"#,
+        vec![Scalar::Real(1.5)],
+    );
+    queries.push((parameter, WatchPlan::Incremental));
+    queries.extend(incremental([
+        r#"SELECT id FROM "sales.reading" WHERE x > 0 ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE x IN (1, 2) ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE n > 0.5 ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE x = -0.0 ORDER BY id"#,
+        r#"SELECT sum(x) AS v FROM "sales.reading""#,
+    ]));
+    let unordered = r#"SELECT count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY c"#;
+    queries.push((statement(unordered, vec![]), WatchPlan::Sqlite));
+    for (sql, params) in [
+        (
             r#"SELECT id FROM "sales.reading" WHERE tag = ? OR x = ? ORDER BY id"#,
             vec![Scalar::Text("a".into()), Scalar::Integer(1)],
         ),
-        WatchPlan::Sqlite,
-    ));
-    queries.push((
-        statement(
+        (
             r#"SELECT id FROM "sales.reading" WHERE n = ? ORDER BY id"#,
             vec![Scalar::Real(1.0)],
         ),
-        WatchPlan::Sqlite,
-    ));
+        (
+            r#"SELECT id FROM "sales.reading" WHERE x = ? ORDER BY id"#,
+            vec![Scalar::Real(-0.0)],
+        ),
+    ] {
+        queries.push((statement(sql, params), WatchPlan::Incremental));
+    }
     check_readings(
         &queries,
         &[
@@ -2155,6 +2168,229 @@ fn number_columns_stay_incremental_only_as_bare_outputs_and_counts() {
             vec![r#"DELETE FROM "sales.reading" WHERE tag!='c'"#.into()],
         ],
     );
+}
+
+#[test]
+fn real_sums_match_sqlite_through_null_empty_and_returning_groups() {
+    // Every value is a multiple of 1/8, so SQLite's sum is exact too.
+    let queries = incremental([
+        r#"SELECT sum(x) AS s FROM "sales.reading""#,
+        r#"SELECT tag, sum(x) AS s FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+        r#"SELECT sum(x) AS s, count(x) AS c, sum(n) AS i, max(x) AS high FROM "sales.reading""#,
+        r#"SELECT tag, sum(x) AS s, count(*) AS c FROM "sales.reading" GROUP BY tag HAVING sum(x) > 0 ORDER BY s, tag"#,
+        r#"SELECT tag, sum(x) AS s FROM "sales.reading" GROUP BY tag ORDER BY s DESC, tag"#,
+    ]);
+    check_readings(
+        &queries,
+        &[
+            vec![
+                reading(1, "a", "1", "2"),
+                reading(2, "a", "2", "3.0"),
+                reading(3, "b", "3", "5"),
+                reading(4, "c", "4", "NULL"),
+            ],
+            vec![r#"UPDATE "sales.reading" SET x=0.125 WHERE n=1"#.into()],
+            vec![r#"DELETE FROM "sales.reading" WHERE tag='b'"#.into()],
+            vec![reading(5, "b", "5", "-7.5")],
+            vec![r#"UPDATE "sales.reading" SET x=NULL WHERE tag='a'"#.into()],
+            vec![reading(6, "a", "6", "0.25")],
+            vec![r#"UPDATE "sales.reading" SET x=-x"#.into()],
+            vec![r#"DELETE FROM "sales.reading""#.into()],
+        ],
+    );
+}
+
+#[test]
+fn a_real_sum_starts_again_after_its_last_value_leaves() {
+    let queries = incremental([
+        r#"SELECT tag, sum(x) AS s, count(*) AS c FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+    ]);
+    check_readings(
+        &queries,
+        &[
+            vec![
+                reading(1, "g", "NULL", "NULL"),
+                reading(2, "g", "1", "1e16"),
+                reading(3, "g", "1", "0.1"),
+            ],
+            vec![r#"DELETE FROM "sales.reading" WHERE x IS NOT NULL"#.into()],
+            vec![reading(4, "g", "1", "0.3")],
+        ],
+    );
+}
+
+#[test]
+fn integers_and_reals_compare_exactly_near_the_safe_limit() {
+    const ABOVE: i64 = 9_007_199_254_740_993;
+    let mut queries = Vec::new();
+    let mut ask = |filter: &str, params: Vec<Scalar>| {
+        let sql = format!(r#"SELECT id FROM "sales.reading" WHERE {filter} ORDER BY id"#);
+        queries.push((statement(&sql, params), WatchPlan::Incremental));
+    };
+    let real = |n: i64| Scalar::Real(n as f64);
+    for op in ["=", "<", ">"] {
+        ask(&format!("x {op} {ABOVE}"), vec![]);
+        ask(&format!("x {op} ?"), vec![Scalar::Integer(ABOVE)]);
+        for value in [
+            real(5),
+            Scalar::Real(5.5),
+            real(MAX),
+            real(ABOVE),
+            Scalar::Integer(MAX),
+        ] {
+            ask(&format!("n {op} ?"), vec![value]);
+        }
+    }
+    ask(&format!("x IN ({ABOVE})"), vec![]);
+    ask(&format!("x IN ({ABOVE},1,2,3)"), vec![]);
+    ask("x IN (?)", vec![Scalar::Integer(ABOVE)]);
+    ask(
+        "x IN (?,?,?,?)",
+        [ABOVE, 1, 2, 3].map(Scalar::Integer).into(),
+    );
+    ask("n IN (5.0)", vec![]);
+    ask("n IN (5.5)", vec![]);
+    ask("n IN (?)", vec![real(ABOVE)]);
+    ask(
+        "n IN (?,?,?,?)",
+        vec![real(5), Scalar::Real(5.5), real(ABOVE), real(1)],
+    );
+    check_readings(
+        &queries,
+        &[vec![
+            reading(1, "a", "5", "9007199254740992.0"),
+            reading(2, "a", &MAX.to_string(), "5"),
+        ]],
+    );
+}
+
+// Values this large leave a sum to SQLite, which may or may not reach infinity.
+#[test]
+fn a_real_sum_that_overflows_goes_to_sqlite() {
+    let query = statement(r#"SELECT sum(x) AS s FROM "sales.reading""#, vec![]);
+    let big = |n, x| statement(&reading(n, "a", "1", x), vec![]);
+    for rows in [
+        vec![big(1, "1e308"), big(2, "1e308")],
+        vec![big(1, "1e308"), big(2, "1e308"), big(3, "-1e308")],
+    ] {
+        let (_project, mut db, service, mut registry) = readings();
+        let mut client = Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ));
+        publish(&mut db, &mut registry, &rows, true);
+        db.store
+            .transaction(WAIT, |tx| {
+                let theirs = sql::execute(tx, &query, sql::Mode::Watch);
+                let ours = registry.next(tx, peer(1), client.watch, Some(client.version));
+                match theirs.map(|result| Cell::try_from(&result.rows[0][0])) {
+                    Ok(Ok(_)) => {
+                        client.apply(ours.unwrap());
+                        oracle(tx, &query, &client)
+                    }
+                    _ => {
+                        assert!(matches!(ours, Err(WatchError::Rejected)), "{ours:?}");
+                        Ok(())
+                    }
+                }
+            })
+            .unwrap();
+        let delete = r#"DELETE FROM "sales.reading" WHERE NOT id LIKE '%1'"#;
+        publish(&mut db, &mut registry, &[statement(delete, vec![])], true);
+        let client = Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ));
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Sqlite
+        );
+        db.store
+            .transaction(WAIT, |tx| oracle(tx, &query, &client))
+            .unwrap();
+    }
+}
+
+#[test]
+fn large_values_stay_incremental_where_nothing_sums_them() {
+    let queries = incremental([
+        r#"SELECT x FROM "sales.reading" WHERE x > 1e0 ORDER BY id"#,
+        r#"SELECT min(x) AS low, max(x) AS high FROM "sales.reading""#,
+    ]);
+    check_readings(
+        &queries,
+        &[vec![
+            reading(1, "a", "1", "1e308"),
+            reading(2, "a", "1", "1e308"),
+            reading(3, "a", "1", "-1e308"),
+        ]],
+    );
+}
+
+#[test]
+fn a_balanced_ledger_stays_incremental_at_its_seed() {
+    let query = statement(r#"SELECT sum(x) AS s FROM "sales.reading""#, vec![]);
+    let (_project, mut db, service, mut registry) = readings();
+    let rows = [(1, "0.1"), (2, "0.2"), (3, "-0.3")]
+        .map(|(n, x)| statement(&reading(n, "a", "1", x), vec![]));
+    publish(&mut db, &mut registry, &rows, true);
+    let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+}
+
+#[test]
+fn a_real_sum_one_ulp_from_sqlite_stays_incremental() {
+    let query = statement(r#"SELECT sum(x) AS s FROM "sales.reading""#, vec![]);
+    let (_project, mut db, service, mut registry) = readings();
+    // The exact sum rounds up. SQLite's compensated sum rounds to 1.0.
+    let rows = [1.0, 2f64.powi(-53), 2f64.powi(-106)]
+        .into_iter()
+        .zip(1u32..)
+        .map(|(x, n)| {
+            let mut row = statement(&reading(n, "a", "1", "?"), vec![]);
+            row.params = vec![Scalar::Real(x)];
+            row
+        })
+        .collect::<Vec<_>>();
+    publish(&mut db, &mut registry, &rows, true);
+    let client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    let [Cell::Real { value }] = client.items[0].row.0.as_slice() else {
+        panic!("{:?}", client.items)
+    };
+    let ours = f64::from_bits(u64::from_str_radix(value.as_ref(), 16).unwrap());
+    db.store
+        .transaction(WAIT, |tx| {
+            let result = sql::execute(tx, &query, sql::Mode::Watch)?;
+            let [Scalar::Real(theirs)] = result.rows[0][..] else {
+                panic!("{:?}", result.rows)
+            };
+            assert_ne!(ours.to_bits(), theirs.to_bits());
+            assert!(
+                (ours - theirs).abs() <= 1e-12 * theirs.abs(),
+                "{ours} {theirs}"
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 fn overflow_inserts(positive: u32, negative: u32) -> Statement {

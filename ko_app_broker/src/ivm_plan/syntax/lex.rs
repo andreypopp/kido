@@ -1,4 +1,4 @@
-use crate::ivm_plan::{Comparison, scalar};
+use crate::ivm_plan::{Comparison, execute::Real, scalar};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ivm_plan) struct Span {
@@ -18,6 +18,7 @@ pub(super) enum Token<'a> {
     Star,
     Compare(Comparison),
     Integer(i64),
+    Real(Real),
     Text(&'a str),
     /// `None` is `?`, `Some(n)` is `$n+1`.
     Marker(Option<usize>),
@@ -84,7 +85,12 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
             "-" | "+" | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
                 let len = digits(rest).checked_add(1)?;
                 let (integer, tail) = sql.split_at_checked(len)?;
-                (Token::Integer(integer.parse().ok()?), tail)
+                if tail.starts_with(['.', 'e', 'E']) {
+                    let (value, tail) = real(sql)?;
+                    (Token::Real(value), tail)
+                } else {
+                    (Token::Integer(integer.parse().ok()?), tail)
+                }
             }
             "$" => {
                 let (number, tail) = rest.split_at_checked(digits(rest))?;
@@ -127,6 +133,43 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
         tokens.push((token, span));
         sql = tail;
     }
+}
+
+/// A decimal literal that Rust and SQLite read to the same bits. Rust is exact.
+/// SQLite is not: a test compares the accepted forms, and below 10^-10 they differ.
+fn real(sql: &str) -> Option<(Real, &str)> {
+    let unsigned = sql.strip_prefix(['-', '+']).unwrap_or(sql);
+    let (whole, mut tail) = unsigned.split_at_checked(digits(unsigned))?;
+    let mut fraction = "";
+    if let Some(after) = tail.strip_prefix('.') {
+        (fraction, tail) = after.split_at_checked(digits(after))?;
+        if fraction.is_empty() {
+            return None;
+        }
+    }
+    let mut exponent = 0i32;
+    if let Some(after) = tail.strip_prefix(['e', 'E']) {
+        let power = after.strip_prefix(['-', '+']).unwrap_or(after);
+        let sign = after.len().checked_sub(power.len())?;
+        let (text, rest) = after.split_at_checked(sign.checked_add(digits(power))?)?;
+        exponent = text.parse().ok()?;
+        tail = rest;
+    }
+    let significant = whole
+        .bytes()
+        .chain(fraction.bytes())
+        .skip_while(|&digit| digit == b'0')
+        .count();
+    let scale = exponent.checked_sub(i32::try_from(fraction.len()).ok()?)?;
+    if whole.is_empty()
+        || significant > 15
+        || !(-10..=22).contains(&scale)
+        || tail.starts_with(|c| c == '.' || u8::try_from(c).is_ok_and(ident_continue))
+    {
+        return None;
+    }
+    let number = sql.get(..sql.len().checked_sub(tail.len())?)?;
+    Some((Real::new(number.parse().ok()?)?, tail))
 }
 
 fn digits(text: &str) -> usize {
