@@ -22,6 +22,7 @@ use super::sql::{
 mod dirty;
 mod fallback;
 mod incremental;
+mod index;
 mod near_tie;
 mod projected;
 mod sqlite;
@@ -35,6 +36,7 @@ mod tests;
 use dirty::{DirtyKeys, Staging};
 use fallback::{Fallback, Why};
 use incremental::{Deadline, Incremental};
+use index::Index;
 use sqlite::{same_result, same_values};
 
 /// A guard against a faulty client.
@@ -44,6 +46,8 @@ const MAX_RETAINED: usize = 256 * 1024 * 1024;
 /// again instead of a step.
 const RESEED_KEYS: usize = 4_096;
 const TIME_LIMIT: Duration = Duration::from_secs(1);
+/// The time that one call can step a plan on the storage thread for a reader.
+const STEP_LIMIT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Peer(NonZeroU64);
@@ -142,6 +146,10 @@ pub struct WatchStats {
     pub work_errors: u64,
     pub value_errors: u64,
     pub timeouts: u64,
+    /// Seeds beside a view that commits stopped.
+    pub seed_restarts: u64,
+    /// The views that commits and the count of memory read.
+    pub views_visited: u64,
     pub retained_bytes: usize,
 }
 
@@ -151,18 +159,21 @@ pub struct Registry {
     /// The calls that made the views. One registry has only one kind.
     caller: Option<Caller>,
     last_run: Option<NonZeroU64>,
-    runs: BTreeMap<start::Run, start::Owed>,
+    runs: BTreeMap<start::Run, start::Flight>,
     ended: Vec<start::Run>,
     observed: Option<SchemaVersion>,
     sqlite_only: bool,
     last_token: Option<NonZeroU64>,
     peers: BTreeMap<Peer, BTreeMap<Watch, Watch>>,
     views: BTreeMap<Watch, View>,
+    index: Index,
     stats: WatchStats,
     allowance: Allowance,
     watch_guard: usize,
     /// `None` gives a seed and a step all the time that they need.
     time_limit: Option<Duration>,
+    /// A step of more changed keys than this runs in parts.
+    step_keys: usize,
     #[cfg(test)]
     record_old: bool,
     #[cfg(test)]
@@ -242,10 +253,12 @@ impl Registry {
             last_token: None,
             peers: BTreeMap::new(),
             views: BTreeMap::new(),
+            index: Index::default(),
             stats: WatchStats::default(),
             allowance,
             watch_guard: MAX_PEER_SUBSCRIPTIONS,
             time_limit: Some(TIME_LIMIT),
+            step_keys: RESEED_KEYS,
             #[cfg(test)]
             record_old: true,
             #[cfg(test)]
@@ -274,6 +287,11 @@ impl Registry {
             Some(subs) if subs.len() >= self.watch_guard => Err(WatchError::Full(self.watch_guard)),
             _ => Ok(()),
         }
+    }
+
+    #[cfg(test)]
+    fn step_keys(&mut self, keys: usize) {
+        self.step_keys = keys;
     }
 
     #[cfg(test)]
@@ -318,14 +336,29 @@ impl Registry {
         }
     }
 
+    /// What a seed can take.
     fn room(&self) -> usize {
-        self.allowance
-            .view_limit()
-            .saturating_sub(self.stats().retained_bytes)
+        self.allowance.view_limit().saturating_sub(self.retained())
+    }
+
+    /// The bytes of all views and runs.
+    fn retained(&self) -> usize {
+        self.index.held().saturating_add(self.seed_bytes())
     }
 
     fn account(&self) {
-        self.allowance.set_views(self.stats().retained_bytes);
+        #[cfg(test)]
+        assert_eq!(
+            self.index.held(),
+            self.views.values().map(View::retained_bytes).sum::<usize>(),
+            "a change of a view without reindex"
+        );
+        self.allowance.set_views(self.retained());
+    }
+
+    /// Call it after each change of a view.
+    fn reindex(&mut self, key: Watch) {
+        self.index.set(key, self.views.get(&key));
     }
 
     pub fn sqlite_only(database: Uuid) -> Self {
@@ -340,7 +373,7 @@ impl Registry {
     }
 
     pub fn stats(&self) -> WatchStats {
-        let retained_bytes = self.views.values().map(View::retained_bytes).sum();
+        let retained_bytes = self.retained();
         WatchStats {
             retained_bytes,
             ..self.stats
@@ -398,21 +431,32 @@ impl Registry {
 
     pub fn invalidate(&mut self) {
         self.end_runs(None);
-        for view in self.views.values_mut() {
-            view.recover();
+        let keys = self.views.keys().copied().collect::<Vec<_>>();
+        for key in keys {
+            if let Some(view) = self.views.get_mut(&key) {
+                view.recover();
+                self.reindex(key);
+                self.index.mark(key);
+            }
         }
         self.account();
     }
 
     pub fn capture_projection(&self) -> Vec<Recorded> {
         let old = self.records_old();
-        projected::union(self.views.values().flat_map(|view| match &view.state {
-            State::Incremental { plan, .. } => plan.sources.as_slice(),
-            _ => &[],
-        }))
-        .into_iter()
-        .map(|spec| Recorded { spec, old })
-        .collect()
+        let live =
+            self.index.specs(|live| {
+                projected::union(live.iter().filter_map(|key| self.views.get(key)).flat_map(
+                    |view| match &view.state {
+                        State::Incremental { plan, .. } => plan.sources.as_slice(),
+                        _ => &[],
+                    },
+                ))
+            });
+        projected::union(live.iter().chain(self.seeded_sources()))
+            .into_iter()
+            .map(|spec| Recorded { spec, old })
+            .collect()
     }
 
     pub fn commit(&mut self, changes: Changes) {
@@ -427,14 +471,16 @@ impl Registry {
         if tables.is_empty() {
             return;
         }
-        for owed in self.runs.values_mut() {
-            owed.committed(tables.keys());
+        for run in self.index.acknowledged() {
+            if let Some(flight) = self.runs.get_mut(&run) {
+                flight.committed(tables.keys());
+            }
         }
-        self.recover_readers(&tables);
         // A plan at its limit still has a small room for the keys of a commit.
+        // A live plan has the memory before a seed.
         let limit = self.allowance.view_limit();
         let key_limit = limit.saturating_add(limit / 64);
-        let mut total = self.stats().retained_bytes;
+        let mut total = self.index.held();
         let layouts = tables
             .iter()
             .filter_map(|(name, table)| {
@@ -451,7 +497,11 @@ impl Registry {
                 ))
             })
             .collect();
-        for view in self.views.values_mut() {
+        for key in self.index.readers(tables.keys()) {
+            let Some(view) = self.views.get_mut(&key) else {
+                continue;
+            };
+            self.stats.views_visited = self.stats.views_visited.saturating_add(1);
             let old = view.state_bytes;
             match &mut view.state {
                 State::Recover => continue,
@@ -464,12 +514,15 @@ impl Registry {
                     dirty,
                     ..
                 } => {
+                    let all = sources
+                        .iter()
+                        .any(|source| matches!(tables.get(source), Some(TableChanges::All)));
                     let before = dirty.retained_bytes();
                     let staging = Staging {
                         keys: key_limit.saturating_sub(total),
                         images: limit.saturating_sub(total),
                     };
-                    if dirty.stage(sources, &plan.sources, &tables, &layouts, staging) {
+                    if !all && dirty.stage(sources, &plan.sources, &tables, &layouts, staging) {
                         view.state_bytes = old
                             .saturating_sub(before)
                             .saturating_add(dirty.retained_bytes());
@@ -479,20 +532,20 @@ impl Registry {
                 }
             }
             total = total.saturating_sub(old).saturating_add(view.state_bytes);
-        }
-        self.account();
-    }
-
-    fn recover_readers(&mut self, tables: &BTreeMap<String, TableChanges>) {
-        for view in self.views.values_mut() {
-            if let State::Incremental { sources, .. } = &view.state
-                && sources
-                    .iter()
-                    .any(|source| matches!(tables.get(source), Some(TableChanges::All)))
-            {
-                view.recover();
+            let dirty = view.state.is_dirty();
+            self.reindex(key);
+            if dirty {
+                self.index.mark(key);
             }
         }
+        total = total.saturating_add(self.seed_bytes());
+        let staging = Staging {
+            keys: key_limit.saturating_sub(total),
+            images: limit.saturating_sub(total),
+        };
+        self.stage_seeds(&tables, &layouts, staging);
+        self.make_room();
+        self.account();
     }
 
     pub(in crate::storage) fn watch(
@@ -511,12 +564,7 @@ impl Registry {
         };
         let watch = token.into();
         self.sample(tx, compiled).map_err(WatchError::Storage)?;
-        let existing = self.views.iter().find_map(|(&key, view)| {
-            (view.service == *service
-                && view.statement.sql == statement.sql
-                && same_values(&view.statement.params, &statement.params))
-            .then_some(key)
-        });
+        let existing = self.existing(service, &statement);
         let (key, result) = if let Some(key) = existing {
             self.refresh_key(tx, compiled, key)?;
             let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
@@ -555,14 +603,26 @@ impl Registry {
             )?;
             let reset = view.reset(watch)?;
             self.views.insert(watch, view);
+            self.reindex(watch);
             self.stats.seeds = self.stats.seeds.saturating_add(1);
             (watch, reset)
         };
         self.stats.resets = self.stats.resets.saturating_add(1);
         self.peers.entry(peer).or_default().insert(watch, key);
+        self.index.subscribe(key, peer, watch);
         self.last_token = Some(token);
         self.account();
         Ok(result)
+    }
+
+    fn existing(&self, service: &Service, statement: &Statement) -> Option<Watch> {
+        self.index.statement(service, statement).find(|key| {
+            self.views.get(key).is_some_and(|view| {
+                view.service == *service
+                    && view.statement.sql == statement.sql
+                    && same_values(&view.statement.params, &statement.params)
+            })
+        })
     }
 
     pub(in crate::storage) fn next(
@@ -638,13 +698,15 @@ impl Registry {
         if subs.is_empty() {
             self.peers.remove(&peer);
         }
+        self.index.unsubscribe(key, peer, watch);
         self.release(key);
         true
     }
 
     pub fn retire_peer(&mut self, peer: Peer) {
         if let Some(subs) = self.peers.remove(&peer) {
-            for key in subs.into_values() {
+            for (watch, key) in subs {
+                self.index.unsubscribe(key, peer, watch);
                 self.release(key);
             }
         }
@@ -666,6 +728,7 @@ impl Registry {
         if let std::collections::btree_map::Entry::Occupied(mut entry) = self.views.entry(key) {
             if entry.get().members == 1 {
                 entry.remove();
+                self.reindex(key);
                 self.end_runs(Some(key));
             } else {
                 let view = entry.get_mut();
@@ -681,9 +744,30 @@ impl Registry {
         compiled: &Compiled,
         key: Watch,
     ) -> Result<(), WatchError> {
+        let version = self.view(key)?.version;
         let result = self.refresh_view(tx, compiled, key);
+        self.reindex(key);
+        if self
+            .views
+            .get(&key)
+            .is_some_and(|view| view.version != version)
+        {
+            self.index.mark(key);
+        }
+        self.make_room();
         self.account();
         result
+    }
+
+    /// What the live state of a view can take. The other views count without
+    /// their staged keys, which go when they refresh, and seeds do not count.
+    fn available_to(&self, key: Watch) -> Result<usize, WatchError> {
+        let others = self
+            .index
+            .held()
+            .saturating_sub(self.view(key)?.state_bytes)
+            .saturating_sub(self.index.staged_beside(key));
+        Ok(self.allowance.view_limit().saturating_sub(others))
     }
 
     fn refresh_view(
@@ -697,23 +781,7 @@ impl Registry {
         if !view.state.is_dirty() {
             return Ok(());
         }
-        // The other views count without their staged keys, which go when they
-        // refresh. The staged keys of this one can be over.
-        let staged = self
-            .views
-            .iter()
-            .filter(|&(&other, _)| other != key)
-            .map(|(_, view)| match &view.state {
-                State::Incremental { dirty, .. } => dirty.retained_bytes(),
-                State::Sqlite { .. } | State::Recover => 0,
-            })
-            .sum::<usize>();
-        let others = self
-            .stats()
-            .retained_bytes
-            .saturating_sub(view.state_bytes)
-            .saturating_sub(staged);
-        let available = self.allowance.view_limit().saturating_sub(others);
+        let available = self.available_to(key)?;
         let room = self.room_for(available);
         let context = if matches!(&view.state, State::Incremental { plan, dirty, .. } if plan.fully_projected(dirty))
         {
@@ -1008,7 +1076,14 @@ impl View {
 }
 
 fn statement_bytes(statement: &Statement) -> usize {
-    let bytes = 1024_usize.saturating_add(statement.sql.capacity());
+    // The index holds the text and the parameters two more times.
+    let key = statement
+        .sql
+        .len()
+        .saturating_add(format!("{:?}", statement.params).len());
+    let bytes = 1024_usize
+        .saturating_add(statement.sql.capacity())
+        .saturating_add(key.saturating_mul(2));
     statement.params.iter().fold(bytes, |bytes, value| {
         bytes.saturating_add(64).saturating_add(match value {
             Scalar::Text(text) => text.capacity(),

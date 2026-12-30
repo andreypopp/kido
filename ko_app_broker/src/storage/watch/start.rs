@@ -1,9 +1,10 @@
 //! A watch whose SQL runs on read connections. The registry starts no SQL: it
 //! numbers each read, and the caller reports what the reader did.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::ops::ControlFlow;
+use std::time::Instant;
 
 use ko_wire::protocol::tools::{Service, data::Watch};
 use rusqlite::Transaction;
@@ -15,9 +16,15 @@ use super::super::{
     sql::{Compiled, Projection, QueryContext, QueryResult, Scalar, Statement},
 };
 use super::{
-    Caller, Fallback, Peer, Registry, State, View, WatchError, incremental, same_result,
-    same_values, statement_bytes, unsupported,
+    Caller, Fallback, Kept, Peer, RESEED_KEYS, Registry, STEP_LIMIT, Staging, State, View,
+    WatchError, Why, dirty::DirtyKeys, incremental, incremental::Deadline, projected::Layout,
+    same_result, statement_bytes,
 };
+
+mod seed;
+mod step;
+
+use seed::{Ended, Pending};
 
 /// One read of one view. A number is never used again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,6 +37,9 @@ pub(in crate::storage) struct Read {
     pub(in crate::storage) statement: Statement,
     /// In the order to read them. Without scans the run is only the query.
     pub(in crate::storage) scans: Vec<Scan>,
+    /// For a run with scans: the rows that accept the plan, read with
+    /// [`QueryContext::watch_rows`].
+    pub(in crate::storage) check: Statement,
 }
 
 #[derive(Debug)]
@@ -38,6 +48,9 @@ pub(in crate::storage) enum Opened {
     Ready,
     /// Start this read.
     Read(Read),
+    /// A live plan has many changed keys. The run has no reader and owes an
+    /// answer: call [`Registry::finish`] until it does not give `Continue`.
+    Step(Run),
     /// Join this run.
     Wait(Run),
     /// Call [`Registry::refresh`] after this run has ended.
@@ -47,6 +60,8 @@ pub(in crate::storage) enum Opened {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::storage) enum Progress {
     Continue,
+    /// Only from [`Registry::check`]: stop the check statement.
+    Enough,
     Live,
     Sqlite,
     Again,
@@ -213,27 +228,36 @@ impl Scan {
     }
 }
 
-/// A run that owes an answer.
+/// What a run still has to do.
 #[derive(Debug)]
-pub(super) struct Owed {
+pub(super) struct Flight {
     key: Watch,
-    /// The reader has its snapshot.
-    acknowledged: bool,
+    owes: Option<Owed>,
+    seed: Option<Box<Pending>>,
+    /// The view's plan steps in parts.
+    step: Option<Box<step::Stepping>>,
+}
+
+/// The answer of a run.
+#[derive(Debug, Default)]
+struct Owed {
+    /// When the reader had its snapshot.
+    acknowledged: Option<Instant>,
     /// The tables that commits changed since then.
     changed: BTreeSet<String>,
 }
 
-impl Owed {
+impl Flight {
     pub(super) fn committed<'a>(&mut self, tables: impl Iterator<Item = &'a String>) {
-        if self.acknowledged {
-            self.changed.extend(tables.cloned());
+        if let Some(owed) = &mut self.owes
+            && owed.acknowledged.is_some()
+        {
+            owed.changed.extend(tables.cloned());
         }
     }
+}
 
-    pub(super) fn key(&self) -> Watch {
-        self.key
-    }
-
+impl Owed {
     /// Whether a commit since the snapshot can have changed the rows.
     fn stale(&self, view: &View) -> bool {
         match &view.state {
@@ -246,9 +270,32 @@ impl Owed {
     }
 }
 
+impl View {
+    pub(super) fn fallback(&self) -> Option<Fallback> {
+        match &self.state {
+            State::Sqlite { fallback, .. } => Some(*fallback),
+            _ => self.kept.map(|kept| match kept {
+                Kept::Plan {
+                    failures,
+                    since_work,
+                } => Fallback::of_plan(failures, since_work.is_some()),
+                Kept::Sqlite(fallback) => fallback,
+            }),
+        }
+    }
+
+    pub(super) fn fail(&mut self, fallback: Fallback) {
+        match &mut self.state {
+            State::Sqlite { fallback: held, .. } => *held = fallback,
+            _ => self.kept = Some(Kept::Sqlite(fallback)),
+        }
+    }
+}
+
 impl Registry {
     pub(in crate::storage) fn open(
         &mut self,
+        tx: &Transaction<'_>,
         compiled: &Compiled,
         peer: Peer,
         service: &Service,
@@ -262,12 +309,7 @@ impl Registry {
         };
         let watch = token.into();
         self.observe(compiled)?;
-        let existing = self.views.iter().find_map(|(&key, view)| {
-            (view.service == *service
-                && view.statement.sql == statement.sql
-                && same_values(&view.statement.params, &statement.params))
-            .then_some(key)
-        });
+        let existing = self.existing(service, &statement);
         let key = if let Some(key) = existing {
             key
         } else {
@@ -287,9 +329,10 @@ impl Registry {
                 return Err(WatchError::Limit);
             }
             self.views.insert(watch, view);
+            self.reindex(watch);
             watch
         };
-        let opened = self.join(key);
+        let opened = self.join(tx, compiled, key);
         let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
         // A run that cannot start leaves no view without a member.
         let opened = match opened {
@@ -297,12 +340,14 @@ impl Registry {
             Err(error) => {
                 if view.members == 0 {
                     self.views.remove(&key);
+                    self.reindex(key);
                 }
                 return Err(error);
             }
         };
         view.members = view.members.saturating_add(1);
         self.peers.entry(peer).or_default().insert(watch, key);
+        self.index.subscribe(key, peer, watch);
         self.last_token = Some(token);
         self.account();
         Ok((watch, opened))
@@ -312,54 +357,94 @@ impl Registry {
         &mut self,
         peer: Peer,
         watch: Watch,
+        tx: &Transaction<'_>,
         compiled: &Compiled,
     ) -> Result<Opened, WatchError> {
         self.caller(Caller::Readers)?;
         let key = self.view_id(peer, watch)?;
         self.observe(compiled)?;
-        self.join(key)
+        self.join(tx, compiled, key)
     }
 
-    fn join(&mut self, key: Watch) -> Result<Opened, WatchError> {
+    fn join(
+        &mut self,
+        tx: &Transaction<'_>,
+        compiled: &Compiled,
+        key: Watch,
+    ) -> Result<Opened, WatchError> {
         let view = self.view(key)?;
-        if let Some((&run, owed)) = self.runs.iter().find(|(_, owed)| owed.key == key) {
-            return Ok(if owed.stale(view) {
-                Opened::Later(run)
-            } else {
-                Opened::Wait(run)
-            });
+        for run in self.index.runs(key) {
+            let Some(flight) = self.runs.get(&run) else {
+                continue;
+            };
+            if flight.step.is_some() {
+                return Ok(Opened::Wait(run));
+            }
+            if let Some(owed) = &flight.owes {
+                return Ok(if owed.stale(view) {
+                    Opened::Later(run)
+                } else {
+                    Opened::Wait(run)
+                });
+            }
         }
         if !view.state.is_dirty() {
             return Ok(Opened::Ready);
         }
+        if let Some(opened) = self.live(tx, compiled, key)? {
+            return Ok(opened);
+        }
+        let view = self.view(key)?;
         let statement = view.statement.clone();
-        let run = match self.last_run {
-            None => NonZeroU64::MIN,
-            Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,
+        let seeding = self.index.runs(key).any(|run| {
+            self.runs
+                .get(&run)
+                .is_some_and(|flight| flight.seed.is_some())
+        });
+        let due =
+            !self.sqlite_only && !seeding && view.fallback().is_none_or(|f| f.due(self.room()));
+        let run = self.next_run()?;
+        let seed = if due {
+            self.pending(tx, compiled, key)?
+        } else {
+            None
         };
-        self.last_run = Some(run);
-        let run = Run(run);
-        self.runs.insert(
+        let scans = seed.as_ref().map_or_else(Vec::new, |seed| seed.scans());
+        let check = seed
+            .as_ref()
+            .and_then(|seed| seed.check_statement(&statement))
+            .unwrap_or_else(|| statement.clone());
+        self.add_run(
             run,
-            Owed {
+            Flight {
                 key,
-                acknowledged: false,
-                changed: BTreeSet::new(),
+                owes: Some(Owed::default()),
+                seed,
+                step: None,
             },
         );
+        self.make_room();
         Ok(Opened::Read(Read {
             run,
             statement,
-            scans: Vec::new(),
+            scans,
+            check,
         }))
     }
 
     /// The reader has its snapshot, and there was no commit since.
     pub(in crate::storage) fn acknowledged(&mut self, run: Run) -> Progress {
-        let Some(owed) = self.runs.get_mut(&run) else {
+        let Some(flight) = self.runs.get_mut(&run) else {
             return Progress::Gone;
         };
-        owed.acknowledged = true;
+        if let Some(owed) = &mut flight.owes {
+            self.index.acknowledge(run);
+            owed.acknowledged.get_or_insert_with(Instant::now);
+        }
+        if let Some(seed) = &mut flight.seed {
+            self.index.acknowledge(run);
+            seed.start_staging();
+        }
         Progress::Continue
     }
 
@@ -370,21 +455,47 @@ impl Registry {
         run: Run,
         answer: QueryResult,
     ) -> Result<Progress, WatchError> {
-        let Some(owed) = self.runs.remove(&run) else {
+        let Some(flight) = self.runs.get_mut(&run) else {
             return Ok(Progress::Gone);
         };
-        let room = self.room();
-        let view = self.views.get_mut(&owed.key).ok_or(WatchError::Unknown)?;
+        let Some(owed) = flight.owes.take() else {
+            return Ok(Progress::Gone);
+        };
+        let key = flight.key;
+        let fits = flight
+            .seed
+            .as_mut()
+            .map(|seed| seed.answered(&answer.columns, &answer.sources));
+        if fits != Some(true) {
+            flight.seed = None;
+        }
+        let seeding = flight.seed.is_some();
+        if !seeding {
+            self.remove_run(run);
+        }
+        let available = self.available_to(key)?;
+        let took = owed.acknowledged.map(|at| at.elapsed()).unwrap_or_default();
+        let took = self.room_for(0).took(took);
+        let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
         let changed = !matches!(
             &view.state,
             State::Sqlite { result, .. } if same_result(result, &answer)
         );
-        let dirty = !owed.acknowledged
+        let dirty = owed.acknowledged.is_none()
             || owed
                 .changed
                 .iter()
                 .any(|table| answer.sources.contains(table));
-        let available = room.saturating_add(view.state_bytes);
+        let mut fallback = view.fallback().unwrap_or(Fallback::fresh());
+        if !seeding {
+            fallback.requeried(took);
+        }
+        // The plan and the statement do not agree on the columns.
+        if fits == Some(false) {
+            fallback = Fallback::new(Why::Unsupported, took, 0, 0);
+            self.stats.unsupported = self.stats.unsupported.saturating_add(1);
+        }
+        let answered = view.answered;
         let version = if changed && view.answered {
             view.version.checked_add(1).ok_or(WatchError::Exhausted)
         } else {
@@ -394,7 +505,7 @@ impl Registry {
             let state = State::Sqlite {
                 result: answer,
                 dirty,
-                fallback: readers_fallback(),
+                fallback,
             };
             Ok((version, state.bounded(available)?))
         });
@@ -406,11 +517,22 @@ impl Registry {
                 view.answered = true;
                 view.state = state;
                 view.state_bytes = bytes;
+                view.kept = None;
+                self.reindex(key);
+                if answered && changed || dirty {
+                    self.index.mark(key);
+                }
+                self.make_room();
                 self.account();
-                Ok(Progress::Sqlite)
+                Ok(if seeding {
+                    Progress::Continue
+                } else {
+                    Progress::Sqlite
+                })
             }
             Err(error) => {
-                self.drop_unanswered(owed.key);
+                self.remove_run(run);
+                self.drop_unanswered(key);
                 Err(error)
             }
         }
@@ -425,28 +547,59 @@ impl Registry {
     ) -> Result<super::Next, WatchError> {
         let key = self.view_id(peer, watch)?;
         self.view(key)?.check_version(after)?;
+        // A plan between two parts of its step is no result.
+        if self.index.runs(key).any(|run| {
+            self.runs
+                .get(&run)
+                .is_some_and(|flight| flight.step.is_some())
+        }) {
+            return Err(WatchError::Busy);
+        }
         self.deliver(key, watch, after)
     }
 
-    /// The reader failed. A view that has rows stays and is dirty.
+    /// The reader failed. A view that has rows stays and is dirty. After the
+    /// answer only the seed ends.
     pub(in crate::storage) fn cancel(&mut self, run: Run) {
-        if let Some(owed) = self.runs.remove(&run) {
-            self.drop_unanswered(owed.key);
+        if let Some((key, owed)) = self.end_read(run)
+            && owed
+        {
+            self.drop_unanswered(key);
         }
     }
 
     /// The broker ended the read. The view stays.
     pub(in crate::storage) fn stopped(&mut self, run: Run) {
-        self.runs.remove(&run);
+        self.end_read(run);
+    }
+
+    /// The view of the run, and whether it still owed an answer.
+    fn end_read(&mut self, run: Run) -> Option<(Watch, bool)> {
+        let flight = self.remove_run(run)?;
+        let owed = flight.owes.is_some();
+        if flight.step.is_some() {
+            self.drop_plan(flight.key);
+        }
+        if let Some(age) = flight.seed.and_then(|seed| seed.age()) {
+            self.wait(flight.key, age);
+        }
+        self.account();
+        Some((flight.key, owed))
     }
 
     fn drop_unanswered(&mut self, key: Watch) {
         if self.views.get(&key).is_some_and(|view| !view.answered) {
             self.views.remove(&key);
-            self.peers.retain(|_, subs| {
-                subs.retain(|_, view| *view != key);
-                !subs.is_empty()
-            });
+            self.reindex(key);
+            for (peer, watch) in self.index.subscribers(key).collect::<Vec<_>>() {
+                if let Some(subs) = self.peers.get_mut(&peer) {
+                    subs.remove(&watch);
+                    if subs.is_empty() {
+                        self.peers.remove(&peer);
+                    }
+                }
+                self.index.unsubscribe(key, peer, watch);
+            }
             self.account();
         }
     }
@@ -456,49 +609,276 @@ impl Registry {
         Ok(self.view(self.view_id(peer, watch)?)?.keys)
     }
 
+    /// Each subscription once, whose view changed since the last call.
+    pub(in crate::storage) fn take_changed(&mut self) -> Vec<(Peer, Watch)> {
+        self.index.take_changed()
+    }
+
+    /// Adds a view on SQLite, past the guard of the subscriptions.
+    #[cfg(test)]
+    pub(super) fn insert_sqlite(
+        &mut self,
+        key: Watch,
+        peer: Peer,
+        service: &Service,
+        result: QueryResult,
+    ) {
+        let statement = Statement {
+            sql: format!("view {key:?}"),
+            params: Vec::new(),
+        };
+        let state = State::Sqlite {
+            result,
+            dirty: false,
+            fallback: Fallback::fresh(),
+        };
+        let view = View {
+            service: service.clone(),
+            statement_bytes: statement_bytes(&statement),
+            state_bytes: 0,
+            statement,
+            version: NonZeroU64::MIN,
+            keys: 0,
+            answered: true,
+            members: 1,
+            state,
+            kept: None,
+        };
+        self.views.insert(key, view);
+        self.reindex(key);
+        self.peers.entry(peer).or_default().insert(key, key);
+        self.index.subscribe(key, peer, key);
+    }
+
     /// The runs that the registry ended.
     pub(in crate::storage) fn take_ended(&mut self) -> Vec<Run> {
         std::mem::take(&mut self.ended)
     }
 
     pub(super) fn end_runs(&mut self, key: Option<Watch>) {
-        let ended = &mut self.ended;
-        self.runs.retain(|&run, owed| {
-            let end = key.is_none_or(|key| owed.key() == key);
-            if end {
-                ended.push(run);
-            }
-            !end
-        });
+        let runs = match key {
+            Some(key) => self.index.runs(key).collect::<Vec<_>>(),
+            None => self.runs.keys().copied().collect(),
+        };
+        for run in runs {
+            self.remove_run(run);
+            self.ended.push(run);
+        }
     }
 
-    #[expect(clippy::unused_self, reason = "a later step reads the rows of a plan")]
+    fn next_run(&mut self) -> Result<Run, WatchError> {
+        let run = match self.last_run {
+            None => NonZeroU64::MIN,
+            Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,
+        };
+        self.last_run = Some(run);
+        Ok(Run(run))
+    }
+
+    fn add_run(&mut self, run: Run, flight: Flight) {
+        let working = flight.seed.is_some() || flight.step.is_some();
+        self.index.add_run(flight.key, run, working);
+        self.runs.insert(run, flight);
+    }
+
+    fn remove_run(&mut self, run: Run) -> Option<Flight> {
+        let flight = self.runs.remove(&run)?;
+        self.index.remove_run(flight.key, run);
+        Some(flight)
+    }
+
+    /// Live plans have priority: the largest seeds go until all fits.
+    pub(super) fn make_room(&mut self) {
+        while self.retained() > self.allowance.view_limit() {
+            let largest = self
+                .index
+                .working()
+                .filter_map(|run| {
+                    let seed = self.runs.get(&run)?.seed.as_ref()?;
+                    Some((seed.retained_bytes(), run))
+                })
+                .max();
+            let Some((_, run)) = largest else {
+                return;
+            };
+            if let Some(flight) = self.remove_run(run) {
+                self.stats.no_memory = self.stats.no_memory.saturating_add(1);
+                let age = flight.seed.and_then(|seed| seed.age());
+                self.fail(flight.key, Why::Memory, age.unwrap_or_default());
+                self.ended.push(run);
+            }
+        }
+    }
+
     pub(in crate::storage) fn portion(
         &mut self,
-        _run: Run,
+        run: Run,
         _slot: usize,
-        _portion: Portion,
+        portion: Portion,
     ) -> Progress {
-        Progress::Gone
+        self.advance(run, |seed, _, _| seed.portion(portion))
     }
 
-    #[expect(clippy::unused_self, reason = "a later step checks a plan")]
-    pub(in crate::storage) fn check(&mut self, _run: Run, _rows: CheckRows) -> Progress {
-        Progress::Gone
+    pub(in crate::storage) fn check(&mut self, run: Run, rows: CheckRows) -> Progress {
+        self.advance(run, |seed, available, _| seed.check(rows, available))
     }
 
-    #[expect(clippy::unused_self, reason = "a later step finishes a plan")]
+    /// Applies at most `keys` staged keys. The first call says that the scans
+    /// and the check are complete.
     pub(in crate::storage) fn finish(
         &mut self,
-        _run: Run,
-        _tx: &Transaction<'_>,
-        _compiled: &Compiled,
+        run: Run,
+        keys: usize,
+        tx: &Transaction<'_>,
+        compiled: &Compiled,
     ) -> Result<Progress, WatchError> {
-        Ok(Progress::Gone)
+        self.observe(compiled)?;
+        if self
+            .runs
+            .get(&run)
+            .is_some_and(|flight| flight.step.is_some())
+        {
+            return self.finish_step(run, keys, tx, compiled);
+        }
+        // A view cannot take a plan before it has the rows of the query.
+        if let Some(flight) = self.runs.get_mut(&run)
+            && flight.owes.is_some()
+            && flight.seed.take().is_some()
+        {
+            self.index.rest(run);
+            self.stats.seed_restarts = self.stats.seed_restarts.saturating_add(1);
+            self.account();
+            return Ok(Progress::Again);
+        }
+        let limit = self.time_limit.map(|limit| limit.min(STEP_LIMIT));
+        let mut storage = None;
+        let progress = self.advance(run, |seed, available, stats| {
+            seed.finish(keys, tx, compiled, available, limit, stats)
+                .unwrap_or_else(|error| {
+                    storage = Some(error);
+                    Err(Ended::Storage)
+                })
+        });
+        if let Some(error) = storage {
+            return Err(error.into());
+        }
+        if progress == Progress::Live {
+            self.take_over(run)
+        } else {
+            Ok(progress)
+        }
     }
-}
 
-/// A view of the readers has no plan yet.
-fn readers_fallback() -> Fallback {
-    unsupported()
+    /// Runs one call of a seed, and ends the seed if the call says so.
+    fn advance(
+        &mut self,
+        run: Run,
+        call: impl FnOnce(&mut Pending, usize, &mut super::WatchStats) -> Result<Progress, Ended>,
+    ) -> Progress {
+        let room = self.room();
+        let Some(flight) = self.runs.get_mut(&run) else {
+            return Progress::Gone;
+        };
+        let Some(seed) = &mut flight.seed else {
+            return Progress::Gone;
+        };
+        let available = room.saturating_add(seed.retained_bytes());
+        let done = call(seed, available, &mut self.stats);
+        let done = match done {
+            Ok(progress) if self.retained() <= self.allowance.view_limit() => {
+                self.account();
+                return progress;
+            }
+            Ok(_) => Ended::Sqlite(Why::Memory),
+            Err(done) => done,
+        };
+        let Some(flight) = self.runs.get_mut(&run) else {
+            return Progress::Gone;
+        };
+        let (key, age) = (flight.key, flight.seed.take().and_then(|seed| seed.age()));
+        if flight.owes.is_none() {
+            self.remove_run(run);
+        } else {
+            self.index.rest(run);
+        }
+        let progress = match done {
+            Ended::Sqlite(why) => {
+                super::count(&mut self.stats, why);
+                self.fail(key, why, age.unwrap_or_default());
+                Progress::Sqlite
+            }
+            Ended::Again => {
+                self.stats.seed_restarts = self.stats.seed_restarts.saturating_add(1);
+                // Without a snapshot there was no try.
+                if let Some(age) = age {
+                    self.wait(key, age);
+                }
+                Progress::Again
+            }
+            // The caller has the error.
+            Ended::Storage => Progress::Gone,
+        };
+        self.account();
+        progress
+    }
+
+    fn fail(&mut self, key: Watch, why: Why, spent: std::time::Duration) {
+        let room = self.room();
+        let cost = self.room_for(0).took(spent);
+        if let Some(view) = self.views.get_mut(&key) {
+            let failures = view.fallback().map_or(0, |fallback| fallback.failures());
+            view.fail(Fallback::new(why, cost, room, failures));
+        }
+    }
+
+    /// The next plan of the view waits. A stop does not forget that the last
+    /// plan needed too much work.
+    fn wait(&mut self, key: Watch, spent: std::time::Duration) {
+        let fallback = self.views.get(&key).and_then(View::fallback);
+        let why = if fallback.is_some_and(|fallback| fallback.after_work()) {
+            Why::Work
+        } else {
+            Why::Time
+        };
+        self.fail(key, why, spent);
+    }
+
+    pub(super) fn seed_bytes(&self) -> usize {
+        self.index
+            .working()
+            .filter_map(|run| self.runs.get(&run))
+            .map(|flight| {
+                let seed = flight.seed.as_ref().map_or(0, |seed| seed.retained_bytes());
+                let step = flight.step.as_ref().map_or(0, |step| step.retained_bytes());
+                seed.saturating_add(step)
+            })
+            .sum()
+    }
+
+    pub(super) fn seeded_sources(&self) -> impl Iterator<Item = &SourceSpec> {
+        self.index
+            .working()
+            .filter_map(|run| self.runs.get(&run)?.seed.as_ref())
+            .flat_map(|seed| seed.sources())
+    }
+
+    pub(super) fn stage_seeds(
+        &mut self,
+        tables: &BTreeMap<String, super::TableChanges>,
+        layouts: &BTreeMap<&str, Layout<'_>>,
+        mut staging: Staging,
+    ) {
+        for run in self.index.working() {
+            let Some(seed) = self
+                .runs
+                .get_mut(&run)
+                .and_then(|flight| flight.seed.as_mut())
+            else {
+                continue;
+            };
+            let used = seed.stage(tables, layouts, staging);
+            staging.keys = staging.keys.saturating_sub(used);
+            staging.images = staging.images.saturating_sub(used);
+        }
+    }
 }

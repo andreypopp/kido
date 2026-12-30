@@ -20,14 +20,203 @@ pub(super) enum Agreement {
     NoMemory,
 }
 
-/// A tie group that an edge of the window cuts, with other rows than SQLite's.
-struct Cut<'a> {
+/// A tie group of ours with the visible rows that SQLite's full result has not
+/// shown yet, by their exact cells.
+#[derive(Debug)]
+struct Cut<R> {
     start: usize,
     end: usize,
-    /// Our visible rows that SQLite's full result has not shown yet, by their
-    /// exact cells.
-    missing: BTreeMap<Vec<Value>, Vec<&'a [Value]>>,
+    missing: BTreeMap<Vec<Value>, Vec<R>>,
     count: usize,
+}
+
+impl<R: AsRef<[Value]>> Cut<R> {
+    fn new(start: usize, end: usize, group: Vec<R>, approximate: &[bool]) -> Self {
+        let count = group.len();
+        let mut missing = BTreeMap::<Vec<Value>, Vec<R>>::new();
+        for row in group {
+            let key = exact(row.as_ref().iter().cloned().map(Some), approximate);
+            missing
+                .entry(key.unwrap_or_default())
+                .or_default()
+                .push(row);
+        }
+        Self {
+            start,
+            end,
+            missing,
+            count,
+        }
+    }
+
+    /// Marks our row that is `theirs`, if one still misses.
+    fn found(&mut self, theirs: &[Scalar], approximate: &[bool]) -> bool {
+        let Some(key) = exact(theirs.iter().map(value), approximate) else {
+            return false;
+        };
+        let Some(rows) = self.missing.get_mut(&key) else {
+            return false;
+        };
+        let Some(at) = rows.iter().position(|row| {
+            row.as_ref()
+                .iter()
+                .zip(theirs)
+                .zip(approximate)
+                .all(|((cell, expected), &sum)| same(cell, expected, sum))
+        }) else {
+            return false;
+        };
+        rows.swap_remove(at);
+        true
+    }
+}
+
+fn value_text(value: &Value) -> usize {
+    match value {
+        Value::Text(text) => text.len(),
+        _ => 0,
+    }
+}
+
+fn scalar_text(value: &Scalar) -> usize {
+    match value {
+        Scalar::Text(text) => text.len(),
+        _ => 0,
+    }
+}
+
+/// SQLite's rows without the window, given in order, against our rows.
+#[derive(Debug)]
+pub(super) struct Check {
+    groups: Vec<Cut<Vec<Value>>>,
+    approximate: Vec<bool>,
+    /// A sum of reals can order or keep a row.
+    near: bool,
+    offset: usize,
+    end: usize,
+    /// The number of our rows, or more than `end`.
+    total: usize,
+    at: usize,
+    left: usize,
+    failed: bool,
+    /// SQLite's window, kept for sums of reals which are near.
+    shown: Vec<Vec<Scalar>>,
+    room: usize,
+    bytes: usize,
+}
+
+impl Check {
+    /// `ours` and the window are as for [`agree`]. `None`: the rows do not fit.
+    pub(super) fn new<'a>(
+        ours: impl Iterator<Item = (bool, &'a [Value])>,
+        (offset, limit): (usize, usize),
+        approximate: &[bool],
+        near: bool,
+        room: usize,
+    ) -> Option<Self> {
+        let end = offset.saturating_add(limit);
+        let mut ours = ours.peekable();
+        let mut check = Self {
+            groups: Vec::new(),
+            approximate: approximate.to_vec(),
+            near,
+            offset,
+            end,
+            total: 0,
+            at: 0,
+            left: 0,
+            failed: false,
+            shown: Vec::new(),
+            room,
+            bytes: 0,
+        };
+        let (mut start, mut group) = (0_usize, Vec::new());
+        while let Some((_, row)) = ours.next() {
+            if (offset..end).contains(&check.total) {
+                if !check.charge(row.len(), row.iter().map(value_text).sum()) {
+                    return None;
+                }
+                group.push(row.to_vec());
+            }
+            check.total = check.total.saturating_add(1);
+            if ours.peek().is_some_and(|&(tied, _)| tied) {
+                continue;
+            }
+            if !group.is_empty() {
+                check.left = check.left.saturating_add(group.len());
+                let group = std::mem::take(&mut group);
+                check
+                    .groups
+                    .push(Cut::new(start, check.total, group, approximate));
+            }
+            start = check.total;
+            if check.total >= end {
+                break;
+            }
+        }
+        Some(check)
+    }
+
+    fn charge(&mut self, cells: usize, text: usize) -> bool {
+        self.bytes = self
+            .bytes
+            .saturating_add(cells.saturating_mul(64).saturating_add(128))
+            .saturating_add(text);
+        self.bytes <= self.room
+    }
+
+    /// Takes the next row. `None`: the rows do not fit.
+    pub(super) fn push(&mut self, row: Vec<Scalar>) -> Option<()> {
+        let at = self.at;
+        self.at = self.at.saturating_add(1);
+        // We have no row here, and SQLite has one inside the window.
+        if at >= self.total && (self.offset..self.end).contains(&at) {
+            self.failed = true;
+        }
+        let group = self.groups.partition_point(|group| group.end <= at);
+        if let Some(group) = self.groups.get_mut(group)
+            && group.start <= at
+        {
+            if group.found(&row, &self.approximate) {
+                self.left = self.left.saturating_sub(1);
+            }
+            // Rows of a group that did not come in its places are lost.
+            if at.saturating_add(1) == group.end
+                && group.missing.values().any(|rows| !rows.is_empty())
+            {
+                self.failed = true;
+            }
+        }
+        if self.near && (self.offset..self.end).contains(&at) {
+            let text = row.iter().map(scalar_text).sum();
+            if !self.charge(row.len(), text) {
+                return None;
+            }
+            self.shown.push(row);
+        }
+        Some(())
+    }
+
+    /// Whether more rows cannot change the answer.
+    pub(super) fn settled(&self) -> bool {
+        (self.failed || self.left == 0 && self.total >= self.end)
+            && (!self.near || self.at >= self.end)
+    }
+
+    /// Whether the rows agree. A group of which the full result has each of
+    /// our visible rows agrees.
+    pub(super) fn agreed(&self) -> bool {
+        !self.failed && self.left == 0
+    }
+
+    /// SQLite's window, if a sum of reals can still make it agree.
+    pub(super) fn shown(&self) -> Option<&[Vec<Scalar>]> {
+        self.near.then_some(self.shown.as_slice())
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 /// Whether SQLite's rows `shown` agree with our rows where the order of the
@@ -71,20 +260,7 @@ pub(super) fn agree<'a, E>(
                 if start >= offset && position <= end {
                     return Ok(Agreement::No);
                 }
-                let mut missing = BTreeMap::<Vec<Value>, Vec<&[Value]>>::new();
-                for &row in &group {
-                    let key = exact(row.iter().cloned().map(Some), approximate);
-                    missing
-                        .entry(key.unwrap_or_default())
-                        .or_default()
-                        .push(row);
-                }
-                cuts.push(Cut {
-                    start,
-                    end: position,
-                    missing,
-                    count: group.len(),
-                });
+                cuts.push(Cut::new(start, position, group.clone(), approximate));
             }
             group.clear();
         }
@@ -105,16 +281,8 @@ pub(super) fn agree<'a, E>(
         if let Some(cut) = cuts
             .iter_mut()
             .find(|cut| (cut.start..cut.end).contains(&at))
-            && let Some(key) = exact(theirs.iter().map(value), approximate)
-            && let Some(rows) = cut.missing.get_mut(&key)
-            && let Some(found) = rows.iter().position(|row| {
-                row.iter()
-                    .zip(theirs)
-                    .zip(approximate)
-                    .all(|((cell, expected), &sum)| same(cell, expected, sum))
-            })
+            && cut.found(theirs, approximate)
         {
-            rows.swap_remove(found);
             left = left.saturating_sub(1);
         }
         at = at.saturating_add(1);
@@ -322,6 +490,28 @@ mod tests {
                 (found.0, found.1)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_check_with_sums_of_reals_waits_for_the_rows_of_a_cut_group() {
+        let row = |tag: &str| vec![Value::Text(tag.into())];
+        let ours = [row("a"), row("b"), row("c")];
+        let tied = || {
+            ours.iter()
+                .enumerate()
+                .map(|(at, row)| (at > 0, row.as_slice()))
+        };
+        let mut check = Check::new(tied(), (0, 2), &[false], true, usize::MAX).unwrap();
+        for tag in ["c", "a"] {
+            check.push(vec![Scalar::Text(tag.into())]).unwrap();
+        }
+        assert!(!check.settled());
+        check.push(vec![Scalar::Text("b".into())]).unwrap();
+        assert!(check.settled() && check.agreed());
+
+        // The text of the rows that it keeps is charged.
+        let mut check = Check::new(tied(), (0, 2), &[false], true, 1_000).unwrap();
+        assert!(check.push(vec![Scalar::Text("x".repeat(1_000))]).is_none());
     }
 
     #[test]

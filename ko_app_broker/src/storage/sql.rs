@@ -34,6 +34,7 @@ pub use capture::{Changes, Image, Recorded, RowChange, TableChanges};
 #[cfg(test)]
 pub use capture::{begin_capture, finish_capture};
 pub(super) use check::register;
+pub(in crate::storage) use query::MAX_ROWS;
 pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{Projection, QueryContext, QueryError, RowSink};
 #[cfg(test)]

@@ -512,6 +512,8 @@ pub struct Executable {
     sources: Vec<Source>,
     columns: Vec<String>,
     approximate: Vec<bool>,
+    /// Whether a sum of real numbers is in the output, the order or HAVING.
+    real_sums: bool,
     nodes: Vec<Node>,
     prefix: Option<prefix::Prefix>,
     /// The sort terms of the statement, before the hidden ones.

@@ -276,3 +276,126 @@ fn release_registry_at_a_million_orders() {
         writeln!(out, ", refreshes {refreshes:?}").unwrap();
     }
 }
+
+/// Prints the longest single calls that a seed in the read threads makes on the
+/// storage thread.
+#[test]
+#[ignore = "release benchmark"]
+fn release_calls_of_a_seed_at_a_million_orders() {
+    use std::ops::ControlFlow;
+
+    use super::super::start::{CheckRows, Opened, Progress};
+    use crate::storage::sql::QueryContext;
+
+    if cfg!(debug_assertions) {
+        panic!("run this benchmark with --release");
+    }
+    let mut out = std::io::stderr().lock();
+    let project = Project::new();
+    let (mut db, service, _) = setup(&project);
+    fill(&mut db, 1_000_000, 100_000, 0);
+    let mut reader = db
+        .store
+        .files
+        .connect(std::fs::File::open("/dev/urandom").unwrap())
+        .unwrap();
+    reader.pragma_update(None, "query_only", true).unwrap();
+    for (name, sql) in QUERIES {
+        let mut registry = Registry::with_allowance(db.id(), Allowance::new(8 << 30));
+        registry.time_limit(None);
+        let (watch, opened) = db
+            .store
+            .transaction(LONG, |tx| {
+                let compiled = sql::compiled(tx);
+                let query = statement(sql, vec![]);
+                Ok(registry
+                    .open(tx, &compiled, peer(1), &service, query)
+                    .unwrap())
+            })
+            .unwrap();
+        let Opened::Read(read) = opened else {
+            panic!("no read")
+        };
+        assert_eq!(registry.acknowledged(read.run), Progress::Continue);
+        let compiled = db
+            .store
+            .transaction(LONG, |tx| Ok(sql::compiled(tx)))
+            .unwrap();
+        let tx = reader.transaction().unwrap();
+        let context = QueryContext::reading(&tx, &compiled).unwrap();
+        let answer = context.watch(&read.statement).map_err(|_| ()).unwrap();
+        let mut portions = Vec::new();
+        for (slot, scan) in read.scans.iter().enumerate() {
+            let _ = scan
+                .read(&context, |portion| {
+                    portions.push((slot, portion));
+                    ControlFlow::Continue(())
+                })
+                .unwrap();
+        }
+        let mut check = Vec::new();
+        context
+            .watch_rows(&read.check, &mut |row| {
+                check.push(row.to_vec());
+                ControlFlow::Continue(())
+            })
+            .map_err(|_| ())
+            .unwrap();
+        drop(context);
+        drop(tx);
+        // Keys that the takeover applies.
+        let ids = r#"UPDATE "sales.order" SET amountCents = amountCents + 1 WHERE id < 'order_00000000000000004096'"#;
+        publish(&mut db, &mut registry, &[statement(ids, vec![])], true);
+        registry.answered(read.run, answer).unwrap();
+        let mut longest_portion = Duration::ZERO;
+        for (slot, mut portion) in portions {
+            while portion.rows() > 0 {
+                let head = portion.split(4_096);
+                let start = Instant::now();
+                assert_eq!(
+                    registry.portion(read.run, slot, head),
+                    Progress::Continue,
+                    "{name}"
+                );
+                longest_portion = longest_portion.max(start.elapsed());
+            }
+        }
+        let rows = check.len();
+        let mut check = CheckRows::new(check);
+        let mut checks = Vec::new();
+        while check.rows() > 0 {
+            let head = check.split(4_096);
+            let start = Instant::now();
+            let progress = registry.check(read.run, head);
+            checks.push(start.elapsed());
+            if progress != Progress::Continue {
+                assert_eq!(progress, Progress::Enough, "{name}");
+                break;
+            }
+        }
+        let first_check = checks.first().copied().unwrap_or_default();
+        let later_check = checks.iter().skip(1).max().copied().unwrap_or_default();
+        let mut finishes = Vec::new();
+        loop {
+            let start = Instant::now();
+            let progress = db
+                .store
+                .transaction(LONG, |tx| {
+                    let compiled = sql::compiled(tx);
+                    Ok(registry.finish(read.run, 4_096, tx, &compiled).unwrap())
+                })
+                .unwrap();
+            finishes.push(start.elapsed());
+            if progress != Progress::Continue {
+                assert_eq!(progress, Progress::Live, "{name}");
+                break;
+            }
+        }
+        writeln!(
+            out,
+            "CALLS {name}: longest portion {longest_portion:?}, first check {first_check:?}, later check {later_check:?} ({rows} check rows), finishes {finishes:?}"
+        )
+        .unwrap();
+        assert!(registry.unwatch(peer(1), watch));
+    }
+}

@@ -54,6 +54,27 @@ impl Fallback {
         }
     }
 
+    /// No plan failed yet.
+    pub(super) const fn fresh() -> Self {
+        Self {
+            why: Why::Value,
+            room: 0,
+            wait: Duration::ZERO,
+            waited: Duration::ZERO,
+            failures: 0,
+        }
+    }
+
+    /// The history of a plan that was dropped, which can be seeded at once.
+    pub(super) const fn of_plan(failures: u32, after_work: bool) -> Self {
+        let why = if after_work { Why::Work } else { Why::Value };
+        Self {
+            why,
+            failures,
+            ..Self::fresh()
+        }
+    }
+
     pub(super) fn requeried(&mut self, took: Duration) {
         self.waited = self.waited.saturating_add(took);
     }
