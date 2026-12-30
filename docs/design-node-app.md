@@ -1487,9 +1487,9 @@ only to that job. A failed operation rolls back before the next job.
 ## Live service tool routing
 
 `ko_app_broker/src/invocations.rs` defines the in-memory router for
-one session. This stage does not store contracts on disk. A call does
-not participate in a database transaction. A successful return does
-not imply a commit. The router does not open SQLite or own a listener.
+one session. This stage does not store contracts on disk. A call can
+inherit a transaction from its caller. A successful return does not
+imply a commit. The router does not open SQLite or own a listener.
 
 The transport supplies a different internal key for each authenticated
 connection and a different ticket for each request. Do not use a file
@@ -1516,7 +1516,9 @@ unavailable. If all ready providers are full, the router reports busy.
 Never switch providers or retry a call after reservation. The provider
 gets the immediate caller's verified service identity, not a caller
 identity from the arguments. A provider can call itself or another
-service. Cancellation does not propagate to separate nested calls.
+service. Cancellation does not propagate to independent nested calls.
+If calls share a transaction, an abort interrupts the calls that still
+hold frames on that transaction.
 
 Reservation identifies the chosen connection but does not authorize a
 return. The broker draws a random 128-bit invocation ID from the OS.
@@ -1657,6 +1659,20 @@ charges for that connection. A provider return uses the same bounded
 input buffer as other requests. Interrupts and return acknowledgments
 have separate output space.
 
+For a call with a transaction handle, the transport checks the active
+frame and gives the selected provider a new handle before dispatch.
+The parent frame cannot execute statements while the child holds the
+transaction. Only a successful return from the selected provider can
+restore the parent frame. A failure, an early return with an unfinished
+statement, or the loss of a participant aborts the transaction. An old
+or foreign handle gives no authority to abort another transaction.
+
+A provider can also start a transaction for an active invocation that
+it owns. The transport checks the invocation ID and the connection
+before it accepts the request. A return does not commit unfinished
+work. The broker rolls it back unless the commit was already sent.
+In that case it waits for the storage result.
+
 The supervisor takes a data operation only when the storage link has
 capacity. A taken operation has its own ticket. Its peer key identifies
 one authenticated connection, not a file descriptor, a client request
@@ -1681,6 +1697,21 @@ transport allows time for both steps, including the idle wait for
 `next`. Expiry of the admission deadline alone does not invalidate a
 returned result. None of these deadlines extends an input or output
 deadline.
+
+Transactional statements use the authenticated service of the active
+frame. The worker receives a private key, not the public handle. The
+supervisor checks the job and lease before it sends the authorization
+byte. A successful check alone is not dispatch. The supervisor records
+dispatch only after the socket accepts that byte. Before dispatch, a
+cancelled commit requires rollback. After dispatch, the broker must
+drain the commit result. It cannot retry or infer rollback from a lost
+reply.
+
+Rollback has priority over ordinary jobs. It does not need a live
+client, an available client request slot or a fresh lease. The broker
+can process a storage acknowledgment while the observer has a partial
+record. It must not write to a client until it has a fresh lease. The
+broker stops if it cannot confirm that storage closed a transaction.
 
 The supervisor drains cancellation and retirement notices before it
 takes more work. A call to `take_data` can itself detect a retirement
@@ -1895,6 +1926,14 @@ call result. An invalid argument report maps to `invalid`. A handler
 failure, an invalid result or cancellation after dispatch can leave
 side effects. The caller gets `unknown_outcome`, not exception text
 or a promise that nothing changed.
+
+Use a `transaction` request to begin, commit or roll back. The reply
+has the same request ID. The optional `tx` field on a transport frame
+is valid only for a `data` request to execute one statement, an
+`invoke` request to call a tool, or an `event` that invokes the tool.
+It is not part of the statement, arguments or result. Omit it for an
+independent operation. An interrupt or return uses the invocation ID,
+not the transaction handle.
 
 An authenticated peer can send a `data` request. The operation and
 successful outcome use the types in `ko_wire/src/protocol/tools/data.rs`.
