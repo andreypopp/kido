@@ -852,7 +852,7 @@ data_enum!(Outcome, "Outcome" {
     Idle { watch: Watch, version: Version },
     Unwatched { watch: Watch },
     Tables { tables: TableSummaries },
-    Table { table: TableDescription },
+    Table { table: Box<TableDescription> },
 });
 
 impl Outcome {

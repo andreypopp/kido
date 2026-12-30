@@ -125,7 +125,7 @@ export function dashboardTools({ ko, env, cwd, pane, runtime, insideKo }: HostFa
         }),
         defineTool({
           name: 'data_describe',
-          description: 'Get the fields of a table with their JSON Schema and descriptions. Do this before data_query.',
+          description: 'Get the fields of a table with their JSON Schema, descriptions and indexes. Do this before data_query.',
           parameters: obj({ table: str({ description: 'The table name, for example sales.Order.' }) }),
           replay: 'safe',
           async execute({ table }, _api, { abortSignal }) {

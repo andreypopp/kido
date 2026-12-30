@@ -7,7 +7,7 @@ const order = obj(
 
 export default service("sales", {
   title: "Sales",
-  tables: { Order: order },
+  tables: { Order: { schema: order, indexes: [["customer"]] } },
   async start(service) {
     await service.execute(`INSERT INTO "sales.Order" (customer) VALUES ($1)`, ["Ada"]);
   },

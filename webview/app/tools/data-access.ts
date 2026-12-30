@@ -8,6 +8,7 @@ import { batchExcess, isDataOperation, MAX_PARAMS, MAX_WATCHES, type DataOperati
 import { isTableName, type TableSummary } from "./table-wire.ts";
 import type { TxHandle } from "./transaction-wire.ts";
 import type { Service as Identity } from "./wire.ts";
+import type { Index } from "./table-schema.ts";
 
 export { DataWatchError } from "./data-watch.ts";
 export type { SqlRow, SqlScalar } from "./data-values.ts";
@@ -23,11 +24,13 @@ export type SqlResult<R = SqlRow> = { readonly columns: readonly string[]; reado
 export interface SqlWatch<R = SqlRow> extends AsyncIterable<readonly R[]> {
   close(): Promise<void>;
 }
+export type { Index } from "./table-schema.ts";
 export type { TableSummary } from "./table-wire.ts";
 export type TableContract = {
   readonly name: string;
   readonly owner: Readonly<Identity>;
   readonly schema: Definition["schema"];
+  readonly indexes: readonly Index[];
 };
 export type TableOperations = {
   tables(query?: string, options?: Options): Promise<readonly TableSummary[]>;
@@ -82,8 +85,8 @@ export function dataExecute(port: DataPort, current?: () => TxHandle | undefined
   };
 }
 
-function tableContract({ name, owner, definition: { schema } }: TableDescription): TableContract {
-  return { name, owner, schema };
+function tableContract({ name, owner, definition: { schema, indexes = [] } }: TableDescription): TableContract {
+  return { name, owner, schema, indexes };
 }
 
 export function tableAccess(port: DataPort): TableOperations {

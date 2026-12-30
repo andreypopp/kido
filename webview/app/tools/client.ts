@@ -13,7 +13,7 @@ import { service as defineService } from "./service.ts";
 import { isServiceName, type Reply, type Service as Identity } from "./wire.ts";
 import type { Service } from "./service-types.ts";
 
-export type { TableContract, TableSummary } from "./data-access.ts";
+export type { Index, TableContract, TableSummary } from "./data-access.ts";
 export type { ConnectedService, Service } from "./service-types.ts";
 
 type Binding = {

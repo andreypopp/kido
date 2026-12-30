@@ -1875,7 +1875,7 @@ test("discovery and a called tool pass a window full of writes which wait for th
     await queued.promise;
     assert.deepEqual(await service.search("x"), []);
     assert.deepEqual(await service.tables(), []);
-    assert.deepEqual(await service.describeTable("example.item"), { name: table.name, owner: identity, schema: table.definition.schema });
+    assert.deepEqual(await service.describeTable("example.item"), { name: table.name, owner: identity, schema: table.definition.schema, indexes: [] });
     // The call follows the queued statements of its handle.
     const parent = Array.from({ length: 8 }, () => tx.execute("parent"));
     assert.equal(await tx.call("example.echo", {}), "ok");

@@ -29,7 +29,7 @@ const QUERIES: Record<string, Query> = {
 
 const owner = { id: '00000000-0000-4000-8000-000000000002', name: 'sales' };
 const ORDER: TableDescription = { name: 'sales.Order', owner, definition: { name: 'Order', schema: {
-  type: 'object', title: 'Orders', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } } };
+  type: 'object', title: 'Orders', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false }, indexes: [{ unique: true, on: [{ field: 'id', desc: true }] }] } };
 const summary = { name: ORDER.name, owner, title: 'Orders', fields: [{ name: 'id', type: 'string' }] };
 const installKoapp = (root: string) => fs.writeFile(join(root, 'koapp'), '#!/bin/sh\n', { mode: 0o700 });
 
@@ -177,7 +177,7 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.equal(text(await f.run(root, 'data_query', { sql: 'delete from t returning id' })), '{"columns":["id"],"rows":[[7]],"rowCount":1}');
   assert.deepEqual(JSON.parse(text(await f.run(root, 'data_search', {}))), [summary]);
   assert.deepEqual(JSON.parse(text(await f.run(root, 'data_describe', { table: 'sales.order' }))),
-    { name: 'sales.Order', owner, schema: ORDER.definition.schema });
+    { name: 'sales.Order', owner, schema: ORDER.definition.schema, indexes: ORDER.definition.indexes });
   assert.equal(text(await f.run(root, 'data_describe', { table: 'order' })), 'Expected a table name such as "sales.Order".');
   const unsafe = await f.run(root, 'data_query', { sql: 'update t returning big' });
   assert.equal(unsafe.isError, true);

@@ -44,6 +44,7 @@ test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t =
   const [search, described, inserted, selected] = results;
   assert.match(search ?? '', /"name":"sales\.Order".*Orders of the shop\./);
   assert.match(described ?? '', /Who pays\./);
+  assert.match(described ?? '', /"indexes":\[\{"unique":false,"on":\[\{"field":"customer","desc":false\}\]\}\]/);
   assert.equal(inserted, '{"columns":[],"rows":[],"rowCount":1}');
   assert.equal(selected, '{"columns":["customer"],"rows":[["Ada"],["Grace"]],"rowCount":2}');
 });
