@@ -1058,6 +1058,41 @@ that service through `AsyncLocalStorage`, because the value can have no
 stack. The write has half a second and cannot delay the end further.
 Only the broker can report live connections and readiness.
 
+### The log of the services
+
+Each service has its own `console`, also for its packages and for
+`node:console`. Its output goes to `.koapp/logs/services.log`, together
+with entries of the host: start, ready, stop, a lost connection and each
+error with its stack. The file is the only store, so it still has the
+reason after an uncaught error ended the host. `process.stdout.write` and
+the output of child processes do not go there. They go nowhere.
+
+`webview/app/dashboard-services/log.ts` is the only writer. An entry is
+one line with the time, the level, the file name of the service, its name
+and the text. Further lines of the text start with four spaces, so a text
+cannot look like another entry. The text has no control characters and
+no secrets of the host, and at most 16 KiB. At 5 MiB the file becomes
+`services.log.1`, and the one before it goes away. A service never waits
+for the disk. If more than 1 MiB waits, the host drops entries and writes
+their number.
+
+The project directory can belong to someone else's repository. Each write
+and each read checks that `.koapp/logs` is a directory and the same one
+after the open. It does not follow a link at the name of the file, and it
+accepts only a regular file of this user with one name. If a check fails,
+the services run without the log, and the Services view shows the reason.
+
+The page host reads the last 200 entries of the selected service from the
+file, at most 256 KiB from its end, once a second while the row is
+selected. The supervisor and the broker do not take part. One very
+talkative service can push the entries of the others out of this range.
+
+At its start the service host also writes `.koapp/.gitignore` for the
+database and the logs, only if that file does not exist. The approval of
+a project does not depend on the log or on this file.
+
+### Scans, heartbeats and the end
+
 The host schedules each scan after the last one finishes. It sends
 `alive` once a second independently of the scans. A blocked write
 must not cause an unlimited queue of reports or heartbeats. Keep only

@@ -15,18 +15,18 @@ export type Source = {
   bundle?: { script: string; map: SourceMap };
 };
 
-function cut(text: string, bytes: number): string {
+export function cut(text: string, bytes: number): string {
   // A decoder which streams keeps an incomplete character back.
   return new TextDecoder().decode(Buffer.from(text).subarray(0, bytes), { stream: true });
 }
 
-function redact(text: string, secrets: Iterable<string>): string {
+export function redact(text: string, secrets: Iterable<string>): string {
   let result = text;
   for (const secret of secrets) result = result.replaceAll(secret, "[redacted]");
   return result;
 }
 
-function mapped(stack: string, root: string, { script, map }: NonNullable<Source["bundle"]>): string {
+export function mapped(stack: string, root: string, { script, map }: NonNullable<Source["bundle"]>): string {
   const frame = new RegExp(`${script.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(\\d+):(\\d+)`, "g");
   return stack.replace(frame, (found, line, column) => {
     const entry = map.findEntry(Number(line) - 1, Number(column) - 1);

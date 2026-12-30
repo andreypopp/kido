@@ -2088,3 +2088,53 @@ fn dashboard_hosted_nested_transactions_match_kodb() {
     );
     dashboard.stop();
 }
+
+#[test]
+fn dashboard_services_view_reads_the_output_of_a_service() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("printer.ts"),
+        r#"
+        import { service } from "ko:app/tools";
+        export default service("printing", { start() {
+          console.log("one\ntwo");
+          console.error("broken");
+        } });
+    "#,
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    let entries = |target: &str| {
+        let (status, body) = s.exchange(
+            "POST",
+            &format!("{}@rpc/dashboard/logs", dashboard.base),
+            &dashboard.headers,
+            format!("[{target}]").as_bytes(),
+        );
+        assert_eq!(status, 200);
+        serde_json::from_slice::<Vec<Value>>(&body)
+            .unwrap()
+            .iter()
+            .map(|entry| format!("{} {} {}", entry["level"], entry["file"], entry["text"]))
+            .collect::<Vec<_>>()
+    };
+    let by_name = r#"{"name":"printing"}"#;
+    poll("the service is ready", || entries(by_name).len() == 4);
+    let expected = [
+        r#""info" "printer.ts" "start""#,
+        r#""info" "printer.ts" "one\ntwo""#,
+        r#""error" "printer.ts" "broken""#,
+        r#""info" "printer.ts" "ready""#,
+    ];
+    assert_eq!(entries(by_name), expected);
+    assert_eq!(entries(r#"{"file":"printer.ts"}"#), expected);
+    assert!(entries(r#"{"name":"other"}"#).is_empty());
+    assert_eq!(
+        fs::read_to_string(project.join(".koapp/.gitignore")).unwrap(),
+        "/db\n/db-wal\n/db-shm\n/logs/\n"
+    );
+    dashboard.stop();
+}
