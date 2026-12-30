@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     num::NonZeroU64,
 };
@@ -16,7 +16,7 @@ use super::{
 };
 use sql::{CapturePhase, CaptureStrategy};
 
-use super::Outcome;
+use super::{Key, Outcome, data};
 use crate::ivm::with_sorted_batches;
 
 const CASES: [Sample; 6] = [
@@ -40,10 +40,14 @@ enum Mode {
     Transact,
     /// The transaction pool without capture, then a rebuild of the watch.
     Rebuild,
+    /// `Projected` with old values recorded.
+    ProjectedOld,
+    /// `Transact` with old values recorded.
+    TransactOld,
 }
 
 impl Mode {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::NoCapture,
         Self::PerWrite,
         Self::PerWriteShared,
@@ -52,16 +56,36 @@ impl Mode {
         Self::Projected,
         Self::Transact,
         Self::Rebuild,
+        Self::ProjectedOld,
+        Self::TransactOld,
     ];
+
+    fn records_old(self) -> bool {
+        matches!(self, Self::ProjectedOld | Self::TransactOld)
+    }
+
+    fn pooled(self) -> bool {
+        matches!(self, Self::Transact | Self::Rebuild | Self::TransactOld)
+    }
+
+    fn projected(self) -> bool {
+        matches!(
+            self,
+            Self::Projected | Self::Transact | Self::ProjectedOld | Self::TransactOld
+        )
+    }
 
     fn strategy(self) -> CaptureStrategy {
         match self {
             Self::NoCapture | Self::PerWrite => CaptureStrategy::PerWrite,
             Self::PerWriteShared => CaptureStrategy::PerWriteShared,
             Self::PersistentHeap => CaptureStrategy::PersistentHeap,
-            Self::PersistentRust | Self::Projected | Self::Transact | Self::Rebuild => {
-                CaptureStrategy::PersistentRust
-            }
+            Self::PersistentRust
+            | Self::Projected
+            | Self::Transact
+            | Self::Rebuild
+            | Self::ProjectedOld
+            | Self::TransactOld => CaptureStrategy::PersistentRust,
         }
     }
 }
@@ -90,6 +114,7 @@ impl Run {
         initial: &Rows,
     ) -> Self {
         let mut registry = Registry::new(db.id);
+        registry.record_old(mode.records_old());
         let workload = &WORKLOADS[index];
         let query = &queries()[index];
         let reader = if mode == Mode::NoCapture {
@@ -115,7 +140,7 @@ impl Run {
             assert_eq!(registry.stats().seeds, 1);
             Reader::Watch { peer, client }
         };
-        let pool = matches!(mode, Mode::Transact | Mode::Rebuild).then(|| Pool::open(db).unwrap());
+        let pool = mode.pooled().then(|| Pool::open(db).unwrap());
         Self {
             mode,
             reader,
@@ -182,8 +207,8 @@ impl Run {
                 .collect::<Vec<usize>>();
             (counts, None)
         } else {
-            let (results, changes, projected) = if self.mode == Mode::Projected {
-                let (results, changes, projected) = if case.measure_phases {
+            let (results, changes) = if self.mode.projected() {
+                if case.measure_phases {
                     db.capture_write_projected_timed(
                         actor,
                         &mut self.registry,
@@ -193,11 +218,10 @@ impl Run {
                 } else {
                     db.capture_write_projected(actor, &mut self.registry, &case.writes)
                 }
-                .unwrap();
-                (results, changes, Some(projected))
+                .unwrap()
             } else {
                 let strategy = self.mode.strategy();
-                let (results, changes) = if case.measure_phases {
+                if case.measure_phases {
                     db.capture_write_timed(
                         strategy,
                         actor,
@@ -208,25 +232,26 @@ impl Run {
                 } else {
                     db.capture_write(strategy, actor, &mut self.registry, &case.writes)
                 }
-                .unwrap();
-                (results, changes, None)
+                .unwrap()
             };
             let counts = results.iter().map(|result| result.row_count).collect();
-            (counts, Some((changes, projected)))
+            (counts, Some(changes))
         };
         let transaction = start.elapsed();
         drop(slots);
         let stage = match captured {
-            Some((changes, projected)) if matches!(self.reader, Reader::Watch { .. }) => {
-                assert_eq!(changes, case.keys, "{:?} {:?}", self.mode, case.sample);
-                timed(|| match projected {
-                    Some(projected) => self.registry.commit_projected(changes, projected),
-                    None => self.registry.commit(changes),
-                })
-                .1
+            Some(changes) if matches!(self.reader, Reader::Watch { .. }) => {
+                assert_eq!(
+                    changes.key_sets(),
+                    case.keys,
+                    "{:?} {:?}",
+                    self.mode,
+                    case.sample
+                );
+                timed(|| self.registry.commit(changes)).1
             }
-            Some((changes, _)) => {
-                assert_eq!(changes, sql::Changes::Keys(BTreeMap::new()));
+            Some(changes) => {
+                assert!(changes.key_sets().is_empty());
                 Time::default()
             }
             None => Time::default(),
@@ -273,8 +298,8 @@ impl Run {
                     })
                     .unwrap()
                 });
-                let projected_incremental = matches!(self.mode, Mode::Projected | Mode::Transact)
-                    && before_plan == Some(WatchPlan::Incremental);
+                let projected_incremental =
+                    self.mode.projected() && before_plan == Some(WatchPlan::Incremental);
                 if projected_incremental && matches!(case.sample, Sample::Sparse | Sample::Bulk) {
                     assert!(
                         matches!(outcome, Outcome::Patch { .. }),
@@ -330,7 +355,7 @@ impl Run {
 struct Case<'a> {
     sample: Sample,
     writes: Vec<sql::Statement>,
-    keys: sql::Changes,
+    keys: BTreeMap<String, BTreeSet<String>>,
     states: &'a [[Rows; 4]; 2],
     measure_phases: bool,
 }
@@ -585,7 +610,7 @@ fn capture_modes_match_pinned_sales_rows() {
             };
             run.step(&mut db, &actor, &case, index, 0);
             let restored = run.step(&mut db, &actor, &case, index, 1);
-            if matches!(mode, Mode::Projected | Mode::Transact) {
+            if mode.projected() {
                 assert_eq!(restored.execution, Execution::Direct, "{sample:?}");
             }
             if sample == Sample::RepeatedKey {
@@ -743,6 +768,181 @@ fn release_sales_capture_benchmark() {
     }
 }
 
+/// Checks, outside the timers, that a run records what its mode says.
+fn verify_recorded(
+    db: &mut Database,
+    run: &mut Run,
+    actor: &Service,
+    case: &Case<'_>,
+    index: usize,
+) {
+    run.registry.observe_commits();
+    let changes = if run.mode.pooled() {
+        run.step(db, actor, case, index, 0);
+        run.registry.take_committed().unwrap()
+    } else {
+        let (_, changes) = db
+            .capture_write_projected(actor, &mut run.registry, &case.writes)
+            .unwrap();
+        changes
+    };
+    let sql::Changes::Tables(tables) = changes else {
+        panic!("expected keys");
+    };
+    let sql::TableChanges::Keys { keys, .. } = &tables["sales.order"] else {
+        panic!("expected keys of sales.order");
+    };
+    for change in keys.values() {
+        let sql::RowChange::Changed { before, after } = change else {
+            panic!("unexpected unchanged row");
+        };
+        assert!(matches!(after, sql::Image::Row(_)));
+        assert_eq!(
+            matches!(before, sql::Image::Row(_)),
+            run.mode.records_old(),
+            "{:?}",
+            run.mode
+        );
+    }
+}
+
+#[test]
+#[ignore = "release benchmark: the cost of old values; set KO_IVM_SIZES, KO_IVM_SAMPLE_PAIRS"]
+fn release_old_values_benchmark() {
+    if cfg!(debug_assertions) {
+        panic!("run this benchmark with --release");
+    }
+    let sizes = std::env::var("KO_IVM_SIZES").unwrap_or_else(|_| "10000,100000".to_owned());
+    // Each pair gives one sample of each direction for both modes.
+    let pairs: usize = std::env::var("KO_IVM_SAMPLE_PAIRS")
+        .map_or(Ok(100), |value| value.parse())
+        .unwrap();
+    let samples = [Sample::Sparse, Sample::Bulk];
+    let mut output = io::stdout().lock();
+    for size in sizes.split(',').map(|size| size.parse().unwrap()) {
+        let expected = replay(size, &samples);
+        let cases: Vec<_> = samples
+            .iter()
+            .zip(&expected.cases)
+            .map(|(&sample, states)| Case {
+                sample,
+                writes: sample.statements(),
+                keys: sample.expected_keys(),
+                states,
+                measure_phases: false,
+            })
+            .collect();
+        for (index, definition) in WORKLOADS.iter().enumerate() {
+            for (path, modes) in [
+                ("execute", [Mode::Projected, Mode::ProjectedOld]),
+                ("transact", [Mode::Transact, Mode::TransactOld]),
+            ] {
+                let workload = definition.name;
+                let mut runs = modes.map(|mode| {
+                    let project = Project::new();
+                    let (mut db, actor) = open(&project);
+                    seed(&mut db, size);
+                    let run = Run::start(
+                        &mut db,
+                        &project,
+                        &actor,
+                        mode,
+                        index,
+                        &expected.initial[index],
+                    );
+                    (project, db, actor, run)
+                });
+                for case in &cases {
+                    for (_, db, actor, run) in &mut runs {
+                        run.step(db, actor, case, index, 0);
+                        run.step(db, actor, case, index, 1);
+                    }
+                    let mut series = [Vec::new(), Vec::new()];
+                    for pair in 0..pairs {
+                        for direction in 0..2 {
+                            let order = if pair % 2 == 0 { [0, 1] } else { [1, 0] };
+                            for mode in order {
+                                let (_, db, actor, run) = &mut runs[mode];
+                                let measurement = run.step(db, actor, case, index, direction);
+                                let (_, write) = measurement
+                                    .phases
+                                    .into_iter()
+                                    .find(|(phase, _)| *phase == "write")
+                                    .unwrap();
+                                series[mode].push(write);
+                            }
+                        }
+                    }
+                    let label = format!(
+                        "size={size} path={path} workload={workload} case={:?}",
+                        case.sample
+                    );
+                    report_pairs(&mut output, &label, &series);
+                }
+                for (_, mut db, actor, mut run) in runs {
+                    verify_recorded(&mut db, &mut run, &actor, &cases[0], index);
+                    drop(run);
+                    db.close().unwrap();
+                }
+            }
+        }
+    }
+}
+
+fn report_pairs(output: &mut io::StdoutLock<'_>, label: &str, series: &[Vec<Time>; 2]) {
+    let [off, on] = series;
+    for (sample, (off, on)) in off.iter().zip(on).enumerate() {
+        writeln!(
+            output,
+            "old_sample {label} sample={sample} off_ns={} off_cpu_ns={} on_ns={} on_cpu_ns={}",
+            off.wall.as_nanos(),
+            off.cpu.as_nanos(),
+            on.wall.as_nanos(),
+            on.cpu.as_nanos()
+        )
+        .unwrap();
+    }
+    for (clock, time) in [
+        (
+            "wall",
+            (|time: &Time| time.wall) as fn(&Time) -> std::time::Duration,
+        ),
+        ("cpu", |time: &Time| time.cpu),
+    ] {
+        let at = |series: &[Time], percent| percentile(series.iter().map(time), percent) as f64;
+        let mut difference: Vec<i128> = off
+            .iter()
+            .zip(on)
+            .map(|(off, on)| {
+                let (on, off) = (time(on).as_nanos(), time(off).as_nanos());
+                i128::try_from(on)
+                    .unwrap()
+                    .saturating_sub(i128::try_from(off).unwrap())
+            })
+            .collect();
+        difference.sort_unstable();
+        let quantile = |percent: usize| {
+            let rank = difference.len().saturating_sub(1).saturating_mul(percent) / 100;
+            difference.get(rank).copied().unwrap()
+        };
+        writeln!(
+            output,
+            "old_summary {label} clock={clock} samples={} off_p50_us={:.1} off_p95_us={:.1} on_p50_us={:.1} on_p95_us={:.1} p95_change_pct={:.1} diff_p25_us={:.1} diff_p50_us={:.1} diff_p75_us={:.1}",
+            off.len(),
+            at(off, 50) / 1e3,
+            at(off, 95) / 1e3,
+            at(on, 50) / 1e3,
+            at(on, 95) / 1e3,
+            (at(on, 95) / at(off, 95) - 1.0) * 100.0,
+            quantile(25) as f64 / 1e3,
+            quantile(50) as f64 / 1e3,
+            quantile(75) as f64 / 1e3,
+        )
+        .unwrap();
+    }
+    output.flush().unwrap();
+}
+
 #[test]
 #[ignore = "release benchmark: how long one commit of 100,000 rows holds the storage thread"]
 fn release_bulk_commit_hold_benchmark() {
@@ -752,14 +952,20 @@ fn release_bulk_commit_hold_benchmark() {
     let pairs = std::env::var("KO_IVM_SAMPLE_PAIRS")
         .map_or(Ok(5_usize), |value| value.parse())
         .unwrap();
-    assert!(pairs >= 5);
+    assert!(pairs >= 1);
     // The budget of execute() in worker/data/job.rs.
     let execute_budget = std::time::Duration::from_secs(2);
     let index = 1;
     let workload = &WORKLOADS[index];
     let query = &queries()[index];
     let mut output = io::stdout().lock();
-    for (pooled, watched) in [(false, false), (false, true), (true, false), (true, true)] {
+    // `None` is no watch, `Some(old)` is one watch.
+    for (pooled, watch) in [false, true]
+        .into_iter()
+        .flat_map(|pooled| [None, Some(false), Some(true)].map(|watch| (pooled, watch)))
+    {
+        let watched = watch.is_some();
+        let old = watch == Some(true);
         let project = Project::new();
         let (mut db, actor) = open(&project);
         seed(&mut db, 100_000);
@@ -770,6 +976,9 @@ fn release_bulk_commit_hold_benchmark() {
         })
         .unwrap();
         let mut registry = Registry::new(db.id);
+        registry.record_old(old);
+        let allowance = registry.allowance().clone();
+        let mut peak = 0;
         let peer = Peer::new(NonZeroU64::MIN);
         let mut client = watched.then(|| {
             let reset = checked(&mut db, |tx| {
@@ -787,24 +996,38 @@ fn release_bulk_commit_hold_benchmark() {
         let mut writes = Vec::new();
         let mut reads = Vec::new();
         let mut exceeded = false;
-        'samples: for _ in 0..pairs {
+        let mut recorded = "none";
+        // The last iteration is not timed: it shows what the recording holds.
+        'samples: for pair in 0..=pairs {
             for shift in ["+", "-"] {
+                let inspect = pair == pairs;
+                if inspect {
+                    registry.observe_commits();
+                }
                 let statement = sql::Statement {
                     sql: format!(r#"UPDATE "sales.order" SET amountCents = amountCents {shift} 1"#),
                     params: Vec::new(),
                 };
                 let start = Stamp::now();
                 let rows = if let Some(slots) = &mut slots {
-                    let statements = std::slice::from_ref(&statement);
-                    let results = transact(
-                        &mut db,
-                        slots,
-                        &mut registry,
-                        &actor,
-                        statements,
-                        End::Commit,
-                    );
-                    results[0].row_count.as_ref().parse::<usize>().unwrap()
+                    let key = Key::new(NonZeroU64::MIN);
+                    let deadline = crate::ipc::until(std::time::Duration::from_secs(60)).unwrap();
+                    slots.begin(&mut db, key, deadline).unwrap().unwrap();
+                    let statement = data::Statement {
+                        sql: statement.sql.clone(),
+                        params: Vec::new(),
+                    };
+                    let result = slots
+                        .execute(&mut db, &registry, key, &actor, statement)
+                        .unwrap()
+                        .unwrap();
+                    // One UPDATE touches each key once, so this is the peak.
+                    peak = peak.max(allowance.recorded());
+                    slots
+                        .end(&mut db, &mut registry, key, true)
+                        .unwrap()
+                        .unwrap();
+                    result.row_count.as_ref().parse::<usize>().unwrap()
                 } else {
                     let result = db.sealed_write(
                         execute_budget,
@@ -821,20 +1044,27 @@ fn release_bulk_commit_hold_benchmark() {
                         exceeded = true;
                         writeln!(
                             output,
-                            "hold_failed pooled={pooled} watched={watched} after_ms={}",
+                            "hold_failed pooled={pooled} watched={watched} old={old} after_ms={}",
                             start.elapsed().wall.as_millis()
                         )
                         .unwrap();
                         break 'samples;
                     };
-                    if let Some((changes, projected)) = write.capture {
-                        assert_eq!(changes, sql::Changes::Reset);
-                        registry.commit_projected(changes, projected);
+                    if let Some((changes, _charge)) = write.capture {
+                        peak = peak.max(allowance.recorded());
+                        registry.commit(changes);
                     }
                     write.value[0].row_count
                 };
-                writes.push(start.elapsed().wall);
+                let held = start.elapsed().wall;
                 assert_eq!(rows, orders);
+                if !inspect {
+                    writes.push(held);
+                } else if let Some(changes) = registry.take_committed()
+                    && watched
+                {
+                    recorded = images(&changes, orders, old);
+                }
                 let Some(client) = &mut client else {
                     continue;
                 };
@@ -842,8 +1072,10 @@ fn release_bulk_commit_hold_benchmark() {
                 let (outcome, read) = timed(|| {
                     checked(&mut db, |tx| Ok(pull(tx, &mut registry, peer, client))).unwrap()
                 });
-                reads.push(read.wall);
-                // More than 10,000 mutations: the view is rebuilt.
+                if !inspect {
+                    reads.push(read.wall);
+                }
+                // More than 10,000 dirty keys: the view is rebuilt.
                 assert_eq!(registry.stats().reseeds, before.reseeds.saturating_add(1));
                 client.deliver(outcome).unwrap();
                 let expected =
@@ -857,7 +1089,7 @@ fn release_bulk_commit_hold_benchmark() {
             }
             writeln!(
                 output,
-                "hold_summary pooled={pooled} watched={watched} rows={orders} rebuild={watched} exceeded={exceeded} phase={phase} samples={} p50_ms={:.1} max_ms={:.1}",
+                "hold_summary pooled={pooled} watched={watched} old={old} rows={orders} rebuild={watched} exceeded={exceeded} peak_charge_bytes={peak} recording={recorded} phase={phase} samples={} p50_ms={:.1} max_ms={:.1}",
                 series.len(),
                 percentile(series.iter().copied(), 50) as f64 / 1e6,
                 percentile(series.iter().copied(), 100) as f64 / 1e6,
@@ -868,6 +1100,26 @@ fn release_bulk_commit_hold_benchmark() {
         drop(slots);
         drop(pool);
         db.close().unwrap();
+    }
+}
+
+/// Whether the budget cost the recording its images or its keys.
+fn images(changes: &sql::Changes, orders: usize, old: bool) -> &'static str {
+    let sql::Changes::Tables(tables) = changes else {
+        return "reset";
+    };
+    let sql::TableChanges::Keys { keys, .. } = &tables["sales.order"] else {
+        return "table_all";
+    };
+    assert_eq!(keys.len(), orders);
+    let complete = keys.values().all(|change| {
+        matches!(change, sql::RowChange::Changed { before, after }
+            if matches!(after, sql::Image::Row(_)) && matches!(before, sql::Image::Row(_)) == old)
+    });
+    if complete {
+        "complete_images"
+    } else {
+        "images_dropped"
     }
 }
 

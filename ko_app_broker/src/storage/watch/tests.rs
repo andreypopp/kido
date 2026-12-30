@@ -14,7 +14,8 @@ use crate::storage::{Database, function_error, tests::Project};
 
 use crate::storage::tests::sales;
 
-use crate::storage::sql;
+use crate::ivm_plan::SourceSpec;
+use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 
 const WAIT: Duration = Duration::from_secs(8);
 const CUSTOMER: &[u8] = br#"{"name":"customer","schema":{"type":"object","additionalProperties":false,
@@ -73,6 +74,33 @@ fn scalar(value: &SqlValue) -> Scalar {
     }
 }
 
+struct ProjectedSource {
+    spec: SourceSpec,
+    rows: BTreeMap<String, Option<Vec<Scalar>>>,
+}
+
+type ProjectedRows = BTreeMap<String, ProjectedSource>;
+
+fn attach(changes: &mut Changes, images: ProjectedRows) {
+    let Changes::Tables(tables) = changes else {
+        return;
+    };
+    for (name, source) in images {
+        let Some(TableChanges::Keys { recorded, keys }) = tables.get_mut(&name) else {
+            panic!("images of a table without keys");
+        };
+        *recorded = Some(Recorded {
+            spec: source.spec,
+            old: false,
+        });
+        for (id, row) in source.rows {
+            let after = row.map_or(Image::Absent, Image::Row);
+            let before = Image::Unknown;
+            keys.insert(id, RowChange::Changed { before, after });
+        }
+    }
+}
+
 fn publish(db: &mut Database, registry: &mut Registry, statements: &[Statement], commit: bool) {
     publish_images(db, registry, statements, commit, false, |_| {});
 }
@@ -94,11 +122,11 @@ fn publish_images(
         };
         sql::begin_capture(tx)?;
         sql::execute_batch(tx, statements)?;
-        let changes = sql::finish_capture(tx)?;
+        let mut changes = sql::finish_capture(tx)?;
         let mut images = ProjectedRows::new();
-        if let Changes::Keys(keys) = &changes {
-            for spec in specs {
-                let Some(ids) = keys.get(&spec.name) else {
+        if let Changes::Tables(tables) = &changes {
+            for Recorded { spec, .. } in specs {
+                let Some(TableChanges::Keys { keys: ids, .. }) = tables.get(&spec.name) else {
                     continue;
                 };
                 let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
@@ -114,7 +142,7 @@ fn publish_images(
                     quote(&spec.columns.get(spec.primary_key).unwrap().name)
                 );
                 let mut rows = BTreeMap::new();
-                for id in ids {
+                for id in ids.keys() {
                     let result = sql::execute(
                         tx,
                         &statement(&query, vec![Scalar::Text(id.clone())]),
@@ -127,19 +155,15 @@ fn publish_images(
             }
         }
         amend(&mut images);
+        attach(&mut changes, images);
         if commit {
-            Ok((changes, images))
+            Ok(changes)
         } else {
             Err(function_error("test rollback"))
         }
     });
     if commit {
-        let (changes, images) = result.unwrap();
-        if direct {
-            registry.commit_projected(changes, images);
-        } else {
-            registry.commit(changes);
-        }
+        registry.commit(result.unwrap());
     } else {
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     }
@@ -516,6 +540,7 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
             .capture_projection()
             .first()
             .unwrap()
+            .spec
             .columns
             .iter()
             .map(|column| column.name.as_str())
@@ -712,7 +737,7 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
         true,
         |_| {},
     );
-    registry.commit_projected(Changes::Reset, ProjectedRows::new());
+    registry.commit(Changes::Reset);
     assert_eq!(registry.capture_projection(), Vec::new());
     check(&mut db, &mut registry, &mut client);
     registry.retire_peer(peer(1));
@@ -1061,10 +1086,10 @@ fn check_sql_extensions<const N: usize>(queries: [(Statement, WatchPlan); N], up
                 .iter()
                 .map(|sql| statement(sql, vec![]))
                 .collect::<Vec<_>>();
-            let (_, changes, images) = db
+            let (_, changes) = db
                 .capture_write_projected(&service, &mut registry, &statements)
                 .unwrap();
-            registry.commit_projected(changes, images);
+            registry.commit(changes);
         }
         db.store
             .transaction(WAIT, |tx| {
@@ -1106,10 +1131,10 @@ fn having_reentry_takes_a_fresh_key_and_survivors_keep_theirs() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
     let write = |db: &mut Database, registry: &mut Registry, sql: &str| {
-        let (_, changes, images) = db
+        let (_, changes) = db
             .capture_write_projected(&service, registry, &[statement(sql, vec![])])
             .unwrap();
-        registry.commit_projected(changes, images);
+        registry.commit(changes);
     };
     write(
         &mut db,
@@ -1397,10 +1422,10 @@ fn offset_window_preserves_survivors_and_retires_skipped_keys() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
     let write = |db: &mut Database, registry: &mut Registry, sql| {
-        let (_, changes, images) = db
+        let (_, changes) = db
             .capture_write_projected(&service, registry, &[statement(sql, vec![])])
             .unwrap();
-        registry.commit_projected(changes, images);
+        registry.commit(changes);
     };
     write(
         &mut db,
@@ -1555,10 +1580,10 @@ fn ordered_limit_hides_tail_edits_and_assigns_new_keys_on_reentry() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
     let write = |db: &mut Database, registry: &mut Registry, sql| {
-        let (_, changes, images) = db
+        let (_, changes) = db
             .capture_write_projected(&service, registry, &[statement(sql, vec![])])
             .unwrap();
-        registry.commit_projected(changes, images);
+        registry.commit(changes);
     };
     write(
         &mut db,
@@ -1668,7 +1693,7 @@ fn chained_and_left_joins_match_sqlite_on_each_committed_snapshot() {
         let captured = db
             .capture_write_projected(&service, registry, &statements)
             .unwrap();
-        registry.commit_projected(captured.1, captured.2);
+        registry.commit(captured.1);
     };
     write(
         &mut db,
@@ -1772,10 +1797,10 @@ fn chained_join_fanout_falls_back_to_sqlite_on_the_same_snapshot() {
         "order",
         "1, '00000000-0000-4000-8000-000000000001', NULL, '00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 'East'",
     );
-    let (_, changes, images) = db
+    let (_, changes) = db
         .capture_write_projected(&service, &mut registry, &[orders])
         .unwrap();
-    registry.commit_projected(changes, images);
+    registry.commit(changes);
     db.store
         .transaction(WAIT, |tx| {
             let next = registry
@@ -1957,10 +1982,10 @@ fn check_readings(queries: &[(Statement, WatchPlan)], updates: &[Vec<String>]) {
                     .map(|sql| statement(sql, vec![]))
                     .collect::<Vec<_>>();
                 if direct {
-                    let (_, changes, images) = db
+                    let (_, changes) = db
                         .capture_write_projected(&service, &mut registry, &statements)
                         .unwrap();
-                    registry.commit_projected(changes, images);
+                    registry.commit(changes);
                 } else {
                     publish(&mut db, &mut registry, &statements, true);
                 }
@@ -2502,10 +2527,10 @@ fn a_sum_whose_magnitude_does_not_fit_goes_to_sqlite() {
         &service,
         query.clone(),
     ));
-    let (_, changes, images) = db
+    let (_, changes) = db
         .capture_write_projected(&service, &mut registry, &[overflow_inserts(513, 513)])
         .unwrap();
-    registry.commit_projected(changes, images);
+    registry.commit(changes);
     db.store
         .transaction(WAIT, |tx| {
             client.apply(
@@ -2529,10 +2554,10 @@ fn a_sum_whose_magnitude_does_not_fit_goes_to_sqlite() {
         &service,
         query.clone(),
     ));
-    let (_, changes, images) = db
+    let (_, changes) = db
         .capture_write_projected(&service, &mut registry, &[overflow_inserts(1025, 1025)])
         .unwrap();
-    registry.commit_projected(changes, images);
+    registry.commit(changes);
     db.store
         .transaction(WAIT, |tx| {
             let oracle = sql::execute(tx, &query, sql::Mode::Watch).unwrap_err();

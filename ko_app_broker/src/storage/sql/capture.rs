@@ -1,28 +1,82 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::{collections::BTreeMap, sync::Arc};
 
 use rusqlite::{Transaction, types::ValueRef};
 use uuid::Uuid;
 
+use crate::ivm_plan::SourceSpec;
+
 use super::super::{catalog::bounded_text, function_error};
 use super::{
-    check_transaction,
+    Scalar, check_transaction,
     schema::{Table, tables},
 };
 
+mod allowance;
 pub(in crate::storage) mod job;
 mod reused;
+#[cfg(test)]
+mod tests;
+
+pub(in crate::storage) use allowance::{Allowance, Charge};
 
 const MAX_MUTATIONS: usize = 10_000;
 pub(super) const HEAP: &str = "koapp_capture";
 const HEAP_DDL: &str = "CREATE TABLE koapp_capture (source TEXT, old_id TEXT, new_id TEXT)";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Changes {
-    Keys(BTreeMap<String, BTreeSet<String>>),
+    /// A table which is not listed is proven unchanged.
+    Tables(BTreeMap<String, TableChanges>),
     Reset,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TableChanges {
+    All,
+    Keys {
+        recorded: Option<Recorded>,
+        keys: BTreeMap<String, RowChange>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub spec: SourceSpec,
+    pub old: bool,
+}
+
+/// Do not fold two commits directly: they can record different columns.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RowChange {
+    Unchanged,
+    Changed { before: Image, after: Image },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Image {
+    Unknown,
+    Absent,
+    Row(Vec<Scalar>),
+}
+
+#[cfg(test)]
+impl Changes {
+    pub(in crate::storage) fn key_sets(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let Self::Tables(tables) = self else {
+            panic!("expected keys, not a reset");
+        };
+        tables
+            .iter()
+            .map(|(name, table)| {
+                let TableChanges::Keys { keys, .. } = table else {
+                    panic!("expected keys of {name}");
+                };
+                (name.clone(), keys.keys().cloned().collect())
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -277,7 +331,7 @@ pub(in crate::storage) fn finish_baseline(
 }
 
 fn read_log(tx: &Transaction<'_>, contains: impl Fn(&str) -> bool) -> rusqlite::Result<Changes> {
-    let mut changes = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut changes = BTreeMap::<String, BTreeMap<String, RowChange>>::new();
     let overflow: bool = tx.query_one(
         "SELECT EXISTS (SELECT 1 FROM temp.koapp_capture WHERE rowid > ?1)",
         [MAX_MUTATIONS],
@@ -294,7 +348,11 @@ fn read_log(tx: &Transaction<'_>, contains: impl Fn(&str) -> bool) -> rusqlite::
             let keys = changes.entry(source).or_default();
             for i in [1, 2] {
                 if row.get_ref(i)? != ValueRef::Null {
-                    keys.insert(bounded_text(row, i, 45)?);
+                    let unknown = RowChange::Changed {
+                        before: Image::Unknown,
+                        after: Image::Unknown,
+                    };
+                    keys.insert(bounded_text(row, i, 45)?, unknown);
                 }
             }
         }
@@ -302,7 +360,11 @@ fn read_log(tx: &Transaction<'_>, contains: impl Fn(&str) -> bool) -> rusqlite::
     Ok(if overflow {
         Changes::Reset
     } else {
-        Changes::Keys(changes)
+        let tables = changes.into_iter().map(|(source, keys)| {
+            let recorded = None;
+            (source, TableChanges::Keys { recorded, keys })
+        });
+        Changes::Tables(tables.collect())
     })
 }
 

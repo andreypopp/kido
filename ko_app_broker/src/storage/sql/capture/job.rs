@@ -9,16 +9,10 @@ use super::super::{
     schema::{Table, tables, verify_owner},
 };
 use super::{
-    Access, CapturePhase, Changes,
+    Access, CapturePhase, Changes, Charge, Recorded,
     reused::{Callback, Manifest, Method, Recording, projection},
 };
-use crate::{
-    ivm_plan::SourceSpec,
-    storage::{
-        Database, TxnFailure, function_error,
-        watch::{ProjectedRows, Registry},
-    },
-};
+use crate::storage::{Database, TxnFailure, function_error, watch::Registry};
 
 #[cfg(test)]
 use super::super::{execute_batch_checked, execute_checked};
@@ -53,7 +47,7 @@ impl<'a> Observer<'a> {
 #[derive(Debug)]
 pub(in crate::storage) struct WriteResult<T> {
     pub(in crate::storage) value: T,
-    pub(in crate::storage) capture: Option<(Changes, ProjectedRows)>,
+    pub(in crate::storage) capture: Option<(Changes, Charge)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -203,14 +197,16 @@ impl PinnedCapture {
                 if registry.has_watches() && !self.wrote {
                     // The registry can name tables which are newer than this snapshot.
                     let mut specs = registry.capture_projection();
-                    specs.retain(|spec| tables.contains_key(&spec.name));
+                    specs.retain(|recorded| tables.contains_key(&recorded.spec.name));
                     let projection = projection(tx, &tables, specs).map_err(QueryError::Storage)?;
                     let manifest = capture
                         .install(tx, &tables, Some((Method::Rust, projection)))
                         .map_err(QueryError::Storage)?;
                     if let Some(manifest) = manifest {
                         let callback = capture.callback(tx).map_err(QueryError::Storage)?;
-                        let armed = callback.arm(manifest).map_err(QueryError::Storage)?;
+                        let armed = callback
+                            .arm(manifest, registry.allowance())
+                            .map_err(QueryError::Storage)?;
                         self.recording = Some(armed.suspend().map_err(QueryError::Storage)?);
                     }
                 } else {
@@ -250,7 +246,7 @@ impl PinnedCapture {
         &mut self,
         state: &mut CaptureState,
         tx: &Transaction<'_>,
-    ) -> rusqlite::Result<Option<(Changes, ProjectedRows)>> {
+    ) -> rusqlite::Result<Option<(Changes, Charge)>> {
         let changes = self.recording.take().map(Recording::finish).transpose()?;
         state.resume(self.pending.clone()).verify_commit(tx)?;
         Ok(changes)
@@ -336,7 +332,7 @@ impl CaptureTxn<'_> {
         &mut self,
         tx: &Transaction<'_>,
         tables: &BTreeMap<String, Table>,
-        wanted: Option<(Method, BTreeMap<String, SourceSpec>)>,
+        wanted: Option<(Method, BTreeMap<String, Recorded>)>,
     ) -> rusqlite::Result<Option<Arc<Manifest>>> {
         if self.pending.as_ref().is_some_and(|manifest| {
             !wanted.as_ref().is_some_and(|(method, projection)| {
@@ -396,7 +392,7 @@ impl CaptureTxn<'_> {
             phase.emit(Finished);
             return Ok(WriteResult {
                 value: results,
-                capture: changes.map(|changes| (changes, ProjectedRows::new())),
+                capture: changes.map(|changes| (changes, registry.allowance().charge())),
             });
         }
 
@@ -430,29 +426,30 @@ impl CaptureTxn<'_> {
         if let (Some(method), Some(manifest)) = (method, manifest) {
             let query = QueryContext::with_capture(tx, tables, Access::Reused(manifest.clone()))
                 .map_err(QueryError::Storage)?;
-            let (results, changes, projected) = match method {
+            let (results, captured) = match method {
                 Method::Heap => {
                     manifest.arm_heap(tx).map_err(QueryError::Storage)?;
                     phase.emit(Armed);
                     let results = write.checked(&query, &mut bytes)?;
                     phase.emit(Executed);
                     let changes = manifest.finish_heap(tx).map_err(QueryError::Storage)?;
-                    (results, changes, ProjectedRows::new())
+                    (results, (changes, registry.allowance().charge()))
                 }
                 Method::Rust => {
                     let callback = self.callback(tx).map_err(QueryError::Storage)?;
-                    let armed = callback.arm(manifest).map_err(QueryError::Storage)?;
+                    let armed = callback
+                        .arm(manifest, registry.allowance())
+                        .map_err(QueryError::Storage)?;
                     phase.emit(Armed);
                     let results = write.checked(&query, &mut bytes)?;
                     phase.emit(Executed);
-                    let (changes, projected) = armed.finish().map_err(QueryError::Storage)?;
-                    (results, changes, projected)
+                    (results, armed.finish().map_err(QueryError::Storage)?)
                 }
             };
             phase.emit(Finished);
             return Ok(WriteResult {
                 value: results,
-                capture: Some((changes, projected)),
+                capture: Some(captured),
             });
         }
         #[cfg(test)]
@@ -471,7 +468,7 @@ impl CaptureTxn<'_> {
         phase.emit(Finished);
         Ok(WriteResult {
             value: results,
-            capture: changes.map(|changes| (changes, ProjectedRows::new())),
+            capture: changes.map(|changes| (changes, registry.allowance().charge())),
         })
     }
 }
@@ -491,7 +488,8 @@ mod tests {
         let result = db.store.checked_capture_transaction(budget, |tx, capture| {
             let manifest = Manifest::install(tx, Method::Rust, Vec::new(), Default::default())?;
             capture.pending = Some(manifest.clone());
-            drop(capture.callback(tx)?.arm(manifest)?);
+            let allowance = super::super::Allowance::new(1 << 20);
+            drop(capture.callback(tx)?.arm(manifest, &allowance)?);
             Ok::<_, rusqlite::Error>(())
         });
         assert!(
@@ -532,11 +530,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            manifest.finish_heap(&tx).unwrap(),
-            Changes::Keys(std::collections::BTreeMap::from([(
+            manifest.finish_heap(&tx).unwrap().key_sets(),
+            std::collections::BTreeMap::from([(
                 "test.item".into(),
                 std::collections::BTreeSet::from(["keep".into(), "next".into()])
-            ),]))
+            ),])
         );
         manifest.verify_idle(&tx).unwrap();
         tx.commit().unwrap();
@@ -550,7 +548,8 @@ mod tests {
         let result = db.store.checked_capture_transaction(budget, |tx, capture| {
             let manifest = Manifest::install(tx, Method::Rust, Vec::new(), Default::default())?;
             capture.pending = Some(manifest.clone());
-            let _armed = capture.callback(tx)?.arm(manifest)?;
+            let allowance = super::super::Allowance::new(1 << 20);
+            let _armed = capture.callback(tx)?.arm(manifest, &allowance)?;
             tx.query_one("SELECT koapp_capture_record(0, NULL, 'id')", [], |_| Ok(()))
         });
         assert!(
