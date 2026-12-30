@@ -396,7 +396,10 @@ waits before the next one. The wait follows from the time since the
 snapshot.
 
 A live plan with more than 4,096 changed keys steps in parts, also with
-`finish`. The view has no result until the last part. If more than a third
+`finish`. The view has no result until the last part, and then the client
+gets a reset. A row can leave the result in one part and return in
+another. It then has a new key, and the view has a new version, even if
+the visible rows are the same. A key still never names another row. If more than a third
 of its rows changed, it gets a new seed. A step has 500 ms. After that,
 the view loses its plan and SQLite answers in the other thread.
 
