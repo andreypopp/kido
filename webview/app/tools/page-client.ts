@@ -39,7 +39,9 @@ async function post(operation: PageOperation, caller?: AbortSignal): Promise<Pag
   signal.throwIfAborted();
   if (typeof __APP_TOOLS_OWNER__ !== "string" || globalThis.location?.protocol !== "ko:") throw pageError("unavailable");
   const cleanup = operation.op.type === "unwatch" || operation.op.type === "rollback" || operation.op.type === "commit";
-  if (!cleanup && active >= pageCallLimit) throw pageError("busy");
+  // A transaction's own operation must not get busy because other operations wait for its lock.
+  const free = cleanup || operation.lane !== "transaction" && operation.tx !== undefined;
+  if (!free && active >= pageCallLimit) throw pageError("busy");
   const body = JSON.stringify(operation);
   if (new TextEncoder().encode(body).byteLength > pageBodyLimit) throw pageError("invalid");
   const id = String(++nextId);
@@ -79,10 +81,10 @@ async function post(operation: PageOperation, caller?: AbortSignal): Promise<Pag
   }
   const stop = caller && AbortSignal.any([caller]);
   if (decisive) stop?.addEventListener("abort", cancel, { once: true });
-  active++;
+  if (!free) active++;
   try { return await run(); }
   finally {
-    active--;
+    if (!free) active--;
     cancels.delete(sendCancel);
     stop?.removeEventListener("abort", cancel);
   }

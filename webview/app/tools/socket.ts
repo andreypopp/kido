@@ -281,8 +281,9 @@ export class ToolsSocket {
       if (operation.type === "data" && operation.op.type === "watch" && waiting) watches++;
       if (operation.type === "transaction" && operation.op.type === "begin" && waiting) roots++;
     }
+    // Keep places for one Unwatch and for the end of each root: the ends go out together.
     if (invokes === "return" ? returns >= RETURN_SLOTS
-      : ordinary >= MAX_OPERATIONS - Number(opening || watches > 0) - Number(beginning || roots > 0)
+      : ordinary >= MAX_OPERATIONS - Number(opening || watches > 0) - roots - Number(beginning)
         || beginning && roots >= MAX_ROOTS || opening && watches >= MAX_WATCHES
         || invokes === "call" && calls >= MAX_CALLS) {
       throw new Error("Service connection is busy.");

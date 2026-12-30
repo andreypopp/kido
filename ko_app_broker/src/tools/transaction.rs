@@ -103,10 +103,11 @@ impl Tools {
     }
 
     /// The next request which the memory limit of the storage link does not hold: the end of a
-    /// transaction, or a statement of the one which holds the write lock. It passes the
+    /// transaction, or a statement or call of the one which holds the write lock. It passes the
     /// requests which wait before it.
     pub(crate) fn take_holder_transaction(&mut self, lease: &Lease) -> Option<TransactionCall> {
-        for _ in 0..self.peers.len().max(1) {
+        // Each pass takes one queued request.
+        loop {
             self.sweep(lease);
             if !self.data_retired.is_empty() {
                 return None;
@@ -118,6 +119,7 @@ impl Tools {
                         Request::Control(_) => true,
                         Request::Execute { tx, .. } => self.tx.engine.writes(key, tx),
                     },
+                    LiveOp::Invoke { tx: Some(tx), .. } => self.tx.engine.writes(key, tx),
                     _ => false,
                 })?;
                 Some((index, at))
@@ -127,6 +129,9 @@ impl Tools {
                 Some((id, LiveOp::Transaction { op, .. })) => {
                     self.stage_transaction(&mut peer, id, op)
                 }
+                Some((id, LiveOp::Invoke { op, tx, .. })) => self
+                    .dispatch_invocation(&mut peer, id, *op, tx, lease)
+                    .map(|()| None),
                 _ => Err(io::ErrorKind::InvalidData.into()),
             };
             let keep = result.is_ok() && peer.mux();
@@ -138,7 +143,6 @@ impl Tools {
                 return None;
             }
         }
-        None
     }
 
     pub(super) fn rollback_waiting(&self) -> bool {

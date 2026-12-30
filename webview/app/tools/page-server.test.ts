@@ -264,3 +264,48 @@ test("a request body which does not arrive in 10 s closes the connection", { tim
   await close;
   assert.equal(f.connections(), 0);
 });
+
+test("waiting operations do not make a transaction's own operations busy", { timeout: 5000 }, async t => {
+  let waiting = 0;
+  const data = t.mock.fn<ServicePort["data"]>((_op, signal) => new Promise((_resolve, reject) => {
+    waiting++;
+    signal?.addEventListener("abort", () => reject(signal.reason));
+  }));
+  const transaction = t.mock.fn<ServicePort["transaction"]>(async op => op.type === "begin"
+    ? { type: "begun", tx: rawTx } : { type: "committed" });
+  const f = await fixture(t, port({ data, transaction }));
+  const owner = await f.owner();
+  const tx = (await f.post(owner, begin)).body.tx;
+  const execute = { lane: "data", op: { type: "execute", statement: sql } };
+  const held = Array.from({ length: 16 }, () => f.open(owner, execute));
+  while (waiting < 16 && !t.signal.aborted) await setImmediate();
+  assert.deepEqual((await f.post(owner, execute)).body, { error: "busy" });
+  const statements = Array.from({ length: 8 }, () => f.open(owner, { ...execute, tx }));
+  while (waiting < 24 && !t.signal.aborted) await setImmediate();
+  assert.deepEqual((await f.post(owner, { lane: "transaction", op: { type: "commit", tx } })).body, { type: "committed" });
+  for (const req of [...held, ...statements]) req.destroy();
+});
+
+test("the request limit does not refuse the end of a transaction", { timeout: 5000 }, async t => {
+  let waiting = 0, begun = 0, ends = 0;
+  const release = Promise.withResolvers<void>();
+  const hang = (signal?: AbortSignal) => new Promise<never>((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+  const data = t.mock.fn<ServicePort["data"]>((_op, signal) => { waiting++; return hang(signal); });
+  const transaction = t.mock.fn<ServicePort["transaction"]>(async (op, signal) => {
+    if (op.type === "begin") return { type: "begun", tx: String(++begun).repeat(32) };
+    if (++ends <= 4) await release.promise;
+    return { type: "committed" };
+  });
+  const f = await fixture(t, port({ data, transaction }));
+  const owner = await f.owner();
+  const commits: unknown[] = [];
+  for (let n = 0; n < 5; n++) commits.push({ lane: "transaction", op: { type: "commit", tx: (await f.post(owner, begin)).body.tx } });
+  const held = Array.from({ length: 16 }, () => f.open(owner, { lane: "data", op: { type: "execute", statement: sql } }));
+  held.push(...commits.slice(0, 4).map(commit => f.open(owner, commit)));
+  while ((waiting < 16 || ends < 4) && !t.signal.aborted) await setImmediate();
+  try { assert.deepEqual((await f.post(owner, commits[4])).body, { type: "committed" }); }
+  finally {
+    release.resolve();
+    for (const req of held) req.destroy();
+  }
+});

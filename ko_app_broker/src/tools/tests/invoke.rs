@@ -629,3 +629,54 @@ fn provider_disconnect_settles_without_replay_on_reconnect() {
         }
     );
 }
+
+#[test]
+fn a_call_of_the_holder_passes_the_requests_before_it_at_the_memory_limit() {
+    let mut h = Harness::new();
+    let (a, _) = connected(&mut h, "a", 1);
+    let (b, _) = connected(&mut h, "b", 2);
+    for peer in [&a, &b] {
+        register(&mut h, peer);
+        ready(&mut h, peer, 3);
+    }
+    let tx = h.root(&a, 4);
+    // The data request needs memory of the link, the call of the holder does not.
+    let blocked = |h: &mut Harness, peer: &UnixStream, n: u32, target: &str, tx| {
+        send(
+            peer,
+            Request::Data {
+                id: id(n),
+                op: protocol::decode(
+                    br#"{"type":"execute","statement":{"sql":"SELECT 1","params":[]}}"#,
+                )
+                .unwrap(),
+                tx: None,
+            },
+        );
+        send(
+            peer,
+            Request::Invoke {
+                id: id(n + 1),
+                op: Operation::Call {
+                    name: target.to_owned().try_into().unwrap(),
+                    args: "{}".to_owned().try_into().unwrap(),
+                },
+                tx: Some(tx),
+            },
+        );
+        h.until(|tools| tools.peers.iter().any(|peer| peer.last == Some(id(n + 1))));
+        let Stream::Live(lease) = &h.observer else {
+            panic!("expected lease")
+        };
+        assert!(h.tools.take_holder_transaction(lease).is_none());
+    };
+    blocked(&mut h, &a, 5, "b.run", tx);
+    let Reply::Event {
+        tx: Some(child), ..
+    } = h.reply(&b)
+    else {
+        panic!("expected child")
+    };
+    blocked(&mut h, &b, 15, "a.run", child);
+    assert!(matches!(h.reply(&a), Reply::Event { tx: Some(_), .. }));
+}

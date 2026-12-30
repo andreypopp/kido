@@ -144,3 +144,17 @@ test("the end of one page transaction does not hold back the end of another", { 
   release();
   assert.equal(await first, 1);
 });
+
+test("four waiting page operations do not make a transaction's statements busy", { timeout: 2000 }, async () => {
+  const sent: string[] = [];
+  const tools = sdk(body => {
+    sent.push(body.lane === "transaction" ? body.op.type : body.tx ? "statement" : "other");
+    if (body.lane === "transaction") return body.op.type === "begin" ? { type: "begun", tx: "a".repeat(32) } : { type: "committed" };
+    return body.tx ? executed : new Promise(() => {});
+  });
+  await tools.transact(async tx => {
+    for (let n = 0; n < 4; n++) void tools.execute("SELECT 1");
+    await Promise.all(Array.from({ length: 6 }, () => tx.execute("SELECT 1")));
+  });
+  assert.deepEqual(sent, ["begin", ...Array(4).fill("other"), ...Array(6).fill("statement"), "commit"]);
+});

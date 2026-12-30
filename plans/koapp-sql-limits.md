@@ -463,13 +463,17 @@ aarch64-unknown-linux-musl'`.
    eight endless reads with batches of 8 MiB now stop the requests of all
    apps. Since 1d the holder of the write lock is not stopped, only the
    others.
+   Do not apply the limit of all connections (`SHARED_ACTIVE` in
+   `ko_app_broker/src/tools.rs`) to the end of a transaction: the client
+   cannot see it, and the broker closes the connection.
 5. Page stream and page queue.
    Also `/@rpc/`: a server function sends no response head until it
    returns, and Kido.app waits at most 40 s for it. So a function that
    waits longer, for example for the write lock, fails in the app.
-   Also the page's limit of four calls: if four writes of a page wait for
-   the lock, a statement of the page's own open transaction gets `busy`,
-   and the transaction rolls back. A statement with a handle must pass.
+   The page queue must keep one fetch free for the page's own write
+   transaction and one for cancels, which are lost after 5 s without one.
+   Now four waiting writes and two long reads can use all six
+   fetches; the transaction is then silent and can expire.
 
 Move the lasting parts of this plan to `docs/` when a step lands.
 

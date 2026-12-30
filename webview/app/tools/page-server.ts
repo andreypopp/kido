@@ -51,6 +51,7 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
   const watches = new Map<string, Handle>();
   const transactions = new Map<string, Handle>();
   const requests = new Map<string, AbortController>();
+  let counted = 0;
   const earlyCancels = new Map<string, ReturnType<typeof setTimeout>>();
   const cleanup = new Set<Promise<void>>();
   const running = new Set<Promise<PageOutcome>>();
@@ -247,9 +248,12 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
           return reply(response, 200, { error: "cancelled" });
         }
         const control = operation.op.type === "unwatch" || operation.op.type === "commit" || operation.op.type === "rollback";
-        if (requests.size >= 4 * (pageCallLimit + 1) || !control && requests.size >= 4 * pageCallLimit) return reply(response, 429, { error: "busy" });
+        // An end and an operation of a transaction never wait behind others: their handles bound them.
+        const free = control || "tx" in operation && operation.tx !== undefined;
+        if (!free && counted >= 4 * pageCallLimit) return reply(response, 429, { error: "busy" });
         const cancel = new AbortController();
         requests.set(requestKey, cancel);
+        if (!free) counted++;
         const signal = operationSignal = AbortSignal.any([scope, cancel.signal]);
         // The client of Kido.app limits the wait for the head, and an operation can wait for the write lock.
         response.writeHead(200, jsonHeaders).flushHeaders();
@@ -260,7 +264,7 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
         })();
         running.add(task);
         try { reply(response, 200, await task); }
-        finally { running.delete(task); requests.delete(requestKey); }
+        finally { running.delete(task); requests.delete(requestKey); if (!free) counted--; }
       } catch (error) {
         const kind = error instanceof Error && "kind" in error ? error.kind : undefined;
         const aborted = operationSignal?.aborted || scope.aborted;

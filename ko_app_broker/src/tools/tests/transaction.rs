@@ -32,7 +32,7 @@ impl Harness {
         self.tools.take_transaction(lease).unwrap()
     }
 
-    fn root(&mut self, peer: &UnixStream, n: u32) -> Handle {
+    pub(super) fn root(&mut self, peer: &UnixStream, n: u32) -> Handle {
         send(
             peer,
             control(

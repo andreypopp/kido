@@ -1598,29 +1598,35 @@ test("transaction binds late Execute rejection to the root that dispatched it", 
 test("transaction ends and Unwatch pass ordinary saturation", { timeout: 5000 }, async t => {
   const f = await fixture(t);
   const saturated = Promise.withResolvers<void>();
-  const rollback = Promise.withResolvers<{ peer: Peer; id: number }>();
-  const unwatch = Promise.withResolvers<void>();
+  const rollback = Promise.withResolvers<{ id: number }>();
+  const commit = Promise.withResolvers<{ id: number }>();
+  const unwatch = Promise.withResolvers<{ id: number; watch: typeof childTx }>();
   const held: number[] = [];
   let begun = 0;
+  const active = new Set<number>();
   const b = await f.broker({ request(frame, peer) {
     const { id } = frame;
+    if (frame.type === "enroll" || frame.type === "auth") return false;
+    active.add(id);
+    // The broker closes a connection which has more than 32 requests.
+    if (active.size > 32) { peer.socket.destroy(); return true; }
+    const answer = (reply: Extract<Reply, { id: number }>) => { active.delete(reply.id); peer.send(reply); };
     if (frame.type === "transaction") {
-      if (frame.op.type === "begin") peer.send({ type: "transaction", id, outcome: { type: "begun", tx: begun++ ? childTx : rootTx } });
+      if (frame.op.type === "begin") answer({ type: "transaction", id, outcome: { type: "begun", tx: begun++ ? childTx : rootTx } });
       else if (frame.op.type === "rollback") {
         assert.equal(frame.op.tx, rootTx);
-        rollback.resolve({ peer, id });
+        rollback.resolve({ id });
       } else {
         assert.equal(frame.op.tx, childTx);
-        peer.send({ type: "transaction", id, outcome: { type: "committed" } });
+        commit.resolve({ id });
       }
     } else if (frame.type === "list_services") {
       held.push(id);
-      if (held.length === 30) saturated.resolve();
+      if (held.length === 29) saturated.resolve();
     } else if (frame.type === "data" && frame.op.type === "watch") {
-      peer.send({ type: "data", id, outcome: watchReset() });
+      answer({ type: "data", id, outcome: watchReset() });
     } else if (frame.type === "data" && frame.op.type === "unwatch") {
-      peer.send({ type: "data", id, outcome: { type: "unwatched", watch: frame.op.watch } });
-      unwatch.resolve();
+      unwatch.resolve({ id, watch: frame.op.watch });
     } else return false;
     return true;
   } });
@@ -1637,22 +1643,27 @@ test("transaction ends and Unwatch pass ordinary saturation", { timeout: 5000 },
   await entered.promise;
   const second = service.transact(async () => { enteredSecond.resolve(); await finish.promise; });
   await enteredSecond.promise;
-  const ordinary = Array.from({ length: 30 }, () => service.listServices());
+  let refused = 0;
+  const ordinary = Array.from({ length: 30 }, () => service.listServices().catch(error => {
+    assert.match(String(error), /busy/);
+    refused++;
+  }));
   await saturated.promise;
-  await assert.rejects(service.listServices(), /busy/);
   fail.resolve();
-  const { peer, id } = await rollback.promise;
+  const rolled = await rollback.promise;
   finish.resolve();
-  await second;
-  await watch.close();
-  await unwatch.promise;
-  assert.equal(b.frames[0].at(-1)?.type, "data");
-  peer.send({ type: "transaction", id, outcome: { type: "rolled_back" } });
-  await first;
+  const committed = await commit.promise;
+  const closed = watch.close();
+  const unwatched = await unwatch.promise;
+  assert.equal(active.size, 32);
+  assert.equal(refused, 1);
+  const peer = f.peers[0]!;
+  peer.send({ type: "data", id: unwatched.id, outcome: { type: "unwatched", watch: unwatched.watch } });
+  peer.send({ type: "transaction", id: rolled.id, outcome: { type: "rolled_back" } });
+  peer.send({ type: "transaction", id: committed.id, outcome: { type: "committed" } });
+  await Promise.all([first, second, closed]);
   for (const id of held) peer.send({ type: "services", id, rows: [] });
   await Promise.all(ordinary);
-  assert.deepEqual(b.frames[0].slice(-3).map(frame => frame.type === "transaction" ? frame.op.type : frame.type),
-    ["rollback", "commit", "data"]);
 });
 
 test("transaction allows Commit settlement beyond the broker root lifetime", { timeout: 5000 }, async t => {
