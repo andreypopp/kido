@@ -142,7 +142,7 @@ export async function main() {
         assert.equal((await tx.execute(update, [eventId, eventId])).rowCount, 1);
         stage = "sql_statement";
         try {
-          await tx.execute(update, ["not-a-uuid", eventId]);
+          await tx.execute(update, ["not-a-row-id", eventId]);
         } catch (error) {
           statementError = error;
           throw error;

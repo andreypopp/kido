@@ -745,13 +745,14 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
+            let table = name.to_ascii_lowercase();
             format!(
-                r#"{{"type":"define","definition":{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}}}"#
+                r#"{{"type":"define","definition":{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}}}"#
             )
         };
         let insert = |n: u32| {
             format!(
-                r#"{{"sql":"INSERT INTO \"sales.item\" VALUES ('00000000-0000-4000-8000-{n:012}')","params":[]}}"#
+                r#"{{"sql":"INSERT INTO \"sales.item\" VALUES ('item_00000000{n:012}')","params":[]}}"#
             )
         };
         assert!(matches!(
@@ -895,7 +896,7 @@ mod tests {
         let mut registry = Registry::new(db.id());
         let sequence = NonZeroU64::MIN;
         let peer = Peer::new(sequence);
-        let definition: sql::Definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition: sql::Definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         let define = |db: &mut Database, registry: &mut Registry, definition: &sql::Definition| {
             let op = Operation::Define {
                 definition: definition.clone(),
@@ -966,7 +967,7 @@ mod tests {
         let mut registry = Registry::new(db.id());
         let sequence = NonZeroU64::MIN;
         let peer = Peer::new(sequence);
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"},"text":{"type":"string"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"},"text":{"type":"string"}},"required":["id"]}}"#).unwrap();
         let mut run = |db: &mut Database, op| {
             reply(
                 execute(
@@ -984,7 +985,7 @@ mod tests {
         run(&mut db, Operation::Define { definition });
         let insert = |n: u32, bytes: usize| Statement {
             sql: format!(
-                r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-{n:012}', '{}')"#,
+                r#"INSERT INTO "sales.item" VALUES ('item_00000000{n:012}', '{}')"#,
                 "x".repeat(bytes)
             ),
             params: Vec::new(),
@@ -1046,12 +1047,13 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
+            let table = name.to_ascii_lowercase();
             Operation::Define {
-            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
+            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
         }
         };
         let insert = |n: u8| Statement {
-            sql: format!(r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-{n:012}')"#),
+            sql: format!(r#"INSERT INTO "sales.item" VALUES ('item_00000000{n:012}')"#),
             params: Vec::new(),
         };
         let write = |db: &mut Database, registry: &mut Registry, n| {
@@ -1125,8 +1127,9 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
+            let table = name.to_ascii_lowercase();
             Operation::Define {
-            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
+            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
         }
         };
         let watch = |table: &str| Operation::Watch {
@@ -1137,9 +1140,7 @@ mod tests {
         };
         let insert = |table: &str, n: u8| Operation::Execute {
             statement: Statement {
-                sql: format!(
-                    r#"INSERT INTO "sales.{table}" VALUES ('00000000-0000-4000-8000-{n:012}')"#
-                ),
+                sql: format!(r#"INSERT INTO "sales.{table}" VALUES ('{table}_00000000{n:012}')"#),
                 params: Vec::new(),
             },
         };
@@ -1224,7 +1225,7 @@ mod tests {
             sql: sql.to_owned(),
             params: Vec::new(),
         };
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         let mut run = |op| {
             receive(
                 execute(
@@ -1256,7 +1257,7 @@ mod tests {
             panic!("expected a watch")
         };
         let values = (1..=70)
-            .map(|n| format!("('00000000-0000-4000-8000-{n:012}')"))
+            .map(|n| format!("('item_00000000{n:012}')"))
             .collect::<Vec<_>>()
             .join(",");
         let insert = format!(r#"INSERT INTO "sales.item" (id) VALUES {values}"#);
@@ -1353,12 +1354,12 @@ mod tests {
             .unwrap()
             .unwrap()
             .service;
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         db.store
             .transaction(BUDGET, |tx| sql::define(tx, &actor, &definition))
             .unwrap();
         for write in [
-            r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-000000000001')"#,
+            r#"INSERT INTO "sales.item" VALUES ('item_00000000000000000001')"#,
             r#"DELETE FROM "sales.item""#,
             "DELETE FROM main.koapp_definitions",
         ] {
@@ -1440,7 +1441,8 @@ mod tests {
             .unwrap()
             .service;
         let definition = |name: &str| -> sql::Definition {
-            protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap()
+            let table = name.to_ascii_lowercase();
+            protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap()
         };
         db.store
             .transaction(BUDGET, |tx| {
@@ -1494,9 +1496,7 @@ mod tests {
             (client.version, client.keys())
         };
         let insert = |table: &str, n: u32| Statement {
-            sql: format!(
-                r#"INSERT INTO "sales.{table}" VALUES ('00000000-0000-4000-8000-{n:012}')"#
-            ),
+            sql: format!(r#"INSERT INTO "sales.{table}" VALUES ('{table}_00000000{n:012}')"#),
             params: Vec::new(),
         };
         let run = |db: &mut Database, registry: &mut Registry, op: Operation| {
@@ -1592,7 +1592,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .service;
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         let mut registry = Registry::new(db.id());
         let statement = |sql: &str| sql::Statement {
             sql: sql.to_owned(),
@@ -1610,10 +1610,10 @@ mod tests {
             })
             .unwrap();
         let private = [
-            r#"INSERT INTO "sales.item" (id) SELECT '00000000-0000-4000-8000-000000000009'
+            r#"INSERT INTO "sales.item" (id) SELECT 'item_00000000000000000009'
                FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
                WHERE hex(digest) = '6E'"#,
-            r#"UPDATE "sales.item" SET id = '00000000-0000-4000-8000-000000000008'
+            r#"UPDATE "sales.item" SET id = 'item_00000000000000000008'
                FROM (SELECT digest FROM (SELECT 'n' AS digest)
                FULL JOIN koapp_services USING (digest)) AS s"#,
         ];
@@ -1633,7 +1633,7 @@ mod tests {
                     None => db.capture_write_projected(&actor, &mut registry, &statements),
                 }
             };
-            let id = format!("00000000-0000-4000-8000-00000000000{n}");
+            let id = format!("item_0000000000000000000{n}");
             write(&format!(r#"INSERT INTO "sales.item" (id) VALUES ('{id}')"#)).unwrap();
             for sql in private {
                 assert!(write(sql).is_err(), "{strategy:?}: {sql}");

@@ -11,7 +11,7 @@ import { serviceHost } from "../dashboard-services/host.ts";
 import { authorize } from "../dashboard-trust.ts";
 import { hostTools } from "./client.ts";
 import type { DataResult, Definition } from "./data-wire.ts";
-import { obj, str, tool, type ClientOf } from "./definitions.ts";
+import { id, newId, obj, str, tool, type ClientOf } from "./definitions.ts";
 import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerFrame, type ServerHello } from "./wire.ts";
 
 const identity = { id: "00000000-0000-4000-8000-000000000001", name: "example" };
@@ -697,7 +697,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     if (frame.type !== "data") return false;
     switch (frame.op.type) {
       case "define":
-        assert.deepEqual(frame.op.definition.schema.properties, { id: { type: "string", format: "uuid" } });
+        assert.deepEqual(frame.op.definition.schema.properties, { id: JSON.parse(JSON.stringify(id("notes"))) });
         peer.send({ type: "data", id: frame.id, outcome: { type: "defined" } });
         return true;
       case "execute":
@@ -712,13 +712,15 @@ test("service data uses the SDK and snapshots a queued definition without invoki
       default: assert.fail("Unexpected data operation.");
     }
   } });
-  const service = await connect(b.tools());
+  const hosted = b.tools();
+  assert.deepEqual([hosted.id, hosted.newId], [id, newId]);
+  const service = await connect(hosted);
   assert.deepEqual(Object.keys(service).filter(key => ["define", "execute", "executeBatch", "watch", "data"].includes(key)).sort(),
     ["define", "execute", "executeBatch", "watch"]);
   const blocked = blockNextWrite(t);
   await service.ready();
   const schema: Definition["schema"] = runInNewContext(`({ type: "object", required: ["id"],
-    additionalProperties: false, properties: { id: { type: "string", format: "uuid" } } })`);
+    additionalProperties: false, properties: { id: { type: "string", pattern: "^notes_[0-9a-hjkmnp-tv-z]{20}$", description: ${JSON.stringify(id("notes").description)} } } })`);
   const withToJson = runInNewContext(`(() => {
     const properties = { id: { type: "integer" } };
     Object.defineProperty(properties, "toJSON", { value() { throw new Error("Do not call toJSON."); } });

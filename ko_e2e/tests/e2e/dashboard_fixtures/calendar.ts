@@ -1,4 +1,4 @@
-import { arr, nullable, obj, opt, str, type Static, enrollAndConnect, tool, type ClientOf } from "ko:app/tools";
+import { arr, id, nullable, obj, opt, str, type Static, enrollAndConnect, tool, type ClientOf } from "ko:app/tools";
 
 const fields = {
   title: str({ minLength: 1, pattern: "\\S" }),
@@ -6,7 +6,7 @@ const fields = {
   tripId: opt(nullable(str())),
 };
 const newEvent = obj(fields);
-const event = obj({ ...fields, id: str({ format: "uuid" }), createdBy: str() });
+const event = obj({ ...fields, id: id("Event"), createdBy: str() });
 type Event = Static<typeof event>;
 
 const tools = {
@@ -19,8 +19,8 @@ const tools = {
 
       return ctx.transact(async (tx) => {
         const { rows } = await tx.execute<Event>(
-          `INSERT INTO "calendar.event" (id, title, "startsAt", "tripId", "createdBy")
-             VALUES (gen_random_uuid(), $1, kodb_timestamp($2), $3, $4)
+          `INSERT INTO "calendar.event" (title, "startsAt", "tripId", "createdBy")
+             VALUES ($1, kodb_timestamp($2), $3, $4)
              RETURNING id, title, "startsAt", "tripId", "createdBy"`,
           [title, startsAt, tripId ?? null, ctx.caller.id],
         );

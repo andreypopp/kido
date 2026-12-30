@@ -720,8 +720,12 @@ mod tests {
         );
     }
 
+    fn other_definition() -> wire::data::Definition {
+        protocol::decode(br#"{"name":"Other","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^other_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap()
+    }
+
     fn item_definition() -> wire::data::Definition {
-        protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap()
+        protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap()
     }
 
     fn execute_tx(
@@ -1169,9 +1173,8 @@ mod tests {
             definition: item_definition(),
         };
         execute_data(&mut link, peer, define).unwrap();
-        let insert = statement(
-            r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001')"#,
-        );
+        let insert =
+            statement(r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001')"#);
         let end = until(Duration::from_secs(2)).unwrap();
         link.submit(peer, insert).unwrap();
         let completion = loop {
@@ -1332,16 +1335,17 @@ mod tests {
         let mut link = data::DataLink::new(stream).unwrap();
         let peer = link.open_peer(service.clone()).unwrap();
         for name in ["Todo", "Calendar"] {
-            let definition = protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}},"date":{{"type":"string","format":"date-time"}}}},"required":["id","date"]}}}}"#).as_bytes()).unwrap();
+            let table = name.to_ascii_lowercase();
+            let definition = protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}},"date":{{"type":"string","format":"date-time"}}}},"required":["id","date"]}}}}"#).as_bytes()).unwrap();
             execute_data(&mut link, peer, Operation::Define { definition }).unwrap();
         }
         let statement = |sql: &str| Statement {
             sql: sql.to_owned(),
             params: Vec::new(),
         };
-        let todo = r#"INSERT INTO "example.todo" (id, date) VALUES ('00000000-0000-4000-8000-000000000001', '2026-01-02T03:04:05Z')"#;
+        let todo = r#"INSERT INTO "example.todo" (date) VALUES ('2026-01-02T03:04:05Z')"#;
         let project_date =
-            r#"INSERT INTO "example.calendar" (id, date) SELECT id, date FROM "example.todo""#;
+            r#"INSERT INTO "example.calendar" (date) SELECT date FROM "example.todo""#;
         let calendar = r#"SELECT date FROM "example.calendar" ORDER BY id"#;
         let tx_sql = |sql| TxOp::Execute {
             actor: service.clone(),
@@ -1758,16 +1762,27 @@ mod tests {
         }
         assert!(link.take_completion().is_none());
         let fail = r#"INSERT OR FAIL INTO "example.item" VALUES
-            ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000001')"#;
+            ('item_00000000000000000001'), ('item_00000000000000000001')"#;
         assert_eq!(
             execute_data(&mut link, peer, execute(fail)).unwrap_err(),
             data::Failure::Conflict
         );
         let end = until(Duration::from_secs(2)).unwrap();
-        let batch = link.submit(peer, Operation::ExecuteBatch { statements: vec![
-            statement(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001')"#),
-            statement(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000002')"#),
-        ] }).unwrap();
+        let batch = link
+            .submit(
+                peer,
+                Operation::ExecuteBatch {
+                    statements: vec![
+                        statement(
+                            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001')"#,
+                        ),
+                        statement(
+                            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002')"#,
+                        ),
+                    ],
+                },
+            )
+            .unwrap();
         let mut batch_seen = false;
         let mut next_seen = false;
         while !(batch_seen && next_seen) {
@@ -1794,10 +1809,10 @@ mod tests {
                                 put.into_iter().map(|item| item.row.0).collect::<Vec<_>>(),
                                 [
                                     vec![Cell::Text {
-                                        value: "00000000-0000-4000-8000-000000000001".into()
+                                        value: "item_00000000000000000001".into()
                                     }],
                                     vec![Cell::Text {
-                                        value: "00000000-0000-4000-8000-000000000002".into()
+                                        value: "item_00000000000000000002".into()
                                     }],
                                 ]
                             );
@@ -1811,8 +1826,7 @@ mod tests {
                 wait_data(&link, end);
             }
         }
-        let mut other = item_definition();
-        other.name = "Other".into();
+        let other = other_definition();
         assert_eq!(
             execute_data(&mut link, peer, Operation::Define { definition: other }).unwrap(),
             Outcome::Defined {}
@@ -2158,11 +2172,26 @@ mod tests {
         stream.set_nonblocking(true).unwrap();
         let mut link = data::DataLink::new(stream).unwrap();
         let peer = link.open_peer(service.clone()).unwrap();
-        for name in ["Item", "Other"] {
-            let mut definition = item_definition();
-            definition.name = name.to_owned();
-            execute_data(&mut link, peer, Operation::Define { definition }).unwrap();
-        }
+        let define = |link: &mut data::DataLink, peer| {
+            let definition = item_definition();
+            execute_data(link, peer, Operation::Define { definition }).unwrap();
+        };
+        define(&mut link, peer);
+        send(
+            &mut client,
+            &Request::Enroll {
+                sequence: seq(2),
+                name: wire::ServiceName::try_from("other".to_owned()).unwrap(),
+                secret: wire::EnrollmentSecret::try_from("2".repeat(64)).unwrap(),
+                title: None,
+                description: None,
+            },
+        );
+        let Reply::Accepted { service: other, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        let other = link.open_peer(other).unwrap();
+        define(&mut link, other);
         let statement = |sql: &str| Statement {
             sql: sql.to_owned(),
             params: Vec::new(),
@@ -2188,27 +2217,25 @@ mod tests {
 
         let private = "SELECT hex(digest) AS id FROM (SELECT 'n' AS digest)
             FULL JOIN koapp_services USING (digest)";
-        let allowed = r#"SELECT count(*) AS n FROM "example.item" JOIN "example.other" USING (id)"#;
+        let allowed = r#"SELECT count(*) AS n FROM "example.item" JOIN "other.item" USING (id)"#;
         let private_writes = [
-            r#"INSERT INTO "example.item" (id) SELECT '00000000-0000-4000-8000-000000000009'
+            r#"INSERT INTO "example.item" (id) SELECT 'item_00000000000000000009'
                FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
                WHERE hex(digest) = '6E'"#,
-            r#"UPDATE "example.item" SET id = '00000000-0000-4000-8000-000000000008'
+            r#"UPDATE "example.item" SET id = 'item_00000000000000000008'
                FROM (SELECT digest FROM (SELECT 'n' AS digest)
                FULL JOIN koapp_services USING (digest)) AS s"#,
         ];
         let allowed_writes = [
-            r#"INSERT INTO "example.item" (id) SELECT '00000000-0000-4000-8000-000000000002'
-               FROM (SELECT 'n' AS id) FULL JOIN "example.other" USING (id) WHERE id = 'n'"#,
-            r#"UPDATE "example.item" SET id = '00000000-0000-4000-8000-000000000003'
+            r#"INSERT INTO "example.item" (id) SELECT 'item_00000000000000000002'
+               FROM (SELECT 'n' AS id) FULL JOIN "other.item" USING (id) WHERE id = 'n'"#,
+            r#"UPDATE "example.item" SET id = 'item_00000000000000000003'
                FROM (SELECT id AS found FROM (SELECT 'n' AS id)
-               FULL JOIN "example.other" USING (id)) AS s
-               WHERE "example.item".id = '00000000-0000-4000-8000-000000000002'"#,
+               FULL JOIN "other.item" USING (id)) AS s
+               WHERE "example.item".id = 'item_00000000000000000002'"#,
         ];
         let insert = |table: &str, n: u8| {
-            format!(
-                r#"INSERT INTO "example.{table}" (id) VALUES ('00000000-0000-4000-8000-00000000000{n}')"#
-            )
+            format!(r#"INSERT INTO "{table}.item" (id) VALUES ('item_0000000000000000000{n}')"#)
         };
 
         assert_eq!(
@@ -2255,7 +2282,7 @@ mod tests {
         };
 
         // The watch is open, so these writes run with capture.
-        let first = insert("item", 1);
+        let first = insert("example", 1);
         for statements in [[private, first.as_str()], [first.as_str(), private]] {
             assert_eq!(
                 execute_data(&mut link, peer, batch(&statements)).unwrap_err(),
@@ -2300,7 +2327,7 @@ mod tests {
         };
         let control =
             |link: &mut data::DataLink, op| execute_tx(link, key, op, data::Dispatch::Live);
-        let fourth = insert("item", 4);
+        let fourth = insert("example", 4);
         for sql in [private].into_iter().chain(private_writes) {
             control(&mut link, data::TxOp::Begin { read_only: false }).unwrap();
             in_tx(&mut link, &fourth).unwrap();
@@ -2316,8 +2343,8 @@ mod tests {
         for sql in allowed_writes {
             let sql = sql.replace("000000000002", "000000000005");
             let sql = sql.replace(
-                "= '00000000-0000-4000-8000-000000000003'",
-                "= '00000000-0000-4000-8000-000000000006'",
+                "= 'item_00000000000000000003'",
+                "= 'item_00000000000000000006'",
             );
             in_tx(&mut link, &sql).unwrap();
         }

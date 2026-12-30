@@ -34,13 +34,13 @@ fn statement(sql: &str, params: Vec<Scalar>) -> Statement {
 }
 
 fn id(n: usize) -> Scalar {
-    Scalar::Text(format!("00000000-0000-4000-8000-{n:012}"))
+    Scalar::Text(format!("t_00000000{n:012}"))
 }
 
 /// A row of t0 with the group `i` and the value `r`.
 fn insert(n: usize, i: i64, r: f64) -> Statement {
     statement(
-        "INSERT OR REPLACE INTO \"sales.t0\" (id, s, i, r, b, k) VALUES (?, 'a', ?, ?, TRUE, ?)",
+        "INSERT OR REPLACE INTO \"s0.t\" (id, s, i, r, b, k) VALUES (?, 'a', ?, ?, TRUE, ?)",
         vec![id(n), Scalar::Integer(i), Scalar::Real(r), id(0)],
     )
 }
@@ -164,20 +164,17 @@ fn real_sums_stay_within_the_error_bound() {
             &project,
             &rows,
             statement(
-                "SELECT i, SUM(r), TOTAL(r), AVG(r) FROM \"sales.t0\" GROUP BY i ORDER BY i",
+                "SELECT i, SUM(r), TOTAL(r), AVG(r) FROM \"s0.t\" GROUP BY i ORDER BY i",
                 Vec::new(),
             ),
         );
         let sizes = statement(
-            "SELECT i, COUNT(r), TOTAL(abs(r)) FROM \"sales.t0\" GROUP BY i ORDER BY i",
+            "SELECT i, COUNT(r), TOTAL(abs(r)) FROM \"s0.t\" GROUP BY i ORDER BY i",
             Vec::new(),
         );
         for commit in 0..20 {
             let change = if rng.chance(30) {
-                statement(
-                    "DELETE FROM \"sales.t0\" WHERE id = ?",
-                    vec![id(rng.below(12))],
-                )
+                statement("DELETE FROM \"s0.t\" WHERE id = ?", vec![id(rng.below(12))])
             } else {
                 row(&mut rng)
             };
@@ -212,7 +209,7 @@ fn real_sums_stay_within_the_error_bound() {
 fn a_sum_with_a_value_of_2_to_960_goes_to_sqlite() {
     let limit = 2.0_f64.powi(960);
     let project = Project::new();
-    let query = statement("SELECT SUM(r) FROM \"sales.t0\"", Vec::new());
+    let query = statement("SELECT SUM(r) FROM \"s0.t\"", Vec::new());
     let mut watched = Watched::open(&project, &[insert(1, 0, 1.0)], query.clone());
     for (row, value, plan) in [
         (2, limit.next_down(), WatchPlan::Incremental),
@@ -247,7 +244,7 @@ fn compare_values(query: Statement, values: &[f64], plan: WatchPlan) {
 fn integers_above_2_to_53_compare_exactly_with_reals() {
     const BIG: f64 = 9_007_199_254_740_992.0;
     let values = [BIG, BIG + 2.0, BIG - 1.0, -BIG, 1.0];
-    let select = "SELECT id FROM \"sales.t0\" WHERE";
+    let select = "SELECT id FROM \"s0.t\" WHERE";
     for n in [1_i64 << 53, (1 << 53) + 1] {
         for op in ["=", "<>", "<", "<=", ">", ">="] {
             for query in [
@@ -263,7 +260,7 @@ fn integers_above_2_to_53_compare_exactly_with_reals() {
     }
     compare_values(
         statement(
-            "SELECT a0.id AS x, a1.id AS y FROM \"sales.t0\" AS a0 JOIN \"sales.t0\" AS a1 \
+            "SELECT a0.id AS x, a1.id AS y FROM \"s0.t\" AS a0 JOIN \"s0.t\" AS a1 \
              ON a0.r = a1.r ORDER BY a0.id, a1.id",
             Vec::new(),
         ),
@@ -288,7 +285,7 @@ fn literals_at_the_limits_read_the_values_of_sqlite() {
         let value: f64 = literal.parse().unwrap();
         for op in ["=", "<", ">="] {
             let query = statement(
-                &format!("SELECT id FROM \"sales.t0\" WHERE r {op} {literal} ORDER BY id"),
+                &format!("SELECT id FROM \"s0.t\" WHERE r {op} {literal} ORDER BY id"),
                 Vec::new(),
             );
             compare_values(query, &[value, value.next_up(), value.next_down()], plan);
@@ -331,14 +328,14 @@ fn near_ties_of_real_sums_can_differ_until_the_sums_are_apart() {
             vec![row(1, 1.0)],
         ),
     ] {
-        let query = format!("SELECT i, SUM(r) FROM \"sales.t0\" GROUP BY i {tail}");
+        let query = format!("SELECT i, SUM(r) FROM \"s0.t\" GROUP BY i {tail}");
         let project = Project::new();
         let mut watched = Watched::open(&project, &rows, statement(&query, Vec::new()));
         assert_eq!(watched.pull(), (ours, theirs), "{query}");
         assert_eq!(watched.plan(), WatchPlan::Incremental, "{query}");
         assert_eq!(watched.registry.stats().near_ties, 1, "{query}");
         watched.commit(&[statement(
-            "DELETE FROM \"sales.t0\" WHERE i = 0 AND r < 0.5",
+            "DELETE FROM \"s0.t\" WHERE i = 0 AND r < 0.5",
             Vec::new(),
         )]);
         watched.assert_equal(&query);

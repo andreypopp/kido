@@ -599,7 +599,7 @@ mod tests {
         };
         let live = Cancel::new();
         let define = operation(
-            r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}}"#,
+            r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}}"#,
         );
         run(&mut registry, 1, define, &live);
         let watch =

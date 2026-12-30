@@ -1095,7 +1095,7 @@ mod tests {
     }
 
     fn insert_sql(n: u32) -> String {
-        format!(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-{n:012}')"#)
+        format!(r#"INSERT INTO "example.item" VALUES ('item_00000000{n:012}')"#)
     }
 
     fn insert(n: u32) -> Operation {
@@ -1147,7 +1147,7 @@ mod tests {
                 actor: service,
                 sequence: 0,
             };
-            let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+            let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
             let define = worker.run(1, Operation::Define { definition });
             assert!(matches!(
                 read::<Reply>(&mut worker.data),
@@ -1609,7 +1609,7 @@ mod tests {
 
     /// A write for the link also before a reader has seen its text.
     fn define() -> Operation {
-        let definition = protocol::decode(br#"{"name":"Other","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Other","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^other_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         Operation::Define { definition }
     }
 
@@ -2296,8 +2296,7 @@ mod tests {
             ));
         }
         report("small INSERT", start.elapsed() / COUNT);
-        let point =
-            r#"SELECT id FROM "example.item" WHERE id = '00000000-0000-4000-8000-000000000001'"#;
+        let point = r#"SELECT id FROM "example.item" WHERE id = 'item_00000000000000000001'"#;
         let start = std::time::Instant::now();
         for _ in 0..COUNT {
             worker.run(1, statement(point));
@@ -2407,7 +2406,7 @@ mod tests {
     }
 
     fn id_of(n: u32) -> String {
-        format!("00000000-0000-4000-8000-{n:012}")
+        format!("item_00000000{n:012}")
     }
 
     #[test]

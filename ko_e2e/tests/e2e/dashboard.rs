@@ -1034,7 +1034,7 @@ fn dashboard_data_survives_parked_next_and_retires_only_the_moved_peer() {
     let op = |id, op| json!({"type":"data","id":id,"op":op});
     let sql = |kind, sql| json!({"type":kind,"statement":{"sql":sql,"params":[]}});
     let define = json!({"type":"define","definition":{"name":"notes","schema":{
-        "type":"object","properties":{"id":{"type":"string","format":"uuid"}},"required":["id"],"additionalProperties":false
+        "type":"object","properties":{"id":{"type":"string","pattern":"^notes_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"],"additionalProperties":false
     }}});
     assert_eq!(
         call(&mut a, op(3, define)),
@@ -1369,11 +1369,11 @@ fn dashboard_storage_cleans_up_after_a_killed_broker() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { enrollAndConnect, obj, str } from "ko:app/tools";
+        import { enrollAndConnect, id, obj, str } from "ko:app/tools";
         export async function main() {
           const service = await enrollAndConnect("ledger");
-          await service.define("entry", obj({ id: str({ format: "uuid" }), note: str() }));
-          const insert = `INSERT INTO "ledger.entry" (id, note) VALUES (gen_random_uuid(), $1)`;
+          await service.define("entry", obj({ id: id("entry"), note: str() }));
+          const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           await service.execute(insert, ["committed"]);
           void service.transact(async tx => {
             await tx.execute(insert, ["open"]);
@@ -1425,17 +1425,17 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
         r#"
         import assert from "node:assert/strict";
         import { writeFileSync } from "node:fs";
-        import { enrollAndConnect, obj, str, tool } from "ko:app/tools";
+        import { enrollAndConnect, id, obj, str, tool } from "ko:app/tools";
         export async function main() {
           const ledger = await enrollAndConnect("ledger");
           const clerk = await enrollAndConnect("clerk");
-          const row = obj({ id: str({ format: "uuid" }), note: str() });
+          const row = obj({ id: id("entry"), note: str() });
           await ledger.define("entry", row);
           await clerk.register({ bad: tool({ description: "Fail in SQL.", input: obj({}), output: str(),
             run: (_args, ctx) => ctx.transact(async tx => { await tx.execute("SELECT * FROM missing"); return "no"; }) }) });
           await clerk.ready();
           await ledger.ready();
-          const insert = `INSERT INTO "ledger.entry" (id, note) VALUES (gen_random_uuid(), $1)`;
+          const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           const check = async () => {
             await assert.rejects(ledger.execute(`SELECT nope FROM "ledger.entry"`),
               { kind: "invalid", message: `no such column: nope (line 1, column 8, near "nope")` });
