@@ -114,17 +114,18 @@ impl<'a> Binder<'a> {
         }
     }
 
-    pub(super) fn bind(&mut self, value: sql::Value<'_>) -> Option<(usize, ParameterKind)> {
-        let index = match (self.mode, value) {
-            (Binding::Unset | Binding::Named, sql::Value::Named(index)) => {
+    /// `None` is `?`, `Some(n)` is `$n+1`.
+    pub(super) fn bind(&mut self, marker: Option<usize>) -> Option<(usize, ParameterKind)> {
+        let index = match (self.mode, marker) {
+            (Binding::Unset | Binding::Named, Some(index)) => {
                 self.mode = Binding::Named;
                 index
             }
-            (Binding::Unset, sql::Value::Param) => {
+            (Binding::Unset, None) => {
                 self.mode = Binding::Positional(1);
                 0
             }
-            (Binding::Positional(index), sql::Value::Param) => {
+            (Binding::Positional(index), None) => {
                 self.mode = Binding::Positional(index.checked_add(1)?);
                 index
             }
@@ -173,7 +174,7 @@ pub(super) fn compile<'sql, C>(
                         }
                         sql::Value::Param | sql::Value::Named(_) => (),
                     }
-                    let (index, kind) = binder.bind(value)?;
+                    let (index, kind) = binder.bind(value.marker()?)?;
                     match kind {
                         kind if kind == expected => Some(Operand::Parameter(index)),
                         ParameterKind::Null => Some(Operand::Null),

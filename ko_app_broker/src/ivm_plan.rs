@@ -1,9 +1,17 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub mod execute;
+#[cfg(test)]
+mod logical;
+#[cfg(test)]
+mod lower;
 mod predicate;
+#[cfg(test)]
+mod resolve;
 pub mod scalar;
 mod sql;
+#[cfg(test)]
+mod syntax;
 pub use predicate::{Atom, Comparison, Operand, Predicate, Test};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +232,13 @@ fn resolve_expression(
 }
 
 pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> Option<Plan> {
+    let plan = flat(sql, params, sources);
+    #[cfg(test)]
+    lower::assert_same(sql, params, sources, plan.as_ref());
+    plan
+}
+
+fn flat(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> Option<Plan> {
     let parsed = sql::parse(sql)?;
     let left = Scope::new(parsed.source, sources)?;
     let mut scopes = vec![left];
@@ -377,7 +392,7 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
     let mut bound = |value| match value {
         sql::Value::Int(value) => Some(WindowValue::Constant(usize::try_from(value).ok()?)),
         _ => {
-            let (index, kind) = binder.bind(value)?;
+            let (index, kind) = binder.bind(value.marker()?)?;
             (kind == ParameterKind::Integer).then_some(WindowValue::Parameter(index))
         }
     };

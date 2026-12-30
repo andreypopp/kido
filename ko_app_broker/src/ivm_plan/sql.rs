@@ -191,6 +191,16 @@ pub(super) enum Value<'a> {
     Text(&'a str),
 }
 
+impl Value<'_> {
+    pub(super) fn marker(self) -> Option<Option<usize>> {
+        match self {
+            Self::Param => Some(None),
+            Self::Named(index) => Some(Some(index)),
+            _ => None,
+        }
+    }
+}
+
 pub(super) type Filter<'a> = Predicate<Atom<Expr<'a>, Value<'a>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
