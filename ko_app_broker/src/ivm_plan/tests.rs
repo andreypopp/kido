@@ -75,7 +75,7 @@ fn sales_fixtures() {
                 .collect(),
             group_by: vec![],
             distinct: false,
-            limit: None,
+            window: None,
             order_by: [(3, true), (4, false), (0, true)]
                 .into_iter()
                 .map(|(index, nulls_first)| Order {
@@ -341,6 +341,72 @@ fn typed_parameters_and_reversed_join() {
 }
 
 #[test]
+fn wildcard_bound_windows_and_comment_boundaries() {
+    let source = todo();
+    let sources = std::slice::from_ref(&source);
+    let sql = "--head\nSELECT t./*star*/* FROM todo AS t WHERE title='it''s -- /* text */' AND done=? ORDER BY t.id LIMIT /*limit*/ ? OFFSET ?; --tail";
+    let kinds = [
+        ParameterKind::Bool,
+        ParameterKind::Integer,
+        ParameterKind::Integer,
+    ];
+    let plan = compile(sql, &kinds, sources).unwrap();
+    assert!(
+        plan.outputs
+            .iter()
+            .map(|out| &out.name)
+            .eq(source.columns.iter().map(|col| &col.name))
+    );
+    assert_eq!(
+        plan.window,
+        Some(Window {
+            limit: WindowValue::Parameter(1),
+            offset: WindowValue::Parameter(2)
+        })
+    );
+    assert!(
+        matches!(plan.filters.first(), Some(Predicate::Atom(Atom { test: Test::Compare(_, Operand::Text(text)), .. })) if text == "it's -- /* text */")
+    );
+    let comma = "SELECT * FROM todo WHERE done=$2 ORDER BY id LIMIT $3,$1";
+    let kinds = [
+        ParameterKind::Integer,
+        ParameterKind::Bool,
+        ParameterKind::Integer,
+    ];
+    assert_eq!(
+        compile(comma, &kinds, sources).unwrap().window,
+        Some(Window {
+            limit: WindowValue::Parameter(0),
+            offset: WindowValue::Parameter(2)
+        })
+    );
+    assert_eq!(
+        compile(
+            "SELECT * FROM todo WHERE done=? ORDER BY id LIMIT $2",
+            &[ParameterKind::Bool, ParameterKind::Integer],
+            sources
+        ),
+        None
+    );
+    assert_eq!(
+        compile(
+            "SELECT * FROM todo ORDER BY id LIMIT $1",
+            &[ParameterKind::Text],
+            sources
+        ),
+        None
+    );
+    assert_eq!(
+        compile(
+            "SELECT * FROM todo AS a JOIN todo AS b ON a.id=b.id ORDER BY a.id,b.id",
+            &[],
+            sources
+        ),
+        None
+    );
+}
+
+#[test]
 fn rejects_unmodeled_semantics() {
     let mut todo = todo();
     todo.columns.extend(
@@ -358,8 +424,7 @@ fn rejects_unmodeled_semantics() {
         "SELECT amount$1 FROM todo ORDER BY id",
         "SELECT id FROM todo ORDER BY title",
         "SELECT id FROM todo LIMIT 1",
-        "SELECT id FROM todo ORDER BY id LIMIT 1 OFFSET 1",
-        "SELECT id FROM todo ORDER BY id LIMIT 1, 1",
+        "SELECT id FROM todo ORDER BY id LIMIT 1 OFFSET -1",
         "SELECT id FROM todo ORDER BY id LIMIT -1",
         "SELECT id FROM todo ORDER BY id LIMIT ?",
         "SELECT id FROM todo ORDER BY title LIMIT 1",
@@ -367,9 +432,12 @@ fn rejects_unmodeled_semantics() {
         "SELECT id FROM todo ORDER BY 1",
         "SELECT id FROM todo ORDER BY id COLLATE BINARY",
         "SELECT id FROM todo ORDER BY id; SELECT id FROM todo",
-        "SELECT id FROM todo ORDER BY id -- end",
-        "SELECT id FROM todo ORDER BY id /* end */",
-        "SELECT id FROM todo WHERE title='a''b' ORDER BY id",
+        "SELECT id FROM todo ORDER BY id /* unterminated",
+        "SELECT i/**/d FROM todo ORDER BY id",
+        "SELECT id FROM todo WHERE title='a''b ORDER BY id",
+        "SELECT * AS bad FROM todo ORDER BY id",
+        "SELECT *, id FROM todo ORDER BY id",
+        "SELECT missing.* FROM todo ORDER BY id",
         "SELECT id AS true FROM todo WHERE done=true ORDER BY todo.id",
         "SELECT id FROM todo WHERE done=true ORDER BY id",
         "SELECT x.id FROM todo ORDER BY id",

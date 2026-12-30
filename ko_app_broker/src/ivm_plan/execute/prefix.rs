@@ -7,13 +7,15 @@ use super::{Edits, Key, Put, Row, allocate_key, layout::SortKey, spend};
 #[derive(Debug)]
 pub(super) struct Prefix {
     pub(super) limit: usize,
+    pub(super) offset: usize,
     visible: BTreeMap<SortKey, (Key, Key)>,
 }
 
 impl Prefix {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(super) fn new(limit: usize, offset: usize) -> Self {
         Self {
             limit,
+            offset,
             visible: BTreeMap::new(),
         }
     }
@@ -56,7 +58,11 @@ impl Prefix {
         let mut after = None;
         let mut remove = Vec::new();
         let mut put = Vec::new();
-        for (sort, (internal, row)) in ordered.iter().take(self.limit) {
+        let mut rows = ordered.iter();
+        for _ in rows.by_ref().take(self.offset) {
+            spend(remaining, 32)?;
+        }
+        for (sort, (internal, row)) in rows.take(self.limit) {
             spend(remaining, 256)?;
             let old = previous.remove(sort);
             let public = if let Some((old_internal, public)) = old

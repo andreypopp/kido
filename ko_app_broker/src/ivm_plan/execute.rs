@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::{
     Atom, Column, Comparison, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
-    SourceSpec, Test,
+    SourceSpec, Test, WindowValue,
 };
 use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Ordered};
 
@@ -272,12 +272,20 @@ impl Executable {
             metadata = metadata.checked_add(label_charge(name)?)?;
         }
         base = base.checked_add(metadata)?.checked_add(stage_cost)?;
-        let prefix = if let Some(limit) = plan.limit {
-            if limit > limits.result_rows {
+        let prefix = if let Some(window) = plan.window {
+            let get = |bound| match bound {
+                WindowValue::Constant(n) => Some(n),
+                WindowValue::Parameter(index) => match params.get(index)? {
+                    Value::Integer(n) => usize::try_from(*n).ok(),
+                    _ => None,
+                },
+            };
+            let (limit, offset) = (get(window.limit)?, get(window.offset)?);
+            if limit > limits.result_rows || offset > limits.result_rows {
                 return None;
             }
             base = base.checked_add(limit.checked_mul(192)?)?;
-            Some(prefix::Prefix::new(limit))
+            Some(prefix::Prefix::new(limit, offset))
         } else {
             None
         };
@@ -428,6 +436,7 @@ impl Live {
         let prefix = self.plan.prefix.as_ref();
         self.ordered
             .iter()
+            .skip(prefix.map_or(0, |prefix| prefix.offset))
             .take(prefix.map_or(usize::MAX, |prefix| prefix.limit))
             .filter_map(move |(sort, (key, row))| match prefix {
                 Some(prefix) => prefix.key(sort).map(|key| (key, row)),

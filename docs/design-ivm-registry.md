@@ -103,15 +103,17 @@ The incremental path is the default when these checks pass. The
 compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
 
 - Use at most 8,192 bytes and 512 tokens. Use ASCII identifiers and
-  double quotes around a dotted table name. Comments and a trailing
-  semicolon are outside the incremental grammar.
+  double quotes around a dotted table name. A query can include `--`
+  line comments, `/* ... */` block comments and a trailing semicolon.
 - Use a single `SELECT` with up to four table inputs. Each `JOIN` or
   `INNER JOIN` adds one table. At most one join can be `LEFT JOIN` or
   `LEFT OUTER JOIN`. Each `ON` clause must compare one qualified column
   from the new table with one from an earlier input. Use equality and
   the same column kind. Give the inputs different names. A self-join
   needs aliases.
-- Select columns, `COUNT(*)`, `COUNT(column)` or `SUM(column)`. A sum
+- Select columns, `*`, `alias.*`, `COUNT(*)`, `COUNT(column)` or
+  `SUM(column)`. Expand `*` in source order. Within each source, use
+  the order of the columns in the verified SQLite table. A sum
   needs a nonnegative integer column. A query can combine several
   counts and sums. Use `AS` for aliases. With grouping, select only
   group columns and aggregates. A global aggregate has no order clause.
@@ -120,9 +122,10 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   parentheses. Compare a column to a value with `=`, `==`, `!=`, `<>`,
   `<`, `<=`, `>` or `>=`. A term can also test `IS NULL`, `IS NOT NULL`
   or `IN` with a list of values. Use typed parameters, signed decimal
-  integers, single-quoted text without escaped quotes, `TRUE`, `FALSE`
-  or `NULL`. Non-null values must match the column kind. Real values,
-  conversions between kinds and general negation use SQLite.
+  integers, single-quoted text, `TRUE`, `FALSE` or `NULL`. Write two
+  single quotes for a quote inside a text literal. Non-null values must
+  match the column kind. Real values, conversions between kinds and
+  general negation use SQLite.
 - Supply a total order. For one table, include its primary key. For
   joins, include all input primary keys. For a single inner join, the
   primary key of one side suffices when the join uses the primary key
@@ -131,10 +134,12 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   output, order by all group columns and no other columns. For
   `DISTINCT`, the order columns must be exactly the selected columns.
   Order terms can specify direction and null placement.
-- With a total `ORDER BY`, `LIMIT` can be a nonnegative integer
-  constant up to 10,000. A bound limit or an offset uses SQLite. The
-  entire ordered result, including rows outside the visible prefix,
-  must fit the incremental result limits.
+- With a total `ORDER BY`, use `LIMIT` with an optional `OFFSET`.
+  Supply integers from 0 to 10,000 as constants or parameters. In
+  `LIMIT offset, count`, the offset comes first. Bind `?` parameters
+  in the order they occur, starting with the `WHERE` clause. The
+  entire ordered result, including the rows before and after the
+  visible window, must fit the incremental result limits.
 
 These are eligibility conditions, not a second SQL dialect for clients.
 The compiler can decline a query, for example if names are ambiguous,

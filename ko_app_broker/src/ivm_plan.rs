@@ -44,7 +44,19 @@ pub struct Plan {
     pub group_by: Vec<Column>,
     pub distinct: bool,
     pub order_by: Vec<Order>,
-    pub limit: Option<usize>,
+    pub window: Option<Window>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowValue {
+    Constant(usize),
+    Parameter(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub limit: WindowValue,
+    pub offset: WindowValue,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,8 +215,42 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
         });
     }
     let mut outputs: Vec<Output> = Vec::new();
+    let mut push = |name: &str, expr| {
+        if hidden(name)
+            || outputs.len() >= 128
+            || outputs
+                .iter()
+                .any(|out| out.name.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        outputs.push(Output {
+            name: name.into(),
+            expr,
+        });
+        Some(())
+    };
     for raw in parsed.projection {
         let expr = match raw.expr {
+            sql::Expr::Wildcard(qualifier) => {
+                let mut found = false;
+                for (source, scope) in scopes.iter_mut().enumerate() {
+                    if qualifier.is_some_and(|name| !name.eq_ignore_ascii_case(scope.name)) {
+                        continue;
+                    }
+                    found = true;
+                    for (index, column) in scope.spec.columns.iter().enumerate() {
+                        if !scope.source.required.contains(&index) {
+                            scope.source.required.push(index);
+                        }
+                        push(&column.name, Expr::Column(Column { source, index }))?;
+                    }
+                }
+                if !found {
+                    return None;
+                }
+                continue;
+            }
             sql::Expr::Direct(col) => Expr::Column(resolve(&mut scopes, col)?),
             sql::Expr::Count(None) => Expr::Count(None),
             sql::Expr::Count(Some(col)) => Expr::Count(Some(resolve(&mut scopes, col)?)),
@@ -221,22 +267,41 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
             (None, Expr::Column(col)) => &spec(&scopes, col)?.name,
             (None, _) => raw.label?,
         };
-        if hidden(name)
-            || outputs
-                .iter()
-                .any(|out| out.name.eq_ignore_ascii_case(name))
-        {
-            return None;
-        }
-        outputs.push(Output {
-            name: name.to_owned(),
-            expr,
-        });
+        push(name, expr)?;
     }
     let aggregate = outputs
         .iter()
         .any(|out| matches!(out.expr, Expr::Count(_) | Expr::Sum(_)));
-    let filters = predicate::compile(parsed.filters, params, &outputs, &mut scopes)?;
+    let mut binder = predicate::Binder::new(params);
+    let filters = predicate::compile(parsed.filters, &mut binder, &outputs, &mut scopes)?;
+    let mut bound = |value| match value {
+        sql::Value::Int(value) => Some(WindowValue::Constant(usize::try_from(value).ok()?)),
+        _ => {
+            let (index, kind) = binder.bind(value)?;
+            (kind == ParameterKind::Integer).then_some(WindowValue::Parameter(index))
+        }
+    };
+    let window = match parsed.window {
+        None => None,
+        Some(sql::Window::Limit(limit)) => Some(Window {
+            limit: bound(limit)?,
+            offset: WindowValue::Constant(0),
+        }),
+        Some(sql::Window::Offset { limit, offset }) => Some(Window {
+            limit: bound(limit)?,
+            offset: bound(offset)?,
+        }),
+        Some(sql::Window::Comma { offset, limit }) => {
+            let offset = bound(offset)?;
+            Some(Window {
+                limit: bound(limit)?,
+                offset,
+            })
+        }
+    };
+    if !binder.complete() {
+        return None;
+    }
     let shadows = |raw: sql::Column<'_>, column| {
         raw.qualifier.is_none()
             && outputs.iter().any(|out| {
@@ -302,7 +367,7 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
             })
         }
     };
-    if !total || (parsed.limit.is_some() && order_by.is_empty()) {
+    if !total || (window.is_some() && order_by.is_empty()) {
         return None;
     }
     Some(Plan {
@@ -319,7 +384,7 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
         group_by,
         distinct: parsed.distinct,
         order_by,
-        limit: parsed.limit,
+        window,
     })
 }
 

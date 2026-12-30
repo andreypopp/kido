@@ -5,6 +5,7 @@ enum Token<'a> {
     Word(&'a str),
     Quoted(&'a str),
     Comma,
+    Semicolon,
     Dot,
     Open,
     Close,
@@ -17,12 +18,20 @@ enum Token<'a> {
 }
 
 fn lex(mut sql: &str) -> Option<Vec<(Token<'_>, &str)>> {
-    if sql.len() > 8192 {
+    if sql.len() > 8192 || sql.contains('\0') {
         return None;
     }
     let mut tokens = Vec::new();
     loop {
         sql = sql.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+        if let Some(comment) = sql.strip_prefix("--") {
+            sql = comment.split_once('\n').map_or("", |(_, tail)| tail);
+            continue;
+        }
+        if let Some(comment) = sql.strip_prefix("/*") {
+            sql = comment.split_once("*/")?.1;
+            continue;
+        }
         let Some((first, rest)) = sql.split_at_checked(1) else {
             return sql.is_empty().then_some(tokens);
         };
@@ -31,6 +40,7 @@ fn lex(mut sql: &str) -> Option<Vec<(Token<'_>, &str)>> {
         }
         let (token, tail) = match first {
             "," => (Token::Comma, rest),
+            ";" => (Token::Semicolon, rest),
             "." => (Token::Dot, rest),
             "(" => (Token::Open, rest),
             ")" => (Token::Close, rest),
@@ -59,11 +69,16 @@ fn lex(mut sql: &str) -> Option<Vec<(Token<'_>, &str)>> {
                 }
             }
             "'" => {
-                let (text, tail) = rest.split_once('\'')?;
-                if text.contains('\0') || tail.starts_with('\'') {
-                    return None;
+                let mut tail = rest;
+                loop {
+                    let (_, suffix) = tail.split_once('\'')?;
+                    if let Some(next) = suffix.strip_prefix('\'') {
+                        tail = next;
+                    } else {
+                        let end = rest.len().checked_sub(suffix.len())?.checked_sub(1)?;
+                        break (Token::Text(rest.get(..end)?), suffix);
+                    }
                 }
-                (Token::Text(text), tail)
             }
             _ if first == "-" || first == "+" || first.bytes().all(|b| b.is_ascii_digit()) => {
                 let len = rest
@@ -131,6 +146,7 @@ pub(super) struct Column<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Expr<'a> {
+    Wildcard(Option<&'a str>),
     Direct(Column<'a>),
     Count(Option<Column<'a>>),
     Sum(Column<'a>),
@@ -185,7 +201,14 @@ pub(super) struct Select<'a> {
     pub filters: Vec<Filter<'a>>,
     pub group: Vec<Column<'a>>,
     pub order: Vec<Order<'a>>,
-    pub limit: Option<usize>,
+    pub window: Option<Window<'a>>,
+}
+
+#[derive(Debug)]
+pub(super) enum Window<'a> {
+    Limit(Value<'a>),
+    Offset { limit: Value<'a>, offset: Value<'a> },
+    Comma { offset: Value<'a>, limit: Value<'a> },
 }
 
 #[derive(Debug)]
@@ -370,6 +393,26 @@ impl<'a> Parser<'a> {
     }
 
     fn projection(&mut self) -> Option<Projection<'a>> {
+        if self.take(Token::Star) {
+            return Some(Projection {
+                expr: Expr::Wildcard(None),
+                alias: None,
+                label: None,
+            });
+        }
+        if matches!(
+            self.tokens.as_slice(),
+            [_, (Token::Dot, _), (Token::Star, _), ..]
+        ) {
+            let qualifier = self.name(true)?;
+            self.take(Token::Dot);
+            self.take(Token::Star);
+            return Some(Projection {
+                expr: Expr::Wildcard(Some(qualifier)),
+                alias: None,
+                label: None,
+            });
+        }
         let mut label = None;
         let expr = if self
             .tokens
@@ -504,14 +547,25 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
             }
         }
     }
-    let limit = if p.keyword("LIMIT") {
-        let Token::Integer(limit) = p.tokens.next()?.0 else {
-            return None;
-        };
-        Some(usize::try_from(limit).ok()?)
+    let window = if p.keyword("LIMIT") {
+        let first = p.value()?;
+        Some(if p.keyword("OFFSET") {
+            Window::Offset {
+                limit: first,
+                offset: p.value()?,
+            }
+        } else if p.take(Token::Comma) {
+            Window::Comma {
+                offset: first,
+                limit: p.value()?,
+            }
+        } else {
+            Window::Limit(first)
+        })
     } else {
         None
     };
+    p.take(Token::Semicolon);
     p.current().is_none().then_some(Select {
         distinct,
         projection,
@@ -520,7 +574,7 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
         filters,
         group,
         order,
-        limit,
+        window,
     })
 }
 

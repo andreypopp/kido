@@ -98,16 +98,54 @@ enum Binding {
     Positional(usize),
 }
 
+#[derive(Debug)]
+pub(super) struct Binder<'a> {
+    parameters: &'a [ParameterKind],
+    seen: Vec<bool>,
+    mode: Binding,
+}
+
+impl<'a> Binder<'a> {
+    pub(super) fn new(parameters: &'a [ParameterKind]) -> Self {
+        Self {
+            parameters,
+            seen: vec![false; parameters.len()],
+            mode: Binding::Unset,
+        }
+    }
+
+    pub(super) fn bind(&mut self, value: sql::Value<'_>) -> Option<(usize, ParameterKind)> {
+        let index = match (self.mode, value) {
+            (Binding::Unset | Binding::Named, sql::Value::Named(index)) => {
+                self.mode = Binding::Named;
+                index
+            }
+            (Binding::Unset, sql::Value::Param) => {
+                self.mode = Binding::Positional(1);
+                0
+            }
+            (Binding::Positional(index), sql::Value::Param) => {
+                self.mode = Binding::Positional(index.checked_add(1)?);
+                index
+            }
+            _ => return None,
+        };
+        *self.seen.get_mut(index)? = true;
+        Some((index, *self.parameters.get(index)?))
+    }
+
+    pub(super) fn complete(self) -> bool {
+        self.seen.into_iter().all(|used| used)
+    }
+}
+
 pub(super) fn compile(
     raw: Vec<sql::Filter<'_>>,
-    params: &[ParameterKind],
+    binder: &mut Binder<'_>,
     outputs: &[Output],
     scopes: &mut [Scope<'_>],
 ) -> Option<Vec<Predicate<Atom<Column, Operand>>>> {
-    let mut seen = vec![false; params.len()];
-    let mut binding = Binding::Unset;
-    let terms = raw
-        .into_iter()
+    raw.into_iter()
         .map(|term| {
             term.map(&mut |raw| {
                 let column = resolve(scopes, raw.column)?;
@@ -126,28 +164,17 @@ pub(super) fn compile(
                     Kind::NonNegativeInteger => ParameterKind::Integer,
                 };
                 let test = raw.test.map(|value| {
-                    let index = match (binding, value) {
-                        (Binding::Unset | Binding::Named, sql::Value::Named(index)) => {
-                            binding = Binding::Named;
-                            index
-                        }
-                        (Binding::Unset, sql::Value::Param) => {
-                            binding = Binding::Positional(1);
-                            0
-                        }
-                        (Binding::Positional(index), sql::Value::Param) => {
-                            binding = Binding::Positional(index.checked_add(1)?);
-                            index
-                        }
-                        (_, sql::Value::Null) => return Some(Operand::Null),
-                        (_, sql::Value::Int(value)) => {
+                    match value {
+                        sql::Value::Null => return Some(Operand::Null),
+                        sql::Value::Int(value) => {
                             return (kind == Kind::NonNegativeInteger)
                                 .then_some(Operand::Integer(value));
                         }
-                        (_, sql::Value::Text(value)) => {
-                            return (kind == Kind::Text).then(|| Operand::Text(value.into()));
+                        sql::Value::Text(value) => {
+                            return (kind == Kind::Text)
+                                .then(|| Operand::Text(value.replace("''", "'")));
                         }
-                        (_, sql::Value::Bool(value)) => {
+                        sql::Value::Bool(value) => {
                             let name = if value { "true" } else { "false" };
                             if scopes
                                 .iter()
@@ -161,10 +188,10 @@ pub(super) fn compile(
                             }
                             return (kind == Kind::Bool).then_some(Operand::Bool(value));
                         }
-                        _ => return None,
-                    };
-                    *seen.get_mut(index)? = true;
-                    match *params.get(index)? {
+                        sql::Value::Param | sql::Value::Named(_) => (),
+                    }
+                    let (index, kind) = binder.bind(value)?;
+                    match kind {
                         kind if kind == expected => Some(Operand::Parameter(index)),
                         ParameterKind::Null => Some(Operand::Null),
                         _ => None,
@@ -173,6 +200,5 @@ pub(super) fn compile(
                 Some(Atom { column, test })
             })
         })
-        .collect::<Option<_>>()?;
-    seen.into_iter().all(|used| used).then_some(terms)
+        .collect()
 }

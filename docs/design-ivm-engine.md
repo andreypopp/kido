@@ -124,14 +124,15 @@ display rows can have different keys. Include the key in the change until
 the ordered result has processed it, or a move can disappear when the
 display values do not change.
 
-For `LIMIT`, retain the full order and a map of the visible prefix.
-The row, cell and byte limits apply to the full result. A deletion can
-bring a hidden row into the prefix. Give each row a fresh public key
-when it enters the prefix, even if it was visible before. If a change
-can affect the prefix, compare the new prefix with the old one in order.
+For `LIMIT`, retain the full order and a map of the visible window.
+The row, cell and byte limits apply to the full result. Skip the first
+`OFFSET` rows before taking up to `LIMIT` rows. An insertion or a
+deletion before the window can change which rows are visible. Give
+each row a fresh public key when it enters the window, even if it was
+visible before. Compare the new window with the old one in order.
 Do not advance the version for changes that affect only hidden rows.
-If the prefix is full and all changes sort after its last row, skip the
-prefix comparison.
+If the window is full and all changes sort after its last row, skip the
+comparison.
 
 Without `LIMIT`, do not infer positions from the order of changes in a
 batch. To place an inserted or moved row, find its immediate predecessor
