@@ -17,6 +17,22 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub mod data;
 mod exchange;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by the next step of plans/koapp-sql-limits.md"
+    )
+)]
+mod schedule;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by the next step of plans/koapp-sql-limits.md"
+    )
+)]
+mod threads;
 
 use exchange::Exchange;
 pub(crate) use exchange::{Dispatch, Progress};

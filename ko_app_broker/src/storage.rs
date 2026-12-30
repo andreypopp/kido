@@ -16,6 +16,14 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::admission::{Pinned, Target};
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by the next step of plans/koapp-sql-limits.md"
+    )
+)]
+mod cancel;
 pub mod sql;
 pub mod watch;
 pub(crate) mod worker;

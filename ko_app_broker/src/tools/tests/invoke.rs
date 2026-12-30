@@ -623,7 +623,7 @@ fn provider_disconnect_settles_without_replay_on_reconnect() {
     ready(&mut h, &b, 3);
     call(&a, 2, "b.run");
     let job = invocation(h.reply(&b), &am.service);
-    drop(b);
+    hang_up(b);
     assert_eq!(h.reply(&a), error(2, ErrorKind::UnknownOutcome));
     let (b, _) = connected(&mut h, "b", 2);
     register(&mut h, &b);
@@ -632,7 +632,7 @@ fn provider_disconnect_settles_without_replay_on_reconnect() {
     assert_eq!(h.reply(&b), error(4, ErrorKind::Refused));
     call(&a, 3, "b.run");
     let new_job = invocation(h.reply(&b), &am.service);
-    drop(a);
+    hang_up(a);
     assert_eq!(
         h.reply(&b),
         Reply::Event {
