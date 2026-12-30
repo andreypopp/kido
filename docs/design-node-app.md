@@ -647,7 +647,9 @@ If the socket cannot confirm commit, it ends the connection and
 reports `unknown_outcome`. It must not try to undo a possible commit.
 An unconfirmed begin or rollback also ends the connection. See
 [Transaction callbacks](design-ivm-data.md#transaction-callbacks) for
-ownership and cancellation.
+ownership and cancellation. A terminal `cancelled` reply to `begin` or
+commit means the broker owns any remaining cleanup. A `cancel_ack`
+alone does not give that guarantee.
 
 For a valid scoped `execute` on an authenticated connection, a broker
 reply of `invalid` means that storage rejected the statement and closed

@@ -1540,16 +1540,17 @@ test("transaction rolls back a late successful Begin after cancellation", { time
 
 test("transaction retires on uncertainty without retry or second rollback and preserves a known Commit rejection", { timeout: 5000 }, async t => {
   const f = await fixture(t);
-  for (const fault of ["lost begin", "wrong begin", "wrong commit", "lost commit", "ambiguous commit", "refused commit",
-    "busy commit", "check failed", "wrong rollback", "refused rollback"] as const) {
+  for (const fault of ["lost begin", "wrong begin", "cancelled begin", "wrong commit", "lost commit", "ambiguous commit", "refused commit",
+    "busy commit", "cancelled commit", "check failed", "wrong rollback", "refused rollback"] as const) {
     const kind = fault === "check failed" ? "invalid" : fault === "refused commit" ? "refused"
-      : fault === "busy commit" ? "busy" : "unknown_outcome";
+      : fault === "busy commit" ? "busy" : fault.startsWith("cancelled") ? "cancelled" : "unknown_outcome";
     const b = await f.broker({ request(frame, peer) {
       if (frame.type !== "transaction") return false;
       const { id, op } = frame;
       if (op.type === "begin") {
         if (fault === "lost begin") peer.socket.end();
         else if (fault === "wrong begin") peer.send({ type: "transaction", id, outcome: { type: "committed" } });
+        else if (fault === "cancelled begin") peer.send({ type: "error", id, kind: "cancelled", message: peerSecret });
         else peer.send({ type: "transaction", id, outcome: { type: "begun", tx: rootTx } });
       } else if (op.type === "rollback") {
         if (fault === "refused rollback") peer.send({ type: "error", id, kind: "refused", message: peerSecret });
@@ -1570,7 +1571,7 @@ test("transaction retires on uncertainty without retry or second rollback and pr
       assert.ok(error instanceof Error && !error.message.includes(peerSecret));
       return "kind" in error && error.kind === kind;
     });
-    if (kind === "invalid" || kind === "busy") await service.listServices();
+    if (kind === "invalid" || kind === "busy" || kind === "cancelled") await service.listServices();
     else {
       assert.equal(service.signal.aborted, true);
       await f.peers.at(-1)!.closed;
@@ -1701,6 +1702,47 @@ test("transaction serializes its end credit alongside Unwatch under ordinary sat
   await Promise.all(ordinary);
   assert.deepEqual(b.frames[0].slice(-3).map(frame => frame.type === "transaction" ? frame.op.type : frame.type),
     ["rollback", "data", "commit"]);
+});
+
+test("transaction settles an unsent end locally when Execute proves closure while the lane is occupied", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  for (const commits of [false, true]) {
+    const firstEnd = Promise.withResolvers<{ peer: Peer; id: number }>();
+    const execute = Promise.withResolvers<number>();
+    let begun = 0;
+    const b = await f.broker({ request(frame, peer) {
+      const { id } = frame;
+      if (frame.type === "transaction" && frame.op.type === "begin") {
+        peer.send({ type: "transaction", id, outcome: { type: "begun", tx: begun++ ? childTx : rootTx } });
+      } else if (frame.type === "transaction") {
+        assert.deepEqual(frame.op, { type: "commit", tx: rootTx });
+        firstEnd.resolve({ peer, id });
+      } else if (frame.type === "data" && frame.op.type === "execute") {
+        assert.equal(frame.tx, childTx);
+        execute.resolve(id);
+      } else return false;
+      return true;
+    } });
+    const service = await connect(b.tools());
+    const first = service.transact(async () => "done");
+    const { peer, id } = await firstEnd.promise;
+    const reason = new Error("Roll back the second transaction.");
+    const checked = Promise.withResolvers<void>();
+    const second = assert.rejects(service.transact(async tx => {
+      checked.resolve(assert.rejects(tx.execute("UPDATE notes SET n = -1"), { kind: "invalid" }));
+      await execute.promise;
+      if (!commits) throw reason;
+    }), error => commits ? (error as { kind?: string }).kind === "invalid" : error === reason);
+    const executeId = await execute.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    peer.send({ type: "error", id: executeId, kind: "invalid", message: peerSecret });
+    await Promise.all([checked.promise, second]);
+    peer.send({ type: "transaction", id, outcome: { type: "committed" } });
+    assert.equal(await first, "done");
+    await service.listServices();
+    assert.deepEqual(b.frames[0].filter(frame => frame.type === "transaction").map(frame => frame.op.type),
+      ["begin", "commit", "begin"]);
+  }
 });
 
 test("transaction allows Commit settlement beyond the broker root lifetime", { timeout: 5000 }, async t => {

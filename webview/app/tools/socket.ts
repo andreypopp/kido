@@ -430,7 +430,12 @@ export class ToolsSocket {
           ticket.caller = undefined;
           this.#fail(new Error("Service watch allocation is unconfirmed."));
           return;
-        } else if (reply.kind === "invalid" && ticket.executeRoot) ticket.executeRoot.executeRejected = true;
+        } else if (reply.kind === "invalid" && operation.op.type === "execute" && operation.op.tx !== undefined && ticket.executeRoot) {
+          const { tx } = operation.op;
+          const root = ticket.executeRoot;
+          root.executeRejected = true;
+          if (root.ending && this.#roots.get(tx) === root) this.#settleUnsentEnd(tx);
+        }
       } else if (operation.type === "invoke") {
         if (reply.type === "invoke") {
           if (!matchesInvoke(operation.op, reply.outcome)
@@ -503,6 +508,18 @@ export class ToolsSocket {
       if (this.#watches.has(outcome.watch)) throw new Error();
       this.#watches.add(outcome.watch);
     } else if (op.type === "unwatch") this.#watches.delete(op.watch);
+  }
+
+  #settleUnsentEnd(tx: TxHandle) {
+    const index = this.#queue.findIndex(({ ticket: { operation } }) =>
+      operation.type === "transaction" && operation.op.type !== "begin" && operation.op.tx === tx);
+    if (index < 0) return;
+    const ticket = this.#queue[index]!.ticket;
+    this.#queue.splice(index, 1);
+    this.#roots.delete(tx);
+    this.#release(ticket);
+    if (lane(ticket.operation) === "rollback") ticket.caller?.resolve({ type: "rolled_back" });
+    else ticket.caller?.reject(rejection("invalid"));
   }
 
   transaction(op: TxOperation, signal?: AbortSignal): Promise<TxOutcome> {
