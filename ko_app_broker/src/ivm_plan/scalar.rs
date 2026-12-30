@@ -12,6 +12,7 @@ pub const ALIAS: &str = "koapp_ivm";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Affinity {
     Integer,
+    Real,
     Text,
     None,
 }

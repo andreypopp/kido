@@ -13,11 +13,39 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::*;
+use crate::ivm_plan::SourceSpec;
 use crate::storage::{
     Database,
     tests::Project,
     watch::{Peer, Registry},
 };
+
+type Rows = BTreeMap<String, Option<Vec<Scalar>>>;
+
+fn images(changes: &Changes, table: &str) -> (SourceSpec, Rows) {
+    let Changes::Tables(tables) = changes else {
+        panic!("expected images, not a reset");
+    };
+    let TableChanges::Keys {
+        recorded: Some(recorded),
+        keys,
+    } = &tables[table]
+    else {
+        panic!("expected images of {table}");
+    };
+    let rows = keys.iter().filter_map(|(id, change)| match change {
+        RowChange::Changed {
+            after: Image::Row(row),
+            ..
+        } => Some((id.clone(), Some(row.clone()))),
+        RowChange::Changed {
+            after: Image::Absent,
+            ..
+        } => Some((id.clone(), None)),
+        _ => None,
+    });
+    (recorded.spec.clone(), rows.collect())
+}
 
 fn watched_item(project: &Project) -> (Database, Service, Registry, Peer) {
     let (mut db, actor, _) = item(project);
@@ -82,31 +110,33 @@ fn default_capture_drops_images_then_triggers_as_watches_leave() {
         .ok()
         .unwrap()
         .capture
+        .map(|(changes, _)| changes)
     };
-    let (changes, images) = write(
+    let changes = write(
         &mut db,
         &mut registry,
         &format!(r#"INSERT INTO "sales.item" (id, done, amount) VALUES ('{A}', 1, 10)"#),
     )
     .unwrap();
-    assert!(!images.is_empty());
-    registry.commit_projected(changes, images);
+    assert!(!images(&changes, "sales.item").1.is_empty());
+    registry.commit(changes);
     registry.retire_peer(incremental_peer);
-    let (changes, images) = write(
+    let changes = write(
         &mut db,
         &mut registry,
         &format!(r#"UPDATE "sales.item" SET id='{B}'"#),
     )
     .unwrap();
     assert_eq!(
-        changes,
-        Changes::Keys(BTreeMap::from([(
-            "sales.item".into(),
-            BTreeSet::from([A.into(), B.into()])
-        )]))
+        changes.key_sets(),
+        BTreeMap::from([("sales.item".into(), BTreeSet::from([A.into(), B.into()]))])
     );
-    assert!(images.is_empty());
-    registry.commit_projected(changes, images);
+    assert!(matches!(
+        &changes,
+        Changes::Tables(tables)
+            if matches!(tables["sales.item"], TableChanges::Keys { recorded: None, .. })
+    ));
+    registry.commit(changes);
     let Next::Ready(Outcome::Reset { items, .. }) = db
         .store
         .transaction(budget, |tx| {
@@ -139,7 +169,7 @@ fn default_capture_drops_images_then_triggers_as_watches_leave() {
 }
 
 #[test]
-fn projected_capture_orders_images_and_keeps_keys_when_images_exceed_budget() {
+fn projected_capture_orders_images_and_keeps_a_large_value() {
     let project = Project::new();
     let (mut db, actor, mut registry, peer) = watched_item(&project);
     let write = |db: &mut Database, registry: &mut Registry, commands: &[&str]| {
@@ -152,30 +182,28 @@ fn projected_capture_orders_images_and_keeps_keys_when_images_exceed_budget() {
                 .collect::<Vec<_>>(),
         )
     };
-    let (_, changes, projected) = write(&mut db, &mut registry, &[&format!(r#"INSERT INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{A_RAW}',1,10),(2,'{B}',0,20)"#)]).unwrap();
-    let images = &projected["sales.item"];
+    let (_, changes) = write(&mut db, &mut registry, &[&format!(r#"INSERT INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{A_RAW}',1,10),(2,'{B}',0,20)"#)]).unwrap();
+    let (spec, rows) = images(&changes, "sales.item");
     assert_eq!(
-        images
-            .spec
-            .columns
+        spec.columns
             .iter()
             .map(|c| c.name.as_str())
             .collect::<Vec<_>>(),
         ["done", "id"]
     );
     assert_eq!(
-        images.rows[A_RAW],
+        rows[A_RAW],
         Some(vec![Scalar::Boolean(true), Scalar::Text(A_RAW.into())])
     );
-    registry.commit_projected(changes, projected);
-    let (_, changes, projected) = write(&mut db, &mut registry, &[
+    registry.commit(changes);
+    let (_, changes) = write(&mut db, &mut registry, &[
         &format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{B}',0,20) ON CONFLICT(id) DO NOTHING"#),
         &format!(r#"INSERT OR REPLACE INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{B}',1,90)"#),
         &format!(r#"UPDATE "sales.item" SET id='{A}' WHERE id='{B}'"#),
         &format!(r#"UPDATE "sales.item" SET id='{B}',done=0 WHERE id='{A}'"#),
     ]).unwrap();
     assert_eq!(
-        projected["sales.item"].rows,
+        images(&changes, "sales.item").1,
         BTreeMap::from([
             (A.into(), None),
             (A_RAW.into(), None),
@@ -185,7 +213,7 @@ fn projected_capture_orders_images_and_keeps_keys_when_images_exceed_budget() {
             ),
         ])
     );
-    registry.commit_projected(changes, projected);
+    registry.commit(changes);
     db.store
         .transaction(Duration::from_secs(8), |tx| {
             registry
@@ -199,22 +227,22 @@ fn projected_capture_orders_images_and_keeps_keys_when_images_exceed_budget() {
             Ok(())
         })
         .unwrap();
-    let (_, changes, projected) = write(
+    let (_, changes) = write(
         &mut db,
         &mut registry,
         &[r#"UPDATE "sales.item" SET label=NULL"#],
     )
     .unwrap();
     assert_eq!(
-        projected["sales.item"].rows[B],
+        images(&changes, "sales.item").1[B],
         Some(vec![
             Scalar::Boolean(false),
             Scalar::Text(B.into()),
             Scalar::Null
         ])
     );
-    registry.commit_projected(changes, projected);
-    let (_, changes, projected) = write(
+    registry.commit(changes);
+    let (_, changes) = write(
         &mut db,
         &mut registry,
         &[r#"WITH RECURSIVE s(t, i) AS (
@@ -222,14 +250,8 @@ fn projected_capture_orders_images_and_keeps_keys_when_images_exceed_budget() {
     ) UPDATE "sales.item" SET label=(SELECT t FROM s WHERE i=22)"#],
     )
     .unwrap();
-    assert!(projected.is_empty());
-    assert_eq!(
-        changes,
-        Changes::Keys(BTreeMap::from([(
-            "sales.item".into(),
-            BTreeSet::from([B.into()])
-        )]))
-    );
+    let label = images(&changes, "sales.item").1[B].clone().unwrap().pop();
+    assert!(matches!(label, Some(Scalar::Text(text)) if text.len() == 3 << 22));
     db.close().unwrap();
 }
 
@@ -348,11 +370,8 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
             .capture_write(strategy, &actor, &mut registry, &writes)
             .unwrap();
         assert_eq!(
-            changes,
-            Changes::Keys(BTreeMap::from([(
-                "sales.other".into(),
-                BTreeSet::from([B.into()])
-            )]))
+            changes.key_sets(),
+            BTreeMap::from([("sales.other".into(), BTreeSet::from([B.into()]))])
         );
         assert_eq!(layout(&mut db).len(), 6);
         registry.retire_peer(peer);
@@ -364,7 +383,7 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
         let (_, changes) = db
             .capture_write(strategy, &actor, &mut registry, &warm)
             .unwrap();
-        assert_eq!(changes, Changes::Keys(BTreeMap::new()));
+        assert_eq!(changes.key_sets(), BTreeMap::new());
         assert!(layout(&mut db).is_empty());
         db.close().unwrap();
     }
@@ -389,11 +408,11 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
         };
         let (_, changes) = write(&mut db, &mut registry, &[&format!(r#"INSERT INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{A_RAW}',1,10),(2,'{B}',0,20)"#)]).unwrap();
         assert_eq!(
-            changes,
-            Changes::Keys(BTreeMap::from([(
+            changes.key_sets(),
+            BTreeMap::from([(
                 "sales.item".into(),
                 BTreeSet::from([A_RAW.into(), B.into()])
-            )]))
+            )])
         );
         registry.commit(changes);
         let forbidden = [
@@ -443,11 +462,11 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
             [0, 1]
         );
         assert_eq!(
-            changes,
-            Changes::Keys(BTreeMap::from([(
+            changes.key_sets(),
+            BTreeMap::from([(
                 "sales.item".into(),
                 BTreeSet::from([A_RAW.into(), B.into()])
-            )]))
+            )])
         );
         registry.commit(changes);
         let count = db
@@ -775,6 +794,10 @@ fn checks_types_constraints_and_returning() {
         ] {
             assert!(exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount,label) VALUES ('{id}',{done},{amount},{label})"#)).is_err());
         }
+        for amount in [1e20, 9_007_199_254_740_992.0] {
+            let insert = format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{B}',1,?)"#);
+            assert!(execute(tx, &statement(&insert, vec![Scalar::Real(amount)]), Mode::Execute).is_err(), "{amount}");
+        }
         exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{B}',1,-9007199254740991)"#))?;
         assert_eq!(exec(tx, r#"SELECT amount FROM "sales.item""#)?.rows, [vec![Scalar::Integer(-9_007_199_254_740_991)]]);
         exec(tx, r#"DELETE FROM "sales.item""#)?;
@@ -832,11 +855,11 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
         finish_capture(tx)
     }).unwrap();
     assert_eq!(
-        changes,
-        Changes::Keys(BTreeMap::from([(
+        changes.key_sets(),
+        BTreeMap::from([(
             "sales.item".into(),
             BTreeSet::from([A.into(), A_RAW.into(), B.into(), C.into()])
-        )]))
+        )])
     );
     let empty = db
         .store
@@ -845,7 +868,7 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
             finish_capture(tx)
         })
         .unwrap();
-    assert_eq!(empty, Changes::Keys(BTreeMap::new()));
+    assert_eq!(empty.key_sets(), BTreeMap::new());
     db.close().unwrap();
     project.open().close().unwrap();
 }
@@ -866,7 +889,7 @@ fn unfinished_capture_prevents_commit() {
                 [vec![Scalar::Integer(0)]]
             );
             begin_capture(tx)?;
-            assert_eq!(finish_capture(tx)?, Changes::Keys(BTreeMap::new()));
+            assert_eq!(finish_capture(tx)?.key_sets(), BTreeMap::new());
             Ok(())
         })
         .unwrap();
@@ -916,7 +939,7 @@ fn errors_roll_back_batch_partial_fail_and_returning_conversion() {
         db.store
             .transaction(Duration::from_secs(8), |tx| {
                 begin_capture(tx)?;
-                assert_eq!(finish_capture(tx)?, Changes::Keys(BTreeMap::new()));
+                assert_eq!(finish_capture(tx)?.key_sets(), BTreeMap::new());
                 assert_eq!(
                     exec(tx, r#"SELECT id,done FROM "sales.item""#)?.rows,
                     [vec![Scalar::Text(A.into()), Scalar::Boolean(true)]]
@@ -992,9 +1015,9 @@ fn reference_queries_cover_the_four_sales_shapes() {
         exec(tx, &format!(r#"UPDATE "sales.customer" SET region='east',name='Ava' WHERE id='{A}'"#))?;
         exec(tx, &format!(r#"UPDATE "sales.order" SET status='paid',amountCents=40 WHERE id='{B}'"#))?;
         exec(tx, &format!(r#"DELETE FROM "sales.order" WHERE id IN ('{A}','{C}')"#))?;
-        assert_eq!(finish_capture(tx)?, Changes::Keys(BTreeMap::from([
+        assert_eq!(finish_capture(tx)?.key_sets(), BTreeMap::from([
             ("sales.customer".into(),BTreeSet::from([A.into()])), ("sales.order".into(),BTreeSet::from([A.into(),B.into(),C.into()])),
-        ])));
+        ]));
         let [book, statuses, customers, regions]: [QueryResult; 4] = snapshots()?.try_into().unwrap();
         assert_eq!(book.rows, [vec![text(B),text("paid"),text(date)]]);
         assert_eq!(statuses.rows, [vec![text("paid"),n(1),n(40)]]);
@@ -1213,6 +1236,18 @@ fn number_columns_store_finite_reals_only() {
                 assert!(reading(tx, "1", bad).is_err(), "{bad}");
             }
             assert!(reading(tx, "NULL", "NULL").is_err());
+            let real = |sql: &str, value| {
+                execute(
+                    tx,
+                    &statement(sql, vec![Scalar::Real(value)]),
+                    Mode::Execute,
+                )
+            };
+            real(r#"UPDATE "sales.reading" SET x=?"#, 1e20)?;
+            assert_eq!(
+                exec(tx, r#"SELECT x FROM "sales.reading""#)?.rows,
+                [vec![Scalar::Real(1e20)]]
+            );
             execute(
                 tx,
                 &statement(
@@ -1315,12 +1350,11 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
         ),
         insert(7, "1.5", vec![]),
     ] {
-        let (_, changes, projected) = db
+        let (_, changes) = db
             .capture_write_projected(&service, &mut registry, &[write])
             .unwrap();
-        let images = &projected["sales.reading"];
-        let columns = images
-            .spec
+        let (spec, rows) = images(&changes, "sales.reading");
+        let columns = spec
             .columns
             .iter()
             .map(|column| column.name.as_str())
@@ -1335,11 +1369,11 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
             .rows;
         // Debug text tells -0.0 from 0.0 and a real from an integer.
         assert_eq!(
-            format!("{:?}", images.rows[A]),
+            format!("{:?}", rows[A]),
             format!("{:?}", stored.first()),
             "{columns}"
         );
-        registry.commit_projected(changes, projected);
+        registry.commit(changes);
     }
     db.close().unwrap();
 }

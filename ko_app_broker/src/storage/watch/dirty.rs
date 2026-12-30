@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::ivm_plan::{SourceSpec, execute::Row};
 
-use super::{Scalar, incremental::value, projected::Layout};
+use super::{Scalar, TableChanges, incremental::value, projected::Layout};
 
 const MAX_KEYS: usize = 10_000;
 const MAX_KEY_BYTES: usize = 1024 * 1024;
@@ -29,17 +29,20 @@ impl DirtyKeys {
         &mut self,
         sources: &BTreeSet<String>,
         slots: &[SourceSpec],
-        changes: &BTreeMap<String, BTreeSet<String>>,
+        changes: &BTreeMap<String, TableChanges>,
         layouts: &BTreeMap<&str, Layout<'_>>,
         available: usize,
         work: &mut usize,
     ) -> bool {
         let room = available.saturating_add(self.retained_bytes());
-        for (source, ids) in changes
+        for (source, table) in changes
             .iter()
             .filter(|(source, _)| sources.contains(*source))
         {
-            for id in ids {
+            let TableChanges::Keys { keys, .. } = table else {
+                continue;
+            };
+            for id in keys.keys() {
                 if !self.insert(source, id, room.saturating_sub(self.retained_bytes())) {
                     if self.images.is_empty() {
                         return false;
@@ -53,14 +56,14 @@ impl DirtyKeys {
             }
         }
         for (slot, spec) in slots.iter().enumerate() {
-            let Some(ids) = changes.get(&spec.name) else {
+            let Some(TableChanges::Keys { keys, .. }) = changes.get(&spec.name) else {
                 continue;
             };
             let layout = layouts.get(spec.name.as_str()).and_then(|layout| {
                 *work = work.checked_sub(spec.columns.len().saturating_mul(64))?;
                 Some((layout, layout.positions(spec)?))
             });
-            for id in ids {
+            for id in keys.keys() {
                 if let Some(old) = self
                     .images
                     .get_mut(&slot)

@@ -15,9 +15,12 @@ pub(super) use capture::job::{
     CaptureState, CaptureTxn, Observer, PinnedCapture, Plan as CapturePlan, Write, WriteError,
     WriteResult,
 };
+pub(super) use capture::{Allowance, Charge};
 #[cfg(test)]
 pub(super) use capture::{CapturePhase, CaptureStrategy};
-pub use capture::{Changes, begin_capture, finish_capture};
+pub use capture::{
+    Changes, Image, Recorded, RowChange, TableChanges, begin_capture, finish_capture,
+};
 pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{
     Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,

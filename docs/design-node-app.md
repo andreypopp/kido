@@ -2146,9 +2146,10 @@ statement or the batch, is the unit of rollback.
 `ko_app_broker/src/storage/sql/capture.rs` records changes between the
 start and end of capture in the same transaction. Temporary triggers
 record both keys of a move. Recursive triggers also record each row that
-SQLite deletes to resolve a replacement conflict. Capture counts
-mutations, not distinct keys. After 10,000 mutations, discard the list
-and request a reset. Storage refuses to commit with capture still
+SQLite deletes to resolve a replacement conflict. The transactional
+log below discards its list after 10,000 mutations and requests a
+reset. The Rust recorder has no such count; memory limits it. Storage
+refuses to commit with capture still
 active, even if the statement changed no rows. The caller must not
 publish changes until the outer commit succeeds. The triggers cover
 only their own connection. Each connection that runs service SQL has
@@ -2195,8 +2196,8 @@ size error, discards the data and aborts the transaction. Code that
 needs savepoints must use the transactional log.
 
 A transaction across tool calls keeps one recording for all its
-statements, also when the services differ. The limits for mutations
-and copied values apply to the whole transaction. Between statements
+statements, also when the services differ. Its memory charge covers
+the whole transaction. Between statements
 the recording is not active. The first captured statement selects the
 columns to collect. They do not change until the transaction ends. If
 a watch that opens later needs another column, the registry reads the
@@ -2208,19 +2209,31 @@ first write. If a watch opens after that write, the commit invalidates
 the views. The watch started from a snapshot without the write and
 thus cannot miss it.
 
-The key-only callback records raw old and new IDs. The projected
-callback also collects the columns that active incremental queries
-need. It processes events in trigger order. A delete records absence.
-An update first records absence for the old ID and then records the new
-values, even if the ID did not change. The last event for an ID gives
-its final state because the verified service schema permits no other
-triggers or foreign key actions that can change that row. If this
-condition changes, read the final rows from SQLite instead. An absent
-row differs from a row with null fields and from an unknown result.
-If the columns exceed SQLite's function argument limit, keep only keys
-for that source. If the projected values exceed the 8 MiB capture budget,
-discard all projected values for the batch. Keep the complete set of
-changed keys and read the missing rows from SQLite. See
+The callback gets the old and new IDs and the columns that active
+incremental queries need. It processes events in trigger order and
+keeps one entry per ID. The first event for an ID gives the row before
+the transaction, and the last one gives the final row. This is exact
+because the recording starts before the first write, and because the
+verified service schema permits no other triggers or foreign key
+actions that can change that row. If this condition changes, read the
+final rows from SQLite instead. An update that changes the ID is a
+deletion of the old row and an insertion of the new one.
+
+Each of the two images is a row, a known absence or unknown. An absent
+row differs from a row with null fields. A value that does not fit the
+column kind makes its image unknown. The triggers pass the old values
+only for a source with a plan that needs them; no plan does so yet.
+Without them, the image before an update or a deletion is unknown. With
+them, an update that leaves all recorded columns as they were marks
+the ID as unchanged. If the old and new columns together exceed
+SQLite's function argument limit, record only the new ones. If the new
+ones alone exceed it, keep only keys for that source.
+
+A recording charges its keys and images to the memory that it shares
+with the watches. If the charge is refused, discard all images of the
+recording first. Then discard the keys of the largest table and report
+that all of its rows can have changed. The other tables keep their
+keys. A shortage of memory never fails the write. See
 [Shared query watches](design-ivm-registry.md) for the plan selection
 and recovery rules.
 

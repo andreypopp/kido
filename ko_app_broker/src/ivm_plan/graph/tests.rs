@@ -1,0 +1,1125 @@
+// Test data is computed with constants, which cannot overflow.
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use rusqlite::{Connection, params_from_iter, types};
+
+use super::super::Executable as Old;
+use super::Executable as New;
+use crate::ivm::BatchMode;
+use crate::ivm_plan::execute::{Change, Edits, Key, Limits, Real, Row, Value};
+use crate::ivm_plan::{ColumnSpec, Kind, Source, SourceSpec};
+
+pub(super) const TABLES: [&str; 3] = ["sales.order", "sales.customer", "sales.reading"];
+
+pub(super) fn specs() -> [SourceSpec; 3] {
+    use Kind::*;
+    let spec = |name: &str, columns: &[(&str, Kind, bool)]| SourceSpec {
+        name: name.into(),
+        primary_key: 0,
+        columns: columns
+            .iter()
+            .map(|&(name, kind, nullable)| ColumnSpec {
+                name: name.into(),
+                kind,
+                nullable,
+            })
+            .collect(),
+    };
+    [
+        spec(
+            TABLES[0],
+            &[
+                ("id", Text, false),
+                ("customerId", Text, true),
+                ("amountCents", Integer, true),
+                ("status", Text, false),
+                ("done", Bool, false),
+                ("dueAt", Text, true),
+            ],
+        ),
+        spec(
+            TABLES[1],
+            &[
+                ("id", Text, false),
+                ("region", Text, false),
+                ("name", Text, false),
+                ("score", Real, true),
+            ],
+        ),
+        spec(
+            TABLES[2],
+            &[("id", Text, false), ("tag", Text, false), ("x", Real, true)],
+        ),
+    ]
+}
+
+fn real(value: f64) -> Value {
+    Value::Real(Real::new(value).unwrap())
+}
+
+pub(super) fn text(value: impl AsRef<str>) -> Value {
+    Value::Text(value.as_ref().into())
+}
+
+/// The rows of both tables by id.
+pub(super) type Data = [BTreeMap<Rc<str>, Row>; 3];
+/// The table and id of each changed row.
+pub(super) type Dirty = BTreeSet<(usize, Rc<str>)>;
+
+pub(super) fn put(data: &mut Data, dirty: &mut Dirty, table: usize, row: Vec<Value>) {
+    let Some(Value::Text(id)) = row.first().cloned() else {
+        panic!("a row starts with its id");
+    };
+    dirty.insert((table, id.clone()));
+    data[table].insert(id, row.into());
+}
+
+pub(super) fn remove(data: &mut Data, dirty: &mut Dirty, table: usize, id: &str) {
+    dirty.insert((table, id.into()));
+    data[table].remove(id);
+}
+
+/// The changes of the dirty rows, or all rows, for each input of a plan.
+pub(super) fn changes(inputs: &[Source], data: &Data, dirty: Option<&Dirty>) -> Vec<Change> {
+    let mut changes = Vec::new();
+    for (slot, input) in inputs.iter().enumerate() {
+        let project = |row: &Row| -> Row {
+            input
+                .required
+                .iter()
+                .map(|&column| row[column].clone())
+                .collect()
+        };
+        let change = |id: &Rc<str>, current: Option<&Row>| Change {
+            source: slot,
+            id: id.clone(),
+            current: current.map(project),
+        };
+        match dirty {
+            None => changes.extend(
+                data[input.schema]
+                    .iter()
+                    .map(|(id, row)| change(id, Some(row))),
+            ),
+            Some(dirty) => changes.extend(
+                dirty
+                    .iter()
+                    .filter(|(table, _)| *table == input.schema)
+                    .map(|(_, id)| change(id, data[input.schema].get(id))),
+            ),
+        }
+    }
+    changes
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+    }
+
+    fn order(&mut self, id: String, customers: u64) -> Vec<Value> {
+        let nullable = |value: Value, draw: u64| if draw == 0 { Value::Null } else { value };
+        let customer = text(format!("c{}", self.below(customers + 1)));
+        let amount = Value::Integer(self.below(14) as i64 - 4);
+        let due = text(format!("d{}", self.below(4)));
+        vec![
+            text(id),
+            nullable(customer, self.below(6)),
+            nullable(amount, self.below(6)),
+            text(["a", "b", "c"][self.below(3) as usize]),
+            Value::Bool(self.below(2) == 0),
+            nullable(due, self.below(4)),
+        ]
+    }
+
+    fn customer(&mut self, id: String) -> Vec<Value> {
+        vec![
+            text(id),
+            text(["north", "south", "west"][self.below(3) as usize]),
+            text(format!("n{}", self.below(4))),
+            self.half(),
+        ]
+    }
+
+    /// NULL or a multiple of one half, so that every sum is exact.
+    fn half(&mut self) -> Value {
+        match self.below(9) {
+            0 | 1 => Value::Null,
+            n => real((n as f64 - 4.0) / 2.0),
+        }
+    }
+
+    fn reading(&mut self, id: String) -> Vec<Value> {
+        vec![
+            text(id),
+            text(["p", "q"][self.below(2) as usize]),
+            self.half(),
+        ]
+    }
+}
+
+/// The data after each step, with the rows that the step changed. The first
+/// entry is the seed.
+fn trace(seed: u64, orders: u64, customers: u64, steps: usize, edits: u64) -> Vec<(Data, Dirty)> {
+    let mut random = Random(seed);
+    let mut data = Data::default();
+    let mut dirty = Dirty::new();
+    for n in 0..orders * 2 / 3 {
+        let row = random.order(format!("o{n:04}"), customers);
+        put(&mut data, &mut dirty, 0, row);
+    }
+    for n in 0..customers {
+        let row = random.customer(format!("c{n}"));
+        put(&mut data, &mut dirty, 1, row);
+    }
+    for n in 0..customers {
+        let row = random.reading(format!("r{n}"));
+        put(&mut data, &mut dirty, 2, row);
+    }
+    let mut states = vec![(data.clone(), dirty.clone())];
+    for step in 0..steps {
+        dirty.clear();
+        if step % 11 == 10 {
+            // Every group leaves; the next steps bring some back.
+            for id in data[0].keys().cloned().collect::<Vec<_>>() {
+                remove(&mut data, &mut dirty, 0, &id);
+            }
+        } else {
+            for _ in 0..=random.below(edits) {
+                let id = format!("o{:04}", random.below(orders));
+                match random.below(8) {
+                    0 => remove(&mut data, &mut dirty, 0, &id),
+                    1 => {
+                        // A key move.
+                        let to = format!("o{:04}", random.below(orders));
+                        if let Some(row) = data[0].get(id.as_str()).cloned() {
+                            let mut row = row.to_vec();
+                            row[0] = text(&to);
+                            remove(&mut data, &mut dirty, 0, &id);
+                            put(&mut data, &mut dirty, 0, row);
+                        }
+                    }
+                    2 => {
+                        let id = format!("c{}", random.below(customers));
+                        if random.below(4) == 0 {
+                            remove(&mut data, &mut dirty, 1, &id);
+                        } else {
+                            let row = random.customer(id);
+                            put(&mut data, &mut dirty, 1, row);
+                        }
+                    }
+                    _ => {
+                        let row = random.order(id, customers);
+                        put(&mut data, &mut dirty, 0, row);
+                    }
+                }
+            }
+        }
+        for _ in 0..random.below(3) {
+            let id = format!("r{}", random.below(customers + 2));
+            if random.below(4) == 0 {
+                remove(&mut data, &mut dirty, 2, &id);
+            } else {
+                let row = random.reading(id);
+                put(&mut data, &mut dirty, 2, row);
+            }
+        }
+        states.push((data.clone(), dirty.clone()));
+    }
+    states
+}
+
+fn sqlite(value: &Value) -> types::Value {
+    match value {
+        Value::Null => types::Value::Null,
+        Value::Bool(value) => types::Value::Integer(i64::from(*value)),
+        Value::Integer(n) => types::Value::Integer(*n),
+        Value::Real(value) => types::Value::Real(value.get()),
+        Value::Text(text) => types::Value::Text(text.to_string()),
+    }
+}
+
+fn database(data: &Data) -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        r#"
+        CREATE TABLE "sales.order" (id TEXT PRIMARY KEY, customerId TEXT, amountCents INTEGER,
+            status TEXT, done INTEGER, dueAt TEXT) STRICT;
+        CREATE TABLE "sales.customer" (id TEXT PRIMARY KEY, region TEXT, name TEXT,
+            score REAL) STRICT;
+        CREATE TABLE "sales.reading" (id TEXT PRIMARY KEY, tag TEXT, x REAL) STRICT;
+        "#,
+    )
+    .unwrap();
+    for (table, rows) in TABLES.iter().zip(data) {
+        for row in rows.values() {
+            let marks = vec!["?"; row.len()].join(",");
+            db.prepare_cached(&format!("INSERT INTO \"{table}\" VALUES ({marks})"))
+                .unwrap()
+                .execute(params_from_iter(row.iter().map(sqlite)))
+                .unwrap();
+        }
+    }
+    db
+}
+
+fn assert_sqlite(db: &Connection, sql: &str, params: &[Value], rows: &[(Key, Row)]) {
+    let mut statement = db.prepare_cached(sql).unwrap();
+    let width = statement.column_count();
+    // SQLite numbers `$n` by appearance, the planner by `n`.
+    for at in 1..=statement.parameter_count() {
+        let named = statement
+            .parameter_name(at)
+            .and_then(|name| name.strip_prefix('$'))
+            .map(|number| number.parse().unwrap());
+        let value = &params[named.unwrap_or(at) - 1];
+        statement.raw_bind_parameter(at, sqlite(value)).unwrap();
+    }
+    let mut result = statement.raw_query();
+    let mut expected: Vec<Vec<types::Value>> = Vec::new();
+    while let Some(row) = result.next().unwrap() {
+        expected.push((0..width).map(|at| row.get(at).unwrap()).collect());
+    }
+    let actual: Vec<Vec<_>> = rows
+        .iter()
+        .map(|(_, row)| row.iter().map(sqlite).collect())
+        .collect();
+    assert_eq!(actual, expected, "{sql} {params:?}");
+}
+
+#[derive(Default)]
+struct Seen {
+    queries: usize,
+    steps: usize,
+    errors: BTreeSet<&'static str>,
+}
+
+fn name(error: crate::ivm::Error) -> &'static str {
+    use crate::ivm::Error::*;
+    match error {
+        Overflow => "overflow",
+        Underflow => "underflow",
+        InvalidValue => "value",
+        InvalidOrderKey => "order",
+        InvalidGroupKey => "group",
+        WorkLimit => "work",
+    }
+}
+
+/// Runs both executors over the trace. Every result must be equal. With
+/// databases, the rows must also be those of SQLite.
+fn compare(
+    sql: &str,
+    params: &[Value],
+    limits: Limits,
+    states: &[(Data, Dirty)],
+    oracle: Option<&[Connection]>,
+    mode: BatchMode,
+    seen: &mut Seen,
+) {
+    let context = || format!("{sql} {params:?} {limits:?} {mode:?}");
+    let old = Old::compile(sql, params, &specs(), limits);
+    let new = New::compile(sql, params, &specs(), limits);
+    let (Some(old), Some(new)) = (old.as_ref(), new.as_ref()) else {
+        assert_eq!(old.is_some(), new.is_some(), "{}", context());
+        return;
+    };
+    assert_eq!(old.inputs(), new.inputs(), "{}", context());
+    assert_eq!(old.columns(), new.columns(), "{}", context());
+    assert_eq!(new.approximate(), old.approximate(), "{}", context());
+    let (old, new) = (
+        Old::compile(sql, params, &specs(), limits).unwrap(),
+        New::compile(sql, params, &specs(), limits).unwrap(),
+    );
+    let inputs = old.inputs().to_vec();
+    let Some((first, rest)) = states.split_first() else {
+        return;
+    };
+    seen.queries += 1;
+    let seeds = changes(&inputs, &first.0, None).into_iter().map(Ok);
+    let old = old.seed(seeds);
+    let new = new.seed(changes(&inputs, &first.0, None).into_iter().map(Ok));
+    let (mut old, mut new) = match (old, new) {
+        (Ok(old), Ok(new)) => (old, new),
+        (old, new) => {
+            assert_eq!(old.err(), new.as_ref().err().copied(), "{}", context());
+            seen.errors.insert(name(new.unwrap_err()));
+            return;
+        }
+    };
+    let rows = |rows: &mut dyn Iterator<Item = (Key, &Row)>| -> Vec<(Key, Row)> {
+        rows.map(|(key, row)| (key, row.clone())).collect()
+    };
+    for (at, state) in std::iter::once(first).chain(rest).enumerate() {
+        if at > 0 {
+            let step = |dirty| changes(&inputs, &state.0, Some(dirty)).into_iter().map(Ok);
+            let left: Result<(_, Edits), _> = old.step_with_mode(step(&state.1), mode);
+            let right = new.step_with_mode(step(&state.1), mode);
+            match (left, right) {
+                (Ok((next_old, left)), Ok((next_new, right))) => {
+                    assert_eq!(left, right, "{} step {at}", context());
+                    old = next_old;
+                    new = next_new;
+                }
+                (left, right) => {
+                    let right = right.err();
+                    assert_eq!(left.err(), right, "{} step {at}", context());
+                    seen.errors.insert(name(right.unwrap()));
+                    return;
+                }
+            }
+            seen.steps += 1;
+        }
+        let expected = rows(&mut old.rows());
+        let actual = rows(&mut new.rows());
+        assert_eq!(actual, expected, "{} step {at}", context());
+        assert_eq!(
+            new.retained_bytes(),
+            old.retained_bytes(),
+            "{} step {at}",
+            context()
+        );
+        if let Some(databases) = oracle {
+            assert_sqlite(&databases[at], sql, params, &actual);
+        }
+    }
+}
+
+/// The accepted statements of the resolver's table, with a value for each
+/// parameter.
+fn listed() -> Vec<(&'static str, Vec<Value>)> {
+    let int = Value::Integer;
+    let mut statements = vec![
+        (r#"SELECT id FROM "sales.order" ORDER BY id"#, vec![]),
+        (r#"select * from "sales.customer" order by ID desc"#, vec![]),
+        (
+            r#"SELECT o.* FROM "sales.order" AS o WHERE o.status='a' AND amountCents>=2 ORDER BY dueAt NULLS LAST, id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE done=true OR status IN ('a',NULL) ORDER BY id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT o.id, c.name FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id WHERE c.region IS NOT NULL AND o.status!='c' ORDER BY o.id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON c.id=o.customerId WHERE c.region IS NULL AND o.status<'c' ORDER BY o.id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id LEFT OUTER JOIN "sales.order" AS p ON p.id=o.id ORDER BY o.id, c.id, p.id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT status, count(*), count(amountCents) AS n, sum(amountCents) AS total, min(dueAt), max(dueAt) AS last_due FROM "sales.order" GROUP BY status HAVING sum(amountCents)>1 AND min(amountCents)<=9 ORDER BY count(amountCents) DESC, status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT count(*) AS n FROM "sales.order" HAVING n>0"#,
+            vec![],
+        ),
+        (
+            r#"SELECT c.region, sum(o.amountCents) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+            vec![],
+        ),
+        (
+            r#"SELECT DISTINCT status FROM "sales.order" ORDER BY status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT DISTINCT status FROM "sales.order" GROUP BY status ORDER BY status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT status FROM "sales.order" ORDER BY dueAt, id LIMIT 3"#,
+            vec![],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" ORDER BY id LIMIT ? OFFSET ?"#,
+            vec![int(3), int(2)],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" ORDER BY id LIMIT ?, ?"#,
+            vec![int(2), int(3)],
+        ),
+        (
+            r#"SELECT status, count(*) FROM "sales.order" WHERE done=? AND amountCents>? GROUP BY status HAVING count(*)>? OR status=? ORDER BY status LIMIT ?"#,
+            vec![Value::Bool(true), int(1), int(1), text("a"), int(2)],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE status=$2 AND amountCents>$1 AND dueAt<$2 ORDER BY id LIMIT $3 OFFSET $1"#,
+            vec![int(1), text("c"), int(4)],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE status=? ORDER BY id"#,
+            vec![Value::Null],
+        ),
+        (
+            r#"SELECT count(*), sum(amountCents) FROM "sales.order""#,
+            vec![],
+        ),
+        (r#"SELECT max(amountCents) FROM "sales.order""#, vec![]),
+        (
+            r#"SELECT c.region, o.status, count(*) AS n FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region, o.status ORDER BY n DESC, c.region, o.status LIMIT 4"#,
+            vec![],
+        ),
+    ];
+    statements.extend(reals());
+    statements.extend(averages());
+    statements
+}
+
+/// Statements over the columns of real numbers, with the new ones of the
+/// resolver's table.
+fn reals() -> Vec<(&'static str, Vec<Value>)> {
+    let int = Value::Integer;
+    vec![
+        (
+            r#"SELECT id FROM "sales.reading" WHERE x>1.5 AND x<=? ORDER BY x, id"#,
+            vec![real(2.0)],
+        ),
+        (
+            r#"SELECT id FROM "sales.reading" WHERE x IS NULL OR x IN (-2e0,?,NULL) ORDER BY id"#,
+            vec![Value::Null],
+        ),
+        (
+            r#"SELECT x, count(*) FROM "sales.reading" GROUP BY x ORDER BY x"#,
+            vec![],
+        ),
+        (
+            r#"SELECT DISTINCT x FROM "sales.reading" ORDER BY x"#,
+            vec![],
+        ),
+        (
+            r#"SELECT tag, min(x), max(x) AS high FROM "sales.reading" GROUP BY tag HAVING max(x)>-2.5 ORDER BY tag"#,
+            vec![],
+        ),
+        (
+            r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.x=b.x ORDER BY a.id,b.id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT id, score FROM "sales.customer" WHERE score>0 ORDER BY score DESC, id"#,
+            vec![],
+        ),
+        (
+            r#"SELECT id FROM "sales.customer" WHERE score<0.5 OR score=? ORDER BY id"#,
+            vec![int(1)],
+        ),
+        (
+            r#"SELECT id FROM "sales.customer" WHERE score=? ORDER BY id"#,
+            vec![real(1.0)],
+        ),
+        (
+            r#"SELECT id FROM "sales.order" WHERE amountCents>=? AND amountCents<4.5 ORDER BY id"#,
+            vec![real(1.0)],
+        ),
+        (
+            r#"SELECT score, count(*) AS n FROM "sales.customer" GROUP BY score ORDER BY score NULLS LAST"#,
+            vec![],
+        ),
+        (r#"SELECT sum(score) FROM "sales.customer""#, vec![]),
+        (
+            r#"SELECT region, sum(score) FROM "sales.customer" GROUP BY region ORDER BY region"#,
+            vec![],
+        ),
+        (
+            r#"SELECT region, sum(score) AS s, count(score), count(*) FROM "sales.customer" GROUP BY region HAVING sum(score)>0 ORDER BY s, region"#,
+            vec![],
+        ),
+        (
+            r#"SELECT region, sum(score) FROM "sales.customer" GROUP BY region HAVING sum(score)<=? ORDER BY sum(score) DESC, region LIMIT 2"#,
+            vec![real(0.5)],
+        ),
+        (
+            r#"SELECT c.region, sum(c.score) AS s, sum(o.amountCents) AS t, count(*) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region ORDER BY s DESC, c.region"#,
+            vec![],
+        ),
+        (
+            r#"SELECT o.status, sum(c.score) FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY o.status ORDER BY o.status"#,
+            vec![],
+        ),
+    ]
+}
+
+/// `avg` and `total` of integer and real columns.
+fn averages() -> Vec<(&'static str, Vec<Value>)> {
+    vec![
+        (r#"SELECT avg(amountCents) FROM "sales.order""#, vec![]),
+        (r#"SELECT total(amountCents) FROM "sales.order""#, vec![]),
+        (r#"SELECT avg(score) FROM "sales.customer""#, vec![]),
+        (r#"SELECT total(score) FROM "sales.customer""#, vec![]),
+        (
+            r#"SELECT status, avg(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT status, total(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT region, avg(score) FROM "sales.customer" GROUP BY region ORDER BY region"#,
+            vec![],
+        ),
+        (
+            r#"SELECT tag, total(x) FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+            vec![],
+        ),
+        (
+            r#"SELECT status, avg(amountCents), total(amountCents), count(amountCents), sum(amountCents), min(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT avg(score), total(score), count(score), sum(score), min(score) FROM "sales.customer""#,
+            vec![],
+        ),
+        (
+            r#"SELECT status FROM "sales.order" GROUP BY status HAVING avg(amountCents)>0.5 AND total(amountCents)<>3 ORDER BY total(amountCents), avg(amountCents) DESC, status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT tag, count(*) FROM "sales.reading" GROUP BY tag HAVING avg(x)>=?  ORDER BY avg(x), total(x), tag"#,
+            vec![real(-0.25)],
+        ),
+        (
+            r#"SELECT c.region, avg(o.amountCents), total(o.amountCents), avg(c.score), total(c.score) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+            vec![],
+        ),
+        (
+            r#"SELECT o.status, avg(c.score), total(c.score) FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY o.status ORDER BY o.status"#,
+            vec![],
+        ),
+        (
+            r#"SELECT region, avg(score) AS a FROM "sales.customer" GROUP BY region ORDER BY a, region LIMIT 2"#,
+            vec![],
+        ),
+        (
+            r#"SELECT status, total(amountCents) AS t FROM "sales.order" GROUP BY status ORDER BY t DESC, status LIMIT 1, 1"#,
+            vec![],
+        ),
+        (
+            r#"SELECT tag, avg(x) AS a, total(x) AS t FROM "sales.reading" GROUP BY tag HAVING AVG(x)>0 AND Total(x)<>1.5 ORDER BY total(x), a, tag"#,
+            vec![],
+        ),
+        (
+            r#"SELECT avg(amountCents), total(amountCents) FROM "sales.order""#,
+            vec![],
+        ),
+    ]
+}
+
+/// The clauses over the real column.
+fn generated_reals(mut run: impl FnMut(&str, Vec<Value>)) {
+    let selects = [
+        "c.score",
+        "c.id, c.score",
+        "DISTINCT c.score",
+        "c.score, count(*) AS n",
+        "c.region, sum(c.score) AS s",
+        "c.region, sum(c.score) AS s, count(c.score), sum(o.amountCents) AS t",
+        "c.region, min(c.score), max(c.score) AS s",
+        "sum(c.score) AS s",
+        "c.region, avg(c.score) AS s",
+        "c.region, total(o.amountCents) AS s, avg(c.score)",
+    ];
+    let sources = [
+        r#""sales.customer" AS c"#,
+        r#""sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id"#,
+        r#""sales.order" AS o LEFT JOIN "sales.customer" AS c ON c.id=o.customerId"#,
+    ];
+    let wheres = [
+        ("", vec![]),
+        (" WHERE c.score>0", vec![]),
+        (" WHERE c.score>=-0.5 OR c.score IS NULL", vec![]),
+        (" WHERE c.score IN (1.0,?)", vec![Value::Integer(0)]),
+        (" WHERE c.score=?", vec![real(0.5)]),
+    ];
+    let groups = ["", " GROUP BY c.region", " GROUP BY c.score"];
+    let havings = [
+        ("", vec![]),
+        (" HAVING sum(c.score)>0", vec![]),
+        (" HAVING sum(c.score)>?", vec![real(-0.5)]),
+        (" HAVING avg(c.score)>0", vec![]),
+    ];
+    let orders = [
+        "",
+        " ORDER BY c.score",
+        " ORDER BY c.id",
+        " ORDER BY c.score, c.id",
+        " ORDER BY c.score, o.id, c.id",
+        " ORDER BY o.id, c.id",
+        " ORDER BY c.region",
+        " ORDER BY s DESC, c.region",
+        " ORDER BY sum(c.score), c.region",
+    ];
+    let limits = [("", vec![]), (" LIMIT 1, 2", vec![])];
+    for select in selects {
+        for from in sources {
+            for (filter, first) in &wheres {
+                for group in groups {
+                    for (having, second) in &havings {
+                        for order in orders {
+                            for (limit, third) in &limits {
+                                let third: &Vec<Value> = third;
+                                run(
+                                    &format!(
+                                        "SELECT {select} FROM {from}{filter}{group}{having}{order}{limit}"
+                                    ),
+                                    [&first[..], second, third].concat(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The clauses of the planner's generated test.
+fn generated(mut run: impl FnMut(&str, Vec<Value>)) {
+    let selects = [
+        "*",
+        "o.*",
+        "o.id",
+        "o.status, count(*) AS n",
+        "o.status, sum(o.amountCents) AS t, min(o.id)",
+        "count(*)",
+        "DISTINCT o.status",
+        "o.status AS id",
+        "o.id AS x, o.status AS X",
+        "max(o.id), count(o.amountCents)",
+        "c.region, count(*) AS n",
+        "c.*, o.id AS k",
+    ];
+    let sources = [
+        r#""sales.order" AS o"#,
+        r#""sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id"#,
+        r#""sales.order" AS o LEFT JOIN "sales.customer" AS c ON c.id=o.customerId"#,
+        r#""sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id LEFT OUTER JOIN "sales.order" AS p ON p.id=o.id"#,
+    ];
+    let wheres = [
+        ("", vec![]),
+        (" WHERE o.status=?", vec![text("a")]),
+        (
+            " WHERE o.amountCents>1 AND o.status IN ('a','b',NULL)",
+            vec![],
+        ),
+        (
+            " WHERE (o.status='a' OR c.region IS NULL) AND o.amountCents<9",
+            vec![],
+        ),
+        (" WHERE status<'c' AND o.id IS NOT NULL", vec![]),
+    ];
+    let groups = [
+        "",
+        " GROUP BY o.status",
+        " GROUP BY c.region, o.status",
+        " GROUP BY status",
+    ];
+    let havings = [
+        ("", vec![]),
+        (" HAVING count(*)>?", vec![Value::Integer(1)]),
+        (" HAVING n>1 AND status='a'", vec![]),
+        (" HAVING sum(o.amountCents)>6 OR max(o.id) IS NULL", vec![]),
+    ];
+    let orders = [
+        "",
+        " ORDER BY o.id",
+        " ORDER BY o.id, c.id, p.id",
+        " ORDER BY o.status, c.region",
+        " ORDER BY n DESC NULLS LAST, o.status",
+        " ORDER BY sum(o.amountCents), c.region, o.status",
+        " ORDER BY id",
+    ];
+    let limits = [
+        ("", vec![]),
+        (" LIMIT ?, ?", vec![Value::Integer(1), Value::Integer(2)]),
+    ];
+    for select in selects {
+        for from in sources {
+            for (filter, first) in &wheres {
+                for group in groups {
+                    for (having, second) in &havings {
+                        for order in orders {
+                            for (limit, third) in &limits {
+                                run(
+                                    &format!(
+                                        "SELECT {select} FROM {from}{filter}{group}{having}{order}{limit}"
+                                    ),
+                                    [&first[..], second, third].concat(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const MODES: [BatchMode; 2] = [BatchMode::Tree, BatchMode::Sorted];
+
+#[test]
+fn listed_statements_step_as_the_old_executor_and_sqlite() {
+    let mut seen = Seen::default();
+    for (seed, orders, customers, steps, edits) in
+        [(1, 12, 4, 60, 6), (2, 6, 2, 60, 3), (3, 300, 20, 12, 250)]
+    {
+        let states = trace(seed, orders, customers, steps, edits);
+        let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
+        for (sql, params) in listed() {
+            for mode in MODES {
+                compare(
+                    sql,
+                    &params,
+                    Limits::default(),
+                    &states,
+                    Some(&databases),
+                    mode,
+                    &mut seen,
+                );
+            }
+        }
+    }
+    assert!(
+        seen.queries > 100 && seen.errors.is_empty(),
+        "{:?}",
+        seen.errors
+    );
+}
+
+#[test]
+fn generated_statements_step_as_the_old_executor_and_sqlite() {
+    let states = trace(4, 10, 3, 14, 5);
+    let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
+    let mut seen = Seen::default();
+    let mut at = 0;
+    generated(|sql, params| {
+        compare(
+            sql,
+            &params,
+            Limits::default(),
+            &states,
+            Some(&databases),
+            MODES[at % 2],
+            &mut seen,
+        );
+        at += 1;
+    });
+    assert!(
+        seen.queries > 1000 && seen.errors.is_empty(),
+        "{}",
+        seen.queries
+    );
+}
+
+#[test]
+fn limits_stop_both_executors_at_the_same_point() {
+    let states = trace(5, 16, 4, 12, 8);
+    let mut seen = Seen::default();
+    let sizes: Vec<usize> = std::iter::successors(Some(64usize), |n| Some(n + n / 6 + 1))
+        .take_while(|&n| n < 200_000)
+        .collect();
+    let counts = [0, 1, 2, 3, 5, 8, 13, 21, 40];
+    let mut variants = Vec::new();
+    for &n in &sizes {
+        let limits = Limits::default();
+        variants.push(Limits {
+            scratch_bytes: n,
+            ..limits
+        });
+        variants.push(Limits {
+            retained_bytes: n,
+            ..limits
+        });
+        variants.push(Limits {
+            result_bytes: n / 16,
+            ..limits
+        });
+    }
+    for n in counts {
+        let limits = Limits::default();
+        variants.push(Limits {
+            input_rows: n,
+            ..limits
+        });
+        variants.push(Limits {
+            max_pairs: n,
+            ..limits
+        });
+        variants.push(Limits {
+            result_rows: n,
+            ..limits
+        });
+        variants.push(Limits {
+            result_cells: n * 3,
+            ..limits
+        });
+    }
+    for (sql, params) in listed() {
+        for &limits in &variants {
+            for mode in MODES {
+                compare(sql, &params, limits, &states, None, mode, &mut seen);
+            }
+        }
+    }
+    assert!(seen.errors.contains("work"), "{:?}", seen.errors);
+    assert!(seen.steps > 1000, "{}", seen.steps);
+}
+
+#[test]
+fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
+    use crate::ivm_plan::logical::{Metric, Node, Plan, Sink};
+    use crate::ivm_plan::{JoinKind, Predicate};
+
+    let plan = |nodes: Vec<Node>| Plan {
+        sources: (0..3)
+            .map(|_| Source {
+                schema: 0,
+                required: vec![0, 1],
+            })
+            .collect(),
+        nodes,
+        sink: Sink {
+            names: vec!["id".into()],
+            order: Vec::new(),
+            window: None,
+        },
+    };
+    let scan = |source| Node::Scan { source };
+    let filter = |input| Node::Filter {
+        input,
+        predicate: Predicate::And(Vec::new()),
+    };
+    let join = |kind, left, right| Node::Join {
+        kind,
+        left,
+        right,
+        left_key: 0,
+        right_key: 0,
+    };
+    let aggregate = |input| Node::Aggregate {
+        input,
+        keys: vec![0],
+        metrics: vec![Metric::Count(0)],
+    };
+    let map = |input| Node::Map {
+        input,
+        columns: vec![0],
+    };
+    let distinct = |input| Node::Distinct { input };
+    use JoinKind::{Inner, Left};
+    let accepted = [
+        vec![scan(0), filter(0), map(1)],
+        vec![scan(0), filter(0), scan(1), join(Inner, 1, 2), map(3)],
+        vec![scan(0), scan(1), join(Left, 0, 1), filter(2), map(3)],
+        vec![scan(0), aggregate(0), filter(1), map(2)],
+        vec![scan(0), map(0), distinct(1)],
+    ];
+    for nodes in accepted {
+        let plan = plan(nodes);
+        assert!(super::compile::runs(&plan), "{:?}", plan.nodes);
+    }
+    let refused = [
+        // A filter below a LEFT JOIN.
+        vec![scan(0), filter(0), scan(1), join(Left, 1, 2), map(3)],
+        // A map before a join.
+        vec![scan(0), map(0), scan(1), join(Inner, 1, 2), map(3)],
+        // A second aggregate, and a second DISTINCT.
+        vec![scan(0), aggregate(0), aggregate(1), map(2)],
+        vec![scan(0), map(0), distinct(1), distinct(2)],
+        // An aggregate after a DISTINCT.
+        vec![scan(0), distinct(0), aggregate(1), map(2)],
+        // A filter after the final map or after DISTINCT.
+        vec![scan(0), map(0), filter(1)],
+        vec![scan(0), distinct(0), filter(1)],
+        // A result that is not used, and one that is used twice.
+        vec![scan(0), filter(0), map(0)],
+        vec![scan(0), join(Inner, 0, 0), map(1)],
+    ];
+    for nodes in refused {
+        let plan = plan(nodes);
+        assert!(!super::compile::runs(&plan), "{:?}", plan.nodes);
+    }
+}
+
+#[test]
+fn generated_real_statements_step_as_the_old_executor_and_sqlite() {
+    let states = trace(6, 10, 4, 14, 5);
+    let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
+    let mut seen = Seen::default();
+    let mut at = 0;
+    generated_reals(|sql, params| {
+        compare(
+            sql,
+            &params,
+            Limits::default(),
+            &states,
+            Some(&databases),
+            MODES[at % 2],
+            &mut seen,
+        );
+        at += 1;
+    });
+    assert!(
+        seen.queries > 500 && seen.errors.is_empty(),
+        "{} {:?}",
+        seen.queries,
+        seen.errors
+    );
+}
+
+/// One customer per score, then the steps that change the scores.
+fn scores(steps: &[&[(&str, Value)]]) -> Vec<(Data, Dirty)> {
+    let mut data = Data::default();
+    steps
+        .iter()
+        .map(|step| {
+            let mut dirty = Dirty::new();
+            for (id, score) in *step {
+                let row = vec![text(id), text("north"), text("n"), score.clone()];
+                put(&mut data, &mut dirty, 1, row);
+            }
+            (data.clone(), dirty)
+        })
+        .collect()
+}
+
+#[test]
+fn a_real_sum_that_loses_all_values_and_gets_one_again_matches() {
+    let states = scores(&[
+        &[("a", Value::Null), ("b", Value::Null)],
+        &[("a", real(1.5))],
+        &[("b", real(2.0))],
+        &[("a", Value::Null), ("b", Value::Null)],
+        &[("b", real(-0.5))],
+    ]);
+    let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
+    let mut seen = Seen::default();
+    let statements = reals();
+    let sums: Vec<_> = statements
+        .iter()
+        .filter(|(sql, _)| sql.contains("sum(score)"))
+        .collect();
+    assert!(sums.len() >= 4);
+    for (sql, params) in &sums {
+        for mode in MODES {
+            let limits = Limits::default();
+            compare(
+                sql,
+                params,
+                limits,
+                &states,
+                Some(&databases),
+                mode,
+                &mut seen,
+            );
+        }
+    }
+    assert_eq!(seen.steps, sums.len() * 8);
+}
+
+#[test]
+fn both_executors_refuse_a_huge_real_sum_and_a_negative_zero() {
+    let sql = r#"SELECT region, sum(score) FROM "sales.customer" GROUP BY region ORDER BY region"#;
+    for (score, error) in [
+        (real(2f64.powi(960)), "overflow"),
+        (real(-(2f64.powi(960))), "overflow"),
+        (real(-0.0), "value"),
+    ] {
+        // In the seed and in a step.
+        for states in [
+            scores(&[&[("a", score.clone())]]),
+            scores(&[&[("a", real(1.0))], &[("b", score.clone())]]),
+        ] {
+            for mode in MODES {
+                let mut seen = Seen::default();
+                compare(sql, &[], Limits::default(), &states, None, mode, &mut seen);
+                assert_eq!(seen.errors, BTreeSet::from([error]), "{score:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_average_follows_the_count_of_values_under_the_same_sum() {
+    let states = scores(&[
+        &[("a", real(1.0))],
+        &[("b", real(0.0))],
+        &[("c", real(0.0))],
+        &[("a", Value::Null), ("b", Value::Null), ("c", Value::Null)],
+        &[("b", real(0.5))],
+    ]);
+    let databases: Vec<_> = states.iter().map(|(data, _)| database(data)).collect();
+    let amounts = |amounts: &[&[(&str, Value)]]| -> Vec<(Data, Dirty)> {
+        let mut data = Data::default();
+        amounts
+            .iter()
+            .map(|step| {
+                let mut dirty = Dirty::new();
+                for (id, amount) in *step {
+                    let row = vec![
+                        text(id),
+                        Value::Null,
+                        amount.clone(),
+                        text("a"),
+                        Value::Bool(false),
+                        Value::Null,
+                    ];
+                    put(&mut data, &mut dirty, 0, row);
+                }
+                (data.clone(), dirty)
+            })
+            .collect()
+    };
+    let int = Value::Integer;
+    let orders = amounts(&[
+        &[("a", int(1))],
+        &[("b", int(0))],
+        &[("c", int(0))],
+        &[("a", Value::Null), ("b", Value::Null), ("c", Value::Null)],
+        &[("b", int(2))],
+    ]);
+    let order_databases: Vec<_> = orders.iter().map(|(data, _)| database(data)).collect();
+    let mut seen = Seen::default();
+    for mode in MODES {
+        for (sql, states, databases) in [
+            (
+                r#"SELECT avg(score), total(score) FROM "sales.customer""#,
+                &states,
+                &databases,
+            ),
+            (
+                r#"SELECT region, avg(score), total(score) FROM "sales.customer" GROUP BY region ORDER BY region"#,
+                &states,
+                &databases,
+            ),
+            (
+                r#"SELECT avg(amountCents), total(amountCents) FROM "sales.order""#,
+                &orders,
+                &order_databases,
+            ),
+            (
+                r#"SELECT status, avg(amountCents), total(amountCents) FROM "sales.order" GROUP BY status ORDER BY status"#,
+                &orders,
+                &order_databases,
+            ),
+        ] {
+            let limits = Limits::default();
+            compare(sql, &[], limits, states, Some(databases), mode, &mut seen);
+        }
+    }
+    assert!(seen.errors.is_empty(), "{:?}", seen.errors);
+    assert_eq!(seen.steps, 32);
+}
