@@ -34,7 +34,7 @@ pub(super) const IDS: usize = 9;
 pub(super) const MANY_IDS: usize = 40;
 
 fn id(n: usize) -> String {
-    format!("00000000-0000-4000-8000-{n:012}")
+    format!("t_00000000{n:012}")
 }
 
 pub(super) fn value(rng: &mut Rng, ty: Ty) -> Scalar {
@@ -84,14 +84,14 @@ fn insert(table: usize, verb: &str, row: &[Scalar], tail: &str) -> Statement {
     let names = FIELDS.map(|field| field.name).join(", ");
     let marks = vec!["?"; FIELDS.len()].join(", ");
     statement(
-        format!(r#"{verb} INTO "sales.t{table}" ({names}) VALUES ({marks}){tail}"#),
+        format!(r#"{verb} INTO "s{table}.t" ({names}) VALUES ({marks}){tail}"#),
         row.to_vec(),
     )
 }
 
 fn delete(table: usize, id: &str) -> Statement {
     statement(
-        format!(r#"DELETE FROM "sales.t{table}" WHERE id = ?"#),
+        format!(r#"DELETE FROM "s{table}.t" WHERE id = ?"#),
         vec![Scalar::Text(id.to_owned())],
     )
 }
@@ -99,7 +99,7 @@ fn delete(table: usize, id: &str) -> Statement {
 fn set(table: usize, field: usize, value: Scalar, id: &str) -> Statement {
     statement(
         format!(
-            r#"UPDATE "sales.t{table}" SET {} = ? WHERE id = ?"#,
+            r#"UPDATE "s{table}.t" SET {} = ? WHERE id = ?"#,
             FIELDS[field].name
         ),
         vec![value, Scalar::Text(id.to_owned())],
@@ -246,7 +246,7 @@ impl Model {
                     let group = self.0[table][&id][column].clone();
                     let name = FIELDS[column].name;
                     out.push(statement(
-                        format!(r#"DELETE FROM "sales.t{table}" WHERE {name} IS ?"#),
+                        format!(r#"DELETE FROM "s{table}.t" WHERE {name} IS ?"#),
                         vec![group.clone()],
                     ));
                     self.0[table].retain(|_, row| row[column] != group);
@@ -255,7 +255,7 @@ impl Model {
             _ => {
                 let value = random_value(rng, column);
                 out.push(statement(
-                    format!(r#"UPDATE "sales.t{table}" SET {} = ?"#, FIELDS[column].name),
+                    format!(r#"UPDATE "s{table}.t" SET {} = ?"#, FIELDS[column].name),
                     vec![value.clone()],
                 ));
                 for row in self.0[table].values_mut() {

@@ -185,7 +185,7 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
                 .collect::<Vec<_>>(),
         )
     };
-    let (_, changes) = write(&mut db, &mut registry, &[&format!(r#"INSERT INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{A_RAW}',1,10),(2,'{B}',0,20)"#)]).unwrap();
+    let (_, changes) = write(&mut db, &mut registry, &[&format!(r#"INSERT INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{BEFORE_A}',1,10),(2,'{B}',0,20)"#)]).unwrap();
     let (spec, rows) = images(&changes, "sales.item");
     assert_eq!(
         spec.columns
@@ -195,8 +195,8 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
         ["done", "id"]
     );
     assert_eq!(
-        rows[A_RAW],
-        Some(vec![Scalar::Boolean(true), Scalar::Text(A_RAW.into())])
+        rows[BEFORE_A],
+        Some(vec![Scalar::Boolean(true), Scalar::Text(BEFORE_A.into())])
     );
     registry.commit(changes);
     let (_, changes) = write(&mut db, &mut registry, &[
@@ -209,7 +209,7 @@ fn projected_capture_orders_images_and_keeps_a_large_value() {
         images(&changes, "sales.item").1,
         BTreeMap::from([
             (A.into(), None),
-            (A_RAW.into(), None),
+            (BEFORE_A.into(), None),
             (
                 B.into(),
                 Some(vec![Scalar::Boolean(false), Scalar::Text(B.into())])
@@ -343,8 +343,7 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
         });
         assert_eq!(tampered.unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(layout(&mut db), original);
-        let mut def: Definition = decode(ITEM.as_bytes()).unwrap();
-        def.name = "Other".into();
+        let def = item_named("Other");
         let aborted =
             db.store
                 .checked_capture_transaction(Duration::from_secs(8), |tx, capture| {
@@ -367,7 +366,10 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
         );
         assert!(layout(&mut db).is_empty());
         let writes = [statement(
-            &format!(r#"INSERT INTO "sales.other" (id,done,amount) VALUES ('{B}',0,20)"#),
+            &format!(
+                r#"INSERT INTO "sales.other" (id,done,amount) VALUES ('{}',0,20)"#,
+                of("other", B)
+            ),
             vec![],
         )];
         let (_, changes) = db
@@ -375,7 +377,7 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
             .unwrap();
         assert_eq!(
             changes.key_sets(),
-            BTreeMap::from([("sales.other".into(), BTreeSet::from([B.into()]))])
+            BTreeMap::from([("sales.other".into(), BTreeSet::from([of("other", B)]))])
         );
         assert_eq!(layout(&mut db).len(), 6);
         registry.retire_peer(peer);
@@ -410,12 +412,12 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
                     .collect::<Vec<_>>(),
             )
         };
-        let (_, changes) = write(&mut db, &mut registry, &[&format!(r#"INSERT INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{A_RAW}',1,10),(2,'{B}',0,20)"#)]).unwrap();
+        let (_, changes) = write(&mut db, &mut registry, &[&format!(r#"INSERT INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{BEFORE_A}',1,10),(2,'{B}',0,20)"#)]).unwrap();
         assert_eq!(
             changes.key_sets(),
             BTreeMap::from([(
                 "sales.item".into(),
-                BTreeSet::from([A_RAW.into(), B.into()])
+                BTreeSet::from([BEFORE_A.into(), B.into()])
             )])
         );
         registry.commit(changes);
@@ -427,7 +429,7 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
                 r#"INSERT OR FAIL INTO "sales.item" (id,done,amount) VALUES ('{C}',1,10),('{B}',0,10)"#
             ),
             format!(r#"INSERT OR ROLLBACK INTO "sales.item" (id,done,amount) VALUES ('{B}',0,10)"#),
-            format!(r#"UPDATE "sales.item" SET id='{C}' WHERE id='{A_RAW}' RETURNING x'01'"#),
+            format!(r#"UPDATE "sales.item" SET id='{C}' WHERE id='{BEFORE_A}' RETURNING x'01'"#),
         ];
         for sql in &forbidden {
             assert!(
@@ -448,7 +450,7 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
         assert_eq!(
             preserved.rows,
             [
-                vec![Scalar::Text(A_RAW.into()), Scalar::Boolean(true)],
+                vec![Scalar::Text(BEFORE_A.into()), Scalar::Boolean(true)],
                 vec![Scalar::Text(B.into()), Scalar::Boolean(false)]
             ]
         );
@@ -469,7 +471,7 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
             changes.key_sets(),
             BTreeMap::from([(
                 "sales.item".into(),
-                BTreeSet::from([A_RAW.into(), B.into()])
+                BTreeSet::from([BEFORE_A.into(), B.into()])
             )])
         );
         registry.commit(changes);
@@ -491,16 +493,28 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
     }
 }
 
-const A: &str = "00000000-0000-4000-8000-00000000000a";
-const B: &str = "00000000-0000-4000-8000-00000000000b";
-const C: &str = "00000000-0000-4000-8000-00000000000c";
-const D: &str = "00000000-0000-4000-8000-00000000000d";
-const A_RAW: &str = "00000000-0000-4000-8000-00000000000A";
+const A: &str = "item_0000000000000000000a";
+const B: &str = "item_0000000000000000000b";
+const C: &str = "item_0000000000000000000c";
+const D: &str = "item_0000000000000000000d";
+const BEFORE_A: &str = "item_00000000000000000009";
 const ITEM: &str = r#"{"name":"Item","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"done":{"type":"boolean"},
+    "properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"},"done":{"type":"boolean"},
     "amount":{"type":"integer"},"label":{"type":"string","minLength":2,"pattern":"\\S"},
     "dueAt":{"type":"string","format":"date-time"},"koapp_capture_note":{"type":"string"}},
     "required":["id","done","amount"]}}"#;
+
+/// The row id `id` of the table `item`, for another table.
+fn of(table: &str, id: &str) -> String {
+    id.replacen("item", table, 1)
+}
+
+/// `ITEM` under another table name.
+fn item_named(name: &str) -> Definition {
+    let pattern = format!("^{}_", name.to_ascii_lowercase());
+    let json = ITEM.replace("\"Item\"", &format!("\"{name}\""));
+    decode(json.replace("^item_", &pattern).as_bytes()).unwrap()
+}
 
 fn owner(db: &mut Database, name: &str) -> Service {
     db.enroll(
@@ -587,7 +601,10 @@ fn schema_is_closed_persistent_and_owned() {
                 assert!(define(tx, &service, &invalid).is_err());
             }
             let mut wrong = service.clone();
-            wrong.id = A.to_owned().try_into().unwrap();
+            wrong.id = "00000000-0000-4000-8000-00000000000a"
+                .to_owned()
+                .try_into()
+                .unwrap();
             assert!(define(tx, &wrong, &def).is_err());
             assert!(define(tx, &suffixed, &def).is_err());
             insert(tx, A)?;
@@ -611,7 +628,7 @@ fn schema_is_closed_persistent_and_owned() {
 #[test]
 fn keywords_constrain_writes_and_annotations_do_not_conflict() {
     const RULE: &str = r#"{"name":"rule","schema":{"type":"object","additionalProperties":false,
-        "properties":{"id":{"type":"string","format":"uuid"},
+        "properties":{"id":{"type":"string","pattern":"^rule_[0-9a-hjkmnp-tv-z]{20}$"},
         "kind":{"type":"string","enum":["a","b"]},
         "size":{"type":"integer","minimum":1,"maximum":9},
         "name":{"type":"string","maxLength":3},
@@ -628,7 +645,7 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
         for assignment in broken {
             let (column, value) = assignment.split_once('=').unwrap();
             let mut row = [
-                ("id", format!("'{B}'")),
+                ("id", format!("'{}'", of("rule", B))),
                 ("kind", "'a'".into()),
                 ("size", "1".into()),
                 ("name", "'abc'".into()),
@@ -673,7 +690,8 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
                 tx,
                 &format!(
                     r#"INSERT INTO "sales.rule" (id,kind,size,name,day)
-                    VALUES ('{A}','a',9,'abc','2024-02-29')"#
+                    VALUES ('{}','a',9,'abc','2024-02-29')"#,
+                    of("rule", A)
                 ),
             )?;
             check(tx);
@@ -923,13 +941,11 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
     let pragma = owner(&mut db, "pragma_sales");
     let changes = db.store.transaction(Duration::from_secs(8), |tx| {
         define(tx, &pragma, &def)?;
-        let mut suffixed = def.clone();
-        suffixed.name = "Item_Insert".into();
-        define(tx, &prefixed, &suffixed)?;
-        for source in ["koapp_capture_sales.item_insert", "pragma_sales.item"] {
-            exec(tx, &format!(r#"INSERT INTO "{source}" (id,done,amount) VALUES ('{A}',1,10)"#))?;
+        define(tx, &prefixed, &item_named("Item_Insert"))?;
+        for (source, id) in [("koapp_capture_sales.item_insert", of("item_insert", A)), ("pragma_sales.item", A.to_owned())] {
+            exec(tx, &format!(r#"INSERT INTO "{source}" (id,done,amount) VALUES ('{id}',1,10)"#))?;
         }
-        insert(tx, A_RAW)?;
+        insert(tx, BEFORE_A)?;
         insert(tx, B)?;
         begin_capture(tx)?;
         for name in [r#""koapp_capture:sales.item:insert""#, "[koapp_capture:sales.item:insert]", "'koapp_capture:sales.item:insert'", "`KOAPP_CAPTURE:sales.item:insert`"] {
@@ -940,7 +956,7 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
             /* "koapp_capture:sales.item:insert" */"#)?;
         assert_eq!(safe.rows, [vec![Scalar::Text("ordinary koapp_capture:sales.item:insert string".into())]]);
         assert_eq!(exec(tx, r#"SELECT id,koapp_capture_note FROM "koapp_capture_sales.item_insert""#)?.rows,
-            [vec![Scalar::Text(A.into()),Scalar::Null]]);
+            [vec![Scalar::Text(of("item_insert", A)),Scalar::Null]]);
         let count = exec(tx, r#"SELECT count(*) FROM "pragma_sales.item""#)?;
         assert_eq!(count.rows, [vec![Scalar::Integer(1)]]);
         assert_eq!(count.sources, BTreeSet::from(["pragma_sales.item".into()]));
@@ -950,8 +966,8 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
         tx.execute_batch("ROLLBACK TO nested; RELEASE nested")?;
         exec(tx, r#"UPDATE "sales.item" SET done=0 WHERE rowid=1"#)?;
         exec(tx, r#"DELETE FROM "sales.item" WHERE rowid=1"#)?;
-        insert(tx, A_RAW)?;
-        exec(tx, &format!(r#"UPDATE "sales.item" SET id='{A}' WHERE id='{A_RAW}'"#))?;
+        insert(tx, BEFORE_A)?;
+        exec(tx, &format!(r#"UPDATE "sales.item" SET id='{A}' WHERE id='{BEFORE_A}'"#))?;
         exec(tx, &format!(r#"INSERT OR REPLACE INTO "sales.item" (rowid,id,done,amount) VALUES (2,'{C}',1,10)"#))?;
         finish_capture(tx)
     }).unwrap();
@@ -959,7 +975,7 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
         changes.key_sets(),
         BTreeMap::from([(
             "sales.item".into(),
-            BTreeSet::from([A.into(), A_RAW.into(), B.into(), C.into()])
+            BTreeSet::from([A.into(), BEFORE_A.into(), B.into(), C.into()])
         )])
     );
     let empty = db
@@ -1004,7 +1020,7 @@ fn capture_overflow_is_bounded_even_if_keys_repeat() {
     let changes = db.store.transaction(Duration::from_secs(8), |tx| {
         begin_capture(tx)?;
         exec(tx, r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10100)
-            INSERT OR REPLACE INTO "sales.item" (id,done,amount) SELECT '00000000-0000-4000-8000-00000000000a',1,i FROM n"#)?;
+            INSERT OR REPLACE INTO "sales.item" (id,done,amount) SELECT 'item_0000000000000000000a',1,i FROM n"#)?;
         assert_eq!(tx.query_one("SELECT count(*) FROM temp.koapp_capture", [], |row| row.get::<_, i64>(0))?, 10001);
         finish_capture(tx)
     }).unwrap();
@@ -1077,20 +1093,22 @@ fn reference_queries_cover_the_four_sales_shapes() {
     let mut db = project.open();
     let sales = owner(&mut db, "sales");
     let customer = decode(br#"{"name":"Customer","schema":{"type":"object","additionalProperties":false,
-        "properties":{"id":{"type":"string","format":"uuid"},"region":{"type":"string"},"name":{"type":"string"}},
+        "properties":{"id":{"type":"string","pattern":"^customer_[0-9a-hjkmnp-tv-z]{20}$"},"region":{"type":"string"},"name":{"type":"string"}},
         "required":["id","region","name"]}}"#).unwrap();
     let order = decode(br#"{"name":"Order","schema":{"type":"object","additionalProperties":false,
-        "properties":{"id":{"type":"string","format":"uuid"},"customerId":{"type":"string","format":"uuid"},
+        "properties":{"id":{"type":"string","pattern":"^order_[0-9a-hjkmnp-tv-z]{20}$"},"customerId":{"type":"string","pattern":"^customer_[0-9a-hjkmnp-tv-z]{20}$"},
         "amountCents":{"type":"integer"},"status":{"type":"string"},
         "dueAt":{"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}]}},
         "required":["id","customerId","amountCents","status","dueAt"]}}"#).unwrap();
     let date = "2026-03-01T10:00:00Z";
+    let [ca, cb] = [A, B].map(|id| of("customer", id));
+    let [oa, ob, oc] = [A, B, C].map(|id| of("order", id));
     db.store.transaction(Duration::from_secs(8), |tx| {
         define(tx, &sales, &customer)?;
         define(tx, &sales, &order)?;
-        exec(tx, &format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{A}','west','Ada'),('{B}','east','Bea')"#))?;
+        exec(tx, &format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{ca}','west','Ada'),('{cb}','east','Bea')"#))?;
         exec(tx, &format!(r#"INSERT INTO "sales.order" (id,customerId,amountCents,status,dueAt) VALUES
-            ('{A}','{A}',10,'open',NULL),('{B}','{A}',20,'open','{date}'),('{C}','{B}',30,'paid',NULL)"#))?;
+            ('{oa}','{ca}',10,'open',NULL),('{ob}','{ca}',20,'open','{date}'),('{oc}','{cb}',30,'paid',NULL)"#))?;
         assert!(exec(tx, r#"UPDATE "sales.order" SET dueAt='not a date'"#).is_err());
         let text = |s: &str| Scalar::Text(s.to_owned());
         let n = Scalar::Integer;
@@ -1105,24 +1123,24 @@ fn reference_queries_cover_the_four_sales_shapes() {
         };
         let [book, statuses, customers, regions]: [QueryResult; 4] = snapshots()?.try_into().unwrap();
         let both = BTreeSet::from(["sales.customer".into(), "sales.order".into()]);
-        assert_eq!(book.rows, [vec![text(B),text("open"),text(date)],vec![text(A),text("open"),Scalar::Null],vec![text(C),text("paid"),Scalar::Null]]);
+        assert_eq!(book.rows, [vec![text(&ob),text("open"),text(date)],vec![text(&oa),text("open"),Scalar::Null],vec![text(&oc),text("paid"),Scalar::Null]]);
         assert_eq!(statuses.rows, [vec![text("open"),n(2),n(30)],vec![text("paid"),n(1),n(30)]]);
         assert_eq!(statuses.sources, BTreeSet::from(["sales.order".into()]));
-        assert_eq!(customers.rows, [vec![text(A),text("Ada")],vec![text(B),text("Ada")],vec![text(C),text("Bea")]]);
+        assert_eq!(customers.rows, [vec![text(&oa),text("Ada")],vec![text(&ob),text("Ada")],vec![text(&oc),text("Bea")]]);
         assert_eq!(customers.sources, both);
         assert_eq!(regions.rows, [vec![text("east"),n(1),n(30)],vec![text("west"),n(2),n(30)]]);
         assert_eq!(regions.sources, both);
         begin_capture(tx)?;
-        exec(tx, &format!(r#"UPDATE "sales.customer" SET region='east',name='Ava' WHERE id='{A}'"#))?;
-        exec(tx, &format!(r#"UPDATE "sales.order" SET status='paid',amountCents=40 WHERE id='{B}'"#))?;
-        exec(tx, &format!(r#"DELETE FROM "sales.order" WHERE id IN ('{A}','{C}')"#))?;
+        exec(tx, &format!(r#"UPDATE "sales.customer" SET region='east',name='Ava' WHERE id='{ca}'"#))?;
+        exec(tx, &format!(r#"UPDATE "sales.order" SET status='paid',amountCents=40 WHERE id='{ob}'"#))?;
+        exec(tx, &format!(r#"DELETE FROM "sales.order" WHERE id IN ('{oa}','{oc}')"#))?;
         assert_eq!(finish_capture(tx)?.key_sets(), BTreeMap::from([
-            ("sales.customer".into(),BTreeSet::from([A.into()])), ("sales.order".into(),BTreeSet::from([A.into(),B.into(),C.into()])),
+            ("sales.customer".into(),BTreeSet::from([ca.clone()])), ("sales.order".into(),BTreeSet::from([oa.clone(),ob.clone(),oc.clone()])),
         ]));
         let [book, statuses, customers, regions]: [QueryResult; 4] = snapshots()?.try_into().unwrap();
-        assert_eq!(book.rows, [vec![text(B),text("paid"),text(date)]]);
+        assert_eq!(book.rows, [vec![text(&ob),text("paid"),text(date)]]);
         assert_eq!(statuses.rows, [vec![text("paid"),n(1),n(40)]]);
-        assert_eq!(customers.rows, [vec![text(B),text("Ava")]]);
+        assert_eq!(customers.rows, [vec![text(&ob),text("Ava")]]);
         assert_eq!(regions.rows, [vec![text("east"),n(1),n(40)]]);
         exec(tx, r#"DELETE FROM "sales.customer""#)?;
         assert_eq!(snapshots()?.into_iter().map(|r| r.row_count).collect::<Vec<_>>(), [1,1,0,0]);
@@ -1349,13 +1367,16 @@ fn reads_json_table_functions_and_no_private_table() {
 }
 
 const READING: &str = r#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"x":{"type":"number"},
+    "properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"x":{"type":"number"},
     "y":{"anyOf":[{"type":"number"},{"type":"null"}]}},"required":["id","x"]}}"#;
 
 fn reading(tx: &Transaction<'_>, x: &str, y: &str) -> rusqlite::Result<QueryResult> {
     exec(
         tx,
-        &format!(r#"INSERT OR REPLACE INTO "sales.reading" (id,x,y) VALUES ('{A}',{x},{y})"#),
+        &format!(
+            r#"INSERT OR REPLACE INTO "sales.reading" (id,x,y) VALUES ('{}',{x},{y})"#,
+            of("reading", A)
+        ),
     )
 }
 
@@ -1415,7 +1436,7 @@ fn number_columns_store_finite_reals_only() {
     let mut db = project.open();
     let mut registry = Registry::new(db.id());
     let definition = decode(br#"{"name":"both","schema":{"type":"object","additionalProperties":false,
-        "properties":{"id":{"type":"string","format":"uuid"},"n":{"type":"integer"},"x":{"type":"number"}},
+        "properties":{"id":{"type":"string","pattern":"^both_[0-9a-hjkmnp-tv-z]{20}$"},"n":{"type":"integer"},"x":{"type":"number"}},
         "required":["id","n","x"]}}"#).unwrap();
     db.store
         .transaction(Duration::from_secs(8), |tx| {
@@ -1425,7 +1446,10 @@ fn number_columns_store_finite_reals_only() {
             );
             exec(
                 tx,
-                &format!(r#"INSERT INTO "sales.reading" (id,x) VALUES ('{B}',2)"#),
+                &format!(
+                    r#"INSERT INTO "sales.reading" (id,x) VALUES ('{}',2)"#,
+                    of("reading", B)
+                ),
             )?;
             registry
                 .watch(
@@ -1439,7 +1463,10 @@ fn number_columns_store_finite_reals_only() {
             define(tx, &service, &definition)?;
             exec(
                 tx,
-                &format!(r#"INSERT INTO "sales.both" VALUES ('{A}',-1,-1)"#),
+                &format!(
+                    r#"INSERT INTO "sales.both" VALUES ('{}',-1,-1)"#,
+                    of("both", A)
+                ),
             )?;
             assert_eq!(
                 exec(tx, r#"SELECT n,x FROM "sales.both""#)?.rows,
@@ -1457,7 +1484,7 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
     let mut db = project.open();
     let service = owner(&mut db, "sales");
     let definition = decode(br#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
-        "properties":{"id":{"type":"string","format":"uuid"},"n":{"type":"integer"},"x":{"type":"number"}},
+        "properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"n":{"type":"integer"},"x":{"type":"number"}},
         "required":["id","n","x"]}}"#).unwrap();
     db.store
         .transaction(Duration::from_secs(8), |tx| {
@@ -1485,7 +1512,10 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
         .unwrap();
     let insert = |n: i64, x: &str, params| {
         statement(
-            &format!(r#"INSERT OR REPLACE INTO "sales.reading" (id,n,x) VALUES ('{A}',{n},{x})"#),
+            &format!(
+                r#"INSERT OR REPLACE INTO "sales.reading" (id,n,x) VALUES ('{}',{n},{x})"#,
+                of("reading", A)
+            ),
             params,
         )
     };
@@ -1518,7 +1548,7 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
             .rows;
         // Debug text tells -0.0 from 0.0 and a real from an integer.
         assert_eq!(
-            format!("{:?}", rows[A]),
+            format!("{:?}", rows[&of("reading", A)]),
             format!("{:?}", stored.first()),
             "{columns}"
         );
@@ -1536,7 +1566,7 @@ const _: fn() = || {
 fn extra(annotations: &str, field: &str) -> Definition {
     let json = format!(
         r#"{{"name":"Extra","schema":{{"type":"object","additionalProperties":false,{annotations}
-        "properties":{{"id":{{"type":"string","format":"uuid"}},{field}}},"required":["id"]}}}}"#
+        "properties":{{"id":{{"type":"string","pattern":"^extra_[0-9a-hjkmnp-tv-z]{{20}}$"}},{field}}},"required":["id"]}}}}"#
     );
     decode(json.as_bytes()).unwrap()
 }
@@ -1851,10 +1881,14 @@ fn a_rolled_back_define_leaves_no_root_page() {
     let (mut db, actor, _) = item(&project);
     let other = second(&mut db);
     let store = SchemaStore::default();
-    let table = |name: &str| {
-        let mut definition = extra("", r#""a":{"type":"string"}"#);
-        definition.name = name.into();
-        definition
+    let table = |name: &str| -> Definition {
+        let prefix = name.to_ascii_lowercase();
+        let json = format!(
+            r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,
+            "properties":{{"id":{{"type":"string","pattern":"^{prefix}_[0-9a-hjkmnp-tv-z]{{20}}$"}},
+            "a":{{"type":"string"}}}},"required":["id"]}}}}"#
+        );
+        decode(json.as_bytes()).unwrap()
     };
     let tx = write(&db.store.connection);
     define_new(&store, &tx, &actor, &table("A"));
@@ -2252,7 +2286,7 @@ fn a_context_for_reading_refuses_writes() {
     let tx = write(&db.store.connection);
     let context = QueryContext::reading(&tx, &compiled(&tx)).unwrap();
     for sql in [
-        r#"INSERT INTO "sales.item" (id, done, amount) VALUES ('00000000-0000-4000-8000-00000000000b', 1, 10)"#,
+        r#"INSERT INTO "sales.item" (id, done, amount) VALUES ('item_0000000000000000000b', 1, 10)"#,
         r#"UPDATE "sales.item" SET amount = 1"#,
         r#"DELETE FROM "sales.item""#,
     ] {
@@ -2310,9 +2344,9 @@ const READS: &[&str] = &[
 ];
 
 const WRITES: &[&str] = &[
-    r#"INSERT INTO "sales.item" (id, done, amount) SELECT '00000000-0000-4000-8000-000000000002', 0, 1
+    r#"INSERT INTO "sales.item" (id, done, amount) SELECT 'item_00000000000000000002', 0, 1
        FROM (SELECT 'n' AS #) NATURAL FULL JOIN @ WHERE hex(#) = '6E'"#,
-    r#"INSERT INTO "sales.item" (id, done, amount) SELECT '00000000-0000-4000-8000-000000000003', 0, count(*)
+    r#"INSERT INTO "sales.item" (id, done, amount) SELECT 'item_00000000000000000003', 0, count(*)
        FROM (SELECT 'n' AS #) FULL JOIN @ USING (#) RETURNING id"#,
     r#"UPDATE "sales.item" SET amount = 2 FROM (SELECT # AS v FROM (SELECT 'n' AS #)
        FULL JOIN @ USING (#)) AS s RETURNING id"#,
@@ -2700,6 +2734,10 @@ fn a_row_id_is_the_default_of_the_id_column() {
                 &rows_of(&long, &row_id_field(&long.to_ascii_lowercase()), ""),
             )?;
             for (id, fields) in [
+                (
+                    r#"{"type":"string","format":"uuid"}"#.to_owned(),
+                    String::new(),
+                ),
                 (row_id_field("other"), String::new()),
                 (
                     row_id_field("bad").replace("\"string\"", r#""string","enum":["a"]"#),
@@ -2919,4 +2957,124 @@ fn capture_and_watches_see_the_row_id_of_the_default() {
     };
     assert!(after.contains(&Scalar::Text(id.clone())));
     assert_ne!(Some(after), inserted.as_ref());
+}
+
+#[test]
+fn open_refuses_a_table_with_a_uuid_id_and_leaves_the_files() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            define(tx, &service, &rows_of("todo", &row_id_field("todo"), ""))
+        })
+        .unwrap();
+    // The stored definition of a database from before the row ids.
+    db.close().unwrap();
+    // The definition and the DDL of a database from before the row ids.
+    let old = rusqlite::Connection::open(project.state().join("db")).unwrap();
+    old.pragma_update(None, "writable_schema", true).unwrap();
+    for sql in [
+        r#"UPDATE koapp_definitions SET definition = replace(definition,
+           '"pattern":"^todo_[0-9a-hjkmnp-tv-z]{20}$"', '"format":"uuid"')"#,
+        r#"UPDATE sqlite_schema SET sql = replace(replace(sql,
+           '"pattern":"^todo_[0-9a-hjkmnp-tv-z]{20}$"', '"format":"uuid"'),
+           ' DEFAULT (new_id(''todo''))', '')
+           WHERE name = 'sales.todo' AND instr(sql, 'new_id')"#,
+    ] {
+        assert_eq!(old.execute(sql, []).unwrap(), 1, "{sql}");
+    }
+    old.close().unwrap();
+    let files = || {
+        let mut files: Vec<_> = std::fs::read_dir(project.state())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            // The shared memory index of the WAL is rebuilt by each open.
+            .filter(|path| !path.to_string_lossy().ends_with("-shm"))
+            .map(|path| (std::fs::read(&path).unwrap(), path))
+            // SQLite creates an empty WAL when it opens a database.
+            .filter(|(bytes, _)| !bytes.is_empty())
+            .collect();
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        files
+    };
+    let before = files();
+    let error = Database::open(&project.target()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "invalid database data");
+    assert_eq!(files(), before);
+}
+
+#[test]
+fn a_refused_row_id_has_a_text_without_the_value() {
+    use super::check::{clear_refusal, refusal};
+
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let fields = format!(
+        r#","eventId":{{"anyOf":[{},{{"type":"null"}}]}},"amount":{{"anyOf":[{{"type":"integer"}},{{"type":"null"}}]}}"#,
+        row_id_field("event")
+    );
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            define(tx, &service, &rows_of("todo", &row_id_field("todo"), &fields))?;
+            define(tx, &service, &rows_of("Todo_item", &row_id_field("todo_item"), ""))?;
+            let schema = compiled(tx);
+            let run = |sql: &str, value: &str| {
+                clear_refusal();
+                execute(tx, &statement(sql, vec![Scalar::Text(value.to_owned())]), Mode::Execute)
+            };
+            let fail = |sql: &str, value: &str| {
+                let error = run(sql, value).unwrap_err().to_string();
+                let constraint = error.strip_prefix("CHECK constraint failed: ").unwrap();
+                refusal(&schema.schema.tables, constraint)
+            };
+            let event = r#"INSERT INTO "sales.todo" (title, eventId) VALUES ('a', $1)"#;
+            let text = |got: &str| {
+                Some(format!(
+                    "sales.todo.eventId: expected an id of \"event\" (event_ and 20 characters), got {got}"
+                ))
+            };
+            let long = "b".repeat(63);
+            assert_eq!(fail(event, "todo_00000000000000000001"), text("one with the prefix \"todo\""));
+            assert_eq!(fail(event, &format!("{long}_1")), text(&format!("one with the prefix \"{long}\"")));
+            let neutral = text("one without a table prefix");
+            for value in ["secret", "a\nb_1", &format!("{long}b_1"), "a secret_1", "_1"] {
+                assert_eq!(fail(event, value), neutral, "{value:?}");
+            }
+            let other = text("one with other characters or another length after \"event_\"");
+            for value in ["event_1", "event_0000000000000000000i", "event_00000000000000000001 "] {
+                assert_eq!(fail(event, value), other, "{value}");
+            }
+            let item = r#"INSERT INTO "sales.todo_item" (id, title) VALUES ($1, 'a')"#;
+            let item_text = |got: &str| {
+                Some(format!(
+                    "sales.todo_item.id: expected an id of \"todo_item\" (todo_item_ and 20 characters), got {got}"
+                ))
+            };
+            assert_eq!(
+                fail(item, "todo_item_1"),
+                item_text("one with other characters or another length after \"todo_item_\"")
+            );
+            assert_eq!(fail(item, "todo_00000000000000000001"), item_text("one with the prefix \"todo\""));
+
+            // A skipped row leaves its note until the next statement.
+            let skipped = run(r#"INSERT OR IGNORE INTO "sales.todo" (title, eventId) VALUES ('a', $1)"#, "x")?;
+            assert_eq!(skipped.row_count, 0);
+            assert!(refusal(&schema.schema.tables, "sales.todo.eventId").is_some());
+            assert_eq!(refusal(&schema.schema.tables, "sales.todo.amount"), None);
+            assert_eq!(refusal(&schema.schema.tables, "sales.todo.id"), None);
+            run(r#"INSERT INTO "sales.todo" (title) VALUES ($1)"#, "a")?;
+            assert_eq!(refusal(&schema.schema.tables, "sales.todo.eventId"), None);
+            // A call of the service itself leaves a note for the CHECK of another column.
+            let call = format!(
+                r#"UPDATE "sales.todo" SET amount = 9007199254740992 + koapp_valid('{}', $1)"#,
+                row_id_field("event")
+            );
+            assert_eq!(fail(&call, "bad"), None);
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
 }

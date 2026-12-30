@@ -458,13 +458,7 @@ impl<'a> Text<'a> {
         self.sql.push_str(" AS a0");
         for (at, join) in query.joins.iter().enumerate() {
             let word = if join.left { " LEFT JOIN" } else { " JOIN" };
-            write!(
-                self.sql,
-                "{word} \"sales.t{}\" AS a{} ON ",
-                join.table,
-                at + 1
-            )
-            .unwrap();
+            write!(self.sql, "{word} \"s{}.t\" AS a{} ON ", join.table, at + 1).unwrap();
             let (first, second) = if join.swapped {
                 (join.new, join.prior)
             } else {

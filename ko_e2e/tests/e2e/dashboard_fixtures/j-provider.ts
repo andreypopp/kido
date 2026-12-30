@@ -1,5 +1,5 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { enrollAndConnect, tool, obj, str, int, type ClientOf } from 'ko:app/tools';
+import { enrollAndConnect, id, tool, obj, str, int, type ClientOf } from 'ko:app/tools';
 import type { Caller } from './caller.ts';
 import { gate, mark } from '../j-gates.ts';
 
@@ -36,7 +36,7 @@ function toolsFor(service: Awaited<ReturnType<typeof enrollAndConnect>>, replica
         const interrupted = new Promise<void>(resolve => ctx.signal.addEventListener('abort', () => resolve(), { once: true }));
         const record = async (label: string) => {
           const { rowCount } = await service.execute(
-            'INSERT INTO "provider.progress" (id, phase) VALUES (gen_random_uuid(), ?)', [label],
+            'INSERT INTO "provider.progress" (phase) VALUES (?)', [label],
           );
           strictEqual(rowCount, 1);
         };
@@ -63,7 +63,7 @@ export async function main() {
   const primary = await enrollAndConnect('provider', { title: generation });
   const replica = await enrollAndConnect('provider');
   deepStrictEqual(primary.identity, replica.identity);
-  await primary.define('progress', obj({ id: str({ format: 'uuid' }), phase: str() }));
+  await primary.define('progress', obj({ id: id('progress'), phase: str() }));
   await primary.register(toolsFor(primary, 'primary'));
   await replica.register({ route: toolsFor(replica, 'replica').route });
   void gate(`${generation}-ready`, primary.signal).then(() =>

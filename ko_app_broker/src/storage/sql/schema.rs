@@ -143,34 +143,22 @@ impl Table {
                 } if pattern != r"\S" => Some(row_id::table(pattern).ok_or_else(invalid)?),
                 _ => None,
             };
-            if name == "id" {
-                let valid = match row {
-                    // Another constraint could refuse every default id.
-                    Some(of) => {
-                        of == table
-                            && matches!(
-                                ty,
-                                FieldType::String {
-                                    values: None,
-                                    min_length: None,
-                                    max_length: None,
-                                    format: None,
-                                    ..
-                                }
-                            )
-                    }
-                    // Step 2 of the row ids removes this form of `id`.
-                    None => matches!(
+            // Another constraint could refuse every default id.
+            if name == "id"
+                && !(required
+                    && row == Some(table.as_str())
+                    && matches!(
                         ty,
                         FieldType::String {
-                            format: Some(Format::Uuid),
+                            values: None,
+                            min_length: None,
+                            max_length: None,
+                            format: None,
                             ..
                         }
-                    ),
-                };
-                if !(required && valid) {
-                    return Err(invalid());
-                }
+                    ))
+            {
+                return Err(invalid());
             }
             let storage = match ty {
                 FieldType::Boolean { .. } => "INT",
@@ -186,7 +174,7 @@ impl Table {
             if required {
                 ddl.push_str(" NOT NULL");
             }
-            if name == "id" && row.is_some() {
+            if name == "id" {
                 ddl.push_str(&format!(" DEFAULT (new_id('{table}'))"));
             }
             ddl.push_str(&check::checks(ty, &source, name));
