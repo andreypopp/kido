@@ -174,8 +174,10 @@ goes through three forms in `ko_app_broker/src/ivm_plan/`:
    state. A filter becomes a part of the node that reads its rows. A
    filter that needs all inputs, such as an `OR` over two tables, runs
    after the last join. The selected columns of a grouped query are a
-   part of the aggregate. It declines a list if this would change the
-   result.
+   part of the aggregate. An inner join of two inputs also holds the
+   aggregate or the projection that reads it, and gives each pair to it
+   without storing the pair. The compiler declines a list if this would
+   change the result.
 
 One step takes the changes of one refresh for all sources. Each node
 reads the complete delta of its inputs once and gives its own delta, and

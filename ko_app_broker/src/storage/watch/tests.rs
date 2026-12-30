@@ -2977,6 +2977,29 @@ fn a_near_average_or_total_stays_incremental() {
     }
 }
 
+// An inner join of two inputs holds its aggregate itself; the other joins give
+// their tuples to an aggregate node.
+#[test]
+fn a_near_sum_over_a_join_stays_incremental() {
+    let reading = r#""sales.reading""#;
+    for join in [
+        format!("{reading} AS a JOIN {reading} AS b ON a.id=b.id"),
+        format!("{reading} AS a LEFT JOIN {reading} AS b ON a.id=b.id"),
+        format!("{reading} AS a JOIN {reading} AS b ON a.id=b.id JOIN {reading} AS c ON b.id=c.id"),
+    ] {
+        for tail in [
+            "HAVING sum(b.x) > 1.0 ORDER BY a.tag",
+            "ORDER BY sum(b.x), a.tag",
+            "ORDER BY sum(b.x) DESC, a.tag DESC LIMIT 1",
+        ] {
+            check_near_tie(
+                &format!("SELECT a.tag, sum(b.x) AS s FROM {join} GROUP BY a.tag {tail}"),
+                vec![],
+            );
+        }
+    }
+}
+
 // Without the tag in the output, the rows in the other order differ only within
 // the tolerance, so the strict comparison accepts them.
 #[test]

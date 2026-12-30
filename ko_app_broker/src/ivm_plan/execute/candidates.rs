@@ -7,7 +7,9 @@ use std::cmp::Ordering;
 
 use super::multi_group::{Aggregate, Totals};
 use super::sort::SortKey;
-use super::{Aggregation, Aggregator, Atom, Field, Live, Operator, Predicate, Row, Test, Value};
+use super::{
+    Aggregation, Aggregator, Atom, Consumer, Field, Live, Operator, Predicate, Row, Test, Value,
+};
 
 pub(crate) const REAL_TOLERANCE: f64 = 1e-12;
 
@@ -116,7 +118,11 @@ impl Live {
             .nodes
             .iter()
             .find_map(|node| match &node.operator {
-                Operator::Aggregate(aggregation) => Some(aggregation.as_ref()),
+                Operator::Aggregate(aggregation)
+                | Operator::PairJoin {
+                    consumer: Consumer::Aggregate(aggregation),
+                    ..
+                } => Some(aggregation.as_ref()),
                 _ => None,
             })?;
         let Aggregator::Multi { metrics, state } = aggregator else {
