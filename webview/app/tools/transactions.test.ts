@@ -114,7 +114,7 @@ test("Planner, todo and calendar use one transaction with distinct frames", asyn
   }
 });
 
-test("A local tool transaction starts once, routes context operations, and commits after validation", async () => {
+test("A local tool transaction starts once, routes context operations, and commits before transact() resolves", async () => {
   for (const valid of [false, true]) {
     const events: unknown[] = [];
     const validation = new Error("Invalid result.");
@@ -123,7 +123,6 @@ test("A local tool transaction starts once, routes context operations, and commi
       events.push(op);
       if (op.type === "begin") return { type: "begun", tx: localTx };
       if (op.type === "commit") {
-        assert(ctx.signal.aborted);
         assert.equal("finish" in ctx, false);
         return { type: "committed" };
       }
@@ -133,7 +132,7 @@ test("A local tool transaction starts once, routes context operations, and commi
       async call() { events.push(["call", tx()]); return null; },
       watch() { assert.fail("Unexpected watch."); },
       client<T>(): T {
-        return { call: async () => { events.push(["client", tx()]); } } as T;
+        return { call: async () => assert.fail("The context has its own client.") } as T;
       },
     })));
     const { context: ctx, finish } = client.invocation(invocationId, undefined, controller.signal);
@@ -156,8 +155,11 @@ test("A local tool transaction starts once, routes context operations, and commi
     await assert.rejects(finish(async () => assert.fail("Repeated finish ran.")), /already finishing or finished/);
     assert(ctx.signal.aborted);
     assert.deepEqual(events, [
-      ["execute", undefined], ["client", undefined], { type: "begin", invocation: invocationId }, ["execute", localTx],
-      ["call", localTx], ["client", localTx], ["execute", localTx], "validate", { type: valid ? "commit" : "rollback", tx: localTx },
+      ["execute", undefined], ["call", undefined],
+      { type: "begin", invocation: invocationId }, ["execute", localTx], { type: "commit", tx: localTx },
+      ["call", undefined], ["call", undefined],
+      { type: "begin", invocation: invocationId }, ["execute", localTx], { type: "commit", tx: localTx },
+      "validate",
     ]);
   }
 });
@@ -178,8 +180,6 @@ test("Returning before a transaction callback stops it and rolls back a late beg
   const pending = finish(async () => {
     void ctx.transact(async () => assert.fail("Work ran after abort."));
     await assert.rejects(ctx.transact(async () => {}), /previous transaction callback/);
-    await assert.rejects(ctx.execute("outside transaction"), /Wait for the transaction to begin/);
-    await assert.rejects(ctx.call("tool.call", {}), /Wait for the transaction to begin/);
     return "too soon";
   });
   const signal = await beginStarted.promise;
@@ -238,5 +238,20 @@ test("A sent commit waits for the authoritative result despite abort", { timeout
       await assert.rejects(result, error => error === failure);
     }
     assert.deepEqual(events, ["begin", "commit"]);
+  }
+});
+
+test("a refusal in a readOnly transaction names readOnly and keeps its kind", async () => {
+  const refused = Object.assign(new Error("Refused."), { kind: "refused" });
+  const client = transactionClient(newPort(async op => op.type === "begin"
+    ? { type: "begun", tx: localTx } : { type: "rolled_back" }, () => ({
+    async execute() { throw refused; },
+    async call() { throw refused; },
+    client<T>(): T { throw refused; },
+  })));
+  for (const work of [(tx: Transaction) => tx.execute("write"), (tx: Transaction) => tx.call("todo.add", {})]) {
+    await assert.rejects(client.transact(work, { readOnly: true }),
+      { kind: "refused", message: "The broker refused the operation. A readOnly transaction cannot write." });
+    await assert.rejects(client.transact(work), error => error === refused);
   }
 });

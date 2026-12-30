@@ -22,6 +22,8 @@ pub(super) const PRE_AUTH_BYTES: usize = FrameLimit::PreAuth.bytes();
 pub(super) const FRAME_BYTES: usize = FrameLimit::Established.bytes();
 pub(super) const IO_BYTES: usize = 64 * 1024;
 pub(super) const ACTIVE: usize = 32;
+use super::transaction::Request as TxRequest;
+
 const CONTROL_BYTES: usize = 8 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -164,7 +166,6 @@ impl OutputKind {
 struct Pending {
     id: RequestId,
     op: LiveOp,
-    deadline: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -249,7 +250,6 @@ impl Peer {
             self.deadline,
             self.partial,
             self.output.front().and_then(|out| out.deadline),
-            self.pending.front().and_then(|job| job.deadline),
         ]
         .into_iter()
         .flatten()
@@ -265,39 +265,91 @@ impl Peer {
     }
 
     pub(super) fn dispatchable(&self) -> bool {
-        !self.data_next() && !self.transaction_next() && self.runnable()
+        self.next().is_some_and(|op| match op {
+            LiveOp::Data { .. } => false,
+            LiveOp::Transaction { op, .. } => matches!(
+                op,
+                TxRequest::Control(transaction::Operation::Rollback { .. })
+            ),
+            _ => true,
+        })
     }
 
     pub(super) fn data_ready(&self) -> bool {
-        self.data_next() && self.runnable()
+        matches!(self.next(), Some(LiveOp::Data { .. }))
     }
 
     pub(super) fn rollback_ready(&self) -> bool {
-        self.pending.front().is_some_and(|job| {
-            matches!(
-                job.op,
-                LiveOp::Transaction {
-                    op: super::transaction::Request::Control(
-                        transaction::Operation::Rollback { .. }
-                    ),
-                    ..
-                }
-            )
-        }) && self.runnable()
+        matches!(
+            self.next(),
+            Some(LiveOp::Transaction {
+                op: TxRequest::Control(transaction::Operation::Rollback { .. }),
+                ..
+            })
+        )
     }
 
     pub(super) fn transaction_ready(&self) -> bool {
-        self.transaction_next() && self.runnable()
+        matches!(self.next(), Some(LiveOp::Transaction { op, .. })
+            if !matches!(op, TxRequest::Control(transaction::Operation::Rollback { .. })))
     }
 
-    fn transaction_next(&self) -> bool {
-        self.pending.front().is_some_and(|job| match &job.op {
-            LiveOp::Transaction { op, .. } => !matches!(
-                op,
-                super::transaction::Request::Control(transaction::Operation::Rollback { .. })
-            ),
-            _ => false,
-        })
+    fn next(&self) -> Option<&LiveOp> {
+        self.pending.get(self.next_index()?).map(|job| &job.op)
+    }
+
+    /// The request which runs next. A registration which waits for the write lock holds back
+    /// all but the requests of open transactions, which can hold that lock.
+    fn next_index(&self) -> Option<usize> {
+        if !self.idle() {
+            return None;
+        }
+        let registering = self.data.as_ref().is_some_and(|data| {
+            data.taken
+                .iter()
+                .any(|job| matches!(job.kind, TakenKind::Tool(Some(_))))
+        });
+        if registering {
+            self.passing(|_| true)
+        } else {
+            (!self.pending.is_empty()).then_some(0)
+        }
+    }
+
+    /// The first queued request of an open transaction which `admits` takes and which has no
+    /// earlier request of its transaction before it.
+    pub(super) fn passing(&self, admits: impl Fn(&LiveOp) -> bool) -> Option<usize> {
+        let mut held = Vec::new();
+        for (index, job) in self.pending.iter().enumerate() {
+            let tx = match &job.op {
+                LiveOp::Transaction { op, .. } => match op {
+                    TxRequest::Control(
+                        transaction::Operation::Commit { tx }
+                        | transaction::Operation::Rollback { tx },
+                    )
+                    | TxRequest::Execute { tx, .. } => tx,
+                    TxRequest::Control(transaction::Operation::Begin { .. }) => continue,
+                },
+                LiveOp::Invoke { tx: Some(tx), .. } => tx,
+                _ => continue,
+            };
+            if !held.contains(&tx) {
+                if admits(&job.op) {
+                    return Some(index);
+                }
+                held.push(tx);
+            }
+        }
+        None
+    }
+
+    /// Whether the peer can give work now.
+    pub(super) fn idle(&self) -> bool {
+        self.mux() && !self.buffered() && self.output.iter().all(|out| out.kind.reserved())
+    }
+
+    pub(super) fn take_at(&mut self, index: usize) -> Option<(RequestId, LiveOp)> {
+        self.pending.remove(index).map(|job| (job.id, job.op))
     }
 
     pub(super) fn queued(&self, id: &RequestId) -> Option<&LiveOp> {
@@ -305,24 +357,6 @@ impl Peer {
             .iter()
             .find(|job| &job.id == id)
             .map(|job| &job.op)
-    }
-
-    fn data_next(&self) -> bool {
-        self.pending
-            .front()
-            .is_some_and(|job| matches!(job.op, LiveOp::Data { .. }))
-    }
-
-    fn runnable(&self) -> bool {
-        self.mux()
-            && !self.buffered()
-            && self.output.iter().all(|out| out.kind.reserved())
-            && !self.pending.is_empty()
-            && self.data.as_ref().is_none_or(|data| {
-                data.taken
-                    .iter()
-                    .all(|job| !matches!(job.kind, TakenKind::Tool(Some(_))))
-            })
     }
 
     pub(super) fn ordinary(&self) -> usize {
@@ -362,17 +396,14 @@ impl Peer {
             self.scanned = self.scanned.saturating_sub(self.consumed);
             self.consumed = 0;
         }
-        // A data request waits for as long as its work takes.
-        let deadline = match &op {
-            LiveOp::Data { .. } => None,
-            _ => Instant::now().checked_add(TIMEOUT),
-        };
-        self.pending.push_back(Pending { id, op, deadline });
+        // A request waits for as long as its work takes, also for the write lock.
+        self.pending.push_back(Pending { id, op });
         Ok(())
     }
 
     pub(super) fn take_work(&mut self) -> Option<(RequestId, LiveOp)> {
-        self.pending.pop_front().map(|job| (job.id, job.op))
+        let index = self.next_index()?;
+        self.take_at(index)
     }
 
     pub(super) fn take_data(&mut self, ticket: Ticket) -> Option<DataCall> {

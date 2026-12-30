@@ -2,7 +2,7 @@ import type { InvocationId } from "./invoke-wire.ts";
 
 export type TxHandle = string;
 export type TxOperation =
-  | { type: "begin"; invocation?: InvocationId }
+  | { type: "begin"; invocation?: InvocationId; read_only?: true }
   | { type: "commit"; tx: TxHandle }
   | { type: "rollback"; tx: TxHandle };
 export type TxOutcome =
@@ -29,9 +29,13 @@ export function isTxOperation(value: unknown): value is TxOperation {
   if (!isRecord(value)) return false;
   const count = Reflect.ownKeys(value).length;
   switch (field(value, "type")) {
-    case "begin":
-      return (count === 1 && !("invocation" in value))
-        || (count === 2 && isTxHandle(field(value, "invocation")));
+    case "begin": {
+      const readOnly = "read_only" in value;
+      if (readOnly && field(value, "read_only") !== true) return false;
+      const rest = count - (readOnly ? 1 : 0);
+      return (rest === 1 && !("invocation" in value))
+        || (rest === 2 && isTxHandle(field(value, "invocation")));
+    }
     case "commit":
     case "rollback":
       return count === 2 && isTxHandle(field(value, "tx"));
@@ -58,3 +62,5 @@ const outcomes = {
 export function matchesTx(operationType: TxOperation["type"], outcome: TxOutcome): boolean {
   return outcomes[operationType] === outcome.type;
 }
+
+export const expiredMessage = "The transaction ended because it was idle. Nothing was saved. Do slow work before transact(), and use tx.execute inside it.";

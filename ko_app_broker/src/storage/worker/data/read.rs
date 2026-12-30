@@ -11,14 +11,18 @@ use std::time::Duration;
 
 use ko_sys::event::Wake;
 
-use ko_wire::protocol::tools::{Service, data::Operation};
-use rusqlite::{Connection, ErrorCode, Transaction};
+use ko_wire::protocol::tools::{
+    Service,
+    data::{self as wire, Operation},
+};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::{Connection, DropBehavior, ErrorCode, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 use super::child::Work;
 use super::frame::Output;
 use super::job::{self, Rejection};
-use super::{Failure, Reply, invalid};
+use super::{Failure, Reply, TxOp, TxResult, invalid};
 use crate::storage::worker::threads::{Outcome, Threads};
 use crate::storage::{Files, cancel, cancel::Cancel, read_id, sql, sql_error};
 
@@ -31,8 +35,10 @@ const PAGE_CACHE: i64 = -16 * 1024;
 pub(in crate::storage::worker) enum Read {
     /// The statements ran on the reader, so they only read.
     Rows(Output),
-    /// The reply of a failed job.
+    /// The reply of a failed job. A read transaction of the job is rolled back.
     Failed(Output),
+    /// The reply of a job that ended its read transaction.
+    Ended(Output),
     /// The statement writes: the job goes to the storage thread.
     Writes(Work),
     /// The thread that only classifies found no write, so the job waits for a reader.
@@ -57,6 +63,8 @@ fn opener(files: Arc<Files>, database: Uuid) -> Opener {
 
 type Run = dyn Fn(&mut Connection, &Cancel, &dyn Fn(), Work) -> Read + Send + Sync;
 
+type Hold = dyn Fn(&mut Connection, &Cancel, Work) -> Read + Send + Sync;
+
 type Classify = dyn Fn(&mut Connection, &Cancel, Work) -> Read + Send + Sync;
 
 /// The jobs that a reader found to only read, before their end.
@@ -68,6 +76,7 @@ pub(in crate::storage::worker) struct Readers {
     /// One thread above the maximum, which only prepares statements.
     spare: Threads<Read>,
     run: Arc<Run>,
+    hold: Arc<Hold>,
     classify: Arc<Classify>,
     maximum: usize,
     reading: Reading,
@@ -103,6 +112,12 @@ impl Readers {
                 classify(db, cancel, (&files, &schema, database), work)
             }
         };
+        let hold = {
+            let (files, schema) = (Arc::clone(&files), schema.clone());
+            move |db: &mut Connection, cancel: &Cancel, work| {
+                held(db, cancel, (&files, &schema, database), work)
+            }
+        };
         let run = move |db: &mut Connection, cancel: &Cancel, only_reads: &dyn Fn(), work| {
             run(db, cancel, (&files, &schema, database), only_reads, work)
         };
@@ -110,6 +125,7 @@ impl Readers {
             threads,
             spare,
             run: Arc::new(run),
+            hold: Arc::new(hold),
             classify: Arc::new(classify),
             maximum,
             reading: Arc::default(),
@@ -128,6 +144,7 @@ impl Readers {
             threads: threads(),
             spare: threads(),
             run: Arc::new(|_, _, _, _| Read::Fatal(invalid())),
+            hold: Arc::new(|_, _, _| Read::Fatal(invalid())),
             classify: Arc::new(|_, _, _| Read::Fatal(invalid())),
             maximum: 4,
             reading: Arc::default(),
@@ -153,6 +170,24 @@ impl Readers {
             id,
             cancel,
             Box::new(move |db, cancel| run(db, cancel, &only_reads, work)),
+        );
+    }
+
+    /// Runs a job of a read transaction with its connection, which comes back with the result.
+    /// `None` opens one.
+    pub(in crate::storage::worker) fn start_held(
+        &self,
+        id: NonZeroU64,
+        cancel: Cancel,
+        connection: Option<Connection>,
+        work: Work,
+    ) {
+        let hold = Arc::clone(&self.hold);
+        self.threads.run_with(
+            id,
+            connection,
+            cancel,
+            Box::new(move |db, cancel| hold(db, cancel, work)),
         );
     }
 
@@ -292,6 +327,130 @@ fn failed(sequence: NonZeroU64, rejection: Rejection) -> Read {
             Err(error) => Read::Fatal(error),
         },
         Rejection::Fatal(error) => Read::Fatal(error),
+    }
+}
+
+/// The open transaction of `db` as a value, which its drop does not end. The connection moves
+/// between threads, so no value can stay with it: the authorizer makes its `BEGIN` do nothing.
+fn resumed(db: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    db.authorizer(Some(|context: AuthContext<'_>| match context.action {
+        AuthAction::Transaction { .. } => Authorization::Ignore,
+        _ => Authorization::Allow,
+    }))?;
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Deferred);
+    db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+    tx.map(|mut tx| {
+        tx.set_drop_behavior(DropBehavior::Ignore);
+        tx
+    })
+}
+
+/// A job of a read transaction. The transaction stays open for `Rows`.
+fn held(
+    db: &mut Connection,
+    cancel: &Cancel,
+    (files, schema, database): (&Files, &sql::SchemaStore, Uuid),
+    work: Work,
+) -> Read {
+    let Work::Tx { sequence, op, .. } = work else {
+        return Read::Fatal(invalid());
+    };
+    let finished = |db: &Connection| {
+        db.execute_batch("ROLLBACK").map_err(sql_error)?;
+        files.verify()
+    };
+    let reply = |outcome| Output::record(&Reply::TxResult { sequence, outcome });
+    let result = (|| {
+        files.verify().map_err(Rejection::Fatal)?;
+        if cancel.is_cancelled() && matches!(op, TxOp::Begin { .. } | TxOp::Execute { .. }) {
+            return Err(Rejection::Job(Failure::Cancelled));
+        }
+        match op {
+            TxOp::Begin { .. } => {
+                let mut tx = db.transaction().map_err(job::storage)?;
+                // The first read starts the snapshot.
+                tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(job::storage)?;
+                tx.set_drop_behavior(DropBehavior::Ignore);
+                drop(tx);
+                reply(TxResult::Begun)
+                    .map(Read::Rows)
+                    .map_err(Rejection::Fatal)
+            }
+            TxOp::Execute { actor, statement } => {
+                let tx = resumed(db).map_err(job::storage)?;
+                let outcome = cancel::run(&tx, cancel, || {
+                    query_held(&tx, schema, database, &actor, statement)
+                })
+                .map_err(job::storage)?;
+                if cancel.interrupted() && !matches!(outcome, Err(Rejection::Fatal(_))) {
+                    return Err(Rejection::Job(Failure::Cancelled));
+                }
+                let result = outcome?;
+                files.verify().map_err(Rejection::Fatal)?;
+                reply(TxResult::Executed { result })
+                    .map(Read::Rows)
+                    .map_err(|_| Rejection::Job(Failure::Refused))
+            }
+            TxOp::Commit | TxOp::Rollback => {
+                finished(db).map_err(Rejection::Fatal)?;
+                let outcome = if matches!(op, TxOp::Commit) {
+                    TxResult::Committed
+                } else {
+                    TxResult::RolledBack
+                };
+                reply(outcome).map(Read::Ended).map_err(Rejection::Fatal)
+            }
+        }
+    })();
+    match result {
+        Ok(read) => read,
+        Err(rejection) => {
+            if !db.is_autocommit()
+                && let Err(error) = finished(db)
+            {
+                return Read::Fatal(error);
+            }
+            failed(sequence, rejection)
+        }
+    }
+}
+
+fn query_held(
+    tx: &Transaction<'_>,
+    schema: &sql::SchemaStore,
+    database: Uuid,
+    actor: &Service,
+    statement: wire::Statement,
+) -> Result<wire::Query, Rejection> {
+    let compiled = job::verify(tx, &schema.transaction(), database, Some(actor))?;
+    let statement =
+        sql::Statement::try_from(statement).map_err(|_| Rejection::Job(Failure::Invalid))?;
+    #[cfg(test)]
+    super::probe::started(&statement.sql);
+    let query = sql::QueryContext::with(tx, &compiled)
+        .map_err(|error| job::query_error(sql::QueryError::Storage(error)))?;
+    let mut wrote = false;
+    let rows = query.run_prepared(std::slice::from_ref(&statement), true, &mut |readonly| {
+        if readonly {
+            return Ok(());
+        }
+        wrote = true;
+        Err(rusqlite::Error::InvalidQuery)
+    });
+    let rows = match rows {
+        Err(_) if wrote => return Err(Rejection::Job(Failure::Refused)),
+        rows => rows.map_err(job::query_error)?,
+    };
+    let outcome = job::executed(rows)?;
+    outcome
+        .validate()
+        .map_err(|_| Rejection::Job(Failure::Refused))?;
+    match outcome {
+        wire::Outcome::Executed { result } => Ok(result),
+        _ => Err(Rejection::Fatal(invalid())),
     }
 }
 

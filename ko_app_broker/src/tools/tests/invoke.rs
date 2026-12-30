@@ -111,6 +111,7 @@ fn invocation(frame: Reply, actor: &Service) -> InvocationId {
                 caller,
                 name,
                 args,
+                ..
             },
     } = frame
     else {
@@ -249,7 +250,7 @@ fn eight_reciprocal_calls_and_returns_preserve_both_directions() {
 }
 
 #[test]
-fn self_cancel_and_expiry_interrupt_once_and_refuse_late_returns() {
+fn self_cancel_interrupts_once_and_refuses_late_returns() {
     let mut h = Harness::new();
     let (a, am) = connected(&mut h, "a", 1);
     register(&mut h, &a);
@@ -278,22 +279,6 @@ fn self_cancel_and_expiry_interrupt_once_and_refuse_late_returns() {
     assert_eq!(mux_reply(&mut reader), error(4, ErrorKind::UnknownOutcome));
     finish(&a, 6, job);
     assert_eq!(h.reply(&a), error(6, ErrorKind::Refused));
-    call(&a, 7, "a.run");
-    let job = invocation(h.reply(&a), &am.service);
-    let due = h.tools.invocations.next_deadline().unwrap();
-    assert_eq!(h.tools.armed, Some(due));
-    h.tools.expire_invocations(None, due);
-    finish(&a, 8, job.clone());
-    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 8)));
-    assert_eq!(
-        mux_reply(&mut reader),
-        Reply::Event {
-            tx: None,
-            event: Event::Interrupt { invocation: job }
-        }
-    );
-    assert_eq!(mux_reply(&mut reader), error(7, ErrorKind::UnknownOutcome));
-    assert_eq!(mux_reply(&mut reader), error(8, ErrorKind::Refused));
 }
 
 #[test]
@@ -313,6 +298,7 @@ fn transaction_invocation_checks_provider_and_restores_parent_after_child_return
         id: id(n),
         op: TxOp::Begin {
             invocation: Some(invocation),
+            read_only: false,
         },
     };
     fn refuse_begin(h: &mut Harness, peer: &UnixStream, n: u32, request: Request) {

@@ -21,7 +21,11 @@ pub(super) struct Project(PathBuf);
 
 impl Project {
     pub(super) fn new() -> Self {
-        let path = Path::new("/tmp").canonicalize().unwrap().join(
+        Self::new_in(Path::new("/tmp"))
+    }
+
+    pub(super) fn new_in(parent: &Path) -> Self {
+        let path = parent.canonicalize().unwrap().join(
             random_id(&File::open("/dev/urandom").unwrap())
                 .unwrap()
                 .simple()
@@ -636,7 +640,7 @@ fn connection_settings_and_scalar_functions() {
         ("foreign_keys", 1),
         ("synchronous", 2),
         ("trusted_schema", 0),
-        ("busy_timeout", 1000),
+        ("busy_timeout", 0),
     ] {
         assert_eq!(
             c.pragma_query_value(None, name, |r| r.get::<_, i64>(0))

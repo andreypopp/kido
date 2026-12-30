@@ -8,7 +8,7 @@ import type { transactionClient } from "./transactions.ts";
 
 export { invokeCalls, type InvokePort } from "./invoke-calls.ts";
 
-export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation">) {
+export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation" | "outside">) {
   const lifetime = new AbortController();
   const signal: AbortSignal = AbortSignal.any([port.signal, lifetime.signal]);
   const handlers = new Map<string, NonNullable<ReturnType<typeof toolHandler>>>();
@@ -90,7 +90,12 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
     throw error;
   }
 
+  // A handler does not belong to the callback of the code which made the connection, or which called it.
   function receive(event: InvokeEvent, inherited?: TxHandle) {
+    transactions.outside(() => start(event, inherited));
+  }
+
+  function start(event: InvokeEvent, inherited?: TxHandle) {
     if (signal.aborted) return;
     if (!isInvokeEvent(event)) fault();
     const current = active.get(event.invocation);
@@ -129,7 +134,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
       };
       try {
         scoped.throwIfAborted();
-        const frame = transactions.invocation(invocation, inherited, scoped);
+        const frame = transactions.invocation(invocation, inherited, scoped, "read_only" in event);
         const context: CallContext = { ...invokeDiscovery(port, frame.context.signal), ...frame.context,
           caller: Object.freeze({ ...event.caller }) };
         return await frame.finish(() => {

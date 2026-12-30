@@ -14,15 +14,16 @@ use ko_sys::event::{Events, Interest, Mode, Poll, Wake};
 use ko_sys::fd::Queue;
 
 use ko_wire::protocol::tools::data::{Operation, Watch};
+use rusqlite::Connection;
 
 use super::child::{FromStorage, ToStorage, UNSENT, Work, error};
 use super::frame::{Input, Output};
 use super::known::Known;
 use super::read::{self, Read, Readers};
-use super::{Failure, Reply, Request, ToolOp, TxOp, invalid};
+use super::{Failure, Reply, Request, ToolOp, TxOp, TxResult, invalid};
 use crate::ipc::record;
 use crate::storage::cancel::Cancel;
-use crate::storage::checkpoint::{Gate, Gauge};
+use crate::storage::checkpoint::{Gate, Gauge, Limits};
 use crate::storage::worker::{self, schedule, threads::Outcome};
 use schedule::{Cancelled, Kind, Lane, Owner, Schedule, Start};
 
@@ -31,6 +32,8 @@ const RECORDS: usize = 64;
 /// A data peer counts up from 1, so it never has this bit.
 const KEY_PEER: u64 = 1 << 63;
 const CONTROL_PEER: NonZeroU64 = NonZeroU64::MAX;
+/// A connection of a read transaction without use closes after this time.
+const IDLE_CONNECTION: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 struct Running {
@@ -46,17 +49,39 @@ struct Running {
 struct Reading {
     /// The statement texts of the job.
     texts: Vec<String>,
+    /// The key of a job of a read transaction.
+    key: Option<NonZeroU64>,
+    /// Whether the job commits or rolls back, if it ends its read transaction.
+    commit: Option<bool>,
     start: Instant,
     sequence: NonZeroU64,
     cancel: Cancel,
 }
 
+/// A read transaction, from its `Begin` to its end.
+#[derive(Debug)]
+struct Snapshot {
+    /// `None` before the `Begin` runs, and while a job runs.
+    connection: Option<Connection>,
+    /// The start of its `Begin`.
+    begun: Instant,
+    used: Instant,
+}
+
 #[derive(Debug)]
 struct Queued {
     order: NonZeroU64,
-    transaction: bool,
+    /// The key of a transaction job, and its operation.
+    transaction: Option<(NonZeroU64, Stage)>,
     /// The peer and the watch of a `Next`.
     next: Option<(NonZeroU64, Watch)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Begin,
+    Execute,
+    End,
 }
 
 /// The link thread: it owns both sockets and the schedule, and runs no SQL.
@@ -95,6 +120,19 @@ pub(in crate::storage::worker) struct Relay<'a> {
     known: Known,
     /// Unfinished transaction jobs of each key that are in the schedule.
     keys: BTreeMap<NonZeroU64, usize>,
+    /// The keys of write transactions that did not end.
+    writes: BTreeSet<NonZeroU64>,
+    /// The read transactions that did not end.
+    snapshots: BTreeMap<NonZeroU64, Snapshot>,
+    /// Read transactions which ended for silence, until a job of them learns it.
+    expired: BTreeSet<NonZeroU64>,
+    /// Connections of read transactions that ended, with the time.
+    idle: Vec<(Connection, Instant)>,
+    silence: Duration,
+    /// The end of the last job of the holder of the write lock.
+    holder_end: Instant,
+    /// Since when a job waits for the write lock.
+    waiting: Option<Instant>,
     /// The peer of each queued rollback, by its order.
     rollbacks: BTreeMap<NonZeroU64, NonZeroU64>,
     parked: BTreeSet<NonZeroU64>,
@@ -105,7 +143,7 @@ pub(in crate::storage::worker) struct Relay<'a> {
 impl<'a> Relay<'a> {
     pub(in crate::storage::worker) fn new(
         (control, data): (&'a UnixStream, &'a UnixStream),
-        record_timeout: Duration,
+        (record_timeout, limits): (Duration, Limits),
         storage: Sender<ToStorage>,
         replies: Receiver<FromStorage>,
         (wake, unsent): (Arc<Wake>, Arc<AtomicUsize>),
@@ -141,6 +179,13 @@ impl<'a> Relay<'a> {
             queued: BTreeMap::new(),
             running: None,
             keys: BTreeMap::new(),
+            writes: BTreeSet::new(),
+            snapshots: BTreeMap::new(),
+            expired: BTreeSet::new(),
+            idle: Vec::new(),
+            silence: limits.silence,
+            holder_end: Instant::now(),
+            waiting: None,
             rollbacks: BTreeMap::new(),
             parked: BTreeSet::new(),
             stop,
@@ -204,6 +249,7 @@ impl<'a> Relay<'a> {
             // `write` first: the output that it sends can be what `dispatch` waits for.
             self.write()?;
             self.dispatch()?;
+            let expiry = self.expire(now)?;
             poll.interest(control, Interest::of(true, !self.control_output.is_empty()));
             poll.interest(data, Interest::of(true, !self.output.is_empty()));
             let buffered = self.input.buffered().then_some(now);
@@ -213,6 +259,7 @@ impl<'a> Relay<'a> {
                 self.input.deadline(),
                 buffered,
                 self.gate.deadline(),
+                expiry,
             ]
             .into_iter()
             .flatten()
@@ -338,20 +385,35 @@ impl<'a> Relay<'a> {
                 self.refuse_next(*peer, watch)?;
                 self.tell(ToStorage::Direct(work))
             }
-            Work::Tx {
-                key,
-                op: TxOp::Rollback,
-                ..
-            } if !self.keys.contains_key(key) => self.tell(ToStorage::Direct(work)),
+            Work::Tx { key, op, .. } => {
+                let key = *key;
+                match op {
+                    TxOp::Begin { read_only: false } => {
+                        self.writes.insert(key);
+                    }
+                    TxOp::Begin { read_only: true } => {
+                        let now = Instant::now();
+                        self.snapshots.insert(
+                            key,
+                            Snapshot {
+                                connection: None,
+                                begun: now,
+                                used: now,
+                            },
+                        );
+                    }
+                    _ if !self.writes.contains(&key) && !self.snapshots.contains_key(&key) => {
+                        return self.ended(work);
+                    }
+                    _ => (),
+                }
+                self.submit(key_peer(key)?, work)
+            }
             Work::Job { peer, .. } | Work::Tool { peer, .. } => {
                 let peer = *peer;
                 self.submit(peer, work)
             }
-            Work::Tx { key, .. } => {
-                let peer = NonZeroU64::new(key.get() | KEY_PEER).ok_or_else(invalid)?;
-                self.submit(peer, work)
-            }
-            Work::Catalog(_) => Err(invalid()),
+            Work::Catalog(_) | Work::Expire { .. } => Err(invalid()),
         }
     }
 
@@ -375,8 +437,43 @@ impl<'a> Relay<'a> {
         Ok(())
     }
 
+    /// A job of a transaction which has ended or never began.
+    fn ended(&mut self, work: Work) -> io::Result<()> {
+        let Work::Tx {
+            sequence, key, op, ..
+        } = &work
+        else {
+            return Err(invalid());
+        };
+        if !self.expired.remove(key) {
+            return self.tell(ToStorage::Direct(work));
+        }
+        let output = if matches!(op, TxOp::Rollback) {
+            Output::record(&Reply::TxResult {
+                sequence: *sequence,
+                outcome: TxResult::RolledBack,
+            })?
+        } else {
+            error(*sequence, Failure::Expired)?
+        };
+        self.send(output)
+    }
+
+    fn send(&mut self, output: Output) -> io::Result<()> {
+        self.unsent.fetch_add(output.len(), Ordering::SeqCst);
+        self.output.push_back(output);
+        Ok(())
+    }
+
     fn kind(&mut self, work: &Work) -> Kind {
         match work {
+            Work::Tx { key, op, .. } => match op {
+                TxOp::Begin { read_only: false } => Kind::Begin { key: *key },
+                TxOp::Begin { read_only: true } => Kind::ReadBegin { key: *key },
+                _ if self.snapshots.contains_key(key) => Kind::ReadTransaction { key: *key },
+                _ => Kind::Transaction { key: *key },
+            },
+            Work::Expire { key } => Kind::Transaction { key: *key },
             Work::Job {
                 op: Operation::Execute { .. } | Operation::ExecuteBatch { .. },
                 ..
@@ -416,11 +513,22 @@ impl<'a> Relay<'a> {
         self.order = order.get();
         let service = match &work {
             Work::Job { actor, .. } | Work::Tool { actor, .. } => actor.name.as_ref().to_owned(),
-            // These run on the storage thread, which has no turns.
-            Work::Tx { .. } | Work::Catalog(_) => String::new(),
+            // The storage thread has no turns, and a read transaction shares one.
+            Work::Tx { .. } | Work::Expire { .. } | Work::Catalog(_) => String::new(),
         };
         let owner = Owner { peer, service };
-        if let Some((sequence, transaction)) = identity(&work) {
+        if let Some(sequence) = identity(&work) {
+            let transaction = match &work {
+                Work::Tx { key, op, .. } => Some((
+                    *key,
+                    match op {
+                        TxOp::Begin { .. } => Stage::Begin,
+                        TxOp::Execute { .. } => Stage::Execute,
+                        TxOp::Commit | TxOp::Rollback => Stage::End,
+                    },
+                )),
+                _ => None,
+            };
             let next = match &work {
                 Work::Job {
                     peer,
@@ -436,12 +544,18 @@ impl<'a> Relay<'a> {
             };
             self.queued.insert(sequence, job);
         }
-        if let Work::Tx { key, op, .. } = &work {
+        if let Work::Tx { key, .. } | Work::Expire { key } = &work {
             let jobs = self.keys.entry(*key).or_default();
             *jobs = jobs.saturating_add(1);
-            if matches!(op, TxOp::Rollback) {
-                self.rollbacks.insert(order, peer);
+        }
+        if matches!(
+            &work,
+            Work::Tx {
+                op: TxOp::Rollback,
+                ..
             }
+        ) {
+            self.rollbacks.insert(order, peer);
         }
         let kind = self.kind(&work);
         self.schedule
@@ -449,7 +563,7 @@ impl<'a> Relay<'a> {
             .map_err(|_| invalid())
     }
 
-    /// A job without `go` ends here. A transaction job with `go` runs to its end.
+    /// A job without `go` ends here. A `Commit` or `Rollback` with `go` runs to its end.
     fn cancel(&mut self, target: NonZeroU64) -> io::Result<()> {
         if self.prepared.remove(&target).is_some() {
             return self.refuse(target);
@@ -458,14 +572,129 @@ impl<'a> Relay<'a> {
         if self.parked.contains(&target) {
             return self.tell(ToStorage::Cancel(target));
         }
-        if let Some(queued) = self.queued.get(&target)
-            && !queued.transaction
-            && matches!(self.schedule.cancel(queued.order), Cancelled::Queued(_))
-        {
-            self.queued.remove(&target);
-            self.refuse(target)?;
+        let Some(queued) = self.queued.get(&target) else {
+            return Ok(());
+        };
+        let order = queued.order;
+        match queued.transaction {
+            Some((_, Stage::End)) => return Ok(()),
+            Some((key, stage)) => {
+                if let Some(running) = self.running.as_ref().filter(|job| job.order == order) {
+                    running.cancel.cancel();
+                    return Ok(());
+                }
+                if let Some(reading) = self.reading.get(&order) {
+                    reading.cancel.cancel();
+                    return Ok(());
+                }
+                // It still runs, and rolls its transaction back.
+                if stage == Stage::Execute {
+                    self.schedule.mark(order);
+                    return Ok(());
+                }
+                if matches!(self.schedule.cancel(order), Cancelled::Queued(_)) {
+                    self.queued.remove(&target);
+                    self.refuse(target)?;
+                    self.end(key)?;
+                }
+            }
+            None => {
+                if matches!(self.schedule.cancel(order), Cancelled::Queued(_)) {
+                    self.queued.remove(&target);
+                    self.refuse(target)?;
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The transaction of `key` is over: its lock and its snapshot are free.
+    fn end(&mut self, key: NonZeroU64) -> io::Result<()> {
+        self.writes.remove(&key);
+        self.keys.remove(&key);
+        if self.snapshots.remove(&key).is_some() {
+            // The storage thread reads the gauge when it hears of the end.
+            self.count_snapshots();
+            if self.gauge.wanted.load(Ordering::SeqCst) {
+                self.tell(ToStorage::ReadEnded)?;
+            }
+        }
+        for (order, work) in self.schedule.end_transaction(key) {
+            self.rollbacks.remove(&order);
+            if let Some(sequence) = identity(&work) {
+                self.queued.remove(&sequence);
+            }
+            if matches!(work, Work::Tx { .. }) {
+                self.ended(work)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the silent holder of the write lock and the idle read transactions that are due.
+    /// Returns the time of the next such end.
+    fn expire(&mut self, now: Instant) -> io::Result<Option<Instant>> {
+        self.idle
+            .retain(|(_, since)| now.saturating_duration_since(*since) < IDLE_CONNECTION);
+        let mut next = self
+            .idle
+            .iter()
+            .filter_map(|(_, since)| since.checked_add(IDLE_CONNECTION))
+            .min();
+        if self.gauge.large.load(Ordering::SeqCst) {
+            let mut due = Vec::new();
+            for (key, snapshot) in &self.snapshots {
+                if snapshot.connection.is_none() || self.keys.contains_key(key) {
+                    continue;
+                }
+                match snapshot.used.checked_add(self.silence) {
+                    Some(end) if end <= now => due.push(*key),
+                    end => next = next.into_iter().chain(end).min(),
+                }
+            }
+            let ended = !due.is_empty();
+            for key in due {
+                self.expired.insert(key);
+                self.end(key)?;
+            }
+            // A `Begin` which waited for the place or for the checkpoint can start now.
+            if ended {
+                self.dispatch()?;
+            }
+        }
+        if !self.schedule.lock_waiting() {
+            self.waiting = None;
+        } else {
+            let waiting = *self.waiting.get_or_insert(now);
+            if let Some(key) = self.schedule.holder()
+                && !self.keys.contains_key(&key)
+                && let Some(end) = waiting.max(self.holder_end).checked_add(self.silence)
+            {
+                if end <= now {
+                    self.submit(key_peer(key)?, Work::Expire { key })?;
+                    self.dispatch()?;
+                } else {
+                    next = next.into_iter().chain(Some(end)).min();
+                }
+            }
+        }
+        self.count_snapshots();
+        Ok(next)
+    }
+
+    fn count_snapshots(&self) {
+        let open = self.snapshots.values().filter(|s| s.connection.is_some());
+        self.gauge.snapshots.store(open.count(), Ordering::SeqCst);
+    }
+
+    /// One job of the transaction of `key` less runs.
+    fn job_ended(&mut self, key: NonZeroU64) {
+        if let Some(jobs) = self.keys.get_mut(&key) {
+            *jobs = jobs.saturating_sub(1);
+            if *jobs == 0 {
+                self.keys.remove(&key);
+            }
+        }
     }
 
     fn retire(&mut self, peer: NonZeroU64) -> io::Result<()> {
@@ -482,7 +711,7 @@ impl<'a> Relay<'a> {
             self.refuse(sequence)?;
         }
         for (_, work) in self.schedule.retire(peer) {
-            if let Some((sequence, _)) = identity(&work) {
+            if let Some(sequence) = identity(&work) {
                 self.queued.remove(&sequence);
                 self.refuse(sequence)?;
             }
@@ -506,9 +735,9 @@ impl<'a> Relay<'a> {
         if let Some(start) = storage {
             self.running = Some(Running {
                 order: start.sequence,
-                sequence: identity(&start.payload).map(|(sequence, _)| sequence),
+                sequence: identity(&start.payload),
                 key: match &start.payload {
-                    Work::Tx { key, .. } => Some(*key),
+                    Work::Tx { key, .. } | Work::Expire { key } => Some(*key),
                     _ => None,
                 },
                 cancel: start.cancel.clone(),
@@ -528,8 +757,18 @@ impl<'a> Relay<'a> {
             && let Some(start) = self.schedule.next(Lane::Read)
         {
             self.reads(&start)?;
-            self.readers
-                .start(start.sequence, start.cancel, start.payload);
+            if let Work::Tx { key, .. } = &start.payload {
+                let snapshot = self.snapshots.get_mut(key).ok_or_else(invalid)?;
+                let connection = snapshot
+                    .connection
+                    .take()
+                    .or_else(|| self.idle.pop().map(|(connection, _)| connection));
+                self.readers
+                    .start_held(start.sequence, start.cancel, connection, start.payload);
+            } else {
+                self.readers
+                    .start(start.sequence, start.cancel, start.payload);
+            }
         }
         if self.gate.open(Instant::now())
             && !full
@@ -543,8 +782,21 @@ impl<'a> Relay<'a> {
     }
 
     fn reads(&mut self, start: &Start<Work>) -> io::Result<()> {
-        let (sequence, _) = identity(&start.payload).ok_or_else(invalid)?;
+        let sequence = identity(&start.payload).ok_or_else(invalid)?;
         let reading = Reading {
+            key: match &start.payload {
+                Work::Tx { key, .. } => Some(*key),
+                _ => None,
+            },
+            commit: match &start.payload {
+                Work::Tx {
+                    op: TxOp::Commit, ..
+                } => Some(true),
+                Work::Tx {
+                    op: TxOp::Rollback, ..
+                } => Some(false),
+                _ => None,
+            },
             texts: texts(&start.payload).map(str::to_owned).collect(),
             start: Instant::now(),
             sequence,
@@ -560,6 +812,29 @@ impl<'a> Relay<'a> {
         self.gauge.running.fetch_sub(1, Ordering::SeqCst);
         if self.gauge.wanted.load(Ordering::SeqCst) {
             self.tell(ToStorage::ReadEnded)?;
+        }
+        let (outcome, returned) = match outcome {
+            Outcome::Returned(read, connection) => (Outcome::Done(read), Some(connection)),
+            outcome => (outcome, None),
+        };
+        // The connection went with the job which had no thread, so the snapshot has ended. A
+        // read transaction has nothing to save, so both replies are true.
+        let outcome = match (outcome, job.commit) {
+            (Outcome::NoThread, Some(commit)) => {
+                let outcome = if commit {
+                    TxResult::Committed
+                } else {
+                    TxResult::RolledBack
+                };
+                Outcome::Done(Read::Ended(Output::record(&Reply::TxResult {
+                    sequence: job.sequence,
+                    outcome,
+                })?))
+            }
+            (outcome, _) => outcome,
+        };
+        if let Some(key) = job.key {
+            return self.held(order, key, job.sequence, outcome, returned);
         }
         let output = match outcome {
             Outcome::Done(Read::Rows(output)) => {
@@ -594,13 +869,49 @@ impl<'a> Relay<'a> {
             Outcome::Open(error) => return Err(error),
             Outcome::NoThread => read::refused(job.sequence)?,
             Outcome::Panicked => return Err(io::Error::other("a read thread panicked")),
-            Outcome::Returned(..) => return Err(invalid()),
+            Outcome::Done(Read::Ended(_)) | Outcome::Returned(..) => return Err(invalid()),
         };
-        self.unsent.fetch_add(output.len(), Ordering::SeqCst);
-        self.output.push_back(output);
+        self.send(output)?;
         self.schedule.finish(order);
         self.queued.remove(&job.sequence);
         Ok(())
+    }
+
+    /// The end of a job of a read transaction.
+    fn held(
+        &mut self,
+        order: NonZeroU64,
+        key: NonZeroU64,
+        sequence: NonZeroU64,
+        outcome: Outcome<Read>,
+        connection: Option<Connection>,
+    ) -> io::Result<()> {
+        let (output, open) = match outcome {
+            Outcome::Done(Read::Rows(output)) => (output, true),
+            Outcome::Done(Read::Failed(output) | Read::Ended(output)) => (output, false),
+            Outcome::Done(Read::Fatal(error)) => return Err(error),
+            Outcome::Open(error) if read::can_retry(&error) => (read::refused(sequence)?, false),
+            Outcome::Open(error) => return Err(error),
+            Outcome::NoThread => (read::refused(sequence)?, false),
+            Outcome::Panicked => return Err(io::Error::other("a read thread panicked")),
+            _ => return Err(invalid()),
+        };
+        self.send(output)?;
+        self.schedule.finish(order);
+        self.queued.remove(&sequence);
+        self.job_ended(key);
+        let now = Instant::now();
+        if open && let Some(snapshot) = self.snapshots.get_mut(&key) {
+            snapshot.connection = connection;
+            snapshot.used = now;
+            return Ok(());
+        }
+        if let Some(connection) = connection
+            && connection.is_autocommit()
+        {
+            self.idle.push((connection, now));
+        }
+        self.end(key)
     }
 
     fn reply(&mut self, reply: FromStorage) -> io::Result<()> {
@@ -627,26 +938,36 @@ impl<'a> Relay<'a> {
                 self.control_output = record(&reply)?;
                 self.control_end = Some(super::super::until(self.record_timeout)?);
             }
+            FromStorage::Large => (),
+            // No hold helps under an idle snapshot, whose end tells the storage thread.
+            FromStorage::Hold if self.snapshots.values().any(|s| s.connection.is_some()) => {
+                self.gate.release();
+            }
             FromStorage::Hold => {
-                let oldest = self.reading.values().map(|job| job.start).min();
+                let oldest = self
+                    .reading
+                    .values()
+                    .map(|job| job.start)
+                    .chain(self.snapshots.values().map(|snapshot| snapshot.begun))
+                    .min();
                 self.gate.request(Instant::now(), oldest);
                 if self.reading.is_empty() {
                     self.tell(ToStorage::ReadEnded)?;
                 }
             }
             FromStorage::Release => self.gate.release(),
-            FromStorage::Done => {
+            FromStorage::Done { open } => {
                 let job = self.running.take().ok_or_else(invalid)?;
                 self.schedule.finish(job.order);
                 if let Some(sequence) = job.sequence {
                     self.queued.remove(&sequence);
                 }
-                if let Some(key) = job.key
-                    && let Some(jobs) = self.keys.get_mut(&key)
-                {
-                    *jobs = jobs.saturating_sub(1);
-                    if *jobs == 0 {
-                        self.keys.remove(&key);
+                if let Some(key) = job.key {
+                    self.job_ended(key);
+                    if !open {
+                        self.end(key)?;
+                    } else if self.schedule.holder() == Some(key) {
+                        self.holder_end = Instant::now();
                     }
                 }
             }
@@ -674,10 +995,7 @@ impl<'a> Relay<'a> {
     }
 
     fn refuse(&mut self, sequence: NonZeroU64) -> io::Result<()> {
-        let output = error(sequence, Failure::Cancelled)?;
-        self.unsent.fetch_add(output.len(), Ordering::SeqCst);
-        self.output.push_back(output);
-        Ok(())
+        self.send(error(sequence, Failure::Cancelled)?)
     }
 
     fn tell(&self, message: ToStorage) -> io::Result<()> {
@@ -685,6 +1003,10 @@ impl<'a> Relay<'a> {
         let _ = self.storage.send(message);
         Ok(())
     }
+}
+
+fn key_peer(key: NonZeroU64) -> io::Result<NonZeroU64> {
+    NonZeroU64::new(key.get() | KEY_PEER).ok_or_else(invalid)
 }
 
 /// The statement texts of an `Execute` or a batch.
@@ -705,12 +1027,13 @@ fn texts(work: &Work) -> impl Iterator<Item = &str> {
         .map(|statement| statement.sql.as_str())
 }
 
-/// The protocol sequence of a job of the data socket, and whether it is a transaction job.
-fn identity(work: &Work) -> Option<(NonZeroU64, bool)> {
+/// The protocol sequence of a job of the data socket.
+fn identity(work: &Work) -> Option<NonZeroU64> {
     match work {
-        Work::Job { sequence, .. } | Work::Tool { sequence, .. } => Some((*sequence, false)),
-        Work::Tx { sequence, .. } => Some((*sequence, true)),
-        Work::Catalog(_) => None,
+        Work::Job { sequence, .. } | Work::Tool { sequence, .. } | Work::Tx { sequence, .. } => {
+            Some(*sequence)
+        }
+        Work::Catalog(_) | Work::Expire { .. } => None,
     }
 }
 
@@ -785,8 +1108,11 @@ mod tests {
         }
 
         fn start(project: Project) -> Self {
-            let (control, data, thread) =
-                start_worker(project.session_lock(), Duration::from_secs(5));
+            Self::start_with(project, Duration::from_secs(5))
+        }
+
+        fn start_with(project: Project, record_timeout: Duration) -> Self {
+            let (control, data, thread) = start_worker(project.session_lock(), record_timeout);
             data.set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
             let mut control = BufReader::new(control);
@@ -939,6 +1265,65 @@ mod tests {
             job
         }
 
+        fn send_tx(&mut self, key: u64, op: TxOp) -> NonZeroU64 {
+            self.sequence += 1;
+            let sequence = number(self.sequence);
+            let key = number(key);
+            self.send(&Request::PrepareTx { sequence, key, op });
+            self.send(&Request::Go { sequence });
+            sequence
+        }
+
+        fn sql(&self, sql: &str) -> TxOp {
+            let Operation::Execute { statement } = statement(sql) else {
+                panic!("expected a statement")
+            };
+            TxOp::Execute {
+                actor: self.actor.clone(),
+                statement,
+            }
+        }
+
+        /// The next reply, with its sequence.
+        fn next_reply(&mut self) -> (NonZeroU64, Result<Option<usize>, Failure>) {
+            match read::<Reply>(&mut self.data) {
+                Reply::TxResult { sequence, outcome } => {
+                    let rows = match outcome {
+                        TxResult::Executed { result } => Some(result.rows.len()),
+                        _ => None,
+                    };
+                    (sequence, Ok(rows))
+                }
+                Reply::Result { sequence, .. } => (sequence, Ok(None)),
+                Reply::Error { sequence, kind } => (sequence, Err(kind)),
+                reply => panic!("{reply:?}"),
+            }
+        }
+
+        fn expect(&mut self, sequence: NonZeroU64) -> Result<Option<usize>, Failure> {
+            let (got, result) = self.next_reply();
+            assert_eq!(got, sequence);
+            result
+        }
+
+        fn tx(&mut self, key: u64, op: TxOp) -> Result<Option<usize>, Failure> {
+            let sequence = self.send_tx(key, op);
+            self.expect(sequence)
+        }
+
+        /// A worker whose lock holder ends as soon as it is silent and another job waits.
+        fn impatient() -> Self {
+            let project = Project::new();
+            checkpoint::injected::set(
+                project.state().to_path_buf(),
+                checkpoint::Limits {
+                    silence: Duration::ZERO,
+                    ..checkpoint::Limits::default()
+                },
+            );
+            Self::start(project)
+        }
+
         fn close(mut self) {
             write(&self.control, &worker::Request::Close {});
             assert_eq!(
@@ -947,6 +1332,547 @@ mod tests {
             );
             self.thread.take().unwrap().join().unwrap().unwrap();
         }
+    }
+
+    const BEGIN: TxOp = TxOp::Begin { read_only: false };
+    const SNAPSHOT: TxOp = TxOp::Begin { read_only: true };
+    const ITEMS: &str = r#"SELECT id FROM "example.item""#;
+
+    #[test]
+    fn writers_wait_for_the_lock_in_arrival_order_and_reads_do_not() {
+        let mut worker = Worker::open();
+        worker.tx(1, BEGIN).unwrap();
+        assert_eq!(worker.tx(1, worker.sql(ITEMS)), Ok(Some(0)));
+        let second = worker.send_tx(2, BEGIN);
+        let writes: Vec<_> = (0..20)
+            .map(|n| worker.run(2 + u64::from(n), insert(n)))
+            .collect();
+        let dropped = worker.send_tx(3, BEGIN);
+        let last = worker.run(50, insert(30));
+        write(
+            &worker.control,
+            &worker::Request::Enroll {
+                sequence: number(2),
+                name: "other".to_owned().try_into().unwrap(),
+                secret: "2".repeat(64).try_into().unwrap(),
+                title: None,
+                description: None,
+            },
+        );
+        assert_eq!(worker.rows(), 0);
+        worker.send(&Request::Cancel { target: dropped });
+        assert_eq!(worker.expect(dropped), Err(Failure::Cancelled));
+        assert_eq!(worker.tx(1, worker.sql(&insert_sql(100))), Ok(Some(0)));
+        worker.tx(1, TxOp::Commit).unwrap();
+        worker.expect(second).unwrap();
+        // The second read and write starts after the first, so it is not busy.
+        assert_eq!(worker.tx(2, worker.sql(ITEMS)), Ok(Some(1)));
+        assert_eq!(worker.tx(2, worker.sql(&insert_sql(101))), Ok(Some(0)));
+        worker.tx(2, TxOp::Commit).unwrap();
+        for sequence in writes.into_iter().chain([last]) {
+            worker.expect(sequence).unwrap();
+        }
+        assert!(matches!(
+            read::<worker::Reply>(&mut worker.control),
+            worker::Reply::Accepted { .. }
+        ));
+        assert_eq!(worker.rows(), 23);
+        worker.close();
+    }
+
+    #[test]
+    fn a_silent_holder_ends_only_when_another_job_waits() {
+        let mut worker = Worker::impatient();
+        worker.tx(1, BEGIN).unwrap();
+        for n in 0..3 {
+            worker.tx(1, worker.sql(&insert_sql(n))).unwrap();
+        }
+        worker.tx(1, TxOp::Commit).unwrap();
+        for (key, end) in [(2, TxOp::Commit), (3, worker.sql(ITEMS))] {
+            worker.tx(key, BEGIN).unwrap();
+            worker
+                .tx(key, worker.sql(&insert_sql(10)))
+                .unwrap_or_default();
+            let waiter = worker.run(9, insert(10 + u32::try_from(key).unwrap()));
+            worker.expect(waiter).unwrap();
+            assert_eq!(worker.tx(key, end), Err(Failure::Expired));
+            worker.tx(key, TxOp::Rollback).unwrap();
+        }
+        assert_eq!(worker.rows(), 5);
+        worker.close();
+    }
+
+    #[test]
+    fn a_running_statement_is_not_silence() {
+        let mut worker = Worker::impatient();
+        let begin = worker.send_tx(1, BEGIN);
+        let counting = worker.send_tx(
+            1,
+            worker.sql(
+                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) SELECT count(*) FROM c",
+            ),
+        );
+        let waiter = worker.run(2, insert(1));
+        worker.expect(begin).unwrap();
+        assert_eq!(worker.expect(counting), Ok(Some(1)));
+        worker.expect(waiter).unwrap();
+        assert_eq!(worker.tx(1, TxOp::Commit), Err(Failure::Expired));
+        worker.close();
+    }
+
+    #[test]
+    fn a_cancelled_statement_of_the_holder_frees_the_lock() {
+        let mut worker = Worker::open();
+        worker.tx(1, BEGIN).unwrap();
+        let endless = format!("{ENDLESS} /* holder */");
+        let job = worker.send_tx(1, worker.sql(&endless));
+        let waiter = worker.run(2, insert(1));
+        worker.ping();
+        worker.send(&Request::Cancel { target: job });
+        assert_eq!(worker.expect(job), Err(Failure::Cancelled));
+        worker.expect(waiter).unwrap();
+        assert_eq!(worker.rows(), 1);
+        worker.close();
+    }
+
+    #[test]
+    fn a_read_transaction_keeps_one_snapshot_and_holds_no_lock() {
+        let mut worker = Worker::open();
+        worker.tx(9, BEGIN).unwrap();
+        worker.tx(1, SNAPSHOT).unwrap();
+        worker.tx(9, TxOp::Rollback).unwrap();
+        assert_eq!(worker.tx(1, worker.sql(ITEMS)), Ok(Some(0)));
+        let other = worker.run(2, insert(1));
+        worker.expect(other).unwrap();
+        assert_eq!(worker.tx(1, worker.sql(ITEMS)), Ok(Some(0)));
+        assert_eq!(worker.rows(), 1);
+        assert_eq!(worker.tx(1, TxOp::Commit), Ok(None));
+        worker.tx(2, SNAPSHOT).unwrap();
+        assert_eq!(worker.tx(2, worker.sql(ITEMS)), Ok(Some(1)));
+        assert_eq!(
+            worker.tx(2, worker.sql(&insert_sql(2))),
+            Err(Failure::Refused)
+        );
+        assert_eq!(worker.tx(2, worker.sql(ITEMS)), Err(Failure::Refused));
+        worker.tx(2, TxOp::Rollback).unwrap();
+        assert_eq!(worker.rows(), 1);
+        worker.close();
+    }
+
+    #[test]
+    fn an_idle_read_transaction_ends_while_the_wal_is_large() {
+        let project = Project::new();
+        checkpoint::injected::set(
+            project.state().to_path_buf(),
+            checkpoint::Limits {
+                due: 0,
+                expire: 0,
+                silence: Duration::ZERO,
+                ..checkpoint::Limits::default()
+            },
+        );
+        let mut worker = Worker::start(project);
+        worker.tx(1, SNAPSHOT).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut n = 0;
+        // The checkpoint which finds the WAL large runs after the reply of a write.
+        let failure = loop {
+            assert!(Instant::now() < end, "the read transaction did not end");
+            n += 1;
+            let write = worker.run(2, insert(n));
+            worker.expect(write).unwrap();
+            if let Err(failure) = worker.tx(1, worker.sql(ITEMS)) {
+                break failure;
+            }
+        };
+        assert_eq!(failure, Failure::Expired);
+        worker.tx(1, TxOp::Rollback).unwrap();
+        worker.close();
+    }
+
+    #[test]
+    fn an_idle_read_transaction_does_not_make_the_checkpoint_spin() {
+        let project = Project::new();
+        checkpoint::injected::set(
+            project.state().to_path_buf(),
+            checkpoint::Limits {
+                due: 0,
+                urgent: 0,
+                force: 0,
+                ..checkpoint::Limits::default()
+            },
+        );
+        let mut worker = Worker::start(project);
+        worker.tx(1, SNAPSHOT).unwrap();
+        let database = worker.project.state().join("db");
+        let before = checkpoint::injected::counts(&database);
+        for n in 0..3 {
+            let write = worker.run(2, insert(n));
+            worker.expect(write).unwrap();
+        }
+        for _ in 0..20 {
+            assert_eq!(worker.rows(), 3);
+        }
+        let after = checkpoint::injected::counts(&database);
+        let attempts = after.attempts - before.attempts;
+        // At most one for each commit and each end of a read.
+        assert!((1..=40).contains(&attempts), "{attempts} attempts");
+        assert!(after.holds - before.holds <= 40, "{after:?}");
+        worker.tx(1, TxOp::Rollback).unwrap();
+        worker.close();
+    }
+
+    #[test]
+    fn each_end_of_a_transaction_lets_the_waiting_writer_run() {
+        let mut worker = Worker::open();
+        for (key, broken) in [(1, "SELEC"), (2, "SELECT * FROM koapp_database")] {
+            worker.tx(key, BEGIN).unwrap();
+            let waiter = worker.run(2, insert(u32::try_from(key).unwrap()));
+            let statement = worker.send_tx(key, worker.sql(broken));
+            assert!(worker.expect(statement).is_err());
+            worker.expect(waiter).unwrap();
+            worker.tx(key, TxOp::Rollback).unwrap();
+        }
+        // A cancelled `Begin` which waits in the queue.
+        worker.tx(3, BEGIN).unwrap();
+        let queued = worker.send_tx(4, BEGIN);
+        let waiter = worker.run(2, insert(3));
+        worker.send(&Request::Cancel { target: queued });
+        assert_eq!(worker.expect(queued), Err(Failure::Cancelled));
+        worker.tx(3, TxOp::Rollback).unwrap();
+        worker.expect(waiter).unwrap();
+        // A retired peer: its queued write ends, the write behind it runs.
+        worker.tx(5, BEGIN).unwrap();
+        let gone = worker.run(7, insert(70));
+        let waiter = worker.run(2, insert(4));
+        worker.send(&Request::Retire { peer: number(7) });
+        assert_eq!(worker.expect(gone), Err(Failure::Cancelled));
+        worker.tx(5, TxOp::Rollback).unwrap();
+        worker.expect(waiter).unwrap();
+        assert_eq!(worker.rows(), 4);
+        worker.close();
+    }
+
+    #[test]
+    fn a_cancel_of_a_prepared_or_queued_job_of_a_transaction_frees_the_lock() {
+        let mut worker = Worker::open();
+        let prepare = |worker: &mut Worker, key: u64, op| {
+            worker.sequence += 1;
+            let sequence = number(worker.sequence);
+            worker.send(&Request::PrepareTx {
+                sequence,
+                key: number(key),
+                op,
+            });
+            worker.send(&Request::Cancel { target: sequence });
+            assert_eq!(worker.expect(sequence), Err(Failure::Cancelled));
+        };
+        prepare(&mut worker, 1, BEGIN);
+        let free = worker.run(2, insert(1));
+        worker.expect(free).unwrap();
+
+        worker.tx(2, BEGIN).unwrap();
+        let waiter = worker.run(2, insert(2));
+        let statement = worker.sql(ITEMS);
+        prepare(&mut worker, 2, statement);
+        worker.tx(2, TxOp::Rollback).unwrap();
+        worker.expect(waiter).unwrap();
+
+        // Queued behind the running statement.
+        worker.tx(3, BEGIN).unwrap();
+        let waiter = worker.run(2, insert(3));
+        let endless = worker.send_tx(3, worker.sql(&format!("{ENDLESS} /* first */")));
+        let queued = worker.send_tx(3, worker.sql(ITEMS));
+        worker.send(&Request::Cancel { target: queued });
+        worker.send(&Request::Cancel { target: endless });
+        assert_eq!(worker.expect(endless), Err(Failure::Cancelled));
+        assert!(worker.expect(queued).is_err());
+        worker.expect(waiter).unwrap();
+        worker.tx(3, TxOp::Rollback).unwrap();
+        assert_eq!(worker.rows(), 3);
+        worker.close();
+    }
+
+    #[test]
+    fn a_cancel_stops_a_statement_of_a_read_transaction() {
+        let mut worker = Worker::open();
+        worker.tx(1, SNAPSHOT).unwrap();
+        let endless = worker.send_tx(1, worker.sql(ENDLESS));
+        worker.ping();
+        worker.send(&Request::Cancel { target: endless });
+        assert_eq!(worker.expect(endless), Err(Failure::Cancelled));
+        assert_eq!(worker.tx(1, worker.sql(ITEMS)), Err(Failure::Refused));
+        worker.tx(1, TxOp::Rollback).unwrap();
+        worker.close();
+    }
+
+    /// A write for the link also before a reader has seen its text.
+    fn define() -> Operation {
+        let definition = protocol::decode(br#"{"name":"Other","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        Operation::Define { definition }
+    }
+
+    #[test]
+    fn writes_enrollment_authentication_and_begin_start_in_arrival_order() {
+        link_alone(|relay, inbox| {
+            let actor: Service = protocol::decode(SALES).unwrap();
+            let secret = || "1".repeat(64).try_into().unwrap();
+            let write = |relay: &mut Relay<'_>, sequence| {
+                relay
+                    .go(Work::Job {
+                        sequence: number(sequence),
+                        peer: number(sequence),
+                        actor: actor.clone(),
+                        op: define(),
+                    })
+                    .unwrap();
+            };
+            let catalog = |relay: &mut Relay<'_>, request| {
+                relay.submit(CONTROL_PEER, Work::Catalog(request)).unwrap();
+            };
+            let tx = |relay: &mut Relay<'_>, sequence, op| {
+                relay
+                    .go(Work::Tx {
+                        sequence: number(sequence),
+                        key: NonZeroU64::MIN,
+                        op,
+                    })
+                    .unwrap();
+            };
+            write(relay, 1);
+            catalog(
+                relay,
+                worker::Request::Enroll {
+                    sequence: number(2),
+                    name: "other".to_owned().try_into().unwrap(),
+                    secret: secret(),
+                    title: None,
+                    description: None,
+                },
+            );
+            write(relay, 3);
+            tx(relay, 4, BEGIN);
+            catalog(
+                relay,
+                worker::Request::Auth {
+                    sequence: number(5),
+                    credential: ko_wire::protocol::tools::Credential {
+                        service: actor.clone(),
+                        secret: secret(),
+                    },
+                    title: None,
+                    description: None,
+                },
+            );
+            write(relay, 6);
+            let started = |relay: &mut Relay<'_>| {
+                let mut started = Vec::new();
+                loop {
+                    relay.dispatch().unwrap();
+                    let Ok(ToStorage::Queued(work, _)) = inbox.try_recv() else {
+                        break started;
+                    };
+                    let (sequence, open) = match &work {
+                        Work::Catalog(worker::Request::Enroll { sequence, .. })
+                        | Work::Catalog(worker::Request::Auth { sequence, .. }) => {
+                            (sequence.get(), false)
+                        }
+                        work => {
+                            let sequence = identity(work).unwrap().get();
+                            (sequence, sequence == 4)
+                        }
+                    };
+                    started.push(sequence);
+                    relay.reply(FromStorage::Done { open }).unwrap();
+                }
+            };
+            // The lock of the `Begin` holds the later writers back.
+            assert_eq!(started(relay), [1, 2, 3, 4]);
+            tx(relay, 7, TxOp::Rollback);
+            assert_eq!(started(relay), [7, 5, 6]);
+        });
+    }
+
+    #[test]
+    fn a_statement_behind_the_queued_expiry_goes_to_the_record_of_storage() {
+        link_alone(|relay, inbox| {
+            relay.silence = Duration::ZERO;
+            let tx = |relay: &mut Relay<'_>, sequence, op| {
+                relay
+                    .go(Work::Tx {
+                        sequence: number(sequence),
+                        key: NonZeroU64::MIN,
+                        op,
+                    })
+                    .unwrap();
+            };
+            tx(relay, 1, BEGIN);
+            relay.dispatch().unwrap();
+            assert!(matches!(inbox.try_recv(), Ok(ToStorage::Queued(..))));
+            relay.reply(FromStorage::Done { open: true }).unwrap();
+            relay
+                .go(Work::Job {
+                    sequence: number(2),
+                    peer: number(2),
+                    actor: protocol::decode(SALES).unwrap(),
+                    op: define(),
+                })
+                .unwrap();
+            relay.expire(Instant::now()).unwrap();
+            assert!(matches!(
+                inbox.try_recv(),
+                Ok(ToStorage::Queued(Work::Expire { .. }, _))
+            ));
+            tx(relay, 3, TxOp::Commit);
+            relay.reply(FromStorage::Done { open: false }).unwrap();
+            assert!(
+                std::iter::from_fn(|| inbox.try_recv().ok())
+                    .any(|message| matches!(message, ToStorage::Direct(Work::Tx { .. })))
+            );
+        });
+    }
+
+    fn snapshot(relay: &mut Relay<'_>, key: u64, used: Instant) {
+        relay.snapshots.insert(
+            number(key),
+            Snapshot {
+                connection: Some(rusqlite::Connection::open_in_memory().unwrap()),
+                begun: used,
+                used,
+            },
+        );
+    }
+
+    fn tx_work(sequence: u64, key: u64, op: TxOp) -> Work {
+        Work::Tx {
+            sequence: number(sequence),
+            key: number(key),
+            op,
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_read_transaction_without_a_thread_is_a_true_reply() {
+        for commit in [false, true] {
+            link_alone(|relay, _| {
+                snapshot(relay, 1, Instant::now());
+                let op = if commit { TxOp::Commit } else { TxOp::Rollback };
+                relay.go(tx_work(1, 1, op)).unwrap();
+                relay.dispatch().unwrap();
+                let order = *relay.reading.keys().next().unwrap();
+                relay
+                    .read(order, super::super::super::threads::Outcome::NoThread)
+                    .unwrap();
+                let expected = Output::record(&Reply::TxResult {
+                    sequence: number(1),
+                    outcome: if commit {
+                        TxResult::Committed
+                    } else {
+                        TxResult::RolledBack
+                    },
+                })
+                .unwrap();
+                assert_eq!(format!("{:?}", relay.output), format!("[{expected:?}]"));
+                assert!(relay.snapshots.is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn the_gauge_has_the_end_of_a_snapshot_before_the_storage_thread_hears_of_it() {
+        link_alone(|relay, _| {
+            snapshot(relay, 1, Instant::now());
+            relay.gauge.snapshots.store(1, Ordering::SeqCst);
+            relay.gauge.wanted.store(true, Ordering::SeqCst);
+            relay.end(number(1)).unwrap();
+            assert_eq!(relay.gauge.snapshots.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn an_expired_snapshot_starts_what_waited_for_it() {
+        link_alone(|relay, _| {
+            let now = Instant::now();
+            snapshot(relay, 1, now);
+            relay.silence = Duration::ZERO;
+            relay.gauge.large.store(true, Ordering::SeqCst);
+            relay.go(tx_work(2, 2, SNAPSHOT)).unwrap();
+            relay.expire(now).unwrap();
+            assert_eq!(relay.reading.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_holder_with_short_statements_keeps_the_lock_past_the_silence_limit() {
+        let silence = Duration::from_millis(500);
+        let project = Project::new();
+        checkpoint::injected::set(
+            project.state().to_path_buf(),
+            checkpoint::Limits {
+                silence,
+                ..checkpoint::Limits::default()
+            },
+        );
+        let mut worker = Worker::start(project);
+        worker.tx(1, BEGIN).unwrap();
+        let waiter = worker.run(2, insert(1));
+        let start = Instant::now();
+        while start.elapsed() < silence * 3 {
+            assert_eq!(worker.tx(1, worker.sql(ITEMS)), Ok(Some(0)));
+        }
+        assert_eq!(worker.tx(1, TxOp::Commit), Ok(None));
+        worker.expect(waiter).unwrap();
+        worker.close();
+    }
+
+    #[test]
+    fn an_idle_read_connection_closes_after_a_minute() {
+        link_alone(|relay, _| {
+            let used = Instant::now();
+            let connection = rusqlite::Connection::open_in_memory().unwrap();
+            relay.idle.push((connection, used));
+            relay.expire(used + Duration::from_secs(59)).unwrap();
+            assert_eq!(relay.idle.len(), 1);
+            relay.expire(used + Duration::from_secs(60)).unwrap();
+            assert!(relay.idle.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_waiting_auth_outlives_the_record_timeout() {
+        let project = Project::new();
+        let mut worker = Worker::start_with(project, Duration::from_millis(200));
+        worker.tx(1, BEGIN).unwrap();
+        write(
+            &worker.control,
+            &worker::Request::Auth {
+                sequence: number(2),
+                credential: ko_wire::protocol::tools::Credential {
+                    service: worker.actor.clone(),
+                    secret: "1".repeat(64).try_into().unwrap(),
+                },
+                title: None,
+                description: None,
+            },
+        );
+        // Twice the record timeout with no reply, and the worker lives.
+        let control = worker.control.get_ref();
+        control
+            .set_read_timeout(Some(Duration::from_millis(400)))
+            .unwrap();
+        assert!(worker.control.fill_buf().is_err());
+        worker.ping();
+        worker
+            .control
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        worker.tx(1, TxOp::Commit).unwrap();
+        assert!(matches!(
+            read::<worker::Reply>(&mut worker.control),
+            worker::Reply::Accepted { .. }
+        ));
+        worker.close();
     }
 
     #[test]
@@ -1079,7 +2005,10 @@ mod tests {
         let Operation::Execute { statement } = statement(ENDLESS) else {
             panic!("expected a statement")
         };
-        for op in [TxOp::Begin, TxOp::Execute { actor, statement }] {
+        for op in [
+            TxOp::Begin { read_only: false },
+            TxOp::Execute { actor, statement },
+        ] {
             worker.sequence += 1;
             let sequence = number(worker.sequence);
             worker.send(&Request::PrepareTx { sequence, key, op });
@@ -1107,7 +2036,7 @@ mod tests {
         let unsent = Arc::new(AtomicUsize::new(0));
         let mut relay = Relay::new(
             (&control, &data),
-            Duration::from_secs(5),
+            (Duration::from_secs(5), checkpoint::Limits::default()),
             to_storage,
             replies,
             (Arc::clone(&wake), Arc::clone(&unsent)),
@@ -1144,7 +2073,7 @@ mod tests {
             let output = error(number(1), Failure::Cancelled).unwrap();
             unsent.fetch_add(output.len(), Ordering::SeqCst);
             to_link.send(FromStorage::Data(output)).unwrap();
-            to_link.send(FromStorage::Done).unwrap();
+            to_link.send(FromStorage::Done { open: false }).unwrap();
             wake.wake();
             let started = std::iter::from_fn(|| inbox.recv_timeout(Duration::from_secs(1)).ok())
                 .any(|message| matches!(message, ToStorage::Queued(..)));
@@ -1198,7 +2127,7 @@ mod tests {
         let wake = Arc::new(Wake::new().unwrap());
         let mut relay = Relay::new(
             (&control, &data),
-            Duration::from_secs(5),
+            (Duration::from_secs(5), checkpoint::Limits::default()),
             to_storage,
             replies,
             (Arc::clone(&wake), Arc::default()),
@@ -1243,7 +2172,11 @@ mod tests {
                 actor,
                 statement: command,
             };
-            for (sequence, op) in [(2, execute), (3, TxOp::Rollback)] {
+            for (sequence, op) in [
+                (2, TxOp::Begin { read_only: false }),
+                (3, execute),
+                (4, TxOp::Rollback),
+            ] {
                 relay
                     .go(Work::Tx {
                         sequence: number(sequence),
@@ -1254,14 +2187,17 @@ mod tests {
             }
             relay.unsent.store(1, Ordering::SeqCst);
             let mut started = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..4 {
+                relay.dispatch().unwrap();
                 relay.dispatch().unwrap();
                 if let Ok(ToStorage::Queued(work, _)) = inbox.try_recv() {
-                    started.push(identity(&work).unwrap().0.get());
-                    relay.reply(FromStorage::Done).unwrap();
+                    let sequence = identity(&work).unwrap().get();
+                    started.push(sequence);
+                    let open = sequence < 4;
+                    relay.reply(FromStorage::Done { open }).unwrap();
                 }
             }
-            assert_eq!(started, [2, 3]);
+            assert_eq!(started, [2, 3, 4]);
         });
     }
 
@@ -1443,8 +2379,6 @@ mod tests {
         report("small INSERT with a parameter", start.elapsed() / COUNT);
         worker.close();
     }
-
-    const ITEMS: &str = r#"SELECT id FROM "example.item""#;
 
     fn rows_of(outcome: Result<Outcome, Failure>) -> usize {
         let Ok(Outcome::Executed { result }) = outcome else {
@@ -1841,6 +2775,7 @@ mod tests {
             due: 32,
             urgent: 64,
             force: 256,
+            ..checkpoint::Limits::default()
         };
         checkpoint::injected::set(project.state(), limits);
         let mut worker = Worker::start(project);
@@ -1989,7 +2924,10 @@ mod tests {
         let Operation::Execute { statement } = insert(1) else {
             panic!("expected a statement")
         };
-        for op in [TxOp::Begin, TxOp::Execute { actor, statement }] {
+        for op in [
+            TxOp::Begin { read_only: false },
+            TxOp::Execute { actor, statement },
+        ] {
             worker.sequence += 1;
             let sequence = number(worker.sequence);
             worker.send(&Request::PrepareTx { sequence, key, op });

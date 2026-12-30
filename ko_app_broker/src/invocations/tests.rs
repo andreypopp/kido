@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use ko_wire::protocol::tools::{
     Description, ServiceId, ServiceName,
     invoke::{Definition, Definitions, ResultText, SchemaText},
@@ -112,17 +110,12 @@ fn registration_reserves_without_publishing_and_rejects_live_conflicts() {
 #[test]
 fn only_the_dispatched_generation_can_complete_the_call() {
     let mut router = setup();
-    let now = Instant::now();
-    let deadline = now.checked_add(Duration::from_secs(1)).unwrap();
     let run = tool("tools:one.two.Run");
-    router.begin(1, 21, &run, args(), deadline).unwrap();
+    router.begin(1, 21, &run, args()).unwrap();
     assert_eq!(router.complete(2, &id('a'), success()), Err(Error::Refused));
+    assert_eq!(router.begin(1, 22, &run, args()), Err(Error::Busy));
     assert_eq!(
-        router.begin(1, 22, &run, args(), deadline),
-        Err(Error::Busy)
-    );
-    assert_eq!(
-        router.dispatch(21, now),
+        router.dispatch(21),
         Ok(Targeted {
             peer: 2,
             event: Event::Invoke {
@@ -130,10 +123,11 @@ fn only_the_dispatched_generation_can_complete_the_call() {
                 caller: actor("client", 1),
                 name: LocalName::try_from("Run".to_owned()).unwrap(),
                 args: args(),
+                read_only: false,
             },
         })
     );
-    assert_eq!(router.dispatch(21, now), Err(Error::Refused));
+    assert_eq!(router.dispatch(21), Err(Error::Refused));
     assert_eq!(router.complete(3, &id('a'), success()), Err(Error::Refused));
     let Completion::Success { result } = success() else {
         unreachable!()
@@ -151,8 +145,8 @@ fn only_the_dispatched_generation_can_complete_the_call() {
     assert_eq!(router.complete(2, &id('a'), success()), Err(Error::Refused));
     assert_eq!(router.cancel(21), vec![]);
     router.mint = || Ok(id('b'));
-    router.begin(2, 22, &run, args(), deadline).unwrap();
-    assert_eq!(router.dispatch(22, now).unwrap().peer, 3);
+    router.begin(2, 22, &run, args()).unwrap();
+    assert_eq!(router.dispatch(22).unwrap().peer, 3);
     assert_eq!(
         router.complete(
             3,
@@ -167,15 +161,12 @@ fn only_the_dispatched_generation_can_complete_the_call() {
         ))
     );
     router.mint = || Ok(id('c'));
-    router.begin(2, 23, &run, args(), deadline).unwrap();
-    assert_eq!(router.dispatch(23, now).unwrap().peer, 2);
-    assert_eq!(router.next_deadline(), Some(deadline));
-    assert_eq!(router.expire(now), vec![]);
+    router.begin(2, 23, &run, args()).unwrap();
+    assert_eq!(router.dispatch(23).unwrap().peer, 2);
     assert_eq!(
-        router.expire(deadline),
+        router.cancel(23),
         vec![interrupt(2, id('c')), failed(23, Error::UnknownOutcome)]
     );
-    assert_eq!(router.next_deadline(), None);
     assert_eq!(router.complete(2, &id('c'), success()), Err(Error::Refused));
     assert_eq!(router.cancel(23), vec![]);
 }
@@ -186,69 +177,56 @@ fn rotation_continues_after_the_chosen_replica_leaves() {
     router.connect(4, actor("tools:one.two", 2)).unwrap();
     router.register(4, one("Run", "", "true")).unwrap();
     router.ready(4).unwrap();
-    let deadline = Instant::now().checked_add(Duration::from_secs(1)).unwrap();
     let run = tool("tools:one.two.Run");
-    assert_eq!(router.begin(1, 1, &run, args(), deadline), Ok(2));
+    assert_eq!(router.begin(1, 1, &run, args()), Ok(2));
     assert_eq!(router.cancel(1), vec![failed(1, Error::Cancelled)]);
-    assert_eq!(router.begin(1, 2, &run, args(), deadline), Ok(3));
+    assert_eq!(router.begin(1, 2, &run, args()), Ok(3));
     assert_eq!(router.retire(3), vec![failed(2, Error::Unavailable)]);
-    assert_eq!(router.begin(1, 3, &run, args(), deadline), Ok(4));
+    assert_eq!(router.begin(1, 3, &run, args()), Ok(4));
 }
 
 #[test]
 fn same_peer_retirement_has_no_self_effects_and_leaves_sibling_live() {
     let mut router = setup();
-    let now = Instant::now();
-    let deadline = now.checked_add(Duration::from_secs(1)).unwrap();
     let run = tool("tools:one.two.Run");
-    assert_eq!(router.begin(2, 1, &run, args(), deadline), Ok(2));
-    assert_eq!(router.dispatch(1, now).unwrap().peer, 2);
+    assert_eq!(router.begin(2, 1, &run, args()), Ok(2));
+    assert_eq!(router.dispatch(1).unwrap().peer, 2);
     assert_eq!(router.retire(2), vec![]);
     assert_eq!(router.retire(2), vec![]);
     assert_eq!(router.cancel(1), vec![]);
     assert_eq!(router.complete(2, &id('a'), success()), Err(Error::Refused));
     router.mint = || Ok(id('b'));
-    assert_eq!(router.begin(1, 2, &run, args(), deadline), Ok(3));
-    assert_eq!(router.dispatch(2, now).unwrap().peer, 3);
+    assert_eq!(router.begin(1, 2, &run, args()), Ok(3));
+    assert_eq!(router.dispatch(2).unwrap().peer, 3);
 }
 
 #[test]
 fn cancellation_and_departure_respect_dispatch_boundary() {
     let mut router = setup();
-    let now = Instant::now();
-    let deadline = now.checked_add(Duration::from_secs(1)).unwrap();
     let run = tool("tools:one.two.Run");
-    router.begin(1, 1, &run, args(), deadline).unwrap();
+    router.begin(1, 1, &run, args()).unwrap();
     assert_eq!(router.cancel(1), vec![failed(1, Error::Cancelled)]);
-    assert_eq!(router.dispatch(1, now), Err(Error::Refused));
-    router.begin(1, 2, &run, args(), deadline).unwrap();
+    assert_eq!(router.dispatch(1), Err(Error::Refused));
+    router.begin(1, 2, &run, args()).unwrap();
     assert_eq!(router.retire(3), vec![failed(2, Error::Unavailable)]);
-    assert_eq!(router.dispatch(2, now), Err(Error::Refused));
-    router.begin(1, 3, &run, args(), deadline).unwrap();
-    assert_eq!(router.dispatch(3, deadline), Err(Error::Cancelled));
-    assert_eq!(router.next_deadline(), None);
-    assert_eq!(router.cancel(3), vec![]);
-    assert_eq!(router.expire(deadline), vec![]);
-    router.begin(1, 4, &run, args(), deadline).unwrap();
-    router.dispatch(4, now).unwrap();
+    assert_eq!(router.dispatch(2), Err(Error::Refused));
+    router.begin(1, 4, &run, args()).unwrap();
+    router.dispatch(4).unwrap();
     assert_eq!(
         router.cancel(4),
         vec![interrupt(2, id('a')), failed(4, Error::UnknownOutcome)]
     );
     assert_eq!(router.cancel(4), vec![]);
     router.mint = || Ok(id('b'));
-    router.begin(1, 5, &run, args(), deadline).unwrap();
-    router.dispatch(5, now).unwrap();
+    router.begin(1, 5, &run, args()).unwrap();
+    router.dispatch(5).unwrap();
     assert_eq!(router.retire(1), vec![interrupt(2, id('b'))]);
     assert_eq!(router.complete(2, &id('b'), success()), Err(Error::Refused));
     router.connect(4, actor("client", 1)).unwrap();
-    router.begin(4, 6, &run, args(), deadline).unwrap();
-    router.dispatch(6, now).unwrap();
+    router.begin(4, 6, &run, args()).unwrap();
+    router.dispatch(6).unwrap();
     assert_eq!(router.retire(2), vec![failed(6, Error::UnknownOutcome)]);
-    assert_eq!(
-        router.begin(4, 7, &run, args(), deadline),
-        Err(Error::Unavailable)
-    );
+    assert_eq!(router.begin(4, 7, &run, args()), Err(Error::Unavailable));
 }
 
 #[test]
@@ -345,38 +323,26 @@ fn reservations_bound_peer_calls_session_jobs_and_held_arguments() {
     for peer in 4..=12 {
         router.connect(peer, actor("client", 1)).unwrap();
     }
-    let now = Instant::now();
-    let deadline = now.checked_add(Duration::from_secs(1)).unwrap();
     let run = tool("tools:one.two.Run");
     let large = Args::try_from(format!(r#"{{"x":"{}"}}"#, "x".repeat(1024 * 1024 - 8))).unwrap();
     for ticket in 0..8 {
-        router
-            .begin(1, ticket, &run, large.clone(), deadline)
-            .unwrap();
+        router.begin(1, ticket, &run, large.clone()).unwrap();
     }
-    assert_eq!(router.begin(1, 8, &run, args(), deadline), Err(Error::Busy));
+    assert_eq!(router.begin(1, 8, &run, args()), Err(Error::Busy));
     for ticket in 8..16 {
-        router
-            .begin(4, ticket, &run, large.clone(), deadline)
-            .unwrap();
+        router.begin(4, ticket, &run, large.clone()).unwrap();
     }
     router.connect(20, actor("tools:one.two", 2)).unwrap();
     router.register(20, one("Run", "", "true")).unwrap();
     router.ready(20).unwrap();
-    assert_eq!(
-        router.begin(5, 16, &run, args(), deadline),
-        Err(Error::Busy)
-    );
-    assert_eq!(router.dispatch(0, now).unwrap().peer, 2);
-    router.begin(5, 16, &run, args(), deadline).unwrap();
-    assert_eq!(router.dispatch(16, now).unwrap().peer, 20);
+    assert_eq!(router.begin(5, 16, &run, args()), Err(Error::Busy));
+    assert_eq!(router.dispatch(0).unwrap().peer, 2);
+    router.begin(5, 16, &run, args()).unwrap();
+    assert_eq!(router.dispatch(16).unwrap().peer, 20);
     for ticket in 17..24 {
-        router.begin(5, ticket, &run, args(), deadline).unwrap();
+        router.begin(5, ticket, &run, args()).unwrap();
     }
-    assert_eq!(
-        router.begin(6, 24, &run, args(), deadline),
-        Err(Error::Busy)
-    );
+    assert_eq!(router.begin(6, 24, &run, args()), Err(Error::Busy));
     for peer in 21..=25 {
         router.connect(peer, actor("tools:one.two", 2)).unwrap();
         router.register(peer, one("Run", "", "true")).unwrap();
@@ -386,25 +352,20 @@ fn reservations_bound_peer_calls_session_jobs_and_held_arguments() {
         .flat_map(|peer| std::iter::repeat_n(peer, 8))
         .zip(24..64)
     {
-        router
-            .begin(caller, ticket, &run, args(), deadline)
-            .unwrap();
+        router.begin(caller, ticket, &run, args()).unwrap();
     }
     router.connect(26, actor("tools:one.two", 2)).unwrap();
     router.register(26, one("Run", "", "true")).unwrap();
     router.ready(26).unwrap();
-    assert_eq!(
-        router.begin(11, 64, &run, args(), deadline),
-        Err(Error::Busy)
-    );
+    assert_eq!(router.begin(11, 64, &run, args()), Err(Error::Busy));
     router.connect(27, actor("cold", 27)).unwrap();
     router.register(27, one("Run", "", "true")).unwrap();
     assert_eq!(
-        router.begin(11, 64, &tool("cold.Run"), args(), deadline),
+        router.begin(11, 64, &tool("cold.Run"), args()),
         Err(Error::Unavailable)
     );
     assert_eq!(router.cancel(1), vec![failed(1, Error::Cancelled)]);
-    router.begin(11, 64, &run, args(), deadline).unwrap();
+    router.begin(11, 64, &run, args()).unwrap();
 }
 
 #[test]
@@ -412,18 +373,14 @@ fn reciprocal_calls_keep_separate_immediate_callers_and_lifetimes() {
     let mut router = setup();
     router.register(1, one("Answer", "", "true")).unwrap();
     router.ready(1).unwrap();
-    let now = Instant::now();
-    let deadline = now.checked_add(Duration::from_secs(1)).unwrap();
     router
-        .begin(1, 1, &tool("tools:one.two.Run"), args(), deadline)
+        .begin(1, 1, &tool("tools:one.two.Run"), args())
         .unwrap();
-    assert_eq!(router.dispatch(1, now).unwrap().peer, 2);
+    assert_eq!(router.dispatch(1).unwrap().peer, 2);
     router.mint = || Ok(id('b'));
-    router
-        .begin(2, 2, &tool("client.Answer"), args(), deadline)
-        .unwrap();
+    router.begin(2, 2, &tool("client.Answer"), args()).unwrap();
     assert_eq!(
-        router.dispatch(2, now),
+        router.dispatch(2),
         Ok(Targeted {
             peer: 1,
             event: Event::Invoke {
@@ -431,6 +388,7 @@ fn reciprocal_calls_keep_separate_immediate_callers_and_lifetimes() {
                 caller: actor("tools:one.two", 2),
                 name: LocalName::try_from("Answer".to_owned()).unwrap(),
                 args: args(),
+                read_only: false,
             },
         })
     );

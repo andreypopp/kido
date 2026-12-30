@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import type { ServicePort } from "./client.ts";
 import { pageToolsRoute } from "./page-server.ts";
 import { pageToolsMarker, pageToolsPath } from "./page-entry.ts";
@@ -18,9 +19,13 @@ async function fixture(t: TestContext, port: ServicePort) {
   const socketPath = join(root, "http");
   const route = pageToolsRoute(build, pane, async () => { connections++; return port; });
   let connections = 0;
+  let requested = Promise.withResolvers<void>();
   const server = createServer((req, res) => {
     if (req.url === "/") res.end(route.document(req, pageToolsMarker));
-    else void route.request(req, res);
+    else {
+      void route.request(req, res);
+      requested.resolve();
+    }
   });
   server.listen(socketPath);
   await once(server, "listening");
@@ -50,7 +55,16 @@ async function fixture(t: TestContext, port: ServicePort) {
     return { status, body: JSON.parse(text) };
   }
   const owner = async () => /"([0-9a-f]{96})"/.exec(await document())![1]!;
-  return { document, owner, post, connections: () => connections, retire: route.retire };
+  function open(owner: string, body: unknown) {
+    const req = request({ socketPath, path: pageToolsPath, method: "POST", headers: { ...native, "x-app-build": build,
+      "content-type": "application/json", "x-app-tools-id": String(++id), "x-app-tools-owner": owner } });
+    req.on("error", () => {});
+    // Without a body, the caller writes it.
+    if (body === undefined) req.flushHeaders();
+    else req.end(JSON.stringify(body));
+    return req;
+  }
+  return { document, owner, post, open, arrived: () => (requested = Promise.withResolvers<void>()).promise, connections: () => connections, retire: route.retire };
 }
 
 function port(overrides: Partial<ServicePort> = {}): ServicePort {
@@ -103,7 +117,7 @@ test("watch and transaction handles bind their document and original port", { ti
   assert.equal(f.connections(), 2);
   const later = (await f.post(a, begin)).body.tx;
   await link.close();
-  assert.deepEqual((await f.post(a, { lane: "transaction", op: { type: "commit", tx: later } })).body, { error: "refused" });
+  assert.deepEqual((await f.post(a, { lane: "transaction", op: { type: "commit", tx: later } })).body, { error: "expired" });
   assert.equal(f.connections(), 3);
 });
 
@@ -160,4 +174,93 @@ test("retirement waits for late allocations and disposes them without publishing
     assert.deepEqual(data.mock.calls[1]?.arguments[0], { type: "unwatch", watch: "997" });
     assert.deepEqual(tx.mock.calls[1]?.arguments[0], { type: "rollback", tx: rawTx });
   } finally { reply.resolve(); }
+});
+
+test("a document which goes away cancels its operation, and a late begin is rolled back", { timeout: 5000 }, async t => {
+  const started = Promise.withResolvers<AbortSignal>(), rolledBack = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const link = port({ async transaction(op, signal) {
+    if (op.type === "rollback") { rolledBack.resolve(); return { type: "rolled_back" }; }
+    started.resolve(signal!);
+    await reply.promise;
+    return { type: "begun", tx: rawTx };
+  } });
+  const f = await fixture(t, link);
+  const owner = await f.owner();
+  const req = f.open(owner, begin);
+  const signal = await started.promise;
+  req.destroy();
+  if (!signal.aborted) await once(signal, "abort");
+  reply.resolve();
+  await rolledBack.promise;
+});
+
+test("the transaction lease runs only while no request of the transaction does", { timeout: 5000 }, async t => {
+  const running = Promise.withResolvers<void>(), reply = Promise.withResolvers<void>();
+  const rollbacks: string[] = [];
+  let executes = 0;
+  const link = port({
+    async data() {
+      if (++executes === 1) { running.resolve(); await reply.promise; }
+      return { type: "executed", result: { columns: [], rows: [], row_count: "0" } };
+    },
+    async transaction(op) {
+      if (op.type === "begin") return { type: "begun", tx: rawTx };
+      rollbacks.push(op.type);
+      return { type: "rolled_back" };
+    },
+  });
+  const f = await fixture(t, link);
+  const owner = await f.owner();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tx = (await f.post(owner, begin)).body.tx;
+  const execute = { lane: "data", tx, op: { type: "execute", statement: sql } };
+  const first = f.post(owner, execute);
+  await running.promise;
+  const second = await f.post(owner, execute);
+  assert.equal(second.body.type, "executed");
+  t.mock.timers.tick(600_000);
+  reply.resolve();
+  assert.equal((await first).body.type, "executed");
+  t.mock.timers.tick(89_999);
+  assert.deepEqual(rollbacks, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(rollbacks, ["rollback"]);
+  assert.deepEqual((await f.post(owner, execute)).body, { error: "expired" });
+});
+
+test("the head of an admitted operation goes out before the operation ends", { timeout: 5000 }, async t => {
+  const reply = Promise.withResolvers<void>();
+  const link = port({ async transaction() {
+    await reply.promise;
+    return { type: "begun", tx: rawTx };
+  } });
+  const f = await fixture(t, link);
+  const req = f.open(await f.owner(), begin);
+  const [res] = await once(req, "response");
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers["content-type"], "application/json");
+  assert.equal(res.readableLength, 0);
+  reply.resolve();
+  const chunks: Buffer[] = [];
+  for await (const chunk of res) chunks.push(chunk);
+  assert.equal(JSON.parse(Buffer.concat(chunks).toString()).type, "begun");
+});
+
+test("a request body which does not arrive in 10 s closes the connection", { timeout: 5000 }, async t => {
+  const f = await fixture(t, port());
+  const owner = await f.owner();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const req = f.open(owner, undefined);
+  const arrived = f.arrived();
+  req.write("{");
+  await arrived;
+  let closed = false;
+  const close = new Promise(resolve => req.once("close", resolve)).then(() => { closed = true; });
+  t.mock.timers.tick(9_999);
+  await setImmediate();
+  assert.equal(closed, false);
+  t.mock.timers.tick(1);
+  await close;
+  assert.equal(f.connections(), 0);
 });

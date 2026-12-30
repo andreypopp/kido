@@ -366,14 +366,7 @@ fn benchmark(tables: usize) {
                     .unwrap()
                     .unwrap();
             }
-            slots
-                .begin(
-                    &mut server.db,
-                    key,
-                    crate::ipc::until(Duration::from_secs(30)).unwrap(),
-                )
-                .unwrap()
-                .unwrap();
+            slots.begin(&mut server.db, key).unwrap().unwrap();
             open = true;
             read(&mut slots, &mut server, key, point(0));
         }
@@ -396,14 +389,7 @@ fn benchmark(tables: usize) {
         .map(|n| {
             let mut pool = Pool::open(&mut server.db).unwrap();
             let mut slots = pool.slots();
-            slots
-                .begin(
-                    &mut server.db,
-                    key,
-                    crate::ipc::until(Duration::from_secs(30)).unwrap(),
-                )
-                .unwrap()
-                .unwrap();
+            slots.begin(&mut server.db, key).unwrap().unwrap();
             let time = read(&mut slots, &mut server, key, point(n % ROWS));
             slots
                 .end(&mut server.db, &mut server.registry, key, false)

@@ -17,7 +17,7 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 use rusqlite::types::Value;
 
-use super::super::transactions::{Key, LIFETIME, Pool, Slots};
+use super::super::transactions::{Key, Pool, Slots};
 use super::sales;
 use super::{
     Database, Duration, Project, function_error, sql,
@@ -249,8 +249,7 @@ fn transact(
     end: End,
 ) -> Vec<data::Query> {
     let key = Key::new(NonZeroU64::MIN);
-    let deadline = crate::ipc::until(LIFETIME).unwrap();
-    slots.begin(db, key, deadline).unwrap().unwrap();
+    slots.begin(db, key).unwrap().unwrap();
     let results = statements
         .iter()
         .map(|statement| {
