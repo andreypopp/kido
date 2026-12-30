@@ -2,11 +2,29 @@ use std::collections::BTreeSet;
 
 use super::sort::{Rows, SortKey, charge_groups, sum_value};
 use super::{
-    Aggregation, Aggregator, Change, Column, Delta, Edits, Field, Filters, Form, INPUT_DELTA_BYTES,
-    JOIN_PAIR_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, Sorted, StepError, Stream,
-    Value, allocate_key, chain, charge, pair_budget, spend, text_len,
+    Aggregation, Aggregator, Change, Column, Consumer, Delta, Edits, Field, Filters, Form,
+    INPUT_DELTA_BYTES, JOIN_STAGE_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, Sorted,
+    StepError, Stream, Value, allocate_key, chain, charge, spend, text_len,
 };
-use crate::ivm::{self, Batch, BatchBuilder, BatchMode};
+use crate::ivm::{self, Batch, BatchBuilder, BatchMode, JoinIndex, JoinSide, Snapshot, join_sides};
+
+/// The parts of a step that the benchmark times.
+#[derive(Clone, Copy)]
+pub(super) enum Part {
+    Scan,
+    Join,
+    Node,
+    Sink,
+    /// `Ordered::step` of the sink, apart from the rest of it.
+    Ordered,
+    Edits,
+}
+
+#[cfg(not(test))]
+fn mark(_: Part) {}
+
+#[cfg(test)]
+use clock::mark;
 
 /// Every charge of one step. A node charges before it does the work.
 struct Ledger {
@@ -39,10 +57,96 @@ impl Filters {
     }
 }
 
+/// The tuples that an aggregate reads in one step.
+trait Feed {
+    fn each(
+        self,
+        ledger: &mut Ledger,
+        visit: impl FnMut(Rows<'_>, i64, &mut Ledger) -> Result<(), ivm::Error>,
+    ) -> Result<(), ivm::Error>;
+}
+
+impl Feed for &Stream {
+    fn each(
+        self,
+        ledger: &mut Ledger,
+        mut visit: impl FnMut(Rows<'_>, i64, &mut Ledger) -> Result<(), ivm::Error>,
+    ) -> Result<(), ivm::Error> {
+        for (rows, weight) in self.tuples() {
+            visit(rows, weight, ledger)?;
+        }
+        Ok(())
+    }
+}
+
+/// A left side that already has the change of the step. The pairs are then
+/// `dL x R_old + L_new x dR`, with no term for both changes that cancels.
+struct Advanced<'a>(&'a mut JoinIndex<Value, Row>);
+
+impl JoinSide<Value, Row, ivm::Error> for Advanced<'_> {
+    fn snapshot(&self) -> Snapshot {
+        Snapshot::After
+    }
+
+    fn read(
+        &mut self,
+        key: &Value,
+        push: &mut dyn FnMut(&Row, i64) -> Result<(), ivm::Error>,
+    ) -> Result<(), ivm::Error> {
+        self.0.read(key, push)
+    }
+}
+
+/// The change of a pair join, pair by pair. A pair can come in parts with
+/// opposite weights.
+struct Joined<'a> {
+    left: &'a mut JoinIndex<Value, Row>,
+    right: &'a mut JoinIndex<Value, Row>,
+    deltas: [Batch<(Value, Row)>; 2],
+    /// The rows of both deltas.
+    rows: usize,
+}
+
+impl Feed for Joined<'_> {
+    fn each(
+        self,
+        ledger: &mut Ledger,
+        mut visit: impl FnMut(Rows<'_>, i64, &mut Ledger) -> Result<(), ivm::Error>,
+    ) -> Result<(), ivm::Error> {
+        let [left, right] = &self.deltas;
+        let mut space = ledger.scratch;
+        let stage = self
+            .rows
+            .checked_mul(JOIN_STAGE_BYTES)
+            .ok_or(ivm::Error::Overflow)?;
+        spend(&mut space, stage)?;
+        let mut pairs = ledger.limits.max_pairs;
+        // An error from here on leaves a part of the change in the indexes; the
+        // step drops them.
+        self.left.apply_delta(left)?;
+        let advanced = &mut Advanced(self.left);
+        join_sides(left, right, advanced, self.right, |l, r, weight| {
+            pairs = pairs.checked_sub(1).ok_or(ivm::Error::WorkLimit)?;
+            let weight = i64::try_from(weight).map_err(|_| ivm::Error::Overflow)?;
+            visit(Rows::Pair(l, r), weight, ledger)
+        })?;
+        self.right.apply_delta(right)?;
+        let released = self
+            .rows
+            .checked_mul(INPUT_DELTA_BYTES)
+            .ok_or(ivm::Error::Overflow)?;
+        ledger.scratch = ledger
+            .scratch
+            .checked_add(released)
+            .ok_or(ivm::Error::Overflow)?;
+        Ok(())
+    }
+}
+
 impl Aggregation {
     fn step(
         &mut self,
-        input: &Stream,
+        input: impl Feed,
         ledger: &mut Ledger,
         sink_cost: usize,
         mode: BatchMode,
@@ -91,9 +195,9 @@ impl Aggregation {
         match aggregator {
             Aggregator::Single { sum, state } => {
                 let mut delta = BatchBuilder::new(mode, *input_cost)?;
-                for (rows, weight) in input.tuples() {
+                input.each(ledger, |rows, weight, ledger| {
                     if !filters.accepts(rows, ledger)? {
-                        continue;
+                        return Ok(());
                     }
                     ledger.spend(*input_cost)?;
                     let key = key(rows)?;
@@ -101,8 +205,8 @@ impl Aggregation {
                         Some(column) => sum_value(rows.get(column)?)?,
                         None => None,
                     };
-                    delta.add((key, value), weight)?;
-                }
+                    delta.add((key, value), weight)
+                })?;
                 let delta = delta.finish()?;
                 charge_groups(
                     delta.iter().map(|((key, _), _)| key),
@@ -124,9 +228,9 @@ impl Aggregation {
             Aggregator::Multi { metrics, state } => {
                 use super::multi_group::Aggregate;
                 let mut delta = BatchBuilder::new(mode, *input_cost)?;
-                for (rows, weight) in input.tuples() {
+                input.each(ledger, |rows, weight, ledger| {
                     if !filters.accepts(rows, ledger)? {
-                        continue;
+                        return Ok(());
                     }
                     ledger.spend(*input_cost)?;
                     let key = key(rows)?;
@@ -149,8 +253,8 @@ impl Aggregation {
                             })
                         })
                         .collect::<Result<Vec<_>, ivm::Error>>()?;
-                    delta.add((key, values), weight)?;
-                }
+                    delta.add((key, values), weight)
+                })?;
                 let delta = delta.finish()?;
                 charge_groups(
                     delta.iter().map(|((key, _), _)| key),
@@ -189,16 +293,16 @@ impl Aggregation {
 impl Projection {
     fn step(
         &self,
-        input: &Stream,
+        input: impl Feed,
         ledger: &mut Ledger,
         sink_cost: usize,
         mode: BatchMode,
     ) -> Result<Batch<Sorted>, ivm::Error> {
         let mut projected =
             BatchBuilder::new(mode, sink_cost.checked_div(4).ok_or(ivm::Error::Overflow)?)?;
-        for (rows, weight) in input.tuples() {
+        input.each(ledger, |rows, weight, ledger| {
             if !self.filters.accepts(rows, ledger)? {
-                continue;
+                return Ok(());
             }
             ledger.spend(sink_cost)?;
             let row = self
@@ -207,9 +311,29 @@ impl Projection {
                 .map(|&column| rows.get(column).cloned())
                 .collect::<Result<Row, _>>()?;
             let sort = SortKey::new(&self.sort, |column| rows.get(column).cloned())?;
-            projected.add((sort, row), weight)?;
-        }
+            projected.add((sort, row), weight)
+        })?;
         projected.finish()
+    }
+}
+
+/// The finished deltas of the two sides of a join.
+fn keyed(left: &mut Stream, right: &mut Stream) -> Result<[Batch<(Value, Row)>; 2], ivm::Error> {
+    let (Stream::CollectKeyed(left), Stream::CollectKeyed(right)) =
+        (std::mem::take(left), std::mem::take(right))
+    else {
+        return Err(ivm::Error::InvalidValue);
+    };
+    Ok([left.finish()?, right.finish()?])
+}
+
+/// The mode of a node by the entries of its input delta: one changed key can
+/// give it very many. A step which is sorted by its dirty keys stays so.
+fn node_mode<T>(step: BatchMode, entries: impl Iterator<Item = T>) -> BatchMode {
+    match step {
+        BatchMode::Sorted => step,
+        // The rule asks for no more than this.
+        BatchMode::Tree => BatchMode::for_dirty_keys(entries.take(64).count()),
     }
 }
 
@@ -262,6 +386,7 @@ impl Live {
         };
         let (join_deltas, inputs) = self.scan(changes, seed, mode, &mut ledger)?;
         let input_rows = inputs.apply(self.input_rows, limits.input_rows)?;
+        mark(Part::Scan);
         self.run(&mut ledger, join_deltas, seed, mode)?;
         let delta = match self.streams.last_mut().map(std::mem::take) {
             Some(Stream::Sorted(delta)) => delta,
@@ -428,32 +553,6 @@ impl Live {
             }
             *output = match &mut node.operator {
                 Operator::Scan { .. } => return Err(ivm::Error::InvalidValue),
-                Operator::PairJoin { index } => {
-                    let [left, right] = input else {
-                        return Err(ivm::Error::InvalidValue);
-                    };
-                    let (Stream::CollectKeyed(left), Stream::CollectKeyed(right)) =
-                        (std::mem::take(left), std::mem::take(right))
-                    else {
-                        return Err(ivm::Error::InvalidValue);
-                    };
-                    let pairs = pair_budget(ledger.scratch, join_deltas, ledger.limits.max_pairs)?;
-                    let joined = index.step_bounded(&left.finish()?, &right.finish()?, pairs)?;
-                    let released = join_deltas
-                        .checked_mul(INPUT_DELTA_BYTES)
-                        .ok_or(ivm::Error::Overflow)?;
-                    ledger.scratch = ledger
-                        .scratch
-                        .checked_add(released)
-                        .ok_or(ivm::Error::Overflow)?;
-                    let bytes = joined
-                        .iter()
-                        .count()
-                        .checked_mul(JOIN_PAIR_BYTES)
-                        .ok_or(ivm::Error::Overflow)?;
-                    ledger.spend(bytes)?;
-                    Stream::Pairs(joined)
-                }
                 Operator::ChainJoin { stages } => {
                     let rows = input
                         .iter_mut()
@@ -474,10 +573,39 @@ impl Live {
                 }
                 Operator::Aggregate(aggregation) => {
                     let input = input.first_mut().map(std::mem::take).unwrap_or_default();
+                    // Not by the entries: an aggregate turns many tuples into
+                    // few, which a tree does without a list of all of them.
                     Stream::Sorted(aggregation.step(&input, ledger, sink_cost, mode)?)
+                }
+                Operator::PairJoin {
+                    left,
+                    right,
+                    consumer,
+                } => {
+                    let [left_input, right_input] = input else {
+                        return Err(ivm::Error::InvalidValue);
+                    };
+                    let joined = Joined {
+                        left,
+                        right,
+                        deltas: keyed(left_input, right_input)?,
+                        rows: join_deltas,
+                    };
+                    Stream::Sorted(match consumer {
+                        Consumer::Aggregate(aggregation) => {
+                            aggregation.step(joined, ledger, sink_cost, mode)?
+                        }
+                        // The number of pairs is not known before the join, and
+                        // one changed key can give very many.
+                        Consumer::Project(projection) => {
+                            let mode = BatchMode::for_dirty_keys(usize::MAX);
+                            projection.step(joined, ledger, sink_cost, mode)?
+                        }
+                    })
                 }
                 Operator::Project(projection) => {
                     let input = input.first_mut().map(std::mem::take).unwrap_or_default();
+                    let mode = node_mode(mode, input.tuples());
                     Stream::Sorted(projection.step(&input, ledger, sink_cost, mode)?)
                 }
                 Operator::Distinct { state } => {
@@ -496,6 +624,10 @@ impl Live {
                     Stream::Sorted(delta)
                 }
             };
+            mark(match node.operator {
+                Operator::PairJoin { .. } | Operator::ChainJoin { .. } => Part::Join,
+                _ => Part::Node,
+            });
         }
         Ok(())
     }
@@ -510,8 +642,10 @@ impl Live {
         let limits = ledger.limits;
         let mut result_rows = Delta::default();
         let mut result_bytes = Delta::default();
+        // The edits keep the mode of the step: a lookup for each row costs less
+        // than a walk of all rows.
         let mut ordered = BatchBuilder::new(
-            mode,
+            node_mode(mode, delta.iter()),
             self.plan
                 .sink_cost
                 .checked_div(4)
@@ -554,7 +688,9 @@ impl Live {
             .retained
             .apply(self.retained, limits.retained_bytes)?;
         let ordered = ordered.finish()?;
+        mark(Part::Sink);
         self.ordered.step(&ordered)?;
+        mark(Part::Ordered);
         if let Some(prefix) = &mut self.plan.prefix {
             return prefix.update(
                 &self.ordered,
@@ -587,6 +723,47 @@ impl Live {
                     .collect(),
             }
         };
+        mark(Part::Edits);
         Ok(Edits { remove, put })
+    }
+}
+
+#[cfg(test)]
+pub(super) mod clock {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    use ko_sys::clock::thread_cpu_time;
+
+    thread_local! {
+        /// Off outside the stage benchmark: a read of the clock costs more
+        /// than a small step.
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static LAST: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        static TIMES: Cell<[Duration; 6]> = const { Cell::new([Duration::ZERO; 6]) };
+    }
+
+    pub(in super::super) fn start() {
+        TIMES.set([Duration::ZERO; 6]);
+        LAST.set(thread_cpu_time());
+        ON.set(true);
+    }
+
+    /// Adds the time since the last mark to this part.
+    pub(super) fn mark(part: super::Part) {
+        if !ON.get() {
+            return;
+        }
+        let now = thread_cpu_time();
+        let mut times = TIMES.get();
+        if let Some(time) = times.get_mut(part as usize) {
+            *time = time.saturating_add(now.saturating_sub(LAST.replace(now)));
+        }
+        TIMES.set(times);
+    }
+
+    pub(in super::super) fn times() -> [Duration; 6] {
+        ON.set(false);
+        TIMES.get()
     }
 }

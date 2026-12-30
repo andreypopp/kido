@@ -275,6 +275,8 @@ fn rejects_unmodeled_semantics() {
         "SELECT DISTINCT title, done FROM todo ORDER BY title",
         "SELECT DISTINCT title FROM todo ORDER BY id",
         "SELECT \"missing\" FROM todo ORDER BY id",
+        "SELECT a.id FROM todo AS a JOIN todo AS b USING (id) ORDER BY a.id,b.id",
+        "SELECT a.id FROM todo AS a NATURAL JOIN todo AS b ORDER BY a.id,b.id",
         "SELECT id FROM todo ORDER BY id\u{a0}",
         "SELECT id FROM todo ORDER BY id\0",
     ] {

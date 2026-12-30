@@ -492,7 +492,9 @@ fn scale_budget_and_wide_order_charge() {
     let limits = Limits::default();
     let mut available = limits.scratch_bytes;
     spend(&mut available, 180_001 * INPUT_DELTA_BYTES).unwrap();
-    assert!(pair_budget(available, 180_001, limits.max_pairs).unwrap() >= 100_000);
+    // The join asks for this much before its first pair, and stores no pair.
+    spend(&mut available, 180_001 * JOIN_STAGE_BYTES).unwrap();
+    assert!(limits.max_pairs >= 100_000);
     let compile = |order| {
         Executable::compile(
             &format!("SELECT id FROM \"sales.order\" ORDER BY {order}"),

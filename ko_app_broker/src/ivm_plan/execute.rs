@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use super::{Atom, Column, Comparison, INTEGERS, Kind, Operand, Predicate, Source, Test};
-use crate::ivm::{self, Batch, BatchBuilder, Distinct, Error, Group, Join, Number, Ordered};
+use crate::ivm::{self, Batch, BatchBuilder, Distinct, Error, Group, JoinIndex, Number, Ordered};
 
 mod chain;
 mod compile;
@@ -265,23 +265,6 @@ fn spend(remaining: &mut usize, cost: usize) -> Result<(), Error> {
 
 const INPUT_DELTA_BYTES: usize = 256;
 const JOIN_STAGE_BYTES: usize = 512;
-const JOIN_PAIR_BYTES: usize = 256;
-
-fn pair_budget(limit: usize, deltas: usize, max_pairs: usize) -> Result<usize, Error> {
-    let mut remaining = limit;
-    spend(
-        &mut remaining,
-        deltas
-            .checked_mul(JOIN_STAGE_BYTES)
-            .ok_or(Error::Overflow)?,
-    )?;
-    Ok(max_pairs.min(
-        remaining
-            .checked_div(JOIN_PAIR_BYTES)
-            .ok_or(Error::Overflow)?,
-    ))
-}
-
 fn allocate_key(next: &mut u64) -> Result<Key, Error> {
     *next = next.checked_add(1).ok_or(Error::Overflow)?;
     Key::new(*next).ok_or(Error::Overflow)
@@ -307,7 +290,7 @@ impl StepError {
     }
 }
 
-/// The rows of two inner-joined inputs stay a pair; a longer chain is a tuple.
+/// The tuple of a chain of joins.
 type Tuple = Rc<[Option<Row>]>;
 type Sorted = (SortKey, Row);
 
@@ -317,7 +300,6 @@ enum Stream {
     #[default]
     Empty,
     Rows(Batch<Row>),
-    Pairs(Batch<(Row, Row)>),
     Tuples(Batch<Tuple>),
     Sorted(Batch<Sorted>),
     Collect(BatchBuilder<Row>),
@@ -329,7 +311,6 @@ impl Stream {
         match self {
             Self::Empty => true,
             Self::Rows(batch) => batch.iter().next().is_none(),
-            Self::Pairs(batch) => batch.iter().next().is_none(),
             Self::Tuples(batch) => batch.iter().next().is_none(),
             Self::Sorted(batch) => batch.iter().next().is_none(),
             Self::Collect(_) | Self::CollectKeyed(_) => false,
@@ -340,15 +321,11 @@ impl Stream {
     fn tuples(&self) -> impl Iterator<Item = (Rows<'_>, i64)> {
         let mut views = match self {
             Self::Rows(batch) => Views::Rows(batch.iter()),
-            Self::Pairs(batch) => Views::Pairs(batch.iter()),
             Self::Tuples(batch) => Views::Tuples(batch.iter()),
             _ => Views::None,
         };
         std::iter::from_fn(move || match &mut views {
             Views::Rows(rows) => rows.next().map(|(row, weight)| (Rows::Single(row), weight)),
-            Views::Pairs(pairs) => pairs
-                .next()
-                .map(|((left, right), weight)| (Rows::Pair(left, right), weight)),
             Views::Tuples(tuples) => tuples
                 .next()
                 .map(|(row, weight)| (Rows::Chain(row), weight)),
@@ -358,9 +335,8 @@ impl Stream {
 }
 
 /// The batch behind the tuples of one stream.
-enum Views<R, P, T> {
+enum Views<R, T> {
     Rows(R),
-    Pairs(P),
     Tuples(T),
     None,
 }
@@ -429,17 +405,28 @@ enum Operator {
         input: Input,
         form: Form,
     },
-    PairJoin {
-        index: Join<Value, Row, Row>,
-    },
     ChainJoin {
         stages: Vec<chain::Stage>,
     },
     Aggregate(Box<Aggregation>),
+    /// The inner join of two inputs with its aggregate or projection. The join
+    /// gives each pair to it and stores none.
+    PairJoin {
+        left: JoinIndex<Value, Row>,
+        right: JoinIndex<Value, Row>,
+        consumer: Consumer,
+    },
     Project(Projection),
     Distinct {
         state: Distinct<Sorted>,
     },
+}
+
+/// What reads the pairs of a pair join.
+#[derive(Debug)]
+enum Consumer {
+    Aggregate(Box<Aggregation>),
+    Project(Projection),
 }
 
 #[derive(Debug)]
