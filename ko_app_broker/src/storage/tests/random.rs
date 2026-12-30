@@ -356,7 +356,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             if want == WatchPlan::Incremental {
                 let all = db
                     .store
-                    .transaction(WAIT, |tx| Ok(identities(tx, query)))
+                    .transaction(GUARD, |tx| Ok(identities(tx, query)))
                     .map_err(invalid)??;
                 shown = Shown::new(&client, all, query);
                 history.record(&shown);
@@ -473,7 +473,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         if want == WatchPlan::Incremental {
             let all = db
                 .store
-                .transaction(WAIT, |tx| Ok(identities(tx, query)))
+                .transaction(GUARD, |tx| Ok(identities(tx, query)))
                 .map_err(invalid)??;
             let after = Shown::new(&leader, all, query);
             // The counters are of all watches, so they speak only for one.
