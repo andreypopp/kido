@@ -112,6 +112,7 @@ pub(super) struct Source<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Join<'a> {
+    pub kind: super::JoinKind,
     pub source: Source<'a>,
     pub lhs: Column<'a>,
     pub rhs: Column<'a>,
@@ -143,7 +144,7 @@ pub(super) struct Select<'a> {
     pub distinct: bool,
     pub projection: Vec<Projection<'a>>,
     pub source: Source<'a>,
-    pub join: Option<Join<'a>>,
+    pub joins: Vec<Join<'a>>,
     pub filters: Vec<Filter<'a>>,
     pub group: Vec<Column<'a>>,
     pub order: Vec<Order<'a>>,
@@ -188,6 +189,8 @@ impl<'a> Parser<'a> {
                     "AS",
                     "INNER",
                     "JOIN",
+                    "LEFT",
+                    "OUTER",
                     "ON",
                     "WHERE",
                     "AND",
@@ -320,19 +323,35 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
     }
     p.keyword("FROM").then_some(())?;
     let source = p.source()?;
-    let inner = p.keyword("INNER");
-    let join = if p.keyword("JOIN") {
+    let mut joins = Vec::new();
+    loop {
+        let kind = if p.keyword("LEFT") {
+            p.keyword("OUTER");
+            super::JoinKind::Left
+        } else if p.keyword("INNER") {
+            super::JoinKind::Inner
+        } else if matches!(p.current(), Some(Token::Word(word)) if word.eq_ignore_ascii_case("JOIN"))
+        {
+            super::JoinKind::Inner
+        } else {
+            break;
+        };
+        p.keyword("JOIN").then_some(())?;
+        if joins.len() >= 3 {
+            return None;
+        }
         let source = p.source()?;
         p.keyword("ON").then_some(())?;
         let lhs = p.column()?;
         p.take(Token::Equal).then_some(())?;
         let rhs = p.column()?;
-        Some(Join { source, lhs, rhs })
-    } else if inner {
-        return None;
-    } else {
-        None
-    };
+        joins.push(Join {
+            kind,
+            source,
+            lhs,
+            rhs,
+        });
+    }
     let mut filters = Vec::new();
     if p.keyword("WHERE") {
         loop {
@@ -390,7 +409,7 @@ pub(super) fn parse(sql: &str) -> Option<Select<'_>> {
         distinct,
         projection,
         source,
-        join,
+        joins,
         filters,
         group,
         order,

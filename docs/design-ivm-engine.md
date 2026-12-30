@@ -72,7 +72,24 @@ when a customer changes region, all matching orders contribute to the
 change in sales by region. Feed the joined changes to the group operator
 as one batch, not as intermediate results for individual orders.
 
-Use the bounded join for production queries. Its budget counts pairs
+A join chain starts with the first table. Each subsequent join compares
+one column from the preceding inputs with one column from the new table.
+Pass the complete change from each join to the next join. Do not refresh
+one table at a time: an insertion on one side and a deletion on the
+other could otherwise publish a row that was never in a committed
+snapshot.
+
+For a left join, a left row with no matching right row contributes one
+copy with nulls in the right columns. A null join key never matches,
+even when both inputs have a null key. When the first match arrives,
+retract the row with nulls. When the last match disappears, insert it
+again. Replacing the only match in one step must not create an extra
+row. Count the matches for the join key, not the number of different
+values in the output.
+
+Use the bounded join for production queries. A chain shares one limit
+of 250,000 pair contributions across all stages of a step. Charge
+intermediate tuples to the work and retained state budgets. Count pairs
 before the join adds them to the output, including pairs whose changes
 cancel. A small final result does not imply a small join. If the budget
 runs out, the join rejects the step without changing either index. As

@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::rc::Rc;
 
-use super::{Comparison, Kind, Operand, ParameterKind, Source, SourceSpec};
+use super::{Column, Comparison, JoinKind, Kind, Operand, ParameterKind, Source, SourceSpec};
 use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Ordered};
 
+mod chain;
 mod layout;
-use layout::{Layout, SortKey};
+use layout::{Layout, Rows, SortKey};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
@@ -104,12 +105,22 @@ impl Input {
 }
 
 #[derive(Debug)]
+enum Joins {
+    None,
+    Pair {
+        keys: [usize; 2],
+        index: Join<Value, Row, Row>,
+    },
+    Chain(Vec<chain::Stage>),
+}
+
+#[derive(Debug)]
 pub struct Executable {
     sources: Vec<Source>,
     columns: Vec<String>,
     inputs: Vec<Input>,
     layout: Layout,
-    join: Option<[usize; 2]>,
+    joins: Joins,
     limits: Limits,
     metadata: usize,
     base: usize,
@@ -184,9 +195,27 @@ impl Executable {
                 value,
             ));
         }
-        let join = match plan.join {
-            Some((left, right)) => Some([slot(left)?, slot(right)?]),
-            None => None,
+        let joins = match plan.joins.as_slice() {
+            [] => Joins::None,
+            [join] if join.kind == JoinKind::Inner => Joins::Pair {
+                keys: [slot(join.prior)?, slot(join.new)?],
+                index: Join::new(),
+            },
+            joins => Joins::Chain(
+                joins
+                    .iter()
+                    .map(|join| {
+                        Some(chain::Stage::new(
+                            join.kind,
+                            Column {
+                                index: slot(join.prior)?,
+                                ..join.prior
+                            },
+                            slot(join.new)?,
+                        ))
+                    })
+                    .collect::<Option<_>>()?,
+            ),
         };
         let stage_cost = 4096usize.checked_add(layout.width()?.checked_mul(256)?)?;
         let columns: Vec<_> = plan.outputs.into_iter().map(|output| output.name).collect();
@@ -199,7 +228,7 @@ impl Executable {
             columns,
             inputs,
             layout,
-            join,
+            joins,
             limits,
             metadata,
             base,
@@ -224,7 +253,6 @@ impl Executable {
         }
         let live = Live {
             cache: (0..self.inputs.len()).map(|_| BTreeMap::new()).collect(),
-            join: self.join.map(|_| Join::new()),
             ordered: Ordered::new(),
             next_key: 0,
             input_rows: 0,
@@ -242,7 +270,6 @@ impl Executable {
 pub struct Live {
     plan: Executable,
     cache: Vec<BTreeMap<Rc<str>, Row>>,
-    join: Option<Join<Value, Row, Row>>,
     ordered: Ordered<SortKey, (Key, Row)>,
     next_key: u64,
     input_rows: usize,
@@ -369,6 +396,13 @@ impl Live {
         let mut seen_bytes = 0usize;
         let mut overdraft = 0usize;
         let mut join_deltas = 0usize;
+        let mut chain_inputs = if matches!(self.plan.joins, Joins::Chain(_)) {
+            (0..self.plan.inputs.len())
+                .map(|_| Batch::new())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let mut seen = BTreeSet::new();
         let mut singles = BatchBuilder::new(mode, INPUT_DELTA_BYTES)?;
         let mut joins = [
@@ -425,20 +459,25 @@ impl Live {
                 spend(&mut available, seen_bytes)?;
                 overdraft = working_retained.saturating_sub(limits.retained_bytes);
                 spend(&mut available, overdraft)?;
-                if let Some(keys) = self.plan.join {
-                    let key = keys
-                        .get(source)
-                        .and_then(|&index| row.get(index))
-                        .ok_or(Error::InvalidValue)?;
-                    if *key != Value::Null {
-                        join_deltas = join_deltas.checked_add(1).ok_or(Error::Overflow)?;
-                        joins
-                            .get_mut(source)
-                            .ok_or(Error::InvalidValue)?
-                            .add((key.clone(), row.clone()), weight)?;
+                match &self.plan.joins {
+                    Joins::Pair { keys, .. } => {
+                        let key = keys
+                            .get(source)
+                            .and_then(|&index| row.get(index))
+                            .ok_or(Error::InvalidValue)?;
+                        if *key != Value::Null {
+                            join_deltas = join_deltas.checked_add(1).ok_or(Error::Overflow)?;
+                            joins
+                                .get_mut(source)
+                                .ok_or(Error::InvalidValue)?
+                                .add((key.clone(), row.clone()), weight)?;
+                        }
                     }
-                } else {
-                    singles.add(row.clone(), weight)?;
+                    Joins::Chain(_) => chain_inputs
+                        .get_mut(source)
+                        .ok_or(Error::InvalidValue)?
+                        .add(row.clone(), weight)?,
+                    Joins::None => singles.add(row.clone(), weight)?,
                 }
             }
             if let Some(row) = current {
@@ -449,10 +488,10 @@ impl Live {
         let input_rows = inputs.apply(self.input_rows, limits.input_rows)?;
         spend(&mut delta_space, overdraft)?;
         let singles = singles.finish()?;
-        let joined = if let Some(join) = &mut self.join {
+        let joined = if let Joins::Pair { index, .. } = &mut self.plan.joins {
             let [left, right] = joins;
             let pairs = pair_budget(delta_space, join_deltas, limits.max_pairs)?;
-            let result = join.step_bounded(&left.finish()?, &right.finish()?, pairs)?;
+            let result = index.step_bounded(&left.finish()?, &right.finish()?, pairs)?;
             let released = join_deltas
                 .checked_mul(INPUT_DELTA_BYTES)
                 .ok_or(Error::Overflow)?;
@@ -469,14 +508,32 @@ impl Live {
         } else {
             None
         };
+        let chained = if let Joins::Chain(stages) = &mut self.plan.joins {
+            Some(chain::step(
+                stages,
+                chain_inputs,
+                &mut delta_space,
+                &mut retained,
+                self.retained,
+                limits,
+            )?)
+        } else {
+            None
+        };
         let rows = singles
             .iter()
-            .map(|(row, weight)| ((row, None), weight))
+            .map(|(row, weight)| (Rows::Single(row), weight))
             .chain(
                 joined
                     .iter()
                     .flat_map(Batch::iter)
-                    .map(|((left, right), weight)| ((left, Some(right)), weight)),
+                    .map(|((left, right), weight)| (Rows::Pair(left, right), weight)),
+            )
+            .chain(
+                chained
+                    .iter()
+                    .flat_map(Batch::iter)
+                    .map(|(row, weight)| (Rows::Chain(row), weight)),
             );
         let sink = self.plan.layout.project(
             rows,
@@ -486,6 +543,7 @@ impl Live {
             mode,
         )?;
         drop(joined);
+        drop(chained);
         drop(singles);
         let mut result_rows = Delta::default();
         let mut result_bytes = Delta::default();

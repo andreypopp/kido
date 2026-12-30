@@ -63,7 +63,7 @@ fn sales_fixtures() {
                 schema: 0,
                 required: vec![0, 1, 2, 3, 4]
             }],
-            join: None,
+            joins: vec![],
             filters: vec![],
             outputs: ["id", "customerId", "amountCents", "status", "dueAt"]
                 .into_iter()
@@ -116,7 +116,14 @@ fn sales_fixtures() {
 
     let sql = "SELECT o.id, c.region, o.status, o.amountCents FROM \"sales.order\" AS o JOIN \"sales.customer\" AS c ON o.customerId = c.id ORDER BY o.id";
     let plan = compile(sql, &[], &sources).unwrap();
-    assert_eq!(plan.join, Some((col(0, 1), col(1, 0))));
+    assert_eq!(
+        plan.joins,
+        [JoinSpec {
+            kind: JoinKind::Inner,
+            prior: col(0, 1),
+            new: col(1, 0)
+        }]
+    );
     assert_eq!(
         plan.sources,
         vec![
@@ -284,7 +291,14 @@ fn typed_parameters_and_reversed_join() {
         &sources,
     )
     .unwrap();
-    assert_eq!(plan.join, Some((col(0, 1), col(1, 0))));
+    assert_eq!(
+        plan.joins,
+        [JoinSpec {
+            kind: JoinKind::Inner,
+            prior: col(0, 1),
+            new: col(1, 0)
+        }]
+    );
     assert_eq!(
         plan.filters,
         vec![
@@ -406,6 +420,36 @@ fn rejects_unmodeled_semantics() {
 }
 
 #[test]
+fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
+    let sources = [source(
+        "item",
+        &[
+            ("id", Kind::Text, false),
+            ("ref", Kind::Text, true),
+            ("n", Kind::NonNegativeInteger, false),
+        ],
+    )];
+    let sql = "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.ref=b.id ORDER BY a.id";
+    assert!(compile(sql, &[], &sources).is_some());
+    for query in [
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.ref ORDER BY a.id",
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id ORDER BY b.id",
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.n=b.id ORDER BY a.id,b.id",
+        "SELECT a.id FROM item AS a JOIN item AS b ON a.id=c.id JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
+        "SELECT a.id FROM item AS a JOIN item AS b ON b.ref=b.id JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id LEFT JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
+        "SELECT a.id FROM item AS a JOIN item AS b ON a.id=b.id JOIN item AS c ON b.id=c.id ORDER BY a.id",
+    ] {
+        assert_eq!(compile(query, &[], &sources), None, "{query}");
+    }
+    let filtered =
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id WHERE b.n >= $1 ORDER BY a.id";
+    assert_eq!(compile(filtered, &[ParameterKind::Integer], &sources), None);
+    let query = "SELECT a.id FROM item AS a JOIN item AS b ON b.id=a.ref JOIN item AS c ON c.id=a.ref JOIN item AS d ON d.id=b.ref ORDER BY a.id,b.id,c.id,d.id";
+    assert_eq!(compile(query, &[], &sources).unwrap().joins.len(), 3);
+}
+
+#[test]
 fn join_order_and_group_scope() {
     let mut sources = sales();
     sources
@@ -426,7 +470,14 @@ fn join_order_and_group_scope() {
         &sources,
     )
     .unwrap();
-    assert_eq!(both_keys.join, Some((col(0, 3), col(1, 1))));
+    assert_eq!(
+        both_keys.joins,
+        [JoinSpec {
+            kind: JoinKind::Inner,
+            prior: col(0, 3),
+            new: col(1, 1)
+        }]
+    );
     assert_eq!(
         compile(
             &format!("SELECT id {base} ORDER BY o.id, c.id"),

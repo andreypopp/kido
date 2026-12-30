@@ -36,7 +36,7 @@ pub enum ParameterKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub sources: Vec<Source>,
-    pub join: Option<(Column, Column)>,
+    pub joins: Vec<JoinSpec>,
     pub filters: Vec<Filter>,
     pub outputs: Vec<Output>,
     pub group_by: Vec<Column>,
@@ -54,6 +54,19 @@ pub struct Source {
 pub struct Column {
     pub source: usize,
     pub index: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinKind {
+    Inner,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JoinSpec {
+    pub kind: JoinKind,
+    pub prior: Column,
+    pub new: Column,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,28 +182,45 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
     }
     let left = Scope::new(parsed.source, sources)?;
     let mut scopes = vec![left];
-    let join = if let Some(raw) = parsed.join {
+    let mut joins = Vec::new();
+    let mut outer = false;
+    for raw in parsed.joins {
+        if raw.kind == JoinKind::Left {
+            if outer || !parsed.filters.is_empty() {
+                return None;
+            }
+            outer = true;
+        }
         let right = Scope::new(raw.source, sources)?;
-        if right.name.eq_ignore_ascii_case(scopes.first()?.name)
+        if scopes
+            .iter()
+            .any(|scope| scope.name.eq_ignore_ascii_case(right.name))
             || raw.lhs.qualifier.is_none()
             || raw.rhs.qualifier.is_none()
         {
             return None;
         }
+        let new_source = scopes.len();
         scopes.push(right);
         let lhs = resolve(&mut scopes, raw.lhs)?;
         let rhs = resolve(&mut scopes, raw.rhs)?;
-        if lhs.source == rhs.source || spec(&scopes, lhs)?.kind != spec(&scopes, rhs)?.kind {
+        let (prior, new) = if lhs.source == new_source {
+            (rhs, lhs)
+        } else {
+            (lhs, rhs)
+        };
+        if prior.source >= new_source
+            || new.source != new_source
+            || spec(&scopes, prior)?.kind != spec(&scopes, new)?.kind
+        {
             return None;
         }
-        Some(if lhs.source == 0 {
-            (lhs, rhs)
-        } else {
-            (rhs, lhs)
-        })
-    } else {
-        None
-    };
+        joins.push(JoinSpec {
+            kind: raw.kind,
+            prior,
+            new,
+        });
+    }
     let mut outputs: Vec<Output> = Vec::new();
     let mut sum = false;
     for raw in parsed.projection {
@@ -276,17 +306,20 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
             source: 0,
             index: scopes.first()?.spec.primary_key,
         };
-        match (join, scopes.as_slice()) {
-            (None, [_]) => ordered(left_pk),
-            (Some((left, right)), [_, right_scope]) => {
-                let right_pk = Column {
-                    source: 1,
-                    index: right_scope.spec.primary_key,
-                };
-                (ordered(left_pk) && (ordered(right_pk) || right == right_pk))
-                    || (ordered(right_pk) && left == left_pk)
-            }
-            _ => false,
+        if let [join] = joins.as_slice() {
+            let right_pk = Column {
+                source: 1,
+                index: scopes.get(1)?.spec.primary_key,
+            };
+            (ordered(left_pk) && (ordered(right_pk) || join.new == right_pk))
+                || (join.kind == JoinKind::Inner && ordered(right_pk) && join.prior == left_pk)
+        } else {
+            scopes.iter().enumerate().all(|(source, scope)| {
+                ordered(Column {
+                    source,
+                    index: scope.spec.primary_key,
+                })
+            })
         }
     };
     if !total {
@@ -300,7 +333,7 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
                 scope.source
             })
             .collect(),
-        join,
+        joins,
         filters,
         outputs,
         group_by,

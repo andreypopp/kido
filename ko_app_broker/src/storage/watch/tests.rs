@@ -1026,6 +1026,148 @@ fn check_self_join(direct: bool) {
 }
 
 #[test]
+fn chained_and_left_joins_match_sqlite_on_each_committed_snapshot() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let definition = decode(br#"{"name":"node","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"},"parent":{"type":"string"}},"required":["id"]}}"#).unwrap();
+    db.store
+        .transaction(WAIT, |tx| sql::define(tx, &service, &definition))
+        .unwrap();
+    let id = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let [a, b, c, d, n] = [1, 2, 3, 4, 5].map(id);
+    let write = |db: &mut Database, registry: &mut Registry, commands: &[String]| {
+        let statements = commands
+            .iter()
+            .map(|sql| statement(sql, vec![]))
+            .collect::<Vec<_>>();
+        let captured = db
+            .capture_write_projected(&service, registry, &statements)
+            .unwrap();
+        registry.commit_projected(captured.1, captured.2);
+    };
+    write(
+        &mut db,
+        &mut registry,
+        &[format!(
+            r#"INSERT INTO "sales.node" (id,parent) VALUES ('{a}','{b}'),('{n}',NULL)"#
+        )],
+    );
+    let queries = [
+        r#"SELECT a.id AS lhs,b.id AS rhs FROM "sales.node" AS a LEFT OUTER JOIN "sales.node" AS b ON a.parent=b.id ORDER BY a.id"#,
+        r#"SELECT a.id AS lhs,b.id AS rhs,c.id AS leaf FROM "sales.node" AS a JOIN "sales.node" AS b ON a.id=b.parent INNER JOIN "sales.node" AS c ON c.parent=b.id ORDER BY a.id,b.id,c.id"#,
+        r#"SELECT a.id AS lhs,b.id AS rhs,c.id AS leaf FROM "sales.node" AS a JOIN "sales.node" AS b ON a.id=b.parent LEFT JOIN "sales.node" AS c ON c.parent=b.id ORDER BY a.id,b.id,c.id NULLS FIRST"#,
+        r#"SELECT a.id, count(*) FROM "sales.node" AS a LEFT JOIN "sales.node" AS b ON a.id=b.parent GROUP BY a.id ORDER BY a.id"#,
+    ].map(|query| statement(query, vec![]));
+    let mut clients = queries.each_ref().map(|query| {
+        Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ))
+    });
+    let updates = [
+        vec![format!(
+            r#"INSERT INTO "sales.node" (id,parent) VALUES ('{b}','{a}'),('{c}','{b}'),('{d}','{b}')"#
+        )],
+        vec![format!(
+            r#"UPDATE "sales.node" SET parent=CASE id WHEN '{a}' THEN '{c}' WHEN '{c}' THEN '{a}' ELSE '{c}' END WHERE id IN ('{a}','{c}','{d}')"#
+        )],
+        vec![
+            format!(r#"DELETE FROM "sales.node" WHERE id='{c}'"#),
+            format!(r#"UPDATE "sales.node" SET parent='{b}' WHERE id IN ('{a}','{d}')"#),
+        ],
+        vec![format!(
+            r#"DELETE FROM "sales.node" WHERE id NOT IN ('{a}','{n}')"#
+        )],
+    ];
+    for commands in std::iter::once(None).chain(updates.iter().map(Some)) {
+        if let Some(commands) = commands {
+            write(&mut db, &mut registry, commands);
+        }
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in queries.iter().zip(&mut clients) {
+                    client.apply(
+                        registry
+                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .unwrap(),
+                    );
+                    assert_eq!(
+                        registry.plan(peer(1), client.watch).unwrap(),
+                        WatchPlan::Incremental,
+                        "{}",
+                        query.sql
+                    );
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert!(registry.stats().direct_rows > 0);
+    assert_eq!(registry.stats().key_probes, 0);
+}
+
+#[test]
+fn chained_join_fanout_falls_back_to_sqlite_on_the_same_snapshot() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let insert = |table, fields| {
+        statement(
+            &format!(
+                r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<64)
+        INSERT INTO "sales.{table}" SELECT {fields} FROM n"#
+            ),
+            vec![],
+        )
+    };
+    let customers = insert(
+        "customer",
+        "'00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 'A', 'East'",
+    );
+    publish(&mut db, &mut registry, &[customers], true);
+    let query = statement(
+        r#"SELECT count(*) FROM "sales.customer" AS a JOIN "sales.customer" AS b ON b.region=a.region JOIN "sales.order" AS c ON b.region=c.status"#,
+        vec![],
+    );
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    let orders = insert(
+        "order",
+        "1, '00000000-0000-4000-8000-000000000001', NULL, '00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 'East'",
+    );
+    let (_, changes, images) = db
+        .capture_write_projected(&service, &mut registry, &[orders])
+        .unwrap();
+    registry.commit_projected(changes, images);
+    db.store
+        .transaction(WAIT, |tx| {
+            let next = registry
+                .next(tx, peer(1), client.watch, Some(client.version))
+                .unwrap();
+            assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
+            client.apply(next);
+            assert_eq!(
+                registry.plan(peer(1), client.watch).unwrap(),
+                WatchPlan::Sqlite
+            );
+            oracle(tx, &query, &client)
+        })
+        .unwrap();
+}
+
+#[test]
 fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);

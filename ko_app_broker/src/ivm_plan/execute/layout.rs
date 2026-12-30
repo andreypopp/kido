@@ -32,7 +32,28 @@ impl SortKey {
     }
 }
 
-type Rows<'a> = (&'a Row, Option<&'a Row>);
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Rows<'a> {
+    Single(&'a Row),
+    Pair(&'a Row, &'a Row),
+    Chain(&'a [Option<Row>]),
+}
+
+impl<'a> Rows<'a> {
+    pub(super) fn get(self, column: Column) -> Result<&'a Value, Error> {
+        let row = match self {
+            Self::Single(row) if column.source == 0 => row,
+            Self::Pair(left, _) if column.source == 0 => left,
+            Self::Pair(_, right) if column.source == 1 => right,
+            Self::Chain(rows) => match rows.get(column.source).ok_or(Error::InvalidValue)? {
+                Some(row) => row,
+                None => return Ok(&Value::Null),
+            },
+            _ => return Err(Error::InvalidValue),
+        };
+        row.get(column.index).ok_or(Error::InvalidValue)
+    }
+}
 type OrderedRow = (SortKey, Row);
 type Deltas = Batch<OrderedRow>;
 
@@ -40,14 +61,8 @@ type Deltas = Batch<OrderedRow>;
 struct Slot(Column);
 
 impl Slot {
-    fn get(self, (left, right): Rows<'_>) -> Result<&Value, Error> {
-        match self.0.source {
-            0 => Some(left),
-            1 => right,
-            _ => None,
-        }
-        .and_then(|row| row.get(self.0.index))
-        .ok_or(Error::InvalidValue)
+    fn get(self, rows: Rows<'_>) -> Result<&Value, Error> {
+        rows.get(self.0)
     }
 }
 
@@ -258,7 +273,7 @@ impl Layout {
                             GroupOutput::Sum => Ok(totals.sum.map_or(Value::Null, Value::Integer)),
                         })
                         .collect::<Result<Row, _>>()?;
-                    projected.add((Self::sort(&self.sort, (key, None))?, row), weight)?;
+                    projected.add((Self::sort(&self.sort, Rows::Single(key))?, row), weight)?;
                 }
             }
             Projection::Flat { outputs, distinct } => {

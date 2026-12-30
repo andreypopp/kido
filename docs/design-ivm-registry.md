@@ -105,9 +105,12 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
 - Use at most 8,192 bytes and 512 tokens. Use ASCII identifiers and
   double quotes around a dotted table name. Comments and a trailing
   semicolon are outside the incremental grammar.
-- Use a single `SELECT` from one service table, optionally with one
-  inner join. Join two qualified columns of the same kind with `=`.
-  Give the inputs different names. A self-join needs aliases.
+- Use a single `SELECT` with up to four table inputs. Each `JOIN` or
+  `INNER JOIN` adds one table. At most one join can be `LEFT JOIN` or
+  `LEFT OUTER JOIN`. A query with a left join and a `WHERE` clause
+  uses SQLite. Each `ON` clause must compare one qualified column from
+  the new table with one from an earlier input, with `=` and the same
+  column kind. Give the inputs different names. A self-join needs aliases.
 - Select columns, `COUNT(*)` or one `SUM` of a nonnegative integer
   column. Use `AS` for aliases. With grouping, select only group
   columns and aggregates. A global aggregate needs no order clause.
@@ -116,8 +119,10 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   `integer_column >= parameter` or `boolean_column = FALSE`. A bound
   value must match the column kind. Null and real parameters use SQLite.
 - Supply a total order. For one table, include its primary key. For
-  a join, include both primary keys, or the primary key of one side
-  when the join uses the primary key on the other side. For grouped
+  joins, include all input primary keys. For a single inner join, the
+  primary key of one side suffices when the join uses the primary key
+  on the other side. For a single left join, the left primary key
+  suffices when the right join column is its primary key. For grouped
   output, order by all group columns and no other columns. For
   `DISTINCT`, the order columns must be exactly the selected columns.
   Order terms can specify direction and null placement.

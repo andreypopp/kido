@@ -76,19 +76,90 @@ impl<K: Ord + Clone, L: Ord + Clone, R: Ord + Clone> Join<K, L, R> {
         &mut self,
         left: &Batch<(K, L)>,
         right: &Batch<(K, R)>,
-        max_pairs: usize,
+        mut max_pairs: usize,
+    ) -> Result<Batch<(L, R)>, Error> {
+        self.step_counted(left, right, &mut max_pairs)
+    }
+
+    pub(crate) fn step_counted(
+        &mut self,
+        left: &Batch<(K, L)>,
+        right: &Batch<(K, R)>,
+        remaining: &mut usize,
     ) -> Result<Batch<(L, R)>, Error> {
         let left_updates = stage(&self.left, left)?;
         let right_updates = stage(&self.right, right)?;
         let mut output = BTreeMap::new();
-        let mut remaining = max_pairs;
-        let mut emit = |l, r, left: i64, right: i64| {
-            remaining = remaining.checked_sub(1).ok_or(Error::WorkLimit)?;
-            let weight = i128::from(left)
-                .checked_mul(i128::from(right))
-                .ok_or(Error::Overflow)?;
-            accumulate(&mut output, (l, r), weight)
-        };
+        self.pairs(&left_updates, &right_updates, |l, r, left, right| {
+            emit(&mut output, (l, r), left, right, remaining)
+        })?;
+        let output = narrow(output, |(l, r)| (l.clone(), r.clone()))?;
+        apply(&mut self.left, left_updates);
+        apply(&mut self.right, right_updates);
+        Ok(output)
+    }
+
+    pub(crate) fn step_left_counted(
+        &mut self,
+        left: &Batch<(K, L)>,
+        right: &Batch<(K, R)>,
+        remaining: &mut usize,
+    ) -> Result<Batch<(L, Option<R>)>, Error> {
+        let left_updates = stage(&self.left, left)?;
+        let right_updates = stage(&self.right, right)?;
+        let mut output = BTreeMap::new();
+        self.pairs(&left_updates, &right_updates, |l, r, left, right| {
+            emit(&mut output, (l, Some(r)), left, right, remaining)
+        })?;
+        let keys = left_updates.keys().chain(
+            right_updates
+                .keys()
+                .filter(|key| !left_updates.contains_key(*key)),
+        );
+        for &key in keys {
+            let old = self.right.get(key);
+            let updates = right_updates.get(key);
+            let before = old.is_some();
+            let after = updates
+                .into_iter()
+                .flatten()
+                .any(|(_, change)| change.next > 0)
+                || old
+                    .into_iter()
+                    .flatten()
+                    .any(|(row, _)| !updates.is_some_and(|updates| updates.contains_key(row)));
+            let left_changes = left_updates.get(key);
+            match (before, after) {
+                (false, false) => {
+                    for (&row, change) in left_changes.into_iter().flatten() {
+                        emit(&mut output, (row, None), change.weight, 1, remaining)?;
+                    }
+                }
+                (false, true) => {
+                    for (row, &weight) in self.left.get(key).into_iter().flatten() {
+                        emit(&mut output, (row, None), weight, -1, remaining)?;
+                    }
+                }
+                (true, false) => {
+                    for (row, weight) in next_left(self.left.get(key), left_changes) {
+                        emit(&mut output, (row, None), weight, 1, remaining)?;
+                    }
+                }
+                (true, true) => (),
+            }
+        }
+        let output = narrow(output, |(l, r)| (l.clone(), r.cloned()))?;
+        apply(&mut self.left, left_updates);
+        apply(&mut self.right, right_updates);
+        Ok(output)
+    }
+
+    fn pairs<'a>(
+        &'a self,
+        left_updates: &Index<&'a K, &'a L, Change>,
+        right_updates: &Index<&'a K, &'a R, Change>,
+        mut emit: impl FnMut(&'a L, &'a R, i64, i64) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let keys = left_updates.keys().chain(
             right_updates
                 .keys()
@@ -106,29 +177,42 @@ impl<K: Ord + Clone, L: Ord + Clone, R: Ord + Clone> Join<K, L, R> {
             let Some(changes) = right_updates.get(key) else {
                 continue;
             };
-            let untouched = self
-                .left
-                .get(key)
-                .into_iter()
-                .flatten()
-                .filter_map(|(l, &old)| {
-                    (!updated.is_some_and(|rows| rows.contains_key(l))).then_some((l, old))
-                });
-            let changed = updated
-                .into_iter()
-                .flatten()
-                .filter_map(|(&l, change)| (change.next != 0).then_some((l, change.next)));
-            for (l, next) in untouched.chain(changed) {
+            for (l, next) in next_left(self.left.get(key), updated) {
                 for (&r, change) in changes {
                     emit(l, r, next, change.weight)?;
                 }
             }
         }
-        let output = narrow(output, |(l, r)| (l.clone(), r.clone()))?;
-        apply(&mut self.left, left_updates);
-        apply(&mut self.right, right_updates);
-        Ok(output)
+        Ok(())
     }
+}
+
+fn next_left<'a, 'b, L: Ord>(
+    old: Option<&'a BTreeMap<L, i64>>,
+    updates: Option<&'b BTreeMap<&'a L, Change>>,
+) -> impl Iterator<Item = (&'a L, i64)> + use<'a, 'b, L> {
+    let untouched = old.into_iter().flatten().filter_map(move |(row, &weight)| {
+        (!updates.is_some_and(|rows| rows.contains_key(row))).then_some((row, weight))
+    });
+    let changed = updates
+        .into_iter()
+        .flatten()
+        .filter_map(|(&row, change)| (change.next != 0).then_some((row, change.next)));
+    untouched.chain(changed)
+}
+
+fn emit<O: Ord>(
+    output: &mut BTreeMap<O, i128>,
+    row: O,
+    left: i64,
+    right: i64,
+    remaining: &mut usize,
+) -> Result<(), Error> {
+    *remaining = remaining.checked_sub(1).ok_or(Error::WorkLimit)?;
+    let weight = i128::from(left)
+        .checked_mul(i128::from(right))
+        .ok_or(Error::Overflow)?;
+    accumulate(output, row, weight)
 }
 
 #[cfg(test)]
