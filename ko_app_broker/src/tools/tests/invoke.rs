@@ -3,7 +3,7 @@ use ko_wire::protocol::tools::invoke::{Completion, Event, InvocationId, Operatio
 use super::*;
 
 fn invoke(peer: &UnixStream, n: u32, op: Operation) {
-    send(peer, Request::Invoke { id: id(n), op });
+    send(peer, Request::Invoke { id: id(n), op, tx: None });
 }
 
 fn call(peer: &UnixStream, n: u32, target: &str) {
@@ -63,6 +63,7 @@ fn ready(h: &mut Harness, peer: &UnixStream, n: u32) {
 
 fn invocation(frame: Reply, actor: &Service) -> InvocationId {
     let Reply::Event {
+        tx: None,
         event:
             Event::Invoke {
                 invocation,
@@ -217,6 +218,7 @@ fn self_cancel_and_expiry_interrupt_once_and_refuse_late_returns() {
     assert_eq!(
         mux_reply(&mut reader),
         Reply::Event {
+            tx: None,
             event: Event::Interrupt {
                 invocation: job.clone()
             }
@@ -235,6 +237,7 @@ fn self_cancel_and_expiry_interrupt_once_and_refuse_late_returns() {
     assert_eq!(
         mux_reply(&mut reader),
         Reply::Event {
+            tx: None,
             event: Event::Interrupt { invocation: job }
         }
     );
@@ -285,6 +288,7 @@ fn escaped_maximum_call_and_return_fit_the_established_credits() {
     };
     let mut frames = exchange(
         Request::Invoke {
+            tx: None,
             id: id(4),
             op: Operation::Call {
                 name: "a.run".to_owned().try_into().unwrap(),
@@ -294,6 +298,7 @@ fn escaped_maximum_call_and_return_fit_the_established_credits() {
         1,
     );
     let Reply::Event {
+        tx: None,
         event:
             Event::Invoke {
                 invocation,
@@ -310,6 +315,7 @@ fn escaped_maximum_call_and_return_fit_the_established_credits() {
     let result: ko_wire::protocol::tools::invoke::ResultText = text.try_into().unwrap();
     let frames = exchange(
         Request::Invoke {
+            tx: None,
             id: id(5),
             op: Operation::Return {
                 invocation,
@@ -386,6 +392,7 @@ fn return_bypasses_a_full_ordinary_queue_behind_parked_data() {
     register(&mut h, &b);
     ready(&mut h, &b, 3);
     let next = |n| Request::Data {
+        tx: None,
         id: id(n),
         op: ko_wire::protocol::tools::data::Operation::Next {
             watch: "1".to_owned().try_into().unwrap(),
@@ -446,6 +453,7 @@ fn provider_disconnect_settles_without_replay_on_reconnect() {
     assert_eq!(
         h.reply(&b),
         Reply::Event {
+            tx: None,
             event: Event::Interrupt {
                 invocation: new_job
             }

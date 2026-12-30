@@ -2,6 +2,7 @@ use std::fs::{DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
@@ -24,6 +25,7 @@ pub use worker::run as storage_child;
 const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
 const JOURNAL: &str = "db-journal";
 const FORMAT: i64 = 3;
+const BUSY: Duration = Duration::from_secs(1);
 const DATABASE_DDL: &str = "CREATE TABLE koapp_database (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     id TEXT NOT NULL
@@ -49,7 +51,7 @@ impl Database {
         let directory = open_directory(&state)?;
         verify_directory(&state, &directory)?;
         directory.try_lock()?;
-        let directory = DirectoryLock(directory);
+        let directory = Arc::new(DirectoryLock(directory));
         root.verify()?;
         verify_directory(&state, &directory.0)?;
 
@@ -100,13 +102,7 @@ impl Database {
         } else {
             None
         };
-        files.verify()?;
-        let connection = Connection::open_with_flags(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(sql_error)?;
-        configure(&connection, entropy).map_err(sql_error)?;
+        let connection = files.connect(entropy)?;
         let mut store = Store { connection, files };
         let id = if let Some(id) = new_id {
             let mode: String = store
@@ -164,6 +160,7 @@ impl Database {
 
     fn close(self) -> io::Result<()> {
         let mut store = self.store;
+        store.files.require_no_pool()?;
         let checkpoint = store.files.verify().and_then(|()| {
             let busy: i64 = store
                 .connection
@@ -201,11 +198,32 @@ struct Files {
     wal: [Option<File>; 2],
     journal: Option<File>,
     root: Pinned,
-    directory: DirectoryLock,
+    directory: Arc<DirectoryLock>,
     stale: bool,
 }
 
 impl Files {
+    fn require_no_pool(&self) -> io::Result<()> {
+        if Arc::strong_count(&self.directory) != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "transaction pool is still open",
+            ));
+        }
+        Ok(())
+    }
+
+    fn connect(&mut self, entropy: File) -> io::Result<Connection> {
+        self.verify()?;
+        let connection = Connection::open_with_flags(
+            self.state.join("db"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sql_error)?;
+        configure(&connection, entropy).map_err(sql_error)?;
+        Ok(connection)
+    }
+
     fn verify(&mut self) -> io::Result<()> {
         if self.stale {
             return Err(invalid("database paths changed"));
@@ -361,7 +379,7 @@ impl Store {
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
     ) -> io::Result<T> {
-        self.checked_transaction(budget, work)
+        self.checked_transaction(TransactionBehavior::Immediate, budget, work)
             .map_err(|error| match error {
                 TxnFailure::BeginBusy => io::Error::other("database is locked"),
                 TxnFailure::Rejected(error) | TxnFailure::Commit(error) => sql_error(error),
@@ -371,19 +389,25 @@ impl Store {
 
     fn checked_transaction<T, E>(
         &mut self,
+        behavior: TransactionBehavior,
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, TxnFailure<E>> {
         self.files.verify().map_err(TxnFailure::Storage)?;
         let db = &self.connection;
-        let tx =
-            Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(|error| {
-                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
-                    TxnFailure::BeginBusy
-                } else {
-                    TxnFailure::Storage(sql_error(error))
-                }
-            })?;
+        let tx = match Transaction::new_unchecked(db, behavior) {
+            Ok(tx) => tx,
+            Err(error) => {
+                finish_transaction(db, None).map_err(TxnFailure::Storage)?;
+                self.files.verify().map_err(TxnFailure::Storage)?;
+                return Err(match error.sqlite_error_code() {
+                    Some(
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked,
+                    ) => TxnFailure::BeginBusy,
+                    _ => TxnFailure::Storage(sql_error(error)),
+                });
+            }
+        };
         let result = with_budget(db, budget, || {
             let result = work(&tx);
             self.files.verify().map_err(TxnFailure::Storage)?;
@@ -397,20 +421,27 @@ impl Store {
             tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
             Ok(value)
         });
-        tx.finish()
-            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
-        if !db.is_autocommit() {
-            return Err(TxnFailure::Storage(io::Error::other(
-                "transaction remains active",
-            )));
-        }
+        finish_transaction(db, Some(tx)).map_err(TxnFailure::Storage)?;
         result
     }
 }
 
+fn finish_transaction(db: &Connection, tx: Option<Transaction<'_>>) -> io::Result<()> {
+    if let Some(tx) = tx {
+        tx.finish().map_err(sql_error)?;
+    }
+    if !db.is_autocommit() {
+        return Err(io::Error::other("transaction remains active"));
+    }
+    Ok(())
+}
+
 fn with_budget<T>(db: &Connection, budget: Duration, work: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    db.progress_handler(10_000, Some(move || start.elapsed() >= budget));
+    with_deadline(db, Instant::now() + budget, work)
+}
+
+fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> T {
+    db.progress_handler(10_000, Some(move || Instant::now() >= deadline));
     let result = work();
     db.progress_handler(0, None::<fn() -> bool>);
     result
@@ -427,7 +458,7 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
     db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
-    db.busy_timeout(Duration::from_secs(1))?;
+    db.busy_timeout(BUSY)?;
     db.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;
          PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",
@@ -493,6 +524,7 @@ fn sql_error(error: rusqlite::Error) -> io::Error {
 }
 
 mod catalog;
+mod transactions;
 
 #[cfg(test)]
 mod tests;

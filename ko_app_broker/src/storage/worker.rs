@@ -23,6 +23,7 @@ pub(crate) use exchange::{Dispatch, Progress};
 
 use super::Database;
 use super::catalog::{CatalogRejection, ServiceMetadata};
+use super::transactions::Pool;
 use crate::admission::{Grant, Target, verify_session_lock};
 use crate::ipc::{append_record, record, until};
 
@@ -496,8 +497,14 @@ pub fn run(
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     let mut database = Database::open(&project)?;
+    let mut pool = match Pool::open(&mut database) {
+        Ok(pool) => pool,
+        Err(error) => return database.close().and(Err(error)),
+    };
+    let early_data = trailing(&data);
+    let mut data = data::Child::new(data, database.id(), pool.slots());
     let action = (|| {
-        if trailing(&data)? {
+        if early_data? {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         if !reply(
@@ -509,7 +516,6 @@ pub fn run(
         )? {
             return Ok(false);
         }
-        let mut data = data::Child::new(data, database.id());
         let mut poll = Poll::new();
         let control_watch = poll.watch(stream.as_fd(), Interest::Read);
         let data_watch = poll.watch(data.as_fd(), data.interest());
@@ -594,7 +600,12 @@ pub fn run(
                 output = record(&response)?;
                 deadline = Some(until(record_timeout)?);
             }
-            data.turn(&mut database, record_timeout, deadline.is_none())?;
+            data.turn(
+                &mut database,
+                Instant::now(),
+                record_timeout,
+                deadline.is_none(),
+            )?;
             poll.interest(control_watch, Interest::of(true, !output.is_empty()));
             poll.interest(data_watch, data.interest());
             if let Some(end) = deadline
@@ -609,8 +620,11 @@ pub fn run(
             poll.turn(Mode::Wait, &mut events)?;
         }
     })();
+    let abort = data.abort_all();
+    drop(data);
+    let pool_close = pool.close();
     let close = database.close();
-    if close.and(action)? {
+    if abort.and(pool_close).and(close).and(action)? {
         reply(&stream, &Reply::Closed {}, until(startup)?)?;
     }
     Ok(())
@@ -726,6 +740,236 @@ mod tests {
 
     fn item_definition() -> wire::data::Definition {
         protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap()
+    }
+
+    fn execute_tx(
+        link: &mut data::DataLink,
+        key: NonZeroU64,
+        op: data::TxOp,
+        dispatch: data::Dispatch,
+    ) -> Result<data::TxResult, data::Failure> {
+        let end = until(Duration::from_secs(2)).unwrap();
+        let receipt = link.submit_tx(key, op, end).unwrap();
+        loop {
+            link.turn(Instant::now(), |_| Ok(dispatch)).unwrap();
+            if let Some(dispatched) = link.take_dispatched() {
+                assert_eq!(dispatched, receipt);
+            }
+            if let Some(completion) = link.take_tx_completion() {
+                assert_eq!(completion.receipt, receipt);
+                return completion.result;
+            }
+            wait_data(link, end);
+        }
+    }
+
+    #[test]
+    fn transaction_projects_dated_todo_to_calendar_only_on_commit() {
+        use data::{Dispatch, Failure, TxOp, TxResult};
+        use wire::data::{Cell, Operation, Outcome, Row, Statement};
+
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service.clone()).unwrap();
+        for name in ["Todo", "Calendar"] {
+            let definition = protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}},"date":{{"type":"string","format":"date-time"}}}},"required":["id","date"]}}}}"#).as_bytes()).unwrap();
+            execute_data(&mut link, peer, Operation::Define { definition }).unwrap();
+        }
+        let statement = |sql: &str| Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        let todo = r#"INSERT INTO "example.todo" (id, date) VALUES ('00000000-0000-4000-8000-000000000001', '2026-01-02T03:04:05Z')"#;
+        let project_date =
+            r#"INSERT INTO "example.calendar" (id, date) SELECT id, date FROM "example.todo""#;
+        let calendar = r#"SELECT date FROM "example.calendar" ORDER BY id"#;
+        let tx_sql = |sql| TxOp::Execute {
+            actor: service.clone(),
+            statement: statement(sql),
+        };
+        let count = |link: &mut data::DataLink| {
+            let Outcome::Executed { result } = execute_data(
+                link,
+                peer,
+                Operation::Execute {
+                    statement: statement(r#"SELECT count(*) FROM "example.calendar""#),
+                },
+            )
+            .unwrap() else {
+                panic!("expected rows")
+            };
+            result.rows
+        };
+        let expect_empty = |link: &mut data::DataLink| {
+            assert_eq!(
+                count(link),
+                vec![Row(vec![Cell::Integer {
+                    value: "0".to_owned().try_into().unwrap()
+                }])]
+            );
+        };
+        let Outcome::Reset { watch, version, .. } = execute_data(
+            &mut link,
+            peer,
+            Operation::Watch {
+                statement: statement(calendar),
+            },
+        )
+        .unwrap() else {
+            panic!("expected reset")
+        };
+        let key = seq(20);
+        assert_eq!(
+            execute_tx(&mut link, key, TxOp::Begin, Dispatch::Stale).unwrap_err(),
+            Failure::Cancelled
+        );
+        assert_eq!(
+            execute_tx(&mut link, key, TxOp::Commit, Dispatch::Live).unwrap_err(),
+            Failure::Refused
+        );
+        let mut parked = None;
+        for (index, end) in [TxOp::Rollback, TxOp::Commit].into_iter().enumerate() {
+            assert!(matches!(
+                execute_tx(&mut link, key, TxOp::Begin, Dispatch::Live).unwrap(),
+                TxResult::Begun
+            ));
+            for sql in [todo, project_date] {
+                assert!(matches!(
+                    execute_tx(&mut link, key, tx_sql(sql), Dispatch::Live).unwrap(),
+                    TxResult::Executed { .. }
+                ));
+            }
+            expect_empty(&mut link);
+            if index == 0 {
+                assert_eq!(
+                    execute_data(
+                        &mut link,
+                        peer,
+                        Operation::Execute {
+                            statement: statement(todo)
+                        }
+                    )
+                    .unwrap_err(),
+                    Failure::Busy
+                );
+                send(&mut client, &enroll(2, 1));
+                assert_eq!(
+                    receive_reply(&mut client),
+                    Reply::Rejected {
+                        sequence: seq(2),
+                        kind: CatalogRejection::Busy
+                    }
+                );
+                send(
+                    &mut client,
+                    &Request::Auth {
+                        sequence: seq(3),
+                        credential: wire::Credential {
+                            service: service.clone(),
+                            secret: wire::EnrollmentSecret::try_from(format!("{:064}", 1)).unwrap(),
+                        },
+                        title: None,
+                        description: None,
+                    },
+                );
+                assert_eq!(
+                    receive_reply(&mut client),
+                    Reply::Rejected {
+                        sequence: seq(3),
+                        kind: CatalogRejection::Busy
+                    }
+                );
+            }
+            let outcome = execute_tx(&mut link, key, end, Dispatch::Live).unwrap();
+            if index == 0 {
+                assert!(matches!(outcome, TxResult::RolledBack));
+                expect_empty(&mut link);
+                send(&mut client, &enroll(4, 1));
+                assert!(matches!(receive_reply(&mut client), Reply::Accepted { .. }));
+                let deadline = until(Duration::from_secs(2)).unwrap();
+                parked = Some(
+                    link.submit(
+                        peer,
+                        Operation::Next {
+                            watch,
+                            after: Some(version),
+                        },
+                        deadline,
+                    )
+                    .unwrap(),
+                );
+                loop {
+                    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+                    assert!(
+                        link.take_completion().is_none(),
+                        "rollback published a watch update"
+                    );
+                    if link.capacity() {
+                        break;
+                    }
+                    wait_data(&link, deadline);
+                }
+            } else {
+                assert!(matches!(outcome, TxResult::Committed));
+            }
+        }
+        let deadline = until(Duration::from_secs(2)).unwrap();
+        let completion = loop {
+            link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+            if let Some(completion) = link.take_completion() {
+                break completion;
+            }
+            wait_data(&link, deadline);
+        };
+        assert_eq!(completion.receipt, parked.unwrap());
+        let Outcome::Reset { items, .. } = completion.result.unwrap() else {
+            panic!("expected commit invalidation")
+        };
+        assert_eq!(
+            items.into_iter().map(|item| item.row).collect::<Vec<_>>(),
+            vec![Row(vec![Cell::Text {
+                value: "2026-01-02T03:04:05Z".to_owned()
+            }])]
+        );
+        assert!(matches!(
+            execute_tx(&mut link, key, TxOp::Begin, Dispatch::Live).unwrap(),
+            TxResult::Begun
+        ));
+        let delete = r#"DELETE FROM "example.calendar""#;
+        execute_tx(&mut link, key, tx_sql(delete), Dispatch::Live).unwrap();
+        assert_eq!(
+            execute_tx(&mut link, key, tx_sql("SELECT FROM"), Dispatch::Live).unwrap_err(),
+            Failure::Invalid
+        );
+        assert_eq!(
+            execute_tx(&mut link, key, TxOp::Commit, Dispatch::Live).unwrap_err(),
+            Failure::Refused
+        );
+        assert!(matches!(
+            execute_tx(&mut link, key, TxOp::Rollback, Dispatch::Live).unwrap(),
+            TxResult::RolledBack
+        ));
+        execute_tx(&mut link, key, TxOp::Begin, Dispatch::Live).unwrap();
+        execute_tx(&mut link, key, tx_sql(delete), Dispatch::Live).unwrap();
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+        let reopened = project.open();
+        assert_eq!(
+            reopened
+                .store
+                .connection
+                .query_row(calendar, [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "2026-01-02T03:04:05Z"
+        );
+        reopened.close().unwrap();
     }
 
     #[test]

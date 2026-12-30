@@ -10,7 +10,7 @@ use ko_wire::protocol::tools::{
     ClientHello, ErrorKind, FrameLimit, Reply, Request, RequestId, ServerHello, Service,
     ServiceRowFields,
     data::{Operation, Outcome},
-    invoke,
+    invoke, transaction,
 };
 
 use super::{Call, DataCall, PeerKey, Proof, Ticket, message};
@@ -171,6 +171,11 @@ pub(super) enum LiveOp {
     },
     Invoke {
         op: Box<invoke::Operation>,
+        tx: Option<transaction::Handle>,
+        bytes: usize,
+    },
+    Transaction {
+        op: super::transaction::Request,
         bytes: usize,
     },
 }
@@ -257,11 +262,29 @@ impl Peer {
     }
 
     pub(super) fn dispatchable(&self) -> bool {
-        self.runnable() && !self.data_next()
+        self.runnable() && !self.data_next() && !self.transaction_next()
     }
 
     pub(super) fn data_ready(&self) -> bool {
         self.runnable() && self.data_next()
+    }
+
+    pub(super) fn transaction_ready(&self) -> bool {
+        self.runnable() && self.transaction_next()
+    }
+
+    fn transaction_next(&self) -> bool {
+        self.pending.front().is_some_and(|job| match &job.op {
+            LiveOp::Transaction { op, .. } => !matches!(op, super::transaction::Request::Control(transaction::Operation::Rollback { .. })),
+            _ => false,
+        })
+    }
+
+    pub(super) fn queued_commit(&self, id: &RequestId) -> Option<&transaction::Handle> {
+        self.pending.iter().find_map(|job| match &job.op {
+            LiveOp::Transaction { op: super::transaction::Request::Control(transaction::Operation::Commit { tx }), .. } if &job.id == id => Some(tx),
+            _ => None,
+        })
     }
 
     fn data_next(&self) -> bool {
@@ -301,7 +324,7 @@ impl Peer {
         if self.ordinary() >= ACTIVE {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if matches!(op, LiveOp::Data { .. } | LiveOp::Invoke { .. }) && self.consumed > 0 {
+        if matches!(op, LiveOp::Data { .. } | LiveOp::Invoke { .. } | LiveOp::Transaction { .. }) && self.consumed > 0 {
             self.input = self
                 .input
                 .get(self.consumed..)
@@ -442,7 +465,7 @@ impl Peer {
                 message: message(kind)?,
             },
         };
-        self.queue_reply(&reply, room, OutputKind::Data)?;
+        self.data_reply(&reply, room)?;
         Ok(!reclaim)
     }
 
@@ -530,7 +553,7 @@ impl Peer {
         self.pending
             .iter()
             .map(|job| match job.op {
-                LiveOp::Data { bytes, .. } | LiveOp::Invoke { bytes, .. } => bytes,
+                LiveOp::Data { bytes, .. } | LiveOp::Invoke { bytes, .. } | LiveOp::Transaction { bytes, .. } => bytes,
                 LiveOp::Ready | LiveOp::List => 0,
             })
             .sum()
@@ -698,6 +721,10 @@ impl Peer {
             OutputKind::Ordinary
         };
         self.queue_reply(frame, budget, kind)
+    }
+
+    pub(super) fn data_reply(&mut self, frame: &Reply, budget: usize) -> io::Result<()> {
+        self.queue_reply(frame, budget, OutputKind::Data)
     }
 
     fn queue_reply(&mut self, frame: &Reply, budget: usize, kind: OutputKind) -> io::Result<()> {

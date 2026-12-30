@@ -1353,6 +1353,37 @@ the transport. Keep the data socket open through storage shutdown.
 The close request on the catalog socket stops the worker without a
 wait for an idle watch or for the data socket to drain.
 
+### Transaction dispatch in the supervisor
+
+Transaction jobs use the same storage link and sequence as service
+data. A job identifies one step of a transaction. Its receipt identifies
+one exchange with the storage worker. The worker receives a private
+root key, not the public transaction handle or an invocation ID. For
+`execute`, the supervisor supplies the service identity of the caller
+that has authority for that step. A nested call can use a different
+service identity with the same root key.
+
+The prepare record cannot start an operation. Check the job and lease
+again before writing `+`. If the write would block, repeat the check
+on the next attempt. Notify the transaction owner of dispatch only
+after the write succeeds and before processing another cancellation or
+reply. An unsent commit can still be cancelled. After dispatch, consume
+the commit result once, even if the caller leaves. Do not retry the
+commit or try to undo it when its outcome is unknown.
+
+A discard before dispatch does not close an existing transaction. For
+example, an `execute` that never reached the worker can still require
+rollback. Give mandatory rollback priority over ordinary jobs. It uses
+the private key and does not require the original connection or a live
+client ticket. The supervisor must not treat a discarded job as proof
+that the worker closed the transaction.
+
+An incomplete observer record does not prevent this cleanup. While
+it waits for a complete record, the supervisor can account for a
+storage result and put a reply in the bounded transport queue. It
+cannot send the reply to a client. This leaves the storage link free
+for rollback even when a watch result arrives first.
+
 ### Supervision of the service host
 
 `ko_app_broker/src/services.rs` manages a separate Node process for
@@ -1430,8 +1461,8 @@ and the transaction checks in "Service catalog". A sequence number
 identifies the operation on this connection only. It must increase
 even after a refusal. It is not a request ID from a service. The
 child returns the sequence and either the effective service metadata
-or a refusal. A name conflict or an invalid credential does not end
-the connection. A framing error, a repeated sequence or a storage
+or a refusal. A name conflict, an invalid credential or a busy writer
+does not end the connection. A framing error, a repeated sequence or a storage
 error ends it. The caller must wait for the full reply before it sends
 another request. The child checks for early input even while it waits
 for space to write a reply. A lost reply does not mean that the write
@@ -1466,6 +1497,15 @@ The admission deadline no longer applies after dispatch. Allow 30 seconds
 for a request for the next watch result and 15 seconds for other jobs.
 A lost connection after dispatch can leave the outcome unknown. Never
 repeat the operation to find out if it committed.
+
+The same dispatch rule applies to a transaction across tool calls.
+The private request carries a storage key, not the public handle. For
+an execution it also carries the authenticated service identity. To
+discard a prepared request is to leave the transaction unchanged. If
+the call has ended, the supervisor must still request rollback by key.
+Retiring a peer does not identify which call to roll back. Once the
+supervisor sends the dispatch byte for a commit, it must wait for the
+outcome and must not send a rollback.
 
 Cancellation does not retire the connection. When the caller takes the
 result of a successful watch registration, it must deliver the reset or
@@ -1533,12 +1573,67 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+## Service transaction frames
+
+`ko_app_broker/src/transactions.rs` manages transaction ownership. It
+ports the frame stack from `kodb`. It does not open a database or
+send messages. The storage owner must use a private key for each
+reservation. A frame handle is not that key. Do not send the key to
+a service or use a client-supplied value to select a storage slot.
+
+Reserve a slot before starting a transaction. The 30-second lifetime
+starts at reservation. A session can have up to eight reservations,
+including those that are starting or closing. Check the deadline
+before processing work. An invocation that owns a new transaction
+must be live on the requesting provider. The caller of the frame
+manager must verify this binding.
+
+A frame belongs to one authenticated connection generation. Give each
+frame a fresh random handle. Only the top frame can run a statement
+or enter another call. For example, when a to-do service calls a
+calendar service, suspend the to-do frame and give the calendar
+service a new handle for the same transaction. Do not let either
+service use the suspended handle. The limit is 32 frames, including
+the root. Resume the caller only after the matching child returns
+successfully with no statement or nested call pending. A participant
+remains a participant after its frame returns. A return does not commit
+an independent transaction that the provider started for this
+invocation. Abort any such unfinished transaction before forwarding
+the return, unless commit was already dispatched.
+
+A failed statement or child call, cancellation, expiry or loss of any
+participant invalidates the entire stack. If the owner cannot receive
+a successful begin reply, invalidate its frame. Drain outstanding
+storage work and request rollback once if the transaction is still
+open. A rollback is mandatory even if the original request is stale.
+Interrupt each outstanding child call once. Do not interrupt a call
+that has already returned. Reject a stale frame or a wrong connection
+without changing the transaction. If an authorized call exceeds a
+limit or returns too early, the caller of the frame manager must fail
+the affected frame before it continues.
+
+Only the owner can commit, with the root frame alone and idle. Check
+the pending job again before sending the final dispatch byte to the
+worker. Record the transfer only when the write succeeds. If the
+socket blocks, check again on the next attempt. Before this transfer, a
+cancelled commit requires rollback. After the transfer, drain the
+result even if the owner disconnects. Do not issue a rollback or retry
+the commit. Keep the reservation until storage confirms that the
+transaction is closed. A late reply must not release a different
+reservation.
+
+A refusal from storage proves closure only if storage confirms that
+no transaction remains for that key. Do not treat a dispatch refusal
+as such a reply. If a statement or commit did not reach the worker,
+the open transaction still needs rollback. If the worker cannot
+confirm closure, keep the slot reserved and stop the broker.
+
 ## Live service tool routing
 
 `ko_app_broker/src/invocations.rs` defines the in-memory router for
-one session. This stage does not store contracts on disk. A call does
-not participate in a database transaction. A successful return does
-not imply a commit. The router does not open SQLite or own a listener.
+one session. This stage does not store contracts on disk. A call can
+inherit a transaction from its caller. A successful return does not
+imply a commit. The router does not open SQLite or own a listener.
 
 The transport supplies a different internal key for each authenticated
 connection and a different ticket for each request. Do not use a file
@@ -1565,7 +1660,9 @@ unavailable. If all ready providers are full, the router reports busy.
 Never switch providers or retry a call after reservation. The provider
 gets the immediate caller's verified service identity, not a caller
 identity from the arguments. A provider can call itself or another
-service. Cancellation does not propagate to separate nested calls.
+service. Cancellation does not propagate to independent nested calls.
+If calls share a transaction, an abort interrupts the calls that still
+hold frames on that transaction.
 
 Reservation identifies the chosen connection but does not authorize a
 return. The broker draws a random 128-bit invocation ID from the OS.
@@ -1706,6 +1803,22 @@ charges for that connection. A provider return uses the same bounded
 input buffer as other requests. Interrupts and return acknowledgments
 have separate output space.
 
+For a call with a transaction handle, the transport checks the active
+frame and gives the selected provider a new handle before dispatch.
+The parent frame cannot execute statements while the child holds the
+transaction. Only a successful return from the selected provider can
+restore the parent frame. A failure, an early return with an unfinished
+statement, or the loss of a participant aborts the transaction. An old
+or foreign handle gives no authority to abort another transaction.
+
+A provider can start one transaction for an active invocation that
+it owns, unless the invocation already has an inherited frame. The
+transport checks the invocation ID and the connection before accepting
+the request. A second begin for that invocation is not permitted, even
+after the first transaction ends. A return does not commit unfinished
+work. The broker rolls it back unless the commit was already sent.
+In that case it waits for the storage result.
+
 The supervisor takes a data operation only when the storage link has
 capacity. A taken operation has its own ticket. Its peer key identifies
 one authenticated connection, not a file descriptor, a client request
@@ -1730,6 +1843,22 @@ transport allows time for both steps, including the idle wait for
 `next`. Expiry of the admission deadline alone does not invalidate a
 returned result. None of these deadlines extends an input or output
 deadline.
+
+Transactional statements use the authenticated service of the active
+frame. The worker receives a private key, not the public handle. The
+supervisor checks the job and lease before it sends the authorization
+byte. A successful check alone is not dispatch. The supervisor records
+dispatch only after the socket accepts that byte. Before dispatch, a
+cancelled commit requires rollback. After dispatch, the broker must
+drain the commit result. Cancellation or expiry cannot replace that
+result. The storage link has a separate deadline for the reply. If it
+cannot confirm the outcome, the broker cannot retry or infer rollback.
+
+Rollback has priority over ordinary jobs. It does not need a live
+client, an available client request slot or a fresh lease. The broker
+can process a storage acknowledgment while the observer has a partial
+record. It must not write to a client until it has a fresh lease. The
+broker stops if it cannot confirm that storage closed a transaction.
 
 The supervisor drains cancellation and retirement notices before it
 takes more work. A call to `take_data` can itself detect a retirement
@@ -1816,14 +1945,20 @@ on the storage connection. These operations do not open a database or
 accept a path. They do not authenticate a peer. The caller must check
 the service identity and the database identity from open. The storage
 child checks both in the transaction in which it runs service SQL.
-The private data connection does not give the client a transaction
-handle.
+Only the broker can associate a public transaction handle with a
+storage key.
 
-The child uses one SQLite connection for catalog and service work.
-It checks the control socket before it runs a data job. A partial data
-record or a blocked data reply must not prevent a catalog operation
-or shutdown. A statement and an atomic batch use the same transaction
-boundary. For a write with active watches, sample the database and
+The child uses one SQLite connection for catalog operations and
+single-job service work. It checks the control socket before it runs
+a data job. A partial data record or a blocked data reply must not
+prevent a catalog operation or shutdown. An ordinary statement and
+an atomic batch each use a deferred transaction. A read can thus see
+committed rows while a tool call holds a write lock. SQLite determines
+whether the statement needs the lock. The worker does not inspect the
+first word of the statement or run it twice. It can report contention
+only after it knows the operation did not commit.
+
+For a single-job write with active watches, sample the database and
 start capture once, before the first statement. Check the complete
 success reply, including its encoded size, before commit. Report the
 captured changes to the registry only after commit, even if the caller
@@ -1901,6 +2036,43 @@ frame so that a late request from a previous call cannot use a new
 frame. A handle is not a storage key. The codecs check its format, not
 whether the sender owns the active frame.
 
+### Transactions across tool calls
+
+`ko_app_broker/src/storage/transactions.rs` manages a separate pool of
+SQLite connections for tool calls that must commit together. The pool
+opens the same database under the existing directory lock and file
+checks. It does not create a database. The database and its pool share
+one directory lock. A second pool cannot open under that lock. Stop
+all transactions and close the pool before the primary connection
+makes its final checkpoint.
+
+One transaction uses one connection for the full call chain. Each
+nested call uses the same storage key and sees earlier writes. The
+caller checks which participant can act. Storage checks the service
+identity of the current participant before it runs a statement. A key
+identifies a transaction inside the worker. It is not a credential.
+
+A deferred transaction takes no read snapshot or write lock at start.
+This lets another tool call commit before the first statement. Once a
+transaction reads, it keeps its snapshot. A competing write can then
+fail even after the other writer commits. Do not retry the statement
+on a new snapshot. A failed statement or an expired deadline ends the
+whole transaction. Storage checks that SQLite has left the transaction
+before it uses that connection again.
+
+The pool permits eight transactions. The worker starts its 30-second
+limit when it dispatches the request to begin. An earlier deadline
+from the caller still applies. The worker checks for expiry even when
+it cannot write a reply. Each operation has at most eight seconds of
+SQLite progress time and one second of lock wait, subject to the
+transaction deadline. Rollback succeeds if the worker has already
+removed the transaction. A commit cannot succeed on an absent key.
+
+A successful write commit makes the cached views stale. A failed
+commit with an unknown outcome also requires a refresh, not a retry.
+The worker does not publish changes for individual statements in a
+tool call or for a rollback.
+
 ## Local tools protocol
 
 `ko_wire/src/protocol/tools.rs` and `webview/app/tools/wire.ts` define
@@ -1944,6 +2116,14 @@ call result. An invalid argument report maps to `invalid`. A handler
 failure, an invalid result or cancellation after dispatch can leave
 side effects. The caller gets `unknown_outcome`, not exception text
 or a promise that nothing changed.
+
+Use a `transaction` request to begin, commit or roll back. The reply
+has the same request ID. The optional `tx` field on a transport frame
+is valid only for a `data` request to execute one statement, an
+`invoke` request to call a tool, or an `event` that invokes the tool.
+It is not part of the statement, arguments or result. Omit it for an
+independent operation. An interrupt or return uses the invocation ID,
+not the transaction handle.
 
 An authenticated peer can send a `data` request. The operation and
 successful outcome use the types in `ko_wire/src/protocol/tools/data.rs`.
