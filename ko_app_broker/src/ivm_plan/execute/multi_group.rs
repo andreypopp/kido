@@ -370,6 +370,11 @@ impl Groups {
         Ok(output)
     }
 
+    /// Every group with the totals of its last output.
+    pub(super) fn emitted(&self) -> impl Iterator<Item = (&Row, &Totals)> {
+        self.groups.iter().map(|(key, group)| (key, &group.emitted))
+    }
+
     fn values(&self, key: &Row, index: usize) -> Option<&Values> {
         self.groups.get(key)?.values.get(index)
     }

@@ -139,10 +139,27 @@ The values must be equal, with one exception. SQLite rounds a sum of
 the engine. Accept a relative difference of up to 1e-12 for the output
 columns that are such sums, or averages and totals made from them. This
 is far above the usual rounding error of a few units in the last place.
-A larger difference selects SQLite. Later results are not compared. A
-value that is this close to a `HAVING` limit, or to another such value
-in `ORDER BY`, can thus show, hide or order a row differently from a
-direct query. An average or a total of integers must be equal.
+A larger difference selects SQLite. An average or a total of integers
+must be equal.
+
+A value that is this close to a `HAVING` limit, or to another such value
+in `ORDER BY`, can show, hide or order a row differently from a direct
+query. This is an accepted difference, also at the edge of a window. If
+the rows are not equal, and only then, compare them again with such a
+value as undecided:
+
+- A group whose `HAVING` result is undecided can be present or absent.
+  Each other group must be as in the plan.
+- Two rows can have either order if the first term that can decide it
+  is undecided. Equal sums are also undecided, because SQLite can round
+  them differently and then does not read the next term. Each other pair
+  must have the order of the plan.
+- With `LIMIT` or `OFFSET`, a row can be in or out of the window only if
+  undecided rows can move it across the edge.
+
+If this comparison accepts the plan, publish the rows of the plan, not
+those of SQLite. Each other difference selects SQLite. Later results are
+not compared.
 
 The incremental path is the default when these checks pass. The query
 goes through three forms in `ko_app_broker/src/ivm_plan/`:

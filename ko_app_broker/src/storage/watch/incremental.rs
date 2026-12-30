@@ -7,7 +7,7 @@ use rusqlite::{Row, Rows, types::ValueRef};
 use crate::ivm::Error;
 use crate::ivm_plan::{
     INTEGERS, Kind, SourceSpec,
-    execute::{Change, Edits, Executable, Limits, Live, Real, Value},
+    execute::{Change, Edits, Executable, Limits, Live, Real, Value, near},
 };
 
 use super::super::{
@@ -17,6 +17,7 @@ use super::super::{
 use super::{
     WatchStats,
     dirty::{DirtyKeys, Image},
+    near_tie,
     sqlite::source_specs,
 };
 
@@ -32,6 +33,7 @@ impl Incremental {
         statement: &Statement,
         oracle: &QueryResult,
         available: usize,
+        stats: &mut WatchStats,
     ) -> rusqlite::Result<Option<Self>> {
         if !context.is_utf8()? {
             return Ok(None);
@@ -90,20 +92,42 @@ impl Incremental {
             return Ok(None);
         };
         let len = live.rows().count();
-        if len != oracle.rows.len()
-            || !live.rows().zip(&oracle.rows).all(|((_, row), expected)| {
+        let strict = len == oracle.rows.len()
+            && live.rows().zip(&oracle.rows).all(|((_, row), expected)| {
                 row.len() == expected.len()
                     && row
                         .iter()
                         .zip(expected)
                         .zip(&approximate)
                         .all(|((value, expected), &sum)| same(value, expected, sum))
-            })
-        {
-            return Ok(None);
+            });
+        if !strict {
+            let near_tie = live.candidates().is_some_and(|candidates| {
+                let rows = candidates
+                    .rows
+                    .iter()
+                    .map(|candidate| (&*candidate.row, candidate.optional))
+                    .collect::<Vec<_>>();
+                near_tie::accepts(
+                    &rows,
+                    |i, j| candidates.precedes(i, j),
+                    candidates.window,
+                    &oracle.rows,
+                    &approximate,
+                )
+            });
+            if !near_tie {
+                return Ok(None);
+            }
         }
         let incremental = Self { sources, live };
-        Ok((incremental.retained_bytes() <= available).then_some(incremental))
+        if incremental.retained_bytes() > available {
+            return Ok(None);
+        }
+        if !strict {
+            stats.near_ties = stats.near_ties.saturating_add(1);
+        }
+        Ok(Some(incremental))
     }
 
     pub(super) fn fully_projected(&self, dirty: &DirtyKeys) -> bool {
@@ -357,7 +381,7 @@ fn decode(
 }
 
 /// Compares a cell of the seed with SQLite's cell.
-fn same(value: &Value, expected: &Scalar, sum: bool) -> bool {
+pub(super) fn same(value: &Value, expected: &Scalar, sum: bool) -> bool {
     match (value, expected) {
         (Value::Null, Scalar::Null) => true,
         (Value::Bool(a), Scalar::Boolean(b)) => a == b,
@@ -365,7 +389,7 @@ fn same(value: &Value, expected: &Scalar, sum: bool) -> bool {
         (Value::Real(a), Scalar::Real(b)) => {
             let a = a.get();
             // SQLite's compensated sum depends on the scan order.
-            a.to_bits() == b.to_bits() || sum && (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
+            a.to_bits() == b.to_bits() || sum && near(a, *b)
         }
         (Value::Text(a), Scalar::Text(b)) => a.as_ref() == b,
         _ => false,

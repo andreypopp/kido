@@ -2582,3 +2582,222 @@ fn sales_workloads_stay_incremental_with_negative_amounts() {
         );
     }
 }
+
+// Tag a sums to one ulp above 1.0 here and to 1.0 in SQLite. Tag b gives 1.0 in
+// both. Both tags have three rows, so their averages differ in the same way.
+fn near_groups() -> (Project, Database, Service, Registry) {
+    let (project, mut db, service, mut registry) = readings();
+    let values = [
+        ("a", 1.0),
+        ("a", 2f64.powi(-53)),
+        ("a", 2f64.powi(-106)),
+        ("b", 1.0),
+        ("b", 0.0),
+        ("b", 0.0),
+    ];
+    let rows = values
+        .into_iter()
+        .zip(1u32..)
+        .map(|((tag, x), n)| {
+            let mut row = statement(&reading(n, tag, "1", "?"), vec![]);
+            row.params = vec![Scalar::Real(x)];
+            row
+        })
+        .collect::<Vec<_>>();
+    publish(&mut db, &mut registry, &rows, true);
+    (project, db, service, registry)
+}
+
+fn check_near_tie(sql: &str, params: Vec<Scalar>) {
+    let query = statement(sql, params);
+    let (_project, mut db, service, mut registry) = near_groups();
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let tags = |rows: &[Item]| {
+        rows.iter()
+            .map(|item| item.row.0[0].clone())
+            .collect::<Vec<_>>()
+    };
+    db.store
+        .transaction(WAIT, |tx| {
+            let theirs = sql::execute(tx, &query, sql::Mode::Watch)?
+                .rows
+                .iter()
+                .map(|row| Cell::try_from(&row[0]).unwrap())
+                .collect::<Vec<_>>();
+            assert_ne!(tags(&client.items), theirs, "{sql}");
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental,
+        "{sql}"
+    );
+    assert_eq!(registry.stats().near_ties, 1, "{sql}");
+    let delete = statement(
+        r#"DELETE FROM "sales.reading" WHERE tag='a' AND x<0.5"#,
+        vec![],
+    );
+    publish(&mut db, &mut registry, &[delete], true);
+    client.apply(pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental,
+        "{sql}"
+    );
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+#[test]
+fn having_on_a_near_sum_of_reals_stays_incremental() {
+    let above = Scalar::Real(1.0_f64.next_up());
+    for (condition, params) in [
+        ("sum(x) > 1.0", vec![]),
+        ("sum(x) >= ?", vec![above]),
+        ("sum(x) = 1.0", vec![]),
+    ] {
+        check_near_tie(
+            &format!(
+                r#"SELECT tag, sum(x) AS s FROM "sales.reading" GROUP BY tag HAVING {condition} ORDER BY tag"#
+            ),
+            params,
+        );
+    }
+}
+
+#[test]
+fn an_order_by_a_near_sum_of_reals_stays_incremental() {
+    for order in ["sum(x), tag", "sum(x) DESC, tag DESC"] {
+        for window in ["", " LIMIT 1", " LIMIT 5 OFFSET 1"] {
+            check_near_tie(
+                &format!(
+                    r#"SELECT tag, sum(x) AS s FROM "sales.reading" GROUP BY tag ORDER BY {order}{window}"#
+                ),
+                vec![],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_near_average_or_total_stays_incremental() {
+    let third = Scalar::Real(1.0 / 3.0);
+    for (select, tail, params) in [
+        ("avg(x)", "HAVING avg(x) > ? ORDER BY tag", vec![third]),
+        ("avg(x)", "ORDER BY avg(x), tag", vec![]),
+        ("avg(x)", "ORDER BY avg(x) DESC, tag DESC LIMIT 1", vec![]),
+        ("total(x)", "HAVING total(x) > 1.0 ORDER BY tag", vec![]),
+        ("total(x)", "ORDER BY total(x), tag", vec![]),
+    ] {
+        check_near_tie(
+            &format!(r#"SELECT tag, {select} AS s FROM "sales.reading" GROUP BY tag {tail}"#),
+            params,
+        );
+    }
+}
+
+// Without the tag in the output, the rows in the other order differ only within
+// the tolerance, so the strict comparison accepts them.
+#[test]
+fn a_difference_in_cells_alone_is_no_near_tie() {
+    for sql in [
+        r#"SELECT sum(x) AS s FROM "sales.reading""#,
+        r#"SELECT sum(x) AS s FROM "sales.reading" GROUP BY tag ORDER BY sum(x), tag"#,
+    ] {
+        let query = statement(sql, vec![]);
+        let (_project, mut db, service, mut registry) = near_groups();
+        let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Incremental,
+            "{sql}"
+        );
+        assert_eq!(registry.stats().near_ties, 0, "{sql}");
+    }
+}
+
+#[test]
+fn equal_sums_that_differ_in_sqlite_stay_incremental() {
+    // Our sums are equal. SQLite loses the small values of a and gives 1.0, and
+    // it gives one ulp more for b.
+    let values = [
+        ("a", 1.0),
+        ("a", 2f64.powi(-53)),
+        ("a", 2f64.powi(-106)),
+        ("b", 1.0),
+        ("b", f64::EPSILON),
+    ];
+    let rows = values
+        .into_iter()
+        .zip(1u32..)
+        .map(|((tag, x), n)| {
+            let mut row = statement(&reading(n, tag, "1", "?"), vec![]);
+            row.params = vec![Scalar::Real(x)];
+            row
+        })
+        .collect::<Vec<_>>();
+    let sum = Cell::try_from(&Scalar::Real(1.0_f64.next_up())).unwrap();
+    for (window, ours, theirs) in [("", "a b", "b a"), (" LIMIT 1", "a", "b")] {
+        let query = statement(
+            &format!(
+                r#"SELECT tag, sum(x) AS s FROM "sales.reading" GROUP BY tag ORDER BY sum(x) DESC, tag{window}"#
+            ),
+            vec![],
+        );
+        let (_project, mut db, service, mut registry) = readings();
+        publish(&mut db, &mut registry, &rows, true);
+        let client = Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ));
+        let tags = |tags: &str| {
+            tags.split(' ')
+                .map(|tag| Cell::Text { value: tag.into() })
+                .collect::<Vec<_>>()
+        };
+        let shown = client
+            .items
+            .iter()
+            .map(|item| item.row.0[0].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(shown, tags(ours), "{window}");
+        for item in &client.items {
+            assert_eq!(item.row.0[1], sum, "{window}");
+        }
+        db.store
+            .transaction(WAIT, |tx| {
+                let result = sql::execute(tx, &query, sql::Mode::Watch)?;
+                let shown = result
+                    .rows
+                    .iter()
+                    .map(|row| Cell::try_from(&row[0]).unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(shown, tags(theirs), "{window}");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Incremental,
+            "{window}"
+        );
+        assert_eq!(registry.stats().near_ties, 1, "{window}");
+    }
+}

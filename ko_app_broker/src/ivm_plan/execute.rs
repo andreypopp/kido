@@ -10,6 +10,7 @@ use std::rc::Rc;
 use super::{Atom, Column, Comparison, INTEGERS, Kind, Operand, Predicate, Source, Test};
 use crate::ivm::{self, Batch, BatchBuilder, Distinct, Error, Group, Join, Number, Ordered};
 
+mod candidates;
 mod chain;
 mod compile;
 mod multi_group;
@@ -17,6 +18,7 @@ mod prefix;
 mod sort;
 mod step;
 
+pub(crate) use candidates::near;
 use multi_group::Groups;
 use sort::{Rows, Sort, SortKey};
 
