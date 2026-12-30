@@ -6,8 +6,10 @@ mod query;
 mod schema;
 
 pub use capture::{Changes, begin_capture, finish_capture};
-pub use query::{Mode, QueryResult, Scalar, Statement, execute, execute_batch};
-pub(super) use query::{Projection, watch_query, with_projections};
+pub use query::{Mode, QueryResult, Scalar, Statement};
+pub(super) use query::{
+    Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,
+};
 pub(super) use schema::{DEFINITIONS_DDL, validate_contents};
 pub use schema::{
     Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
@@ -41,6 +43,21 @@ impl From<Rejection> for rusqlite::Error {
 use uuid::Uuid;
 
 use super::{function_error, read_id};
+
+pub fn execute(
+    tx: &Transaction<'_>,
+    statement: &Statement,
+    mode: Mode,
+) -> rusqlite::Result<QueryResult> {
+    execute_checked(tx, statement, mode).map_err(QueryError::into_sql)
+}
+
+pub fn execute_batch(
+    tx: &Transaction<'_>,
+    statements: &[Statement],
+) -> rusqlite::Result<Vec<QueryResult>> {
+    execute_batch_checked(tx, statements).map_err(QueryError::into_sql)
+}
 
 pub(super) fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<Uuid> {
     if tx.is_autocommit()

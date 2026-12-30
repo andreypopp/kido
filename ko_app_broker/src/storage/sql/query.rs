@@ -60,7 +60,7 @@ pub struct QueryResult {
 
 #[derive(Debug)]
 struct Policy {
-    tables: BTreeSet<String>,
+    tables: BTreeMap<String, super::schema::Table>,
     non_ctes: BTreeSet<String>,
     capture: Option<BTreeMap<String, String>>,
 }
@@ -83,7 +83,7 @@ fn policy(tx: &Transaction<'_>) -> rusqlite::Result<Arc<Policy>> {
         non_ctes.insert(name.to_ascii_lowercase());
     }
     Ok(Arc::new(Policy {
-        tables: tables.into_keys().collect(),
+        tables,
         non_ctes,
         capture,
     }))
@@ -150,7 +150,7 @@ fn authorize(
                 } => {
                     let empty_read = database.is_none() && column_name.is_empty();
                     let name = table_name.to_ascii_lowercase();
-                    if (main || empty_read) && policy.tables.contains(&name) {
+                    if (main || empty_read) && policy.tables.contains_key(&name) {
                         sources.lock().is_ok_and(|mut sources| {
                             sources.insert(name);
                             true
@@ -167,7 +167,7 @@ fn authorize(
                 Insert { table_name } | Delete { table_name } | Update { table_name, .. } => {
                     mode == Mode::Execute
                         && main
-                        && policy.tables.contains(&table_name.to_ascii_lowercase())
+                        && policy.tables.contains_key(&table_name.to_ascii_lowercase())
                 }
                 _ => false,
             }
@@ -286,16 +286,12 @@ fn bind(stmt: &mut rusqlite::Statement<'_>, params: &[Scalar]) -> rusqlite::Resu
     Ok(())
 }
 
-fn run(
+fn run_statement(
     tx: &Transaction<'_>,
     statement: &Statement,
     mode: Mode,
-    policy: Arc<Policy>,
     bytes: &mut usize,
 ) -> rusqlite::Result<QueryResult> {
-    preflight(&statement.sql, policy.capture.as_ref())?;
-    let sources = Arc::new(Mutex::new(BTreeSet::new()));
-    let guard = authorize(tx, mode, policy, sources.clone());
     let mut batch = Batch::new(tx, &statement.sql);
     let mut stmt = batch
         .next()?
@@ -359,49 +355,104 @@ fn run(
         }
         rows.len()
     };
-    drop(stmt);
-    drop(guard);
-    let sources = Arc::try_unwrap(sources)
-        .map_err(|_| function_error("SQL authorizer still active"))?
-        .into_inner()
-        .map_err(|_| function_error("invalid SQL authorizer state"))?;
-    for source in &sources {
-        charge(
-            bytes,
-            32_usize.saturating_add(source.len().saturating_mul(6)),
-        )?;
-    }
     Ok(QueryResult {
         columns: columns.into_iter().map(|(name, _)| name).collect(),
         rows,
         row_count,
-        sources,
+        sources: BTreeSet::new(),
     })
 }
 
-pub fn execute(
+#[derive(Debug)]
+pub(in crate::storage) enum QueryError {
+    Statement(rusqlite::Error),
+    Storage(rusqlite::Error),
+}
+
+impl QueryError {
+    pub(super) fn into_sql(self) -> rusqlite::Error {
+        match self {
+            Self::Statement(error) | Self::Storage(error) => error,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::storage) struct QueryContext<'tx, 'conn> {
+    tx: &'tx Transaction<'conn>,
+    policy: Arc<Policy>,
+}
+
+impl<'tx, 'conn> QueryContext<'tx, 'conn> {
+    pub(in crate::storage) fn new(tx: &'tx Transaction<'conn>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            tx,
+            policy: policy(tx)?,
+        })
+    }
+
+    pub(in crate::storage) fn is_utf8(&self) -> rusqlite::Result<bool> {
+        self.tx
+            .pragma_query_value(Some("main"), "encoding", |row| row.get::<_, String>(0))
+            .map(|encoding| encoding == "UTF-8")
+    }
+
+    pub(in crate::storage) fn definitions(
+        &self,
+    ) -> impl Iterator<Item = (&str, &super::schema::Definition)> {
+        self.policy
+            .tables
+            .iter()
+            .map(|(name, table)| (name.as_str(), &table.definition))
+    }
+
+    pub(in crate::storage) fn watch(
+        &self,
+        statement: &Statement,
+    ) -> Result<QueryResult, QueryError> {
+        input(statement).map_err(QueryError::Statement)?;
+        let mut bytes = MAX_BYTES;
+        self.run(statement, Mode::Watch, &mut bytes)
+    }
+
+    fn run(
+        &self,
+        statement: &Statement,
+        mode: Mode,
+        bytes: &mut usize,
+    ) -> Result<QueryResult, QueryError> {
+        preflight(&statement.sql, self.policy.capture.as_ref()).map_err(QueryError::Statement)?;
+        let sources = Arc::new(Mutex::new(BTreeSet::new()));
+        let guard = authorize(self.tx, mode, self.policy.clone(), sources.clone());
+        let result = run_statement(self.tx, statement, mode, bytes);
+        drop(guard);
+        let sources = Arc::try_unwrap(sources)
+            .map_err(|_| QueryError::Storage(function_error("SQL authorizer still active")))?
+            .into_inner()
+            .map_err(|_| QueryError::Storage(function_error("invalid SQL authorizer state")))?;
+        let mut result = result.map_err(QueryError::Statement)?;
+        for source in &sources {
+            charge(
+                bytes,
+                32_usize.saturating_add(source.len().saturating_mul(6)),
+            )
+            .map_err(QueryError::Statement)?;
+        }
+        result.sources = sources;
+        Ok(result)
+    }
+}
+
+pub(in crate::storage) fn execute_checked(
     tx: &Transaction<'_>,
     statement: &Statement,
     mode: Mode,
-) -> rusqlite::Result<QueryResult> {
-    if mode == Mode::Watch {
-        return watch_query(tx, statement)?;
-    }
-    input(statement)?;
+) -> Result<QueryResult, QueryError> {
+    input(statement).map_err(QueryError::Statement)?;
     let mut bytes = MAX_BYTES;
-    run(tx, statement, mode, policy(tx)?, &mut bytes)
-}
-
-pub(in crate::storage) fn watch_query(
-    tx: &Transaction<'_>,
-    statement: &Statement,
-) -> rusqlite::Result<rusqlite::Result<QueryResult>> {
-    if let Err(error) = input(statement) {
-        return Ok(Err(error));
-    }
-    let policy = policy(tx)?;
-    let mut bytes = MAX_BYTES;
-    Ok(run(tx, statement, Mode::Watch, policy, &mut bytes))
+    QueryContext::new(tx)
+        .map_err(QueryError::Storage)?
+        .run(statement, mode, &mut bytes)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -410,65 +461,73 @@ pub(in crate::storage) enum Projection {
     Probe,
 }
 
-pub(in crate::storage) fn with_projections<T>(
-    tx: &Transaction<'_>,
-    sources: &[crate::ivm_plan::SourceSpec],
-    projection: Projection,
-    read: impl FnOnce(&mut [rusqlite::Statement<'_>]) -> rusqlite::Result<T>,
-) -> rusqlite::Result<T> {
-    let invalid = || function_error("invalid watch projection");
-    let policy = policy(tx)?;
-    let suffix = match projection {
-        Projection::Scan => "ORDER BY \"id\"",
-        Projection::Probe => "WHERE \"id\" = ?1",
-    };
-    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-    let _guard = authorize(tx, Mode::Watch, policy.clone(), Arc::default());
-    let mut statements = Vec::new();
-    for source in sources {
-        if !policy.tables.contains(&source.name)
-            || !source
+impl QueryContext<'_, '_> {
+    pub(in crate::storage) fn with_projections<'source, T>(
+        &self,
+        sources: impl IntoIterator<Item = Option<&'source crate::ivm_plan::SourceSpec>>,
+        projection: Projection,
+        read: impl FnOnce(&mut [Option<rusqlite::Statement<'_>>]) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let invalid = || function_error("invalid watch projection");
+        let suffix = match projection {
+            Projection::Scan => "ORDER BY \"id\"",
+            Projection::Probe => "WHERE \"id\" = ?1",
+        };
+        let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let _guard = authorize(self.tx, Mode::Watch, self.policy.clone(), Arc::default());
+        let mut statements = Vec::new();
+        for source in sources {
+            let Some(source) = source else {
+                statements.push(None);
+                continue;
+            };
+            if !self.policy.tables.contains_key(&source.name)
+                || !source
+                    .columns
+                    .get(source.primary_key)
+                    .is_some_and(|column| column.name == "id")
+                || source.columns.len() > MAX_COLUMNS
+            {
+                return Err(invalid());
+            }
+            let columns = source
                 .columns
-                .get(source.primary_key)
-                .is_some_and(|column| column.name == "id")
-            || source.columns.len() > MAX_COLUMNS
-        {
-            return Err(invalid());
+                .iter()
+                .map(|column| {
+                    if column.name.len() > MAX_COLUMN_NAME_BYTES || column.name.contains('\0') {
+                        return Err(invalid());
+                    }
+                    Ok(quote(&column.name))
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .join(", ");
+            let sql = format!(
+                "SELECT {columns} FROM main.{} {suffix}",
+                quote(&source.name)
+            );
+            statements.push(Some(self.tx.prepare(&sql)?));
         }
-        let columns = source
-            .columns
-            .iter()
-            .map(|column| {
-                if column.name.len() > MAX_COLUMN_NAME_BYTES || column.name.contains('\0') {
-                    return Err(invalid());
-                }
-                Ok(quote(&column.name))
-            })
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .join(", ");
-        let sql = format!(
-            "SELECT {columns} FROM main.{} {suffix}",
-            quote(&source.name)
-        );
-        statements.push(tx.prepare(&sql)?);
+        read(&mut statements)
     }
-    read(&mut statements)
 }
 
-pub fn execute_batch(
+pub(in crate::storage) fn execute_batch_checked(
     tx: &Transaction<'_>,
     statements: &[Statement],
-) -> rusqlite::Result<Vec<QueryResult>> {
+) -> Result<Vec<QueryResult>, QueryError> {
     if statements.is_empty() || statements.len() > MAX_STATEMENTS {
-        return Err(function_error("SQL batch job limit exceeded"));
+        return Err(QueryError::Statement(function_error(
+            "SQL batch job limit exceeded",
+        )));
     }
     let mut bytes = MAX_BYTES;
     for statement in statements {
-        charge(&mut bytes, input(statement)?)?;
+        let size = input(statement).map_err(QueryError::Statement)?;
+        charge(&mut bytes, size).map_err(QueryError::Statement)?;
     }
-    let policy = policy(tx)?;
+    let context = QueryContext::new(tx).map_err(QueryError::Storage)?;
     statements
         .iter()
-        .map(|statement| run(tx, statement, Mode::Execute, policy.clone(), &mut bytes))
+        .map(|statement| context.run(statement, Mode::Execute, &mut bytes))
         .collect()
 }

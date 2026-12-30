@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, btree_set};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Row, Rows, Transaction, types::ValueRef};
+use rusqlite::{Row, Rows, types::ValueRef};
 
 use crate::ivm::Error;
 use crate::ivm_plan::{
@@ -12,7 +12,7 @@ use crate::ivm_plan::{
 
 use super::super::{
     function_error,
-    sql::{self, Projection, QueryResult, Scalar, Statement},
+    sql::{Projection, QueryContext, QueryResult, Scalar, Statement},
 };
 use super::{dirty::DirtyKeys, sqlite::source_specs};
 
@@ -24,14 +24,12 @@ pub(super) struct Incremental {
 
 impl Incremental {
     pub(super) fn seed(
-        tx: &Transaction<'_>,
+        context: &QueryContext<'_, '_>,
         statement: &Statement,
         oracle: &QueryResult,
         available: usize,
     ) -> rusqlite::Result<Option<Self>> {
-        let encoding =
-            tx.pragma_query_value(Some("main"), "encoding", |r| r.get::<_, String>(0))?;
-        if encoding != "UTF-8" {
+        if !context.is_utf8()? {
             return Ok(None);
         }
         let Some(params) = statement
@@ -42,7 +40,7 @@ impl Incremental {
         else {
             return Ok(None);
         };
-        let specs = source_specs(sql::active_definitions(tx)?);
+        let specs = source_specs(context.definitions());
         let limits = Limits {
             retained_bytes: available.min(Limits::default().retained_bytes),
             ..Limits::default()
@@ -76,7 +74,7 @@ impl Incremental {
         if executable.columns() != oracle.columns || !names.into_iter().eq(&oracle.sources) {
             return Ok(None);
         }
-        let Some(live) = read_changes(tx, &sources, None, &mut 0, |changes| {
+        let Some(live) = read_changes(context, &sources, None, &mut 0, |changes| {
             executable.seed(changes)
         })?
         else {
@@ -105,12 +103,12 @@ impl Incremental {
 
     pub(super) fn step(
         self,
-        tx: &Transaction<'_>,
+        context: &QueryContext<'_, '_>,
         dirty: &DirtyKeys,
         probes: &mut u64,
     ) -> rusqlite::Result<Option<(Self, Edits)>> {
         let Self { sources, live } = self;
-        let result = read_changes(tx, &sources, Some(dirty), probes, |changes| {
+        let result = read_changes(context, &sources, Some(dirty), probes, |changes| {
             live.step(changes)
         })?;
         Ok(result.map(|(live, edits)| (Self { sources, live }, edits)))
@@ -170,7 +168,7 @@ impl Budget {
 }
 
 fn read_changes<T>(
-    tx: &Transaction<'_>,
+    context: &QueryContext<'_, '_>,
     sources: &[SourceSpec],
     dirty: Option<&DirtyKeys>,
     probes: &mut u64,
@@ -181,16 +179,21 @@ fn read_changes<T>(
     } else {
         Projection::Scan
     };
-    sql::with_projections(tx, sources, projection, |statements| {
+    let projected = sources.iter().map(|spec| {
+        dirty
+            .is_none_or(|keys| keys.get(&spec.name).is_some())
+            .then_some(spec)
+    });
+    context.with_projections(projected, projection, |statements| {
         let mut cursors = statements
             .iter_mut()
             .zip(sources)
-            .map(|(stmt, spec)| match dirty {
-                None => Cursor::Scan(stmt.raw_query()),
-                Some(dirty) => match dirty.get(&spec.name) {
-                    Some(keys) => Cursor::Probe(stmt, keys.iter()),
-                    None => Cursor::Empty,
-                },
+            .map(|(stmt, spec)| match (stmt, dirty) {
+                (Some(stmt), None) => Cursor::Scan(stmt.raw_query()),
+                (Some(stmt), Some(dirty)) => dirty
+                    .get(&spec.name)
+                    .map_or(Cursor::Empty, |keys| Cursor::Probe(stmt, keys.iter())),
+                (None, _) => Cursor::Empty,
             })
             .collect::<Vec<_>>();
         let limits = Limits::default();

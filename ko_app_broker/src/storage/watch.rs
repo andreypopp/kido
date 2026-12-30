@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::ivm_plan::execute::{Edits, Value};
 
-use super::sql::{self, Changes, QueryResult, Scalar, Statement};
+use super::sql::{Changes, QueryContext, QueryError, QueryResult, Scalar, Statement};
 
 mod dirty;
 mod incremental;
@@ -52,7 +52,11 @@ pub enum WatchError {
 
 impl From<rusqlite::Error> for WatchError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Storage(error)
+        match sqlite_code(&error) {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Self::Busy,
+            Some(ErrorCode::OperationInterrupted) => Self::Interrupted,
+            _ => Self::Storage(error),
+        }
     }
 }
 
@@ -221,21 +225,8 @@ impl Registry {
                     *dirty |= changes.keys().any(|source| result.sources.contains(source));
                 }
                 State::Incremental { sources, dirty, .. } => {
-                    let before = dirty.bytes();
-                    let accepted = changes
-                        .iter()
-                        .filter(|(source, _)| sources.contains(*source))
-                        .all(|(source, ids)| {
-                            ids.iter().all(|id| {
-                                dirty.insert(
-                                    source,
-                                    id,
-                                    available.saturating_sub(dirty.bytes().saturating_sub(before)),
-                                )
-                            })
-                        });
-                    if accepted {
-                        view.state_bytes = old.saturating_add(dirty.bytes().saturating_sub(before));
+                    if let Some(added) = dirty.stage(sources, &changes, available) {
+                        view.state_bytes = old.saturating_add(added);
                     } else {
                         view.state = State::Recover;
                         view.state_bytes = 0;
@@ -268,7 +259,7 @@ impl Registry {
             Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,
         };
         let watch = token.into();
-        self.sample(tx)?;
+        self.sample(tx).map_err(WatchError::Storage)?;
         let existing = self.views.iter().find_map(|(&key, view)| {
             (view.service == *service
                 && view.statement.sql == statement.sql
@@ -295,14 +286,14 @@ impl Registry {
             let available = available
                 .checked_sub(view.retained_bytes())
                 .ok_or(WatchError::Limit)?;
-            view.state = rebuild(
-                tx,
+            let context = QueryContext::new(tx).map_err(WatchError::Storage)?;
+            (view.state, view.state_bytes) = rebuild(
+                &context,
                 &view.statement,
                 self.sqlite_only,
                 available,
                 &mut self.stats,
             )?;
-            view.state_bytes = view.state.retained_bytes();
             let reset = view.reset(watch)?;
             self.views.insert(watch, view);
             self.stats.seeds = self.stats.seeds.saturating_add(1);
@@ -323,7 +314,7 @@ impl Registry {
     ) -> Result<Next, WatchError> {
         let key = self.view_id(peer, watch)?;
         self.view(key)?.check_version(after)?;
-        self.sample(tx)?;
+        self.sample(tx).map_err(WatchError::Storage)?;
         if let Err(error) = self.refresh(tx, key) {
             if matches!(
                 error,
@@ -420,18 +411,22 @@ impl Registry {
             .saturating_sub(self.stats().retained_bytes)
             .saturating_add(view.state_bytes);
         let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
-        view.state_bytes = 0;
+        let context = QueryContext::new(tx).map_err(WatchError::Storage)?;
+        let old_bytes = std::mem::take(&mut view.state_bytes);
         let old = std::mem::replace(&mut view.state, State::Recover);
         self.stats.refreshes = self.stats.refreshes.saturating_add(1);
-        let (state, changed) = match old {
+        let ((state, bytes), changed) = match old {
             State::Sqlite { result, .. } => {
-                let updated = query(tx, &view.statement, &mut self.stats)?;
+                let updated = query(&context, &view.statement, &mut self.stats)?;
                 if same_result(&result, &updated) {
                     (
-                        State::Sqlite {
-                            result,
-                            dirty: false,
-                        },
+                        (
+                            State::Sqlite {
+                                result,
+                                dirty: false,
+                            },
+                            old_bytes,
+                        ),
                         false,
                     )
                 } else {
@@ -439,7 +434,8 @@ impl Registry {
                         State::Sqlite {
                             result: updated,
                             dirty: false,
-                        },
+                        }
+                        .bounded(available)?,
                         true,
                     )
                 }
@@ -451,7 +447,9 @@ impl Registry {
                 dirty,
                 latest,
             } => {
-                if let Some((plan, edits)) = plan.step(tx, &dirty, &mut self.stats.key_probes)? {
+                let applied = if let Some((plan, edits)) =
+                    plan.step(&context, &dirty, &mut self.stats.key_probes)?
+                {
                     let changed = !edits.remove.is_empty() || !edits.put.is_empty();
                     let latest = if changed { Some(edits) } else { latest };
                     let updated = State::Incremental {
@@ -461,27 +459,26 @@ impl Registry {
                         dirty: DirtyKeys::default(),
                         latest,
                     };
-                    if updated.retained_bytes() <= available {
-                        (updated, changed)
-                    } else {
-                        drop(updated);
-                        (
-                            rebuild(tx, &view.statement, true, available, &mut self.stats)?,
-                            true,
-                        )
-                    }
+                    updated
+                        .bounded(available)
+                        .ok()
+                        .map(|state| (state, changed))
                 } else {
-                    (
-                        rebuild(tx, &view.statement, true, available, &mut self.stats)?,
+                    None
+                };
+                match applied {
+                    Some(state) => state,
+                    None => (
+                        rebuild(&context, &view.statement, true, available, &mut self.stats)?,
                         true,
-                    )
+                    ),
                 }
             }
             State::Recover => {
                 self.stats.reseeds = self.stats.reseeds.saturating_add(1);
                 (
                     rebuild(
-                        tx,
+                        &context,
                         &view.statement,
                         self.sqlite_only,
                         available,
@@ -491,10 +488,6 @@ impl Registry {
                 )
             }
         };
-        let bytes = state.retained_bytes();
-        if bytes > available {
-            return Err(WatchError::Limit);
-        }
         if changed {
             view.version = view.version.checked_add(1).ok_or(WatchError::Exhausted)?;
         }
@@ -544,6 +537,14 @@ fn statement_bytes(statement: &Statement) -> usize {
 }
 
 impl State {
+    fn bounded(self, available: usize) -> Result<(Self, usize), WatchError> {
+        let bytes = self.retained_bytes();
+        if bytes > available {
+            return Err(WatchError::Limit);
+        }
+        Ok((self, bytes))
+    }
+
     fn is_dirty(&self) -> bool {
         match self {
             Self::Sqlite { dirty, .. } => *dirty,
@@ -607,14 +608,25 @@ impl State {
 }
 
 fn query(
-    tx: &Transaction<'_>,
+    context: &QueryContext<'_, '_>,
     statement: &Statement,
     stats: &mut WatchStats,
 ) -> Result<QueryResult, WatchError> {
     stats.sqlite_queries = stats.sqlite_queries.saturating_add(1);
-    sql::watch_query(tx, statement)?.map_err(|error| match error.sqlite_error_code() {
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => WatchError::Busy,
-        Some(ErrorCode::OperationInterrupted) => WatchError::Interrupted,
+    context.watch(statement).map_err(|error| match error {
+        QueryError::Storage(error) => WatchError::Storage(error),
+        QueryError::Statement(error) => statement_error(error),
+    })
+}
+
+fn statement_error(error: rusqlite::Error) -> WatchError {
+    if matches!(
+        error,
+        rusqlite::Error::UserFunctionError(_) | rusqlite::Error::NulError(_)
+    ) {
+        return WatchError::Rejected;
+    }
+    match sqlite_code(&error) {
         Some(
             ErrorCode::Unknown
             | ErrorCode::TooBig
@@ -622,26 +634,26 @@ fn query(
             | ErrorCode::TypeMismatch
             | ErrorCode::ParameterOutOfRange,
         ) => WatchError::Rejected,
-        None if matches!(
-            error,
-            rusqlite::Error::UserFunctionError(_) | rusqlite::Error::NulError(_)
-        ) =>
-        {
-            WatchError::Rejected
-        }
-        _ => WatchError::Storage(error),
-    })
+        _ => WatchError::from(error),
+    }
+}
+
+fn sqlite_code(error: &rusqlite::Error) -> Option<ErrorCode> {
+    match error {
+        rusqlite::Error::SqlInputError { error, .. } => Some(error.code),
+        error => error.sqlite_error_code(),
+    }
 }
 
 fn rebuild(
-    tx: &Transaction<'_>,
+    context: &QueryContext<'_, '_>,
     statement: &Statement,
     sqlite_only: bool,
     available: usize,
     stats: &mut WatchStats,
-) -> Result<State, WatchError> {
-    let oracle = query(tx, statement, stats)?;
-    if !sqlite_only && let Some(plan) = Incremental::seed(tx, statement, &oracle, available)? {
+) -> Result<(State, usize), WatchError> {
+    let oracle = query(context, statement, stats)?;
+    if !sqlite_only && let Some(plan) = Incremental::seed(context, statement, &oracle, available)? {
         let state = State::Incremental {
             plan: Box::new(plan),
             columns: oracle.columns.clone(),
@@ -649,16 +661,13 @@ fn rebuild(
             dirty: DirtyKeys::default(),
             latest: None,
         };
-        if state.retained_bytes() <= available {
-            return Ok(state);
+        if let Ok(accepted) = state.bounded(available) {
+            return Ok(accepted);
         }
     }
-    let state = State::Sqlite {
+    State::Sqlite {
         result: oracle,
         dirty: false,
-    };
-    if state.retained_bytes() > available {
-        return Err(WatchError::Limit);
     }
-    Ok(state)
+    .bounded(available)
 }

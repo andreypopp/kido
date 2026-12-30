@@ -27,7 +27,7 @@ pub use ko_wire::protocol::tools::data::{
 #[derive(Debug)]
 pub(super) struct Table {
     owner: Service,
-    definition: Definition,
+    pub(super) definition: Definition,
     schema: BTreeSet<Entry>,
 }
 

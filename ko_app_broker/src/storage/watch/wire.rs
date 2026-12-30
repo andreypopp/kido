@@ -16,9 +16,7 @@ impl TryFrom<&Scalar> for Cell {
         Ok(match value {
             Scalar::Null => Self::Null {},
             Scalar::Boolean(value) => Self::Bool { value: *value },
-            Scalar::Integer(value) => Self::Integer {
-                value: Integer::try_from(value.to_string())?,
-            },
+            Scalar::Integer(value) => integer(*value)?,
             Scalar::Real(value) => Self::Real {
                 value: Real::try_from(format!("{:016x}", value.to_bits()))?,
             },
