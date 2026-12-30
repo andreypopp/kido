@@ -471,6 +471,7 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
         let bind = format!("{BIND}{index}");
         let value = match input.affinity {
             Affinity::Integer => format!("CAST({bind} AS INTEGER)"),
+            Affinity::Real => format!("CAST({bind} AS REAL)"),
             Affinity::Text => format!("CAST({bind} AS TEXT)"),
             Affinity::None => bind,
         };
@@ -784,6 +785,55 @@ mod tests {
                 });
                 assert_eq!(actual, expected, "{sql} {row:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_real_input_compares_as_a_strict_real_column() {
+        let expressions = [
+            "score = '5'",
+            "'5.0' = score",
+            "score IN ('5', '1.5')",
+            "max(score, '3')",
+            "score || ''",
+            "typeof(score)",
+            "score / 2",
+        ];
+        let program = Program {
+            expressions: expressions.map(str::to_owned).into(),
+            filter: None,
+            inputs: vec![Input {
+                alias: "t".into(),
+                name: "score".into(),
+                affinity: Affinity::Real,
+            }],
+            parameters: Parameters::Positional(Vec::new()),
+        };
+        let mut evaluator = Evaluator::new(&[program], later()).unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t (score REAL) STRICT")
+            .unwrap();
+        for score in [Some(5.0), Some(1.5), Some(-2.25), Some(1e300), None] {
+            db.execute("DELETE FROM t", []).unwrap();
+            db.execute("INSERT INTO t VALUES (?)", [score]).unwrap();
+            let expected = db
+                .query_row(
+                    &format!("SELECT {} FROM t", expressions.join(", ")),
+                    [],
+                    |row| {
+                        (0..expressions.len())
+                            .map(|at| row.get::<_, rusqlite::types::Value>(at))
+                            .collect::<Result<Vec<_>, _>>()
+                    },
+                )
+                .unwrap();
+            let input = score.map_or(Value::Null, |score| Value::Real(Real::new(score).unwrap()));
+            let values = run(&mut evaluator, &[input]).unwrap().unwrap();
+            assert_eq!(
+                values.iter().map(sql_value).collect::<Vec<_>>(),
+                expected,
+                "{score:?}"
+            );
         }
     }
 

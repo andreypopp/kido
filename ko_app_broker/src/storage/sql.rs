@@ -8,6 +8,13 @@ use super::{function_error, read_id};
 mod capture;
 mod codec;
 mod query;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the planner of watches has no scalar programs yet"
+    )
+)]
 mod scalar;
 mod schema;
 
@@ -25,7 +32,6 @@ pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{
     Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,
 };
-pub(in crate::storage) use scalar::{Evaluator, PrepareError};
 pub(super) use schema::{DEFINITIONS_DDL, column_spec, validate_contents, verify_owner};
 pub use schema::{
     Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
