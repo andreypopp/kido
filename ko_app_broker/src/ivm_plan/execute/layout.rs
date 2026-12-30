@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use super::{
     Delta, Row, Value, bind_test, charge,
-    multi_group::{self, Aggregate},
+    multi_group::{self, Aggregate, Finish},
     spend, text_len,
 };
 use crate::ivm::{Batch, BatchBuilder, BatchMode, Distinct, Error, Group};
@@ -87,8 +87,8 @@ enum GroupOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Metric {
     Count(Slot),
-    Sum(Slot),
-    RealSum(Slot),
+    Sum(Slot, Finish),
+    RealSum(Slot, Finish),
     Extreme(Slot, Extreme),
 }
 
@@ -122,12 +122,12 @@ impl MetricValues<'_> {
     fn value(&self, metric: &Metric, index: usize) -> Result<Value, Error> {
         let sum = |value: Option<i64>| value.map_or(Value::Null, Value::Integer);
         match (self, metric) {
-            (Self::Single(value), Metric::Sum(_)) => Ok(sum(*value)),
+            (Self::Single(value), Metric::Sum(_, Finish::Sum)) => Ok(sum(*value)),
             (Self::Multi(values), metric) => {
                 let (count, value) = values.get(index).ok_or(Error::InvalidGroupKey)?;
                 Ok(match metric {
                     Metric::Count(_) => Value::Integer(*count),
-                    Metric::Sum(_) | Metric::RealSum(_) | Metric::Extreme(..) => {
+                    Metric::Sum(..) | Metric::RealSum(..) | Metric::Extreme(..) => {
                         value.clone().unwrap_or(Value::Null)
                     }
                 })
@@ -213,11 +213,23 @@ impl Layout {
                         GroupOutput::Key(plan.group_by.iter().position(|&group| group == column)?)
                     }
                     Expr::Count(None) => GroupOutput::Count,
-                    Expr::Count(Some(column)) | Expr::Sum(column) | Expr::Extreme(_, column) => {
+                    Expr::Count(Some(column))
+                    | Expr::Sum(column)
+                    | Expr::Average(column)
+                    | Expr::Total(column)
+                    | Expr::Extreme(_, column) => {
                         let slot = slot(column)?;
+                        let sum = |finish| {
+                            if real(column) {
+                                Metric::RealSum(slot, finish)
+                            } else {
+                                Metric::Sum(slot, finish)
+                            }
+                        };
                         let metric = match expr {
-                            Expr::Sum(_) if real(column) => Metric::RealSum(slot),
-                            Expr::Sum(_) => Metric::Sum(slot),
+                            Expr::Sum(_) => sum(Finish::Sum),
+                            Expr::Average(_) => sum(Finish::Average),
+                            Expr::Total(_) => sum(Finish::Total),
                             Expr::Extreme(end, _) => Metric::Extreme(slot, end),
                             _ => Metric::Count(slot),
                         };
@@ -270,7 +282,7 @@ impl Layout {
                     .copied()
                     .map(slot)
                     .collect::<Option<_>>()?,
-                state: if matches!(metrics.as_slice(), [] | [Metric::Sum(_)]) {
+                state: if matches!(metrics.as_slice(), [] | [Metric::Sum(_, Finish::Sum)]) {
                     GroupState::Single(if plan.group_by.is_empty() {
                         Group::global(Rc::from([]))
                     } else {
@@ -283,8 +295,8 @@ impl Layout {
                             .iter()
                             .map(|metric| match *metric {
                                 Metric::Count(_) => Aggregate::Count,
-                                Metric::Sum(_) => Aggregate::Sum,
-                                Metric::RealSum(_) => Aggregate::RealSum,
+                                Metric::Sum(_, finish) => Aggregate::Sum(finish),
+                                Metric::RealSum(_, finish) => Aggregate::RealSum(finish),
                                 Metric::Extreme(_, end) => Aggregate::Extreme(end),
                             })
                             .collect(),
@@ -435,7 +447,7 @@ impl Layout {
                         GroupInput::Single(input) => {
                             let value = match metrics.as_slice() {
                                 [] => None,
-                                [Metric::Sum(slot)] => sum_value(slot.get(rows)?)?,
+                                [Metric::Sum(slot, Finish::Sum)] => sum_value(slot.get(rows)?)?,
                                 _ => return Err(Error::InvalidValue),
                             };
                             input.add((key, value), weight)?;
@@ -444,14 +456,14 @@ impl Layout {
                             let values = metrics
                                 .iter()
                                 .map(|metric| match *metric {
-                                    Metric::Sum(slot) => Ok(sum_value(slot.get(rows)?)?
+                                    Metric::Sum(slot, _) => Ok(sum_value(slot.get(rows)?)?
                                         .map_or(Value::Null, Value::Integer)),
                                     Metric::Count(slot) => Ok(if *slot.get(rows)? == Value::Null {
                                         Value::Null
                                     } else {
                                         Value::Integer(0)
                                     }),
-                                    Metric::RealSum(slot) => Ok(slot.get(rows)?.clone()),
+                                    Metric::RealSum(slot, _) => Ok(slot.get(rows)?.clone()),
                                     Metric::Extreme(slot, _) => {
                                         let value = slot.get(rows)?;
                                         let work = text_len(value)

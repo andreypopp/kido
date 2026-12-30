@@ -437,6 +437,32 @@ fn integers_and_reals_compare_with_each_other() {
 }
 
 #[test]
+fn averages_and_totals_take_one_number_column() {
+    let specs = specs();
+    let base = r#"SELECT tag, avg(x) AS a, total(x) AS t FROM "sales.reading" GROUP BY tag HAVING AVG(x)>0 AND Total(x)<>1.5 ORDER BY total(x), a, tag"#;
+    let global = r#"SELECT avg(amountCents), total(amountCents) FROM "sales.order""#;
+    for sql in [base, global] {
+        assert!(resolve(sql, &[], &specs).is_some(), "{sql}");
+    }
+    for (from, to) in [
+        ("avg(x) AS a", "avg(tag) AS a"),
+        ("total(x) AS t", "total(id) AS t"),
+        ("avg(x) AS a", "avg(DISTINCT x) AS a"),
+        ("avg(x) AS a", "avg(x) FILTER (WHERE x>0) AS a"),
+        ("avg(x) AS a", "avg(x+1) AS a"),
+        ("total(x) AS t", "total(*) AS t"),
+        ("total(x) AS t", "total(x,x) AS t"),
+        ("total(x) AS t", "total() AS t"),
+    ] {
+        let sql = base.replacen(from, to, 1);
+        assert_ne!(sql, base);
+        assert_eq!(resolve(&sql, &[], &specs), None, "{sql}");
+    }
+    let done = global.replace("amountCents", "done");
+    assert_eq!(resolve(&done, &[], &specs), None, "{done}");
+}
+
+#[test]
 fn one_change_to_an_accepted_statement_refuses_it() {
     let specs = specs();
     for (base, params, changed, other) in refused() {

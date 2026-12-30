@@ -627,8 +627,8 @@ mod live {
             ) else {
                 panic!("primary write failed: {sql}")
             };
-            if let Some((changes, projected)) = write.capture {
-                self.registry.commit_projected(changes, projected);
+            if let Some((changes, _charge)) = write.capture {
+                self.registry.commit(changes);
             }
         }
 
@@ -943,6 +943,50 @@ mod live {
         f.registry.invalidate();
     }
 
+    #[test]
+    fn a_real_column_is_patched_after_an_explicit_transaction() {
+        const WRITE: &str = r#"INSERT INTO "calendar.reading" (id, x) VALUES ($1, $2)"#;
+        let real = |x: f64| data::Cell::try_from(&crate::storage::sql::Scalar::Real(x)).unwrap();
+        let (mut f, mut pool) = Fixture::new();
+        let definition = decode(
+            br#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
+            "properties":{"id":{"type":"string","format":"uuid"},"x":{"type":"number"}},
+            "required":["id","x"]}}"#,
+        )
+        .unwrap();
+        let actor = &f.calendar;
+        f.db.store
+            .transaction(OPERATION, |tx| sql::define(tx, actor, &definition))
+            .unwrap();
+        f.registry.invalidate();
+        let mut slots = pool.slots();
+        f.transact(
+            &mut slots,
+            &[
+                (WRITE, vec![id(1), real(1.0)]),
+                (WRITE, vec![id(2), real(2.5)]),
+            ],
+        );
+        let mut sums = f.watch(r#"SELECT sum(x) AS s, avg(x) AS a FROM "calendar.reading""#);
+        let mut high = f.watch(r#"SELECT id, x FROM "calendar.reading" WHERE x > 1.5 ORDER BY id"#);
+        f.transact(
+            &mut slots,
+            &[
+                (WRITE, vec![id(3), real(4.0)]),
+                (
+                    r#"UPDATE "calendar.reading" SET x = $1 WHERE id = $2"#,
+                    vec![real(8.0), id(1)],
+                ),
+                (
+                    r#"DELETE FROM "calendar.reading" WHERE id = $1"#,
+                    vec![id(2)],
+                ),
+            ],
+        );
+        assert_eq!(f.patched(&mut sums), (3, 0));
+        assert_eq!(f.patched(&mut high), (3, 0));
+    }
+
     const EXTRA: &str = r#"SELECT id FROM "calendar.extra" ORDER BY id"#;
 
     #[test]
@@ -1148,7 +1192,7 @@ mod live {
     }
 
     #[test]
-    fn projected_values_over_the_budget_probe_every_key() {
+    fn values_over_the_dirty_image_budget_probe_their_keys() {
         let (mut f, mut pool) = Fixture::new();
         let definition = decode(
             br#"{"name":"note","schema":{"type":"object","additionalProperties":false,
@@ -1173,7 +1217,8 @@ mod live {
         );
         f.refresh(&mut count);
         let after = f.registry.stats();
-        assert_eq!(after.key_probes.saturating_sub(before.key_probes), 20);
+        // The dirty keys hold 1 MiB of images: one value fits.
+        assert_eq!(after.key_probes.saturating_sub(before.key_probes), 19);
         assert_eq!(after.reseeds, before.reseeds);
         assert_eq!(f.plan(&count), WatchPlan::Incremental);
     }

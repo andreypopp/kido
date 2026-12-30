@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::ivm::{Batch, Error, RealSum};
+use crate::ivm::{Batch, Error, RealSum, average, average_real};
 use crate::ivm_plan::Extreme;
 
 use super::{Delta, Real, Row, Value, text_len};
@@ -14,11 +14,19 @@ const REAL_SUM_LIMIT: f64 = f64::from_bits((1023 + 960) << 52);
 
 type Values = BTreeMap<Value, i64>;
 
+/// What a sum gives as its output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Finish {
+    Sum,
+    Average,
+    Total,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Aggregate {
     Count,
-    Sum,
-    RealSum,
+    Sum(Finish),
+    RealSum(Finish),
     Extreme(Extreme),
 }
 
@@ -43,7 +51,7 @@ impl WideTotals {
             metrics: kinds
                 .iter()
                 .map(|&kind| Metric {
-                    real: (kind == Aggregate::RealSum).then(Box::default),
+                    real: matches!(kind, Aggregate::RealSum(_)).then(Box::default),
                     ..Metric::default()
                 })
                 .collect(),
@@ -93,7 +101,7 @@ impl WideTotals {
                     return Err(Error::Overflow);
                 }
                 real.add(value.get(), real_weight)?;
-            } else if *kind == Aggregate::Sum {
+            } else if matches!(kind, Aggregate::Sum(_)) {
                 let Value::Integer(value) = value else {
                     return Err(Error::InvalidValue);
                 };
@@ -138,25 +146,56 @@ impl WideTotals {
                 if metric.magnitude > i128::from(i64::MAX) {
                     return Err(Error::Overflow);
                 }
+                let values = i64::try_from(metric.values).map_err(|_| Error::Overflow)?;
                 let value = match *kind {
                     Aggregate::Count => None,
-                    Aggregate::RealSum if metric.values == 0 => None,
-                    Aggregate::RealSum => {
-                        let total = metric.real.as_ref().ok_or(Error::InvalidValue)?.total()?;
-                        Some(Value::Real(Real::new(total).ok_or(Error::InvalidValue)?))
+                    Aggregate::Sum(Finish::Total) | Aggregate::RealSum(Finish::Total)
+                        if values == 0 =>
+                    {
+                        Some(real_value(0.0)?)
                     }
-                    Aggregate::Sum if metric.values == 0 => None,
-                    Aggregate::Sum => Some(Value::Integer(
-                        i64::try_from(metric.sum).map_err(|_| Error::Overflow)?,
-                    )),
+                    Aggregate::Sum(_) | Aggregate::RealSum(_) if values == 0 => None,
+                    Aggregate::Sum(finish) => {
+                        let sum = i64::try_from(metric.sum).map_err(|_| Error::Overflow)?;
+                        Some(match finish {
+                            Finish::Sum => Value::Integer(sum),
+                            Finish::Average => {
+                                real_value(average(sum, values).ok_or(Error::InvalidValue)?)?
+                            }
+                            Finish::Total => real_value(sum as f64)?,
+                        })
+                    }
+                    Aggregate::RealSum(finish) => {
+                        let total = metric.real.as_ref().ok_or(Error::InvalidValue)?.total()?;
+                        Some(real_value(match finish {
+                            Finish::Average => {
+                                average_real(total, values).ok_or(Error::InvalidValue)?
+                            }
+                            Finish::Sum | Finish::Total => total,
+                        })?)
+                    }
                     Aggregate::Extreme(end) => extreme(index, end),
                 };
-                let values = i64::try_from(metric.values).map_err(|_| Error::Overflow)?;
+                // Only COUNT reads the count of values. Without it, a changed count
+                // alone changes no output of an average or a total.
+                let values = match kind {
+                    Aggregate::Sum(Finish::Average | Finish::Total)
+                    | Aggregate::RealSum(Finish::Average | Finish::Total) => 0,
+                    _ => values,
+                };
                 Ok((values, value))
             })
             .collect::<Result<_, Error>>()?;
         Ok(Totals { count, metrics })
     }
+}
+
+// A tiny negative average rounds to -0.0, which the identity of rows tells apart
+// from 0.0.
+fn real_value(value: f64) -> Result<Value, Error> {
+    Real::new(value + 0.0)
+        .map(Value::Real)
+        .ok_or(Error::InvalidValue)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -357,7 +396,10 @@ mod tests {
 
     #[test]
     fn multi_metric_overflow_leaves_every_group_unchanged() {
-        let mut groups = Groups::new(false, vec![Aggregate::Sum, Aggregate::Sum]);
+        let mut groups = Groups::new(
+            false,
+            vec![Aggregate::Sum(Finish::Sum), Aggregate::Sum(Finish::Sum)],
+        );
         let row = (key(1), vec![Value::Integer(i64::MAX), Value::Null]);
         step(&mut groups, &batch([(row.clone(), 1)])).unwrap();
         let overflow = batch([
@@ -373,7 +415,7 @@ mod tests {
     // Consistent input leaves an exact zero, so this retracts a different value.
     #[test]
     fn a_real_sum_without_values_keeps_no_residue() {
-        let mut groups = Groups::new(true, vec![Aggregate::RealSum]);
+        let mut groups = Groups::new(true, vec![Aggregate::RealSum(Finish::Sum)]);
         let row = |x| (Rc::from([]), vec![Value::Real(Real::new(x).unwrap())]);
         step(&mut groups, &batch([(row(1.0), 1)])).unwrap();
         step(&mut groups, &batch([(row(2.0), -1)])).unwrap();
@@ -387,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_real_sum_is_charged_while_its_group_is_retained() {
-        let mut groups = Groups::new(false, vec![Aggregate::RealSum]);
+        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Sum)]);
         let row = |x| (key(1), vec![Value::Real(Real::new(x).unwrap())]);
         let bytes = |values: &[f64]| {
             let mut sum = RealSum::default();
@@ -420,7 +462,7 @@ mod tests {
     #[test]
     fn a_real_sum_refuses_values_that_could_overflow_in_sqlite() {
         assert_eq!(REAL_SUM_LIMIT, 2f64.powi(960));
-        let mut groups = Groups::new(false, vec![Aggregate::RealSum]);
+        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Sum)]);
         let row = |n, x| (key(n), vec![Value::Real(Real::new(x).unwrap())]);
         let below = REAL_SUM_LIMIT.next_down();
         step(
@@ -439,6 +481,152 @@ mod tests {
         )
         .unwrap();
         assert_eq!(groups.groups.len(), 0);
+    }
+
+    fn folds() -> Vec<Aggregate> {
+        let finishes = [Finish::Average, Finish::Total];
+        [Aggregate::Sum, Aggregate::RealSum]
+            .into_iter()
+            .flat_map(|sum| finishes.map(sum))
+            .collect()
+    }
+
+    fn outputs(result: &Batch<(Row, Totals)>, weight: i64) -> Vec<Vec<Option<Value>>> {
+        result
+            .iter()
+            .filter(|(_, found)| *found == weight)
+            .map(|((_, totals), _)| {
+                totals
+                    .metrics
+                    .iter()
+                    .map(|(_, value)| value.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn real(value: f64) -> Option<Value> {
+        Some(Value::Real(Real::new(value).unwrap()))
+    }
+
+    #[test]
+    fn averages_and_totals_change_only_with_their_values() {
+        let mut groups = Groups::new(true, folds());
+        let row = |n: Option<i32>| {
+            let integer = n.map_or(Value::Null, |n| Value::Integer(n.into()));
+            let number = n.map_or(Value::Null, |n| Value::Real(Real::new(n.into()).unwrap()));
+            let values = vec![integer.clone(), integer, number.clone(), number];
+            (Rc::from([]), values)
+        };
+        let empty = vec![None, real(0.0), None, real(0.0)];
+        let seeded = step(&mut groups, &batch([(row(None), 1)])).unwrap();
+        assert_eq!(outputs(&seeded, 1), std::slice::from_ref(&empty));
+        let four = vec![real(4.0); 4];
+        let added = step(&mut groups, &batch([(row(Some(4)), 1)])).unwrap();
+        assert_eq!(outputs(&added, -1), std::slice::from_ref(&empty));
+        assert_eq!(outputs(&added, 1), std::slice::from_ref(&four));
+        // The sum stays, the count of values does not.
+        let zero = batch([(row(Some(0)), 1), (row(None), -1)]);
+        let halved = step(&mut groups, &zero).unwrap();
+        assert_eq!(outputs(&halved, -1), [four]);
+        assert_eq!(
+            outputs(&halved, 1),
+            [[real(2.0), real(4.0), real(2.0), real(4.0)]]
+        );
+        let same = batch([(row(Some(2)), 1), (row(Some(0)), -1)]);
+        let same = step(&mut groups, &same).unwrap();
+        assert_eq!(
+            outputs(&same, 1),
+            [vec![real(3.0), real(6.0), real(3.0), real(6.0)]]
+        );
+        // Other values with the same average and total change nothing.
+        let unchanged = batch([
+            (row(Some(1)), 1),
+            (row(Some(5)), 1),
+            (row(Some(4)), -1),
+            (row(Some(2)), -1),
+        ]);
+        assert_eq!(step(&mut groups, &unchanged).unwrap().iter().count(), 0);
+        // Only NULL is left.
+        let gone = batch([(row(Some(1)), -1), (row(Some(5)), -1), (row(None), 1)]);
+        let gone = step(&mut groups, &gone).unwrap();
+        assert_eq!(outputs(&gone, 1), [empty]);
+        step(&mut groups, &batch([(row(Some(0)), 1), (row(None), 1)])).unwrap();
+        // One more value of zero keeps the sum and the average. Only the count of
+        // values changes.
+        let counted = batch([(row(Some(0)), 1), (row(None), -1)]);
+        assert_eq!(step(&mut groups, &counted).unwrap().iter().count(), 0);
+    }
+
+    // Without a total beside it, only the average can tell that the count changed.
+    #[test]
+    fn an_average_follows_the_count_of_values_at_an_equal_sum() {
+        for (kind, value) in [
+            (
+                Aggregate::Sum(Finish::Average),
+                Value::Integer as fn(i64) -> Value,
+            ),
+            (Aggregate::RealSum(Finish::Average), |n| {
+                Value::Real(Real::new(n as f64).unwrap())
+            }),
+        ] {
+            let mut groups = Groups::new(false, vec![kind]);
+            let row = |n| (key(1), vec![value(n)]);
+            step(&mut groups, &batch([(row(4), 1)])).unwrap();
+            let result = step(&mut groups, &batch([(row(0), 1)])).unwrap();
+            assert_eq!(outputs(&result, -1), [[real(4.0)]]);
+            assert_eq!(outputs(&result, 1), [[real(2.0)]]);
+        }
+    }
+
+    #[test]
+    fn a_tiny_negative_average_is_a_positive_zero() {
+        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Average)]);
+        let row = |x| (key(1), vec![Value::Real(Real::new(x).unwrap())]);
+        let tiny = batch([(row(-f64::from_bits(1)), 1), (row(0.0), 1)]);
+        let result = step(&mut groups, &tiny).unwrap();
+        assert_eq!(outputs(&result, 1), [[real(0.0)]]);
+    }
+
+    // Integers above 2^53 and of both signs, bit for bit as SQLite gives them.
+    #[test]
+    fn integer_averages_and_totals_have_the_bits_of_sqlite() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t(n INTEGER) STRICT")
+            .unwrap();
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for round in 0..300 {
+            db.execute("DELETE FROM t", []).unwrap();
+            let kinds = vec![
+                Aggregate::Sum(Finish::Average),
+                Aggregate::Sum(Finish::Total),
+            ];
+            let mut groups = Groups::new(true, kinds);
+            let rows = (0..=round % 40)
+                .map(|n| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let large = i64::try_from(state >> 11).unwrap();
+                    let value = match state % 4 {
+                        0 => large.checked_neg().unwrap(),
+                        1 => large % 1000,
+                        _ => large,
+                    };
+                    db.execute("INSERT INTO t VALUES (?)", [value]).unwrap();
+                    let values = vec![Value::Integer(value); 2];
+                    ((key(n), values), 1)
+                })
+                .map(|((_, values), weight)| ((Rc::from([]), values), weight));
+            let delta = Batch::consolidate(rows).unwrap();
+            let result = step(&mut groups, &delta).unwrap();
+            let theirs: (f64, f64) = db
+                .query_row("SELECT avg(n), total(n) FROM t", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(outputs(&result, 1), [[real(theirs.0), real(theirs.1)]]);
+        }
     }
 
     #[test]
