@@ -104,7 +104,7 @@ impl Child {
             self.output.as_ref().map(|(_, end)| *end),
             self.staged.as_ref().map(|job| job.end),
             (self.output.is_none() && sql)
-                .then(|| self.sample)
+                .then_some(self.sample)
                 .flatten(),
             (self.output.is_none() && sql)
                 .then(|| self.parked.values().map(|waiter| waiter.cutoff).min())

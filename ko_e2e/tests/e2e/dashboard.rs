@@ -935,6 +935,164 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
 }
 
 #[test]
+fn dashboard_data_survives_parked_next_and_retires_only_the_moved_peer() {
+    let node = which("node").expect("dashboard needs Node 24 or later");
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        ko().parent().unwrap().display(),
+        node.canonicalize().unwrap().parent().unwrap().display()
+    );
+    let s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
+    let instance = instance(&s);
+    let project = s.scratch.join("project");
+    fs::create_dir(&project).unwrap();
+    let made = dashboard_pane(&s, &project, None, dashboard_args());
+    let owner = made["pane"].as_str().unwrap();
+    let session = &made["session"];
+    let lock = session_lock(&instance, session);
+    let socket = lock.with_extension("sock");
+    let mut client = s.ws("/client");
+    client.send(&json!({
+        "type":"hello","program":"ko","device":"dashboard-data","remote":false,"webview":"inspect",
+        "focused":false,"sizing":{"type":"disabled"}
+    }));
+    let welcome = client.welcome();
+    let mut headers = s.client_headers(welcome["client"].as_str().unwrap());
+    s.screen_has(owner, "[o] Once");
+    s.text(owner, "o\n");
+    s.wait_row(owner, "dashboard serve stream", |row| {
+        let view = &row["surface"]["webview"];
+        view["page"]["path"] == "/" && view["serving"] == true
+    });
+    let send = |peer: &mut BufReader<UnixStream>, request: Value| {
+        writeln!(peer.get_mut(), "{request}").unwrap();
+    };
+    let read = |peer: &mut BufReader<UnixStream>| -> Value {
+        let mut line = String::new();
+        assert_ne!(peer.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    };
+    let call = |peer: &mut BufReader<UnixStream>, request: Value| {
+        send(peer, request);
+        read(peer)
+    };
+    let connect = |label: &str| {
+        let token = s.scratch.join(label);
+        let script = format!(
+            r#"umask 077; printf '%s' "$KO_PANE_TOKEN" > {}; printf 'PEER-READY\n'; exec cat"#,
+            quote(text_of(&token))
+        );
+        let pane = crate::panes::post(
+            &s,
+            None,
+            "/panes",
+            &json!({"session":session,"command":{"type":"argv","argv":["/bin/sh","-c",script]}}),
+        );
+        s.screen_has(pane["pane"].as_str().unwrap(), "PEER-READY");
+        let secret = fs::read_to_string(&token).unwrap();
+        fs::remove_file(token).unwrap();
+        let stream = UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut peer = BufReader::new(stream);
+        let hello = json!({"type":"hello","version":1,"instance":instance,"session":session,"pane":pane["pane"],"token":secret});
+        assert_eq!(call(&mut peer, hello)["type"], "welcome");
+        (pane, peer)
+    };
+    let (a_pane, mut a) = connect("data-peer-a");
+    let (_, mut b) = connect("data-peer-b");
+    let secret = "1".repeat(64);
+    let enrolled = call(
+        &mut a,
+        json!({"type":"enroll","id":1,"name":"notes","secret":secret}),
+    );
+    assert_eq!(enrolled["type"], "enrolled");
+    for (peer, id) in [(&mut a, 2), (&mut b, 1)] {
+        let auth = json!({"type":"auth","id":id,"credential":{"service":enrolled["service"],"secret":secret}});
+        assert_eq!(call(peer, auth)["type"], "authenticated");
+    }
+    let op = |id, op| json!({"type":"data","id":id,"op":op});
+    let sql = |kind, sql| json!({"type":kind,"statement":{"sql":sql,"params":[]}});
+    let define = json!({"type":"define","definition":{"name":"notes","schema":{
+        "type":"object","properties":{"id":{"type":"string","format":"uuid"}},"required":["id"],"additionalProperties":false
+    }}});
+    assert_eq!(
+        call(&mut a, op(3, define)),
+        json!({"type":"data","id":3,"outcome":{"type":"defined"}})
+    );
+    let query = r#"SELECT id FROM "notes.notes" ORDER BY id"#;
+    let watch = call(&mut a, op(4, sql("watch", query)))["outcome"].clone();
+    assert_eq!(watch["type"], "reset");
+    let next = |id, watch: &Value| {
+        op(
+            id,
+            json!({"type":"next","watch":watch["watch"],"after":watch["version"]}),
+        )
+    };
+    assert_eq!(call(&mut b, next(2, &watch))["kind"], "invalid");
+    send(&mut a, next(5, &watch));
+    send(&mut a, json!({"type":"ready","id":6}));
+    send(&mut a, op(7, sql("execute", query)));
+    let mut replies = [read(&mut a), read(&mut a)];
+    replies.sort_by_key(|reply| reply["id"].as_u64());
+    assert_eq!(replies[0], json!({"type":"ready","id":6}));
+    assert_eq!(replies[1]["id"], 7);
+    assert_eq!(replies[1]["outcome"]["type"], "executed");
+    send(&mut a, json!({"type":"cancel","id":8,"target":5}));
+    assert_eq!(read(&mut a), json!({"type":"cancel_ack","id":8}));
+    let cancelled = read(&mut a);
+    assert_eq!(cancelled["id"], 5);
+    assert_eq!(cancelled["kind"], "cancelled");
+
+    let sibling = call(&mut b, op(3, sql("watch", query)))["outcome"].clone();
+    assert_eq!(sibling["type"], "reset");
+    send(&mut a, next(9, &watch));
+    assert_eq!(call(&mut a, op(10, sql("execute", query)))["id"], 10);
+    s.edit(|layout| {
+        let sessions = layout["sessions"].as_array_mut().unwrap();
+        let windows = sessions[0]["windows"].as_array_mut().unwrap();
+        let index = windows
+            .iter()
+            .position(|window| window["id"] == a_pane["window"])
+            .unwrap();
+        let window = windows.remove(index);
+        sessions.push(json!({"name":"moved peer","windows":[window]}));
+    });
+    assert_eq!(a.read_line(&mut String::new()).unwrap(), 0);
+    send(&mut b, next(4, &sibling));
+    assert_eq!(call(&mut b, op(5, sql("execute", query)))["id"], 5);
+
+    let (status, html) = s.exchange("GET", &format!("/panes/{owner}/webview/"), &headers, b"");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(html).unwrap();
+    let build = html
+        .split_once("const __APP_BUILD__ = \"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    headers.push(("X-App-Build".into(), build.into()));
+    headers.push(("Content-Type".into(), "application/json".into()));
+    let mut stopping = s.send_request(
+        "POST",
+        &format!("/panes/{owner}/webview/@rpc/@stop-build"),
+        &headers,
+        b"",
+    );
+    assert_eq!(s.read_head(&mut stopping, &mut Vec::new()).status, 204);
+    s.screen_has(owner, "DASHBOARD-DONE-1=0");
+    assert_eq!(b.read_line(&mut String::new()).unwrap(), 0);
+    assert!(!socket.exists());
+    fs::File::open(&lock).unwrap().try_lock().unwrap();
+    fs::remove_file(lock).unwrap();
+}
+
+#[test]
 fn dashboard_storage_failures_do_not_leave_locks_or_a_webview() {
     let s = start(&[]);
     let node = which("node").expect("dashboard needs Node 24 or later");

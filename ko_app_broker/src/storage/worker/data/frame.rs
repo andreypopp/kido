@@ -22,6 +22,10 @@ pub(super) struct Input {
 }
 
 impl Input {
+    pub(super) fn pending_bytes(&self) -> usize {
+        self.frame.len()
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
