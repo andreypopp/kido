@@ -1402,6 +1402,61 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+## Service transaction frames
+
+`ko_app_broker/src/transactions.rs` manages transaction ownership. It
+ports the frame stack from `kodb`. It does not open a database or
+send messages. The storage owner must use a private key for each
+reservation. A frame handle is not that key. Do not send the key to
+a service or use a client-supplied value to select a storage slot.
+
+Reserve a slot before starting a transaction. The 30-second lifetime
+starts at reservation. A session can have up to eight reservations,
+including those that are starting or closing. Check the deadline
+before processing work. An invocation that owns a new transaction
+must be live on the requesting provider. The caller of the frame
+manager must verify this binding.
+
+A frame belongs to one authenticated connection generation. Give each
+frame a fresh random handle. Only the top frame can run a statement
+or enter another call. For example, when a to-do service calls a
+calendar service, suspend the to-do frame and give the calendar
+service a new handle for the same transaction. Do not let either
+service use the suspended handle. The limit is 32 frames, including
+the root. Resume the caller only after the matching child returns
+successfully with no statement or nested call pending. A participant
+remains a participant after its frame returns. A return does not commit
+an independent transaction that the provider started for this
+invocation. Abort any such unfinished transaction before forwarding
+the return, unless commit was already dispatched.
+
+A failed statement or child call, cancellation, expiry or loss of any
+participant invalidates the entire stack. If the owner cannot receive
+a successful begin reply, invalidate its frame. Drain outstanding
+storage work and request rollback once if the transaction is still
+open. A rollback is mandatory even if the original request is stale.
+Interrupt each outstanding child call once. Do not interrupt a call
+that has already returned. Reject a stale frame or a wrong connection
+without changing the transaction. If an authorized call exceeds a
+limit or returns too early, the caller of the frame manager must fail
+the affected frame before it continues.
+
+Only the owner can commit, with the root frame alone and idle. Check
+the pending job again before sending the final dispatch byte to the
+worker. Record the transfer only when the write succeeds. If the
+socket blocks, check again on the next attempt. Before this transfer, a
+cancelled commit requires rollback. After the transfer, drain the
+result even if the owner disconnects. Do not issue a rollback or retry
+the commit. Keep the reservation until storage confirms that the
+transaction is closed. A late reply must not release a different
+reservation.
+
+A refusal from storage proves closure only if storage confirms that
+no transaction remains for that key. Do not treat a dispatch refusal
+as such a reply. If a statement or commit did not reach the worker,
+the open transaction still needs rollback. If the worker cannot
+confirm closure, keep the slot reserved and stop the broker.
+
 ## Live service tool routing
 
 `ko_app_broker/src/invocations.rs` defines the in-memory router for

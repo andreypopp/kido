@@ -356,7 +356,8 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
                     })
             })
             .ok_or(Error::Inactive)?;
-        if tx.poisoned || !matches!(tx.phase, Phase::Ready)
+        if tx.poisoned
+            || !matches!(tx.phase, Phase::Ready)
             || !tx
                 .children
                 .last()
@@ -379,7 +380,13 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         Ok(tx.stage(root, Operation::Execute(sequence), Some(ticket)))
     }
 
-    fn end(&mut self, peer: P, handle: &Handle, ticket: T, operation: Operation) -> Result<Job, Error> {
+    fn end(
+        &mut self,
+        peer: P,
+        handle: &Handle,
+        ticket: T,
+        operation: Operation,
+    ) -> Result<Job, Error> {
         let (root, tx) = self.frame(peer, handle)?;
         if !tx.children.is_empty() {
             return Err(Error::Inactive);
@@ -409,14 +416,18 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         {
             return Err(Error::Inactive);
         }
-        let Phase::Pending(pending) = &mut tx.phase else { return Err(Error::Inactive) };
+        let Phase::Pending(pending) = &mut tx.phase else {
+            return Err(Error::Inactive);
+        };
         pending.dispatch = Dispatch::Dispatched;
         Ok(())
     }
 
     pub(super) fn reject_unsent(&mut self, job: Job) -> Result<Vec<Effect<T>>, Error> {
         let mut effects = Vec::new();
-        let Some(tx) = self.roots.get_mut(&job.root) else { return Ok(effects) };
+        let Some(tx) = self.roots.get_mut(&job.root) else {
+            return Ok(effects);
+        };
         if tx.matches_pending(job, Dispatch::Dispatched) {
             return Err(Error::UnexpectedAck);
         }
@@ -424,8 +435,15 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             return Ok(effects);
         }
         if job.operation == Operation::Rollback {
-            if let Phase::Pending(Pending { ticket: Some(ticket), .. }) = &tx.phase {
-                effects.push(Effect::Reply { ticket: *ticket, outcome: Err(Error::UnknownOutcome) });
+            if let Phase::Pending(Pending {
+                ticket: Some(ticket),
+                ..
+            }) = &tx.phase
+            {
+                effects.push(Effect::Reply {
+                    ticket: *ticket,
+                    outcome: Err(Error::UnknownOutcome),
+                });
             }
             tx.phase = Phase::Unconfirmed;
             effects.push(Effect::Unconfirmed(job.root));
@@ -440,11 +458,16 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
         if !tx.matches_pending(job, Dispatch::Dispatched) {
             return Err(Error::UnexpectedAck);
         }
-        let Phase::Pending(pending) = &tx.phase else { return Err(Error::UnexpectedAck) };
+        let Phase::Pending(pending) = &tx.phase else {
+            return Err(Error::UnexpectedAck);
+        };
         let ticket = pending.ticket;
         let mut effects = Vec::new();
         let (outcome, closed) = match (job.operation, ack) {
-            (Operation::Begin, Ack::Began) => (ticket.map(|_| Ok(Reply::Begun(tx.root.handle.clone()))), false),
+            (Operation::Begin, Ack::Began) => (
+                ticket.map(|_| Ok(Reply::Begun(tx.root.handle.clone()))),
+                false,
+            ),
             (Operation::Execute(_), Ack::Executed) => (Some(Ok(Reply::Executed)), false),
             (Operation::Commit, Ack::Committed) => (Some(Ok(Reply::Committed)), true),
             (Operation::Rollback, Ack::RolledBack) => (Some(Ok(Reply::RolledBack)), true),
@@ -458,7 +481,10 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
                 tx.phase = Phase::Unconfirmed;
                 effects.push(Effect::Unconfirmed(job.root));
                 if let Some(ticket) = ticket {
-                    effects.push(Effect::Reply { ticket, outcome: Err(Error::UnknownOutcome) });
+                    effects.push(Effect::Reply {
+                        ticket,
+                        outcome: Err(Error::UnknownOutcome),
+                    });
                 }
                 return Ok(effects);
             }
@@ -475,7 +501,14 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             tx.rollback(job.root, &mut effects);
         }
         if let Some((ticket, outcome)) = ticket.zip(outcome) {
-            effects.push(Effect::Reply { ticket, outcome: if poisoned { Err(Error::Aborted) } else { outcome } });
+            effects.push(Effect::Reply {
+                ticket,
+                outcome: if poisoned {
+                    Err(Error::Aborted)
+                } else {
+                    outcome
+                },
+            });
         }
         Ok(effects)
     }
@@ -498,12 +531,24 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
     }
 
     pub(super) fn cancel_invocation(&mut self, invocation: &InvocationId) -> Vec<Effect<T>> {
-        self.invalidate(|tx| tx.frames().any(|frame| frame.invocation.as_ref() == Some(invocation)))
+        self.invalidate(|tx| {
+            tx.frames()
+                .any(|frame| frame.invocation.as_ref() == Some(invocation))
+        })
     }
 
     pub(super) fn finish_invocation(&mut self, invocation: &InvocationId) -> Vec<Effect<T>> {
-        self.invalidate(|tx| tx.root.invocation.as_ref() == Some(invocation)
-            && !matches!(&tx.phase, Phase::Pending(Pending { operation: Operation::Commit, dispatch: Dispatch::Dispatched, .. })))
+        self.invalidate(|tx| {
+            tx.root.invocation.as_ref() == Some(invocation)
+                && !matches!(
+                    &tx.phase,
+                    Phase::Pending(Pending {
+                        operation: Operation::Commit,
+                        dispatch: Dispatch::Dispatched,
+                        ..
+                    })
+                )
+        })
     }
 
     pub(super) fn disconnect(&mut self, peer: P) -> Vec<Effect<T>> {
