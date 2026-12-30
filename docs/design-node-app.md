@@ -1649,6 +1649,18 @@ value keeps its stored value. Explicit empty text clears it. The
 result includes the effective metadata for use by live connections.
 Readiness, tools and connection identities do not persist here.
 
+## Transaction records
+
+`ko_wire/src/protocol/tools/transaction.rs` and
+`webview/app/tools/transaction-wire.ts` define the transaction requests
+and successful outcomes. Both codecs use
+`webview/app/tools/transaction-wire.json` for their tests. These records
+are not complete transport frames. A transaction can start for a tool
+invocation or independently. Use a fresh random handle for each call
+frame so that a late request from a previous call cannot use a new
+frame. A handle is not a storage key. The codecs check its format, not
+whether the sender owns the active frame.
+
 ## Local tools protocol
 
 `ko_wire/src/protocol/tools.rs` and `webview/app/tools/wire.ts` define

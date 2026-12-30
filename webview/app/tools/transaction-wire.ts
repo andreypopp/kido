@@ -20,7 +20,9 @@ function field(row: object, key: string): unknown {
 }
 
 function isRecord(value: unknown): value is object {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && !("toJSON" in value);
+  if (typeof value !== "object" || value === null || Array.isArray(value) || "toJSON" in value) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 export function isTxOperation(value: unknown): value is TxOperation {

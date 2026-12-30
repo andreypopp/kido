@@ -89,11 +89,18 @@ mod tests {
     }
 
     #[test]
+    fn rejects_duplicate_fields() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let begin = format!(r#"{{"type":"begin","invocation":"{token}","invocation":"{token}"}}"#);
+        assert!(decode::<Operation>(begin.as_bytes()).is_err());
+        assert!(decode::<Outcome>(br#"{"type":"committed","type":"rolled_back"}"#).is_err());
+    }
+
+    #[test]
     fn handle_redacts_debug() {
         let token = "0123456789abcdef0123456789abcdef".to_owned();
         let tx = Handle::try_from(token.clone()).unwrap();
         assert_eq!(tx.as_ref(), &token);
-        assert_eq!(format!("{tx:?}"), "Handle([redacted])");
         assert_eq!(
             format!("{:?}", Operation::Commit { tx }),
             "Commit { tx: Handle([redacted]) }"
