@@ -1072,6 +1072,246 @@ fn check_sql_extensions<const N: usize>(queries: [(Statement, WatchPlan); N], up
 }
 
 #[test]
+fn having_reentry_takes_a_fresh_key_and_survivors_keep_theirs() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let write = |db: &mut Database, registry: &mut Registry, sql: &str| {
+        let (_, changes, images) = db
+            .capture_write_projected(&service, registry, &[statement(sql, vec![])])
+            .unwrap();
+        registry.commit_projected(changes, images);
+    };
+    write(
+        &mut db,
+        &mut registry,
+        r#"INSERT INTO "sales.order" (id,customerId,amountCents,status) VALUES
+      ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000009',100,'a'),
+      ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000009',50,'b'),
+      ('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000009',40,'c'),
+      ('00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000009',1,'h')"#,
+    );
+    // SUM takes the single-metric path, MAX takes the multi-metric one.
+    let mut watches = ["sum", "max"].map(|metric| {
+        let query = statement(
+            &format!(
+                r#"SELECT status, {metric}(amountCents) AS total FROM "sales.order" GROUP BY status HAVING {metric}(amountCents)>10 ORDER BY {metric}(amountCents) DESC, status LIMIT 2 OFFSET 1"#
+            ),
+            vec![],
+        );
+        let client = Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ));
+        (query, client)
+    });
+    let keys = |client: &Client| client.items.iter().map(|item| item.key).collect::<Vec<_>>();
+    let first = watches.each_ref().map(|(_, client)| keys(client));
+    let mut step = |sql: &str, watches: &mut [(Statement, Client); 2]| {
+        write(&mut db, &mut registry, sql);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in watches {
+                    client.apply(
+                        registry
+                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .unwrap(),
+                    );
+                    assert_eq!(
+                        registry.plan(peer(1), client.watch).unwrap(),
+                        WatchPlan::Incremental
+                    );
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    };
+
+    step(
+        r#"UPDATE "sales.order" SET amountCents=5 WHERE status='b'"#,
+        &mut watches,
+    );
+    for ((_, client), first) in watches.iter().zip(&first) {
+        assert_eq!(keys(client), first[1..]);
+    }
+    step(
+        r#"UPDATE "sales.order" SET amountCents=50 WHERE status='b'"#,
+        &mut watches,
+    );
+    for ((_, client), first) in watches.iter().zip(&first) {
+        let now = keys(client);
+        assert_eq!(now[1..], first[1..]);
+        assert!(!first.contains(&now[0]), "{now:?} reuses {first:?}");
+    }
+    let settled = watches
+        .each_ref()
+        .map(|(_, client)| (client.version, keys(client)));
+    step(
+        r#"UPDATE "sales.order" SET amountCents=3 WHERE status='h'"#,
+        &mut watches,
+    );
+    assert_eq!(
+        watches
+            .each_ref()
+            .map(|(_, client)| (client.version, keys(client))),
+        settled
+    );
+}
+
+#[test]
+fn extremes_retract_and_match_sqlite() {
+    use WatchPlan::{Incremental, Sqlite};
+    check_sql_extensions(
+        [
+            (
+                statement(
+                    r#"SELECT status, min(amountCents) AS low, max(amountCents) AS high, max(id) AS newest, count(*) AS n FROM "sales.order" GROUP BY status HAVING max(amountCents)>=? ORDER BY min(amountCents) DESC, status"#,
+                    vec![Scalar::Integer(0)],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT min(amountCents) AS low, max(status) AS high FROM "sales.order""#,
+                    vec![],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT c.region, min(o.status), max(o.amountCents) FROM "sales.customer" AS c LEFT JOIN "sales.order" AS o ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+                    vec![],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT status, amountCents, max(amountCents) FROM "sales.order" GROUP BY status"#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+            (
+                statement(
+                    r#"SELECT min(amountCents, 5) AS low FROM "sales.order" ORDER BY id"#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+            (
+                statement(
+                    r#"SELECT count(DISTINCT status), max(DISTINCT amountCents) FROM "sales.order""#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+        ],
+        &[
+            &[r#"UPDATE "sales.order" SET amountCents=7 WHERE status='open'"#],
+            &[r#"UPDATE "sales.order" SET amountCents=99,status='done' WHERE amountCents>=20"#],
+            &[r#"DELETE FROM "sales.order" WHERE amountCents=99"#],
+            &[r#"DELETE FROM "sales.order""#],
+        ],
+    );
+}
+
+#[test]
+fn having_crossings_and_hidden_order_metrics_match_sqlite() {
+    use WatchPlan::{Incremental, Sqlite};
+    check_sql_extensions(
+        [
+            (
+                statement(
+                    r#"SELECT status, count(*) AS n FROM "sales.order" WHERE amountCents>=? GROUP BY status HAVING (n>=? AND sum(amountCents)>?) OR status IN ('done',NULL) ORDER BY sum(amountCents) DESC,status LIMIT ? OFFSET ?"#,
+                    vec![
+                        Scalar::Integer(0),
+                        Scalar::Integer(1),
+                        Scalar::Integer(30),
+                        Scalar::Integer(2),
+                        Scalar::Integer(0),
+                    ],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT count(*) AS n FROM "sales.order" HAVING n>=? AND sum(amountCents) IS NOT NULL"#,
+                    vec![Scalar::Integer(1)],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT status, count(*) AS n FROM "sales.order" GROUP BY status HAVING n > '4' ORDER BY status"#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+            (
+                statement(
+                    r#"SELECT status AS label, count(*) AS status FROM "sales.order" GROUP BY "sales.order".status HAVING status = 'open' ORDER BY "sales.order".status"#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+        ],
+        &[
+            &[r#"UPDATE "sales.order" SET amountCents=7"#],
+            &[r#"UPDATE "sales.order" SET amountCents=60,status='done' WHERE status='open'"#],
+            &[r#"DELETE FROM "sales.order""#],
+        ],
+    );
+}
+
+#[test]
+fn aggregate_ordering_and_windows_match_sqlite() {
+    use WatchPlan::{Incremental, Sqlite};
+    check_sql_extensions(
+        [
+            (
+                statement(
+                    r#"SELECT c.region, count(*) AS n FROM "sales.customer" AS c LEFT JOIN "sales.order" AS o ON o.customerId=c.id GROUP BY c.region ORDER BY sum(o.amountCents) DESC NULLS FIRST,c.region LIMIT 1 OFFSET 1"#,
+                    vec![],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT status, sum(amountCents) AS total FROM "sales.order" GROUP BY status ORDER BY total DESC NULLS LAST,status LIMIT 2"#,
+                    vec![],
+                ),
+                Incremental,
+            ),
+            (
+                statement(
+                    r#"SELECT status, count(*) AS n FROM "sales.order" GROUP BY status ORDER BY n LIMIT 1"#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+            (
+                statement(
+                    r#"SELECT status AS label, count(*) AS status FROM "sales.order" GROUP BY "sales.order".status ORDER BY status,label"#,
+                    vec![],
+                ),
+                Sqlite,
+            ),
+        ],
+        &[
+            &[r#"UPDATE "sales.order" SET amountCents=7 WHERE status='open'"#],
+            &[
+                r#"UPDATE "sales.order" SET status='done' WHERE amountCents>=20"#,
+                r#"DELETE FROM "sales.customer" WHERE region='East'"#,
+            ],
+            &[r#"DELETE FROM "sales.order""#],
+        ],
+    );
+}
+
+#[test]
 fn wildcard_windows_and_escaped_comments_match_sqlite() {
     use WatchPlan::{Incremental, Sqlite};
     check_sql_extensions(

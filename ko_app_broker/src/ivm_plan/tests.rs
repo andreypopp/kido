@@ -74,12 +74,13 @@ fn sales_fixtures() {
                 })
                 .collect(),
             group_by: vec![],
+            having: vec![],
             distinct: false,
             window: None,
             order_by: [(3, true), (4, false), (0, true)]
                 .into_iter()
                 .map(|(index, nulls_first)| Order {
-                    column: col(0, index),
+                    expr: Expr::Column(col(0, index)),
                     descending: false,
                     nulls_first
                 })
@@ -145,7 +146,7 @@ fn sales_fixtures() {
     assert_eq!(
         plan.order_by,
         vec![Order {
-            column: col(1, 1),
+            expr: Expr::Column(col(1, 1)),
             descending: false,
             nulls_first: true
         }]
@@ -197,12 +198,12 @@ fn count_and_ordered_todo() {
         plan.order_by,
         vec![
             Order {
-                column: col(0, 2),
+                expr: Expr::Column(col(0, 2)),
                 descending: true,
                 nulls_first: true
             },
             Order {
-                column: col(0, 0),
+                expr: Expr::Column(col(0, 0)),
                 descending: false,
                 nulls_first: true
             }
@@ -225,7 +226,7 @@ fn count_and_ordered_todo() {
     assert_eq!(
         distinct.order_by,
         vec![Order {
-            column: col(0, 2),
+            expr: Expr::Column(col(0, 2)),
             descending: true,
             nulls_first: false
         }]
@@ -250,7 +251,7 @@ fn grouped_count_keeps_hidden_keys() {
     assert_eq!(
         plan.order_by,
         vec![Order {
-            column: col(0, 1),
+            expr: Expr::Column(col(0, 1)),
             descending: true,
             nulls_first: true
         }]
@@ -449,6 +450,8 @@ fn rejects_unmodeled_semantics() {
         "SELECT id, COUNT(*) FROM todo",
         "SELECT COUNT(DISTINCT id) FROM todo",
         "SELECT SUM(done) FROM todo",
+        "SELECT MIN(done) FROM todo",
+        "SELECT MAX(done) FROM todo",
         "SELECT COUNT(*) OVER () FROM todo",
         "SELECT title, COUNT(*) FROM todo GROUP BY done ORDER BY done",
         "SELECT COUNT(*) FROM todo GROUP BY done ORDER BY id",
