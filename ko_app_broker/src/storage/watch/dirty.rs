@@ -1,36 +1,124 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use crate::ivm_plan::{SourceSpec, execute::Row};
+
+use super::{Scalar, incremental::value, projected::Layout};
 
 const MAX_KEYS: usize = 10_000;
-pub(super) const MAX_BYTES: usize = 1024 * 1024;
+const MAX_KEY_BYTES: usize = 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Default)]
 pub(super) struct DirtyKeys {
     sources: BTreeMap<String, BTreeSet<String>>,
     count: usize,
-    bytes: usize,
-    pub(super) images: super::projected::Images,
+    key_bytes: usize,
+    images: BTreeMap<usize, BTreeMap<Rc<str>, Image>>,
+    image_bytes: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct Image {
+    pub(super) bytes: usize,
+    pub(super) current: Option<Row>,
 }
 
 impl DirtyKeys {
     pub(super) fn stage(
         &mut self,
         sources: &BTreeSet<String>,
+        slots: &[SourceSpec],
         changes: &BTreeMap<String, BTreeSet<String>>,
+        layouts: &BTreeMap<&str, Layout<'_>>,
         available: usize,
-    ) -> Option<usize> {
-        let before = self.bytes;
+        work: &mut usize,
+    ) -> bool {
+        let room = available.saturating_add(self.retained_bytes());
         for (source, ids) in changes
             .iter()
             .filter(|(source, _)| sources.contains(*source))
         {
             for id in ids {
-                let left = available.saturating_sub(self.bytes.saturating_sub(before));
-                if !self.insert(source, id, left) {
-                    return None;
+                if !self.insert(source, id, room.saturating_sub(self.retained_bytes())) {
+                    if self.images.is_empty() {
+                        return false;
+                    }
+                    self.images.clear();
+                    self.image_bytes = 0;
+                    if !self.insert(source, id, room.saturating_sub(self.retained_bytes())) {
+                        return false;
+                    }
                 }
             }
         }
-        Some(self.bytes.saturating_sub(before))
+        for (slot, spec) in slots.iter().enumerate() {
+            let Some(ids) = changes.get(&spec.name) else {
+                continue;
+            };
+            let layout = layouts.get(spec.name.as_str()).and_then(|layout| {
+                *work = work.checked_sub(spec.columns.len().saturating_mul(64))?;
+                Some((layout, layout.positions(spec)?))
+            });
+            for id in ids {
+                if let Some(old) = self
+                    .images
+                    .get_mut(&slot)
+                    .and_then(|rows| rows.remove(id.as_str()))
+                {
+                    self.image_bytes = self.image_bytes.saturating_sub(old.bytes);
+                }
+                let Some((layout, positions)) = &layout else {
+                    continue;
+                };
+                let Some(row) = layout.row(id, work) else {
+                    continue;
+                };
+                let Some(bytes) = positions.iter().try_fold(
+                    128_usize.saturating_add(id.len()),
+                    |bytes, &index| {
+                        Some(bytes.saturating_add(match row {
+                            Some(row) => 64_usize.saturating_add(match row.get(index)? {
+                                Scalar::Text(text) => text.len(),
+                                _ => 0,
+                            }),
+                            None => 0,
+                        }))
+                    },
+                ) else {
+                    continue;
+                };
+                if bytes > room.saturating_sub(self.retained_bytes())
+                    || bytes > MAX_IMAGE_BYTES.saturating_sub(self.image_bytes)
+                    || bytes > *work
+                {
+                    continue;
+                }
+                *work = work.saturating_sub(bytes);
+                let current = match row {
+                    None => None,
+                    Some(row) => {
+                        let Some(values) = positions
+                            .iter()
+                            .map(|&index| value(row.get(index)?))
+                            .collect::<Option<Vec<_>>>()
+                        else {
+                            continue;
+                        };
+                        Some(values.into())
+                    }
+                };
+                self.images
+                    .entry(slot)
+                    .or_default()
+                    .insert(Rc::from(id.as_str()), Image { bytes, current });
+                self.image_bytes = self.image_bytes.saturating_add(bytes);
+            }
+            if self.images.get(&slot).is_some_and(BTreeMap::is_empty) {
+                self.images.remove(&slot);
+            }
+        }
+        true
     }
 
     fn insert(&mut self, source: &str, key: &str, available: usize) -> bool {
@@ -46,7 +134,7 @@ impl DirtyKeys {
         let bytes = source_bytes.saturating_add(64).saturating_add(key.len());
         if self.count >= MAX_KEYS
             || bytes > available
-            || self.bytes.saturating_add(bytes) > MAX_BYTES
+            || self.key_bytes.saturating_add(bytes) > MAX_KEY_BYTES
         {
             return false;
         }
@@ -57,15 +145,29 @@ impl DirtyKeys {
                 .insert(source.to_owned(), BTreeSet::from([key.to_owned()]));
         }
         self.count = self.count.saturating_add(1);
-        self.bytes = self.bytes.saturating_add(bytes);
+        self.key_bytes = self.key_bytes.saturating_add(bytes);
         true
     }
 
-    pub(super) fn bytes(&self) -> usize {
-        self.bytes
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.key_bytes.saturating_add(self.image_bytes)
     }
 
     pub(super) fn get(&self, source: &str) -> Option<&BTreeSet<String>> {
         self.sources.get(source)
+    }
+
+    pub(super) fn needs_probe(&self, slot: usize, source: &str) -> bool {
+        self.get(source).map_or(0, BTreeSet::len) != self.images.get(&slot).map_or(0, BTreeMap::len)
+    }
+
+    pub(super) fn image(&self, slot: usize, id: &str) -> Option<(&Rc<str>, &Image)> {
+        self.images.get(&slot)?.get_key_value(id)
+    }
+
+    pub(super) fn images(&self) -> impl Iterator<Item = (usize, &Rc<str>, &Image)> {
+        self.images
+            .iter()
+            .flat_map(|(&slot, rows)| rows.iter().map(move |(id, image)| (slot, id, image)))
     }
 }

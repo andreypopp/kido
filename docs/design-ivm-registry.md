@@ -75,6 +75,11 @@ even when only a key is available. If an image is missing, incompatible
 or too large, read the current row by key in the next snapshot. If key
 coverage is uncertain, rebuild instead. Keep at most 1 MiB of projected
 rows per view and charge them against the registry budget as well.
+Limit the work to stage images across views to an 8 MiB allowance per
+commit. If a dirty input lacks an image, probe only that key for the
+logical input that needs it. Keep the valid images for other keys.
+Charge each view only for the values it retains, not for the wider
+projection that other views need.
 
 Refresh only on demand. Check the snapshot even when all images are
 available. In that case the incremental step needs no source query.
@@ -98,9 +103,9 @@ same snapshot. Do not use this recovery path to hide a storage integrity
 or authorization failure. Keep statement errors separate from failures
 to check the schema or the database identity. Report a busy database or
 an interrupted read as such, including during projection reads. Do not
-send a result before the checked read transaction succeeds. If the read transaction fails after a registry
-operation, invalidate the registry and release a new subscription that
-the caller did not receive. Handle a `WatchError` as a failed operation,
+send a result before the checked read transaction succeeds. If the read
+transaction fails after a registry operation, invalidate the registry.
+Release any new subscription that the caller did not receive. Handle a `WatchError` as a failed operation,
 not a successful transaction with an error as its return value.
 
 ## Delivery
@@ -125,5 +130,6 @@ wire protocol. Check `Registry::plan` for the subscription after each
 refresh before reporting an incremental measurement. `Registry::stats`
 counts shared seeds, refreshes, direct input rows, key probes, SQLite
 queries, recovery seeds and generated resets. Direct inputs include
-known deletions and count each logical slot of a self-join. It also reports the current retained bytes.
-A second subscriber can receive a reset without a second seed.
+known deletions and count each logical slot of a self-join. The registry
+also reports the current retained bytes. A second subscriber can receive
+a reset without a second seed.

@@ -243,6 +243,16 @@ impl Registry {
         }
         let mut available = MAX_RETAINED.saturating_sub(self.stats().retained_bytes);
         let mut work = MAX_STAGE_WORK;
+        let layouts = projected
+            .iter()
+            .filter(|(name, _)| changes.contains_key(*name))
+            .filter_map(|(name, source)| {
+                Some((
+                    name.as_str(),
+                    projected::Layout::new(name, source, &mut work)?,
+                ))
+            })
+            .collect();
         for view in self.views.values_mut() {
             let old = view.state_bytes;
             match &mut view.state {
@@ -256,29 +266,18 @@ impl Registry {
                     dirty,
                     ..
                 } => {
-                    let previous = dirty.images.bytes;
-                    let before = dirty.bytes();
-                    let mut room = available;
-                    let mut staged = dirty.stage(sources, &changes, room).is_some();
-                    if !staged && previous != 0 {
-                        dirty.images = projected::Images::default();
-                        room = room.saturating_add(previous);
-                        let remaining = room.saturating_sub(dirty.bytes().saturating_sub(before));
-                        staged = dirty.stage(sources, &changes, remaining).is_some();
-                    }
-                    if staged {
-                        let added = dirty.bytes().saturating_sub(before);
-                        dirty.images.stage(
-                            &plan.sources,
-                            &changes,
-                            &projected,
-                            room.saturating_sub(added),
-                            &mut work,
-                        );
+                    let before = dirty.retained_bytes();
+                    if dirty.stage(
+                        sources,
+                        &plan.sources,
+                        &changes,
+                        &layouts,
+                        available,
+                        &mut work,
+                    ) {
                         view.state_bytes = old
-                            .saturating_add(added)
-                            .saturating_sub(previous)
-                            .saturating_add(dirty.images.bytes);
+                            .saturating_sub(before)
+                            .saturating_add(dirty.retained_bytes());
                     } else {
                         view.state = State::Recover;
                         view.state_bytes = 0;
@@ -612,7 +611,7 @@ impl State {
     fn is_dirty(&self) -> bool {
         match self {
             Self::Sqlite { dirty, .. } => *dirty,
-            Self::Incremental { dirty, .. } => dirty.bytes() != 0,
+            Self::Incremental { dirty, .. } => dirty.retained_bytes() != 0,
             Self::Recover => true,
         }
     }
@@ -647,8 +646,7 @@ impl State {
                 let bytes = plan
                     .retained_bytes()
                     .saturating_add(labels(columns, sources))
-                    .saturating_add(dirty.bytes())
-                    .saturating_add(dirty.images.bytes);
+                    .saturating_add(dirty.retained_bytes());
                 if let Some(edits) = latest {
                     edits.put.iter().fold(
                         bytes.saturating_add(edits.remove.capacity().saturating_mul(16)),
