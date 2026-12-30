@@ -14,7 +14,7 @@ use crate::storage::{
 };
 
 use super::frame::Output;
-use super::{Failure, Reply, invalid};
+use super::{Failure, Reply, ToolOp, invalid};
 
 const BUDGET: Duration = Duration::from_secs(2);
 
@@ -234,6 +234,34 @@ pub(super) fn execute(
             }
             Ok(buffer)
         }
+        Err(kind) => Output::record(&Reply::Error { sequence, kind }),
+    }
+}
+
+pub(super) fn tool(
+    database: &mut Database,
+    registry: &mut Registry,
+    sequence: NonZeroU64,
+    actor: &Service,
+    op: ToolOp,
+) -> io::Result<Output> {
+    let id = database.id();
+    let behavior = if matches!(&op, ToolOp::Register { .. }) {
+        TransactionBehavior::Immediate
+    } else {
+        TransactionBehavior::Deferred
+    };
+    let result = database.store.checked_transaction(behavior, BUDGET, |tx| {
+        verify(tx, id, Some(actor))?;
+        let deadline = crate::ipc::until(BUDGET).map_err(Rejection::Fatal)?;
+        let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
+            .map_err(verified)?
+            .map_err(Rejection::Job)?;
+        Output::record(&Reply::ToolResult { sequence, outcome })
+            .map_err(|_| Rejection::Job(Failure::Busy))
+    });
+    match finish(registry, result)? {
+        Ok(output) => Ok(output),
         Err(kind) => Output::record(&Reply::Error { sequence, kind }),
     }
 }

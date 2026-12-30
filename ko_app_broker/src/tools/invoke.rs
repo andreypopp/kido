@@ -41,7 +41,7 @@ enum Action {
 
 #[derive(Debug)]
 pub(super) struct Invocations {
-    router: Router<PeerKey, Ticket>,
+    pub(super) router: Router<PeerKey, Ticket>,
     calls: BTreeMap<Ticket, Call>,
 }
 
@@ -114,22 +114,7 @@ impl Tools {
         lease: &Lease,
     ) -> io::Result<()> {
         let key = peer.key.ok_or(io::ErrorKind::InvalidData)?;
-        let discovery = matches!(op, Operation::Search { .. } | Operation::Describe { .. });
-        let router = &mut self.invocations.router;
         let outcome = match op {
-            Operation::Register { tools } => router.register(key, tools).and_then(|()| {
-                let names = router.names(key)?;
-                if let Phase::Live(row) = &mut peer.phase {
-                    row.tools = names;
-                }
-                Ok(Outcome::Registered {})
-            }),
-            Operation::Search { query } => {
-                router.search(&query).map(|tools| Outcome::Found { tools })
-            }
-            Operation::Describe { name } => router
-                .describe(&name)
-                .map(|contract| Outcome::Described { contract }),
             Operation::Call { name, args } => {
                 match self.start_invocation(peer, id.clone(), (name, args), tx.as_ref(), lease) {
                     Ok(()) => return Ok(()),
@@ -142,16 +127,9 @@ impl Tools {
                     }
                 }
             }
-            Operation::Return { .. } => return Err(io::ErrorKind::InvalidData.into()),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
         };
-        let budget = self.output_budget(peer);
-        let reply = invocation_reply(id.clone(), outcome)?;
-        match peer.reply(&reply, budget) {
-            Err(error) if discovery && error.kind() == io::ErrorKind::WouldBlock => {
-                peer.reply(&invocation_reply(id, Err(Error::Busy))?, budget)
-            }
-            result => result,
-        }
+        peer.reply(&invocation_reply(id, outcome)?, self.output_budget(peer))
     }
 
     fn start_invocation(
@@ -561,24 +539,26 @@ impl Tools {
     }
 }
 
+pub(super) fn error_kind(error: Error) -> ErrorKind {
+    match error {
+        Error::Invalid | Error::Provider(FailureKind::InvalidArguments) => ErrorKind::Invalid,
+        Error::Conflict => ErrorKind::Conflict,
+        Error::Busy => ErrorKind::Busy,
+        Error::Unavailable => ErrorKind::Unavailable,
+        Error::Refused => ErrorKind::Refused,
+        Error::Cancelled => ErrorKind::Cancelled,
+        Error::UnknownOutcome
+        | Error::Provider(
+            FailureKind::Failed | FailureKind::InvalidResult | FailureKind::Cancelled,
+        ) => ErrorKind::UnknownOutcome,
+    }
+}
+
 fn invocation_reply(id: RequestId, outcome: Result<Outcome, Error>) -> io::Result<Reply> {
     Ok(match outcome {
         Ok(outcome) => Reply::Invoke { id, outcome },
         Err(error) => {
-            let kind = match error {
-                Error::Invalid | Error::Provider(FailureKind::InvalidArguments) => {
-                    ErrorKind::Invalid
-                }
-                Error::Conflict => ErrorKind::Conflict,
-                Error::Busy => ErrorKind::Busy,
-                Error::Unavailable => ErrorKind::Unavailable,
-                Error::Refused => ErrorKind::Refused,
-                Error::Cancelled => ErrorKind::Cancelled,
-                Error::UnknownOutcome
-                | Error::Provider(
-                    FailureKind::Failed | FailureKind::InvalidResult | FailureKind::Cancelled,
-                ) => ErrorKind::UnknownOutcome,
-            };
+            let kind = error_kind(error);
             Reply::Error {
                 id,
                 kind,

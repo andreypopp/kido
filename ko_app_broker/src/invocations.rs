@@ -7,6 +7,7 @@ use ko_wire::protocol::tools::{
 
 mod catalog;
 use catalog::Catalog;
+pub(crate) use catalog::RegistrationBatch;
 
 const MAX_PEERS: usize = 128;
 const MAX_CALLS: usize = 64;

@@ -13,7 +13,9 @@ use ko_wire::protocol::tools::{
 };
 
 use super::frame::{self, Input, Output};
-use super::{Failure, Reply, Request, TxOp, TxResult, checked_statement, invalid};
+use super::{
+    Failure, Reply, Request, ToolOp, ToolResult, TxOp, TxResult, checked_statement, invalid,
+};
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 const PEERS: usize = 128;
@@ -36,9 +38,9 @@ pub enum Dispatch {
 }
 
 #[derive(Debug)]
-pub struct Completion {
+pub struct Completion<T = Outcome> {
     pub receipt: Receipt,
-    pub result: Result<Outcome, Failure>,
+    pub result: Result<T, Failure>,
 }
 
 #[derive(Debug)]
@@ -53,19 +55,22 @@ struct Job {
 #[derive(Debug)]
 enum JobKind {
     Data(PeerHandle, Expected),
+    Tool(PeerHandle, ToolExpected),
     Tx(TxExpected),
 }
 
-#[derive(Debug)]
-pub(crate) struct TxCompletion {
-    pub(crate) receipt: Receipt,
-    pub(crate) result: Result<TxResult, Failure>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Data,
+    Tool,
+    Tx,
 }
 
 #[derive(Debug)]
 enum Finished {
     Data(Completion),
-    Tx(TxCompletion),
+    Tool(Completion<ToolResult>),
+    Tx(Completion<TxResult>),
 }
 
 #[derive(Debug)]
@@ -186,6 +191,31 @@ impl DataLink {
         self.stage(receipt, JobKind::Data(peer, expected), request, deadline)
     }
 
+    pub(crate) fn submit_tool(
+        &mut self,
+        peer: PeerHandle,
+        op: ToolOp,
+        deadline: Instant,
+    ) -> io::Result<Receipt> {
+        if !self.capacity() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let actor = self.peers.get(&peer).ok_or_else(invalid)?;
+        let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
+        let expected = match &op {
+            ToolOp::Register { .. } => ToolExpected::Register,
+            ToolOp::Search { .. } => ToolExpected::Search,
+            ToolOp::Describe { name } => ToolExpected::Describe(name.clone()),
+        };
+        let request = Request::PrepareTool {
+            sequence: receipt.1,
+            peer: peer.1,
+            actor: actor.clone(),
+            op,
+        };
+        self.stage(receipt, JobKind::Tool(peer, expected), request, deadline)
+    }
+
     pub(crate) fn submit_tx(
         &mut self,
         key: NonZeroU64,
@@ -253,7 +283,7 @@ impl DataLink {
             if let Some(job) = self
                 .active
                 .as_mut()
-                .filter(|job| matches!(job.expected, JobKind::Data(found, _) if found == peer))
+                .filter(|job| matches!(job.expected, JobKind::Data(found, _) | JobKind::Tool(found, _) if found == peer))
             {
                 job.cancelled = true;
             }
@@ -308,25 +338,46 @@ impl DataLink {
     /// Drain all completions after link loss. Never retry an unknown outcome.
     /// The caller must clean up a successful Watch that it cannot deliver.
     pub fn take_completion(&mut self) -> Option<Completion> {
-        match self.take_finished(false)? {
+        match self.take_finished(Kind::Data)? {
             Finished::Data(completion) => Some(completion),
-            Finished::Tx(_) => None,
+            _ => None,
         }
     }
 
-    pub(crate) fn take_tx_completion(&mut self) -> Option<TxCompletion> {
-        match self.take_finished(true)? {
+    pub(crate) fn tool_completion_ready(&self) -> bool {
+        matches!(self.completion, Some(Finished::Tool(_)))
+            || self.failed
+                && self
+                    .active
+                    .as_ref()
+                    .is_some_and(|job| job.kind() == Kind::Tool)
+    }
+
+    pub(crate) fn take_tool_completion(&mut self) -> Option<Completion<ToolResult>> {
+        match self.take_finished(Kind::Tool)? {
+            Finished::Tool(completion) => Some(completion),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn take_tx_completion(&mut self) -> Option<Completion<TxResult>> {
+        match self.take_finished(Kind::Tx)? {
             Finished::Tx(completion) => Some(completion),
-            Finished::Data(_) => None,
+            _ => None,
         }
     }
 
-    fn take_finished(&mut self, tx: bool) -> Option<Finished> {
+    fn take_finished(&mut self, kind: Kind) -> Option<Finished> {
         if self.dispatched.is_some() {
             return None;
         }
         if let Some(completion) = &self.completion {
-            return if matches!(completion, Finished::Tx(_)) == tx {
+            let finished = match completion {
+                Finished::Data(_) => Kind::Data,
+                Finished::Tool(_) => Kind::Tool,
+                Finished::Tx(_) => Kind::Tx,
+            };
+            return if finished == kind {
                 self.completion.take()
             } else {
                 None
@@ -335,9 +386,9 @@ impl DataLink {
         if !self.failed {
             return None;
         }
-        let job = if self.active.as_ref().is_some_and(|job| job.is_tx() == tx) {
+        let job = if self.active.as_ref().is_some_and(|job| job.kind() == kind) {
             self.active.take()?
-        } else if !tx {
+        } else if kind == Kind::Data {
             self.parked.pop_first()?.1
         } else {
             return None;
@@ -505,7 +556,9 @@ impl DataLink {
                 self.parked.insert(job.receipt, job);
                 return Ok(());
             }
-            Reply::Result { sequence, .. } | Reply::TxResult { sequence, .. } => *sequence,
+            Reply::Result { sequence, .. }
+            | Reply::ToolResult { sequence, .. }
+            | Reply::TxResult { sequence, .. } => *sequence,
             Reply::Error {
                 kind: Failure::UnknownOutcome,
                 ..
@@ -535,7 +588,15 @@ impl DataLink {
             (Reply::TxResult { outcome, .. }, JobKind::Tx(expected), State::Sent)
                 if expected.matches(&outcome) =>
             {
-                Finished::Tx(TxCompletion {
+                Finished::Tx(Completion {
+                    receipt,
+                    result: Ok(outcome),
+                })
+            }
+            (Reply::ToolResult { outcome, .. }, JobKind::Tool(_, expected), State::Sent)
+                if expected.matches(&outcome) =>
+            {
+                Finished::Tool(Completion {
                     receipt,
                     result: Ok(outcome),
                 })
@@ -545,7 +606,7 @@ impl DataLink {
                     kind: Failure::Cancelled,
                     ..
                 },
-                JobKind::Tx(_),
+                JobKind::Tx(_) | JobKind::Tool(..),
                 State::Sent,
             ) => {
                 return Err(invalid());
@@ -574,7 +635,15 @@ impl DataLink {
 
 impl Job {
     fn is_tx(&self) -> bool {
-        matches!(self.expected, JobKind::Tx(_))
+        self.kind() == Kind::Tx
+    }
+
+    fn kind(&self) -> Kind {
+        match self.expected {
+            JobKind::Data(..) => Kind::Data,
+            JobKind::Tool(..) => Kind::Tool,
+            JobKind::Tx(_) => Kind::Tx,
+        }
     }
 
     fn is_next(&self) -> bool {
@@ -591,16 +660,37 @@ impl Job {
 
     fn error(&self, error: Failure) -> Finished {
         let receipt = self.receipt;
-        if self.is_tx() {
-            Finished::Tx(TxCompletion {
+        match self.kind() {
+            Kind::Data => Finished::Data(Completion {
                 receipt,
                 result: Err(error),
-            })
-        } else {
-            Finished::Data(Completion {
+            }),
+            Kind::Tool => Finished::Tool(Completion {
                 receipt,
                 result: Err(error),
-            })
+            }),
+            Kind::Tx => Finished::Tx(Completion {
+                receipt,
+                result: Err(error),
+            }),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum ToolExpected {
+    Register,
+    Search,
+    Describe(ko_wire::protocol::tools::ToolName),
+}
+
+impl ToolExpected {
+    fn matches(&self, result: &ToolResult) -> bool {
+        match (self, result) {
+            (Self::Register, ToolResult::Registered {})
+            | (Self::Search, ToolResult::Found { .. }) => true,
+            (Self::Describe(name), ToolResult::Described { contract }) => name == &contract.name,
+            _ => false,
         }
     }
 }

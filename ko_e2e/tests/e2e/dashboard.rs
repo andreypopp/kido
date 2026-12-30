@@ -1437,6 +1437,17 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
     fs::write(&replacement, source.replace("'first';", "'second';")).unwrap();
     fs::rename(replacement, provider).unwrap();
     wait("reload-done");
+    wait("provider-offline");
+    poll("provider connections retired", || {
+        check_errors();
+        dashboard
+            .services()
+            .iter()
+            .all(|row| row["name"] != "provider")
+    });
+    release("probe-reloaded");
+    wait("probe-reloaded-done");
+    release("provider-reconnect");
     let second = rows("second", "connected", "connected");
     for (old, new) in first.iter().zip(&second) {
         assert_eq!(old["id"], new["id"]);

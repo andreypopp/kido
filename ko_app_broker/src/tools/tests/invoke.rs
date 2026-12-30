@@ -57,9 +57,43 @@ fn connected(h: &mut Harness, name: &str, number: u8) -> (UnixStream, Metadata) 
     (peer, meta)
 }
 
-fn register(h: &mut Harness, peer: &UnixStream) {
+fn stage_registration(h: &mut Harness, peer: &UnixStream, n: u32) -> Ticket {
+    use crate::storage::data::ToolOp;
+
     let op = protocol::decode(br#"{"type":"register","tools":[{"name":"run","description":"Run a tool","input":"true","output":"true"}]}"#).unwrap();
-    invoke(peer, 2, op);
+    invoke(peer, n, op);
+    h.until(|tools| tools.peers.iter().any(Peer::data_ready));
+    while h.tools.take_retired().is_some() {}
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    let call = h.tools.take_data(lease).unwrap();
+    let DataOp::Tool(ToolOp::Register { tools }) = call.op else {
+        panic!("expected registration")
+    };
+    h.tools
+        .reserve_tool(call.peer, call.ticket, &tools)
+        .unwrap()
+        .unwrap();
+    call.ticket
+}
+
+fn confirm_registration(h: &mut Harness, ticket: Ticket) {
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    h.tools
+        .complete_tool(
+            ticket,
+            Ok(crate::storage::data::ToolResult::Registered {}),
+            lease,
+        )
+        .unwrap();
+}
+
+fn register(h: &mut Harness, peer: &UnixStream) {
+    let ticket = stage_registration(h, peer, 2);
+    confirm_registration(h, ticket);
     assert_eq!(h.reply(peer), response(2, Outcome::Registered {}));
 }
 
@@ -89,7 +123,7 @@ fn invocation(frame: Reply, actor: &Service) -> InvocationId {
 }
 
 #[test]
-fn registration_lists_before_ready_and_search_selects_ready_replicas() {
+fn registration_lists_before_ready_and_routes_only_to_ready_replicas() {
     let mut h = Harness::new();
     let (a, meta) = connected(&mut h, "a:one.test", 1);
     let (b, _) = connected(&mut h, "a:one.test", 1);
@@ -104,28 +138,9 @@ fn registration_lists_before_ready_and_search_selects_ready_replicas() {
             "a:one.test.run"
         );
     }
-    let search = Operation::Search {
-        query: "RUN".to_owned().try_into().unwrap(),
-    };
-    invoke(&a, 3, search.clone());
-    let Reply::Invoke {
-        outcome: Outcome::Found { tools },
-        ..
-    } = h.reply(&a)
-    else {
-        panic!("expected search result");
-    };
-    assert_eq!(tools.as_ref().len(), 0);
+    call(&a, 3, "a:one.test.run");
+    assert_eq!(h.reply(&a), error(3, ErrorKind::Unavailable));
     ready(&mut h, &b, 3);
-    invoke(&a, 4, search);
-    let Reply::Invoke {
-        outcome: Outcome::Found { tools },
-        ..
-    } = h.reply(&a)
-    else {
-        panic!("expected search result");
-    };
-    assert_eq!(tools.as_ref().len(), 1);
     call(&a, 5, "a:one.test.run");
     let job = invocation(h.reply(&b), &meta.service);
     finish(&a, 6, job.clone());
@@ -143,6 +158,35 @@ fn registration_lists_before_ready_and_search_selects_ready_replicas() {
     );
     finish(&b, 5, job);
     assert_eq!(h.reply(&b), error(5, ErrorKind::Refused));
+}
+
+#[test]
+fn ready_waits_for_durable_registration_and_cancellation_discards_live_names() {
+    let mut h = Harness::new();
+    let (a, _) = connected(&mut h, "a", 1);
+    let (b, _) = connected(&mut h, "b", 2);
+    let ticket = stage_registration(&mut h, &b, 2);
+    send(&b, Request::Ready { id: id(3) });
+    call(&a, 2, "b.run");
+    assert_eq!(h.reply(&a), error(2, ErrorKind::Unavailable));
+    assert!(
+        h.rows()
+            .iter()
+            .all(|row| !row.as_ref().ready && row.as_ref().tools.is_empty())
+    );
+    send(
+        &b,
+        Request::Cancel {
+            id: id(4),
+            target: id(2),
+        },
+    );
+    assert_eq!(h.reply(&b), Reply::CancelAck { id: id(4) });
+    confirm_registration(&mut h, ticket);
+    assert_eq!(h.reply(&b), error(2, ErrorKind::Cancelled));
+    assert_eq!(h.reply(&b), Reply::Ready { id: id(3) });
+    call(&a, 3, "b.run");
+    assert_eq!(h.reply(&a), error(3, ErrorKind::Unavailable));
 }
 
 #[test]

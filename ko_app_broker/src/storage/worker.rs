@@ -762,6 +762,160 @@ mod tests {
         }
     }
 
+    fn execute_tool(
+        link: &mut data::DataLink,
+        peer: data::PeerHandle,
+        op: data::ToolOp,
+    ) -> Result<data::ToolResult, data::Failure> {
+        let end = until(Duration::from_secs(3)).unwrap();
+        let receipt = link.submit_tool(peer, op, end).unwrap();
+        loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            if let Some(completion) = link.take_tool_completion() {
+                assert_eq!(completion.receipt, receipt);
+                return completion.result;
+            }
+            wait_data(link, end);
+        }
+    }
+
+    #[test]
+    fn durable_tool_contracts_survive_reopen_and_conflicts_rollback_the_batch() {
+        use data::{Failure, ToolOp, ToolResult};
+        use wire::invoke::{Definition, Definitions};
+
+        let project = Project::new();
+        let (mut client, stream, worker, database) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected service")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let provider = link.open_peer(service.clone()).unwrap();
+        let definition = |name: &str, description: &str, input: &str, output: &str| Definition {
+            name: name.to_owned().try_into().unwrap(),
+            description: description.to_owned().try_into().unwrap(),
+            input: input.to_owned().try_into().unwrap(),
+            output: output.to_owned().try_into().unwrap(),
+        };
+        let register = |tools: Vec<Definition>| ToolOp::Register {
+            tools: Definitions::try_from(tools).unwrap(),
+        };
+        let describe = |name: &str| ToolOp::Describe {
+            name: name.to_owned().try_into().unwrap(),
+        };
+        let original = r#"{"a":1,"b":2}"#;
+        let reordered = r#"{"b":2,"a":1}"#;
+        let blocker = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(
+            execute_tool(
+                &mut link,
+                provider,
+                register(vec![definition("Run", "old", original, "true")])
+            )
+            .unwrap_err(),
+            Failure::Busy
+        );
+        blocker.execute_batch("ROLLBACK").unwrap();
+        drop(blocker);
+        assert!(matches!(
+            execute_tool(
+                &mut link,
+                provider,
+                register(vec![
+                    definition("Run", "old", original, "true"),
+                    definition("Array", "Ångström", "true", "true")
+                ])
+            )
+            .unwrap(),
+            ToolResult::Registered {}
+        ));
+        assert!(matches!(
+            execute_tool(
+                &mut link,
+                provider,
+                register(vec![definition("Run", "ÅNGSTRÖM", reordered, "true")])
+            )
+            .unwrap(),
+            ToolResult::Registered {}
+        ));
+        for (input, output) in [("false", "true"), (original, "false")] {
+            assert_eq!(
+                execute_tool(
+                    &mut link,
+                    provider,
+                    register(vec![
+                        definition("Fresh", "new", "true", "true"),
+                        definition("Array", "wrong", "true", "true"),
+                        definition("Run", "wrong", input, output),
+                    ])
+                )
+                .unwrap_err(),
+                Failure::Conflict
+            );
+        }
+        let actor = wire::Service {
+            id: "00000000-0000-4000-8000-000000000000"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            ..service.clone()
+        };
+        let unverified = link.open_peer(actor).unwrap();
+        assert_eq!(
+            execute_tool(&mut link, unverified, describe("example.Run")).unwrap_err(),
+            Failure::Refused
+        );
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+        drop(link);
+
+        let (mut client, stream, worker, reopened) = open(&project);
+        assert_eq!(database, reopened);
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let caller = link.open_peer(service).unwrap();
+        let ToolResult::Found { tools } = execute_tool(
+            &mut link,
+            caller,
+            ToolOp::Search {
+                query: "ångstrÖm".to_owned().try_into().unwrap(),
+            },
+        )
+        .unwrap() else {
+            panic!("expected summaries")
+        };
+        assert_eq!(
+            tools
+                .as_ref()
+                .iter()
+                .map(|tool| (
+                    tool.name.as_ref().as_str(),
+                    tool.description.as_ref().as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![("example.Array", "Ångström"), ("example.Run", "ÅNGSTRÖM")]
+        );
+        let ToolResult::Described { contract } =
+            execute_tool(&mut link, caller, describe("example.Run")).unwrap()
+        else {
+            panic!("expected a contract")
+        };
+        assert_eq!(contract.input.as_ref(), original);
+        assert_eq!(contract.output.as_ref(), "true");
+        assert_eq!(
+            execute_tool(&mut link, caller, describe("example.Fresh")).unwrap_err(),
+            Failure::Unavailable
+        );
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+    }
+
     #[test]
     fn transaction_projects_dated_todo_to_calendar_only_on_commit() {
         use data::{Dispatch, Failure, TxOp, TxResult};

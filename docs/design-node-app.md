@@ -583,10 +583,11 @@ Import `tool` and the schema builders from `ko:app/tools`. Register
 handlers with `service.register(tools)` before calling `service.ready()`.
 Use `service.search()`, `service.describe(name)`, `service.call(name, args)`
 or `service.client<T>(serviceName)` to use another service's tools. A
-caller does not need to announce readiness to make a call. A handler can
-use these methods on its context to call another service. The new call
-uses the handler's service identity. See “Service tool definitions and
-calls” below.
+caller does not need to announce readiness to make a call. Search and
+description include tools whose providers are offline. A call needs a
+ready provider. A handler can use these methods on its context to call
+another service. The new call uses the handler's service identity.
+See “Service tool definitions and calls” below.
 
 `webview/app/tools/socket.ts` keeps the handshake, enrollment and
 authentication in sequence. The handshake deadline includes the time
@@ -1511,7 +1512,8 @@ After a complete write it must read the result, even if the peer left.
 The worker has ten seconds to complete the exchange. A missing or
 incorrect reply stops the dashboard, not only the peer.
 
-Descriptor 5 is for service data, not for catalog requests. After the
+Descriptor 5 carries service data, tool registration and tool discovery.
+Enrollment and authentication use the control connection. After the
 open reply, the supervisor can take the `storage::data::DataLink` once.
 Keep it open through shutdown, even if no service uses it. The storage
 link keeps an endpoint that the supervisor did not take.
@@ -1664,9 +1666,10 @@ confirm closure, keep the slot reserved and stop the broker.
 ## Live service tool routing
 
 `ko_app_broker/src/invocations.rs` defines the in-memory router for
-one session. This stage does not store contracts on disk. A call can
-inherit a transaction from its caller. A successful return does not
-imply a commit. The router does not open SQLite or own a listener.
+one session. Storage owns the tool contracts. The router owns the
+live providers. A call can inherit a transaction from its caller.
+A successful return does not imply a commit. The router does not
+open SQLite or own a listener.
 
 The transport supplies a different internal key for each authenticated
 connection and a different ticket for each request. Do not use a file
@@ -1674,18 +1677,18 @@ descriptor, a service ID or an ID from a client as a key. Bind the
 verified service to the connection once. A caller need not be ready to
 provide tools.
 
-A provider can add batches before it signals readiness. Check the
-entire batch before changing the registry. A tool cannot replace an
-earlier definition on the same connection. Replicas must have the same
-service identity and equivalent input and output schemas, even before
-they become ready. Descriptions can differ. The dashboard can list
-names before readiness. Only ready providers participate in search,
-description and calls. Use the description from the ready replica
-with the lowest connection key. Apply Rust's Unicode lowercase
-conversion to the query, full name and description. Search for the
-literal query substring in either field. An empty query matches all
-tools. When the last provider of a tool leaves, the router forgets its
-contract.
+A provider can register batches before it signals readiness. It cannot
+replace an earlier definition on the same connection. Check the live
+limits before dispatch. Add the handlers to the connection only after
+storage confirms the whole batch and the connection still has access.
+The dashboard can list these names before readiness. When a provider
+leaves, remove its handlers, not the contracts in the database.
+
+Search and description use the stored contracts, even if a provider
+has not signalled readiness or all providers have left. Apply Rust's
+Unicode lowercase conversion to the query, full name and description.
+Search for the literal query substring in either field. An empty query
+matches all tools. Return the matches in order of full name.
 
 Reserve one ready provider per call. Rotate among replicas and skip a
 full provider only during reservation. If none are ready, the tool is
@@ -1980,7 +1983,25 @@ in one transaction. On first enrollment, the title defaults to the
 service name and the description to empty text. Later, an omitted
 value keeps its stored value. Explicit empty text clears it. The
 result includes the effective metadata for use by live connections.
-Readiness, tools and connection identities do not persist here.
+Readiness, handlers and connection identities do not persist.
+
+### Tool contracts
+
+`ko_app_broker/src/storage/catalog/tools.rs` stores each tool contract
+under its full name. The service name and the permanent service ID
+must both match the enrolled owner. Storage checks the private table
+definition and its contents when the database opens. Service SQL cannot read or change the table.
+
+One registration batch uses one transaction. A new tool adds a
+contract. An existing tool must have equivalent input and output
+schemas. `SchemaText::equivalent` in
+`ko_wire/src/protocol/tools/invoke.rs` compares them without relying
+on object key order. The latest successful registration supplies the
+description. A conflict rolls back the entire batch, including any
+new contracts and description changes. A lost reply is not evidence
+that the transaction failed. The broker does not replay the batch.
+If the connection closes after dispatch, the contract can persist
+without a live handler.
 
 ## Service SQL in storage
 
