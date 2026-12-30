@@ -5,6 +5,8 @@ use super::{Batch, Error, next_count};
 
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod index_bench;
 
 /// The state of a side, relative to the step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +103,7 @@ fn product(left: impl Into<i128>, right: impl Into<i128>) -> Result<i128, Error>
 
 /// Reads one key. `own` is the change of this side for the key, if the other
 /// side also changes it: the rows of `own` show if the state misses the step.
-fn read_side<K, R: Ord, E: From<Error>>(
+pub(super) fn read_side<K, R: Ord, E: From<Error>>(
     side: &mut impl JoinSide<K, R, E>,
     key: &K,
     own: Option<&BTreeMap<&R, i64>>,
