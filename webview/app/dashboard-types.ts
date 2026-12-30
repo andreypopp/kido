@@ -2,7 +2,8 @@ export type DashboardApp = { kind: "file" | "directory"; id: string; name: strin
 export type DashboardService = {
   kind: "connected" | "ready"; key: string; id?: string; name: string;
   title?: string; description?: string; connectedAt: number; tools: readonly string[];
-} | { kind: "failed"; path: string; error: string };
+} | { kind: "failed"; path: string; error: string; stack?: string }
+  | { kind: "starting"; path: string; step: string };
 
 export type DashboardSnapshot = {
   project: string;

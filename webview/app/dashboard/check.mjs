@@ -74,6 +74,15 @@ try {
     await failed.click();
     await verify(inspector).toContainText('Cannot find module');
     await shot(`services-failed-520-${dark ? 'dark' : 'light'}`);
+    await update('stacked');
+    await verify(page.locator('.totals')).toHaveText('1 connection · 1 ready · 2 tools · 1 failed');
+    await page.getByRole('button', { name: 'todo.ts Failed' }).click();
+    await verify(inspector.locator('.stack')).toContainText('.koapp/services/todo.ts:42:19');
+    await shot(`services-stack-520-${dark ? 'dark' : 'light'}`);
+    await page.getByRole('button', { name: 'mail.ts Starting' }).click();
+    await verify(inspector).toContainText('Define table "Message" and its indexes');
+    await shot(`services-starting-520-${dark ? 'dark' : 'light'}`);
+    await update('initial');
     await todo.click();
     await back.click();
     await verify(services).toBeFocused();
@@ -302,7 +311,7 @@ try {
   await page.keyboard.press('Tab');
   await verify(inspector).toBeFocused();
   await page.keyboard.press('End');
-  await verify.poll(() => inspector.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await verify.poll(() => inspector.evaluate(node => Math.abs(node.scrollHeight - node.scrollTop - node.clientHeight))).toBeLessThanOrEqual(1);
   await shot('services-inspector-keyboard-scroll');
   const inspectorTop = await inspector.evaluate(node => node.scrollTop);
   await update('longerFailures');

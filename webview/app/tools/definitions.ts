@@ -29,7 +29,7 @@ export interface Operations {
   search(query?: string, options?: Options): Promise<readonly ToolSummary[]>;
   describe(name: ToolName, options?: Options): Promise<Contract>;
   call(name: ToolName, args: JsonObject, options?: Options): Promise<Json>;
-  client<T extends TypedClient>(service: string): T;
+  client<S extends ServiceDefinition | Tools>(name: NameOf<S>): ClientOf<S>;
 }
 
 export interface CallContext extends Operations, TransactionContext {
@@ -57,16 +57,20 @@ export type CheckedTools<T extends Tools> = {
   [K in keyof T]: Tool<T[K]["input"], T[K]["output"]>;
 };
 
-type Keys<T> = T extends unknown ? keyof T : never;
-declare const clientType: unique symbol;
-interface TypedClient {
-  readonly [clientType]: true;
+declare const definition: unique symbol;
+export interface ServiceDefinition<N extends string = string, T extends Tools = Tools> {
+  readonly [definition]: { readonly name: N; readonly tools: T };
 }
 
-export type ClientOf<T extends Tools> = TypedClient & {
-  readonly [K in keyof T]: (
-    ...args: Keys<Static<T[K]["input"]>> extends never ? [] : [args: Static<T[K]["input"]>]
-  ) => Promise<Result<T[K]["output"]>>;
+type Keys<T> = T extends unknown ? keyof T : never;
+type ToolsOf<S> = S extends { readonly [definition]: { readonly tools: infer T extends Tools } } ? T
+  : S extends Tools ? S : never;
+type NameOf<S> = S extends { readonly [definition]: { readonly name: infer N extends string } } ? N : string;
+
+export type ClientOf<S extends ServiceDefinition | Tools> = {
+  readonly [K in keyof ToolsOf<S>]: (
+    ...args: Keys<Static<ToolsOf<S>[K]["input"]>> extends never ? [] : [args: Static<ToolsOf<S>[K]["input"]>]
+  ) => Promise<Result<ToolsOf<S>[K]["output"]>>;
 };
 
 type Handler = {

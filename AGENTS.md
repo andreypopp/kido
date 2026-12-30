@@ -102,11 +102,14 @@ delegates as its brief says and does not write code.
   code or your shell. A build or test run that can take more than 10
   seconds runs through `async_bash` under `scripts/quiet-limit 60 --
   <command>`, which ends the command and exits 124 when it prints
-  nothing for 60 seconds. The one exception is the cold GhosttyKit
-  build, `app/scripts/build-ghosttykit.sh`, which runs under
-  `scripts/quiet-limit 600` because it does not print progress. Read
-  the run's log while it runs, and stop it with `stop_async_bash`
-  when it is stuck. While a background run works, end your turn; do
+  nothing for 60 seconds. Two builds do not print progress and have a
+  longer limit: the cold GhosttyKit build,
+  `app/scripts/build-ghosttykit.sh`, runs under
+  `scripts/quiet-limit 600`, and the compile step of the
+  `ko_app_broker` tests, `cargo test -p ko_app_broker --no-run`, runs
+  under `scripts/quiet-limit 120`. Run those tests after it, under the
+  usual limit. Read the run's log while it runs, and stop it with
+  `stop_async_bash` when it is stuck. While a background run works, end your turn; do
   not block on `sleep`. Continue when its notice arrives.
 - **No signal to a pid from untrusted input.** No code, test, fuzzer
   or script gives a pid from fuzzed, synthetic or untrusted input to

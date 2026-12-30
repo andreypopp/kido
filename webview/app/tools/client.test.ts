@@ -11,7 +11,7 @@ import { serviceHost } from "../dashboard-services/host.ts";
 import { authorize } from "../dashboard-trust.ts";
 import { hostTools, servicePort } from "./client.ts";
 import type { DataResult, Definition } from "./data-wire.ts";
-import { id, newId, obj, str, tool, type ClientOf } from "./definitions.ts";
+import { id, newId, obj, str, tool } from "./definitions.ts";
 import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerFrame, type ServerHello } from "./wire.ts";
 
 const identity = { id: "00000000-0000-4000-8000-000000000001", name: "example" };
@@ -116,7 +116,8 @@ async function fixture(t: TestContext) {
   return { root, stateHome, broker, controller, scope, peers, disposers };
 }
 
-const connect = (tools: ReturnType<typeof hostTools>) => tools.enrollAndConnect(identity.name);
+const reported = { onSecret() {} };
+const connect = (tools: ReturnType<typeof hostTools>) => tools.connect(identity.name, reported);
 
 function blockNextWrite(t: TestContext) {
   const write = Socket.prototype.write;
@@ -158,7 +159,7 @@ test("enroll, authenticate, explicitly ready and list; restart on a different so
     [f.peers[0].connection, "f".repeat(32)].map(connection => ({ connection, id: identity.id, connectedAt, ready: false })));
   await initial.ready();
   assert.equal((await initial.listServices())[0].ready, true);
-  const other = await tools.enrollAndConnect(identity.name, { title: "", description: "" });
+  const other = await tools.connect(identity.name, { ...reported, title: "", description: "" });
   assert.deepEqual(other.identity, identity);
   assert.notEqual((await other.listServices())[0].connection, before[0].connection);
   assert.deepEqual(b.frames[0].map(frame => frame.type), ["host_hello", "enroll", "auth", "list_services", "ready", "list_services"]);
@@ -260,7 +261,7 @@ test("abort of a completed acquisition or a new operation does not close the ser
   const f = await fixture(t);
   const b = await f.broker();
   const caller = new AbortController();
-  const service = await b.tools().enrollAndConnect(identity.name, { signal: caller.signal });
+  const service = await b.tools().connect(identity.name, { ...reported, signal: caller.signal });
   caller.abort(peerSecret);
   await assert.rejects(service.listServices({ signal: caller.signal }), /^Error: Service operation cancelled\.$/);
   await service.ready();
@@ -275,7 +276,7 @@ test("caller and scope abort close pending handshakes without cancel frames", as
   const callerHello = Promise.withResolvers<void>();
   const callerBroker = await f.broker({ hello() { callerHello.resolve(); } });
   const stopped = new AbortController();
-  const aborted = assert.rejects(callerBroker.tools().enrollAndConnect(identity.name, { signal: stopped.signal }),
+  const aborted = assert.rejects(callerBroker.tools().connect(identity.name, { ...reported, signal: stopped.signal }),
     /^Error: Service connection closed\.$/);
   await callerHello.promise;
   stopped.abort(peerSecret);
@@ -586,7 +587,7 @@ test("invalid JS signals do not open a socket or reserve a request", async t => 
   const b = await f.broker();
   const tools = b.tools();
   const signal = {} as AbortSignal;
-  await assert.rejects(tools.enrollAndConnect(identity.name, { signal }), /^Error: Invalid service abort signal\.$/);
+  await assert.rejects(tools.connect(identity.name, { ...reported, signal }), /^Error: Invalid service abort signal\.$/);
   const service = await connect(tools);
   await assert.rejects(service.listServices({ signal }), /^Error: Invalid service abort signal\.$/);
   await service.ready();
@@ -652,19 +653,15 @@ test("scope disposal waits for a started credential write after the socket close
   } finally { release.resolve(); }
 });
 
-test("serviceHost disposes a real client connection when main fails", async t => {
+test("serviceHost disposes a real client connection when start() fails", async t => {
   const f = await fixture(t);
   const b = await f.broker();
   const root = join(f.root, "project");
   const directory = join(root, ".koapp", "services");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "fail.ts"), `
-    import { enrollAndConnect } from "ko:app/tools";
-    export async function main() {
-      const service = await enrollAndConnect("example");
-      await service.ready();
-      throw new Error("Startup failed after ready.");
-    }
+    import { service } from "ko:app/tools";
+    export default service("example", { start() { throw new Error("Startup failed."); } });
   `);
   const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
     ask: async () => "once", handoff: async () => {} });
@@ -672,12 +669,13 @@ test("serviceHost disposes a real client connection when main fails", async t =>
   let failures: string[] = [];
   const host = serviceHost(project, {
     tools: scope => hostTools(b.binding, scope),
-    report(value) { failures = value.map(item => item.error); },
+    report(value) { failures = value.map(row => row.kind === "failed" ? row.error : row.step); },
   });
   try {
     await host.scan();
-    assert.deepEqual(failures, ["Startup failed after ready."]);
-    assert.deepEqual(b.frames[0].map(frame => frame.type), ["host_hello", "enroll", "auth", "ready"]);
+    await host.idle();
+    assert.deepEqual(failures, ["start(): Startup failed."]);
+    assert.deepEqual(b.frames[0].map(frame => frame.type), ["host_hello", "enroll", "auth"]);
     await f.peers[0].closed;
   } finally { await host.close(); }
 });
@@ -710,7 +708,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     }
   } });
   const hosted = b.tools();
-  assert.deepEqual([hosted.id, hosted.newId], [id, newId]);
+  assert.deepEqual([hosted.module.id, hosted.module.newId], [id, newId]);
   const service = await connect(hosted);
   assert.deepEqual(Object.keys(service).filter(key => ["define", "execute", "executeBatch", "watch", "data"].includes(key)).sort(),
     ["define", "execute", "executeBatch", "watch"]);
@@ -814,35 +812,31 @@ test("compiled service routes coalesced and idle invokes, nested calls, and data
   const directory = join(root, ".koapp", "services");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "todo.ts"), `
-    import { enrollAndConnect, tool, obj, opt, nullable, str } from "ko:app/tools";
-    export async function main() {
-      const service = await enrollAndConnect("example");
-      const title = str({ minLength: 1 });
-      const time = str({ format: "date-time" });
-      await service.register({
+    import { service, tool, obj, opt, nullable, str } from "ko:app/tools";
+    let self;
+    const title = str({ minLength: 1 });
+    const time = str({ format: "date-time" });
+    export default service("example", { start(started) { self = started; }, tools: {
         add: tool({ description: "Add a todo and schedule its due date.",
           input: obj({ title, dueTo: opt(nullable(time)) }), output: nullable(str()),
           async run({ title, dueTo }, ctx) {
-            await service.listServices();
+            await self.listServices();
             const event = dueTo ? await ctx.client("example").schedule({ title, startsAt: dueTo }) : null;
-            await service.execute("INSERT INTO todo (title) VALUES (?)", [title]);
+            await self.execute("INSERT INTO todo (title) VALUES (?)", [title]);
             return event;
           } }),
         schedule: tool({ description: "Schedule an event.", input: obj({ title, startsAt: time }), output: str(),
           async run(_, ctx) { return ctx.caller.id; } }),
         wait: tool({ description: "Wait on a nested call.", input: obj({}), output: str(),
           async run(_, ctx) { return await ctx.call("example.wait", {}); } }),
-      });
-      await service.ready();
-      return service;
-    }
+    } });
   `);
   const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
     ask: async () => "once", handoff: async () => {} });
   assert.equal(project.type, "approved");
   const host = serviceHost(project, {
     tools: scope => hostTools(b.binding, scope),
-    report(value) { assert.deepEqual(value.map(item => item.error), []); },
+    report(value) { assert.deepEqual(value.filter(row => row.kind === "failed"), []); },
   });
   try {
     await host.scan();
@@ -970,7 +964,7 @@ test("eight Returns drain independently of full ordinary and watch cleanup slots
   } });
   const tools = b.tools();
   const service = await connect(tools);
-  await service.register({ echo: tools.tool({ description: "Echo.", input: tools.obj({}), output: tools.str(),
+  await service.register({ echo: tools.module.tool({ description: "Echo.", input: tools.module.obj({}), output: tools.module.str(),
     async run() {
       if (++runs === 10) replacementRan.resolve();
       return "ok";
@@ -1071,7 +1065,7 @@ test("invocation protocol faults and uncertain registration close only their soc
     }
     const service = await connect(tools);
     const peer = f.peers.at(-1)!;
-    const echo = tools.tool({ description: "Echo.", input: tools.obj({}), output: tools.str(),
+    const echo = tools.module.tool({ description: "Echo.", input: tools.module.obj({}), output: tools.module.str(),
       async run() { return "ok"; } });
     if (fault === "before ready") peer.send({ type: "event", event: {
       type: "invoke", invocation: "b".repeat(32), caller: identity, name: "echo", args: "{}",
@@ -1187,7 +1181,8 @@ test("aborted Watch waits for Reset and the SDK requires an independent Unwatch 
     caller.abort();
     const cancelId = await cancelled.promise;
     assert.equal(settled, false);
-    const closing = disposition === "success" ? watch.close() : assert.rejects(watch.close(), /cleanup failed/);
+    // A bad reply ends the connection, and a watch ends with its connection.
+    const closing = watch.close();
     const peer = f.peers.at(-2)!;
     peer.send({ type: "cancel_ack", id: cancelId });
     peer.send({ type: "data", id: original, outcome: watchReset() });
@@ -1489,7 +1484,7 @@ test("transaction scopes Execute and Call, forwards a child frame, and keeps a l
   await service.ready();
   const result = await service.transact(async tx => {
     await tx.execute("SELECT 1", [], { signal: execute.signal });
-    return await tx.client<ClientOf<typeof tools>>("example").child();
+    return await tx.client<typeof tools>("example").child();
   }, { signal: caller.signal });
   assert.equal(result, "ok");
   await service.listServices();
@@ -1880,7 +1875,7 @@ test("discovery and a called tool pass a window full of writes which wait for th
   } });
   const tools = b.tools();
   const service = await connect(tools);
-  await service.register({ echo: tools.tool({ description: "Echo.", input: tools.obj({}), output: tools.str(),
+  await service.register({ echo: tools.module.tool({ description: "Echo.", input: tools.module.obj({}), output: tools.module.str(),
     async run(_args, ctx) {
       await Promise.all(Array.from({ length: 10 }, () => ctx.execute("child")));
       return "ok";
@@ -2033,4 +2028,60 @@ test("a commit waits for a statement which unawaited code starts after an earlie
   await assert.rejects(chain("bad"), { kind: "conflict" });
   await service.listServices();
   assert.deepEqual(fake.sent, ["begin", "a", "bad", "rollback"]);
+});
+
+test("a service whose cleanup closes a watch starts again after an edit and after a dropped connection", { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type !== "data") return false;
+    const { id } = frame;
+    if (frame.op.type === "watch") peer.send({ type: "data", id, outcome: watchReset() });
+    else if (frame.op.type === "unwatch") peer.send({ type: "data", id, outcome: { type: "unwatched", watch: frame.op.watch } });
+    return true;
+  } });
+  const root = join(f.root, "project");
+  const directory = join(root, ".koapp", "services");
+  mkdirSync(directory, { recursive: true });
+  const source = (title: string) => `
+    import { service } from "ko:app/tools";
+    export default service("example", { title: "${title}", async start(self) {
+      const watch = self.watch("SELECT 42");
+      await watch[Symbol.asyncIterator]().next();
+      return () => watch.close();
+    } });
+  `;
+  const path = join(directory, "watch.ts");
+  writeFileSync(path, source("first"));
+  const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
+    ask: async () => "once", handoff: async () => {} });
+  assert.equal(project.type, "approved");
+  let failures: string[] = [];
+  let time = 0;
+  const lost = Promise.withResolvers<void>();
+  const host = serviceHost(project, {
+    tools: scope => hostTools(b.binding, scope),
+    now: () => time,
+    report(value) {
+      failures = value.map(row => row.kind === "failed" ? row.error : row.step);
+      if (failures[0]?.startsWith("Connection lost")) lost.resolve();
+    },
+  });
+  const ready = () => b.frames.filter(frames => frames.some(frame => frame.type === "ready")).length;
+  const started = async () => { await host.scan(); await host.idle(); };
+  try {
+    await started();
+    assert.equal(ready(), 1);
+    writeFileSync(path, source("second"));
+    await started();
+    assert.deepEqual(failures, []);
+    assert.equal(ready(), 2);
+    f.peers.at(-1)!.socket.destroy();
+    await lost.promise;
+    await host.idle();
+    assert.deepEqual(failures, ["Connection lost: Service broker disconnected. The service starts again."]);
+    time += 1000;
+    await started();
+    assert.deepEqual(failures, []);
+    assert.equal(ready(), 3);
+  } finally { await host.close(); }
 });

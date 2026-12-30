@@ -38,8 +38,8 @@ test("page tools builds only the consumer API and checks types from real service
   await Promise.all(["todo.ts", "calendar.ts"].map(file => cp(join(serviceFixtures, file), join(dir, file))));
   const input = { root: dir, entry: page, runtime: "source", dir: join(dir, "slot"), pageOnly: true, inputs: new Set<string>() } as const;
   const source = `import { client, execute } from 'ko:app/tools';
-import type { TodoClient } from './todo.ts';
-const todo = client<TodoClient>('todo');
+import type service from './todo.ts';
+const todo = client<typeof service>('todo');
 document.onclick = () => { void todo.add({ title: 'test' }); void execute('SELECT 1'); };
 `;
   await writeFile(page, source);
@@ -49,7 +49,7 @@ document.onclick = () => { void todo.add({ title: 'test' }); void execute('SELEC
   const identity = (code: string) => /page:[a-f0-9]{64}/.exec(code)?.[0];
   const name = identity(graph.code);
   assert.ok(name);
-  assert.doesNotMatch(graph.script, /KO_PANE_TOKEN|enrollAndConnect|Add a todo item/);
+  assert.doesNotMatch(graph.script, /KO_PANE_TOKEN|todo\.Todo|Add a todo item/);
   assert.deepEqual(await checkApp(input, graph), []);
   await writeFile(page, source.replace("title: 'test'", "title: 42"));
   const rebuilt = await buildApp(input);
@@ -57,8 +57,8 @@ document.onclick = () => { void todo.add({ title: 'test' }); void execute('SELEC
   const wrong = await checkApp(input, rebuilt);
   assert.ok(wrong.some(item => item.location.includes("page.ts") && item.message.includes("not assignable to type 'string'")), JSON.stringify(wrong));
 
-  await writeFile(page, `import type { TodoClient } from './todo.ts'; import type { Options } from 'ko:app/tools';
-export type Inputs = [TodoClient, Options]; document.body.textContent = 'type only';`);
+  await writeFile(page, `import type service from './todo.ts'; import type { ClientOf, Options } from 'ko:app/tools';
+export type Inputs = [ClientOf<typeof service>, Options]; document.body.textContent = 'type only';`);
   const typesOnly = await buildApp(input);
   assert.equal(typesOnly.pageTools, false);
   assert.equal(identity(typesOnly.code), undefined);

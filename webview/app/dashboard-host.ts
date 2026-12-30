@@ -12,6 +12,7 @@ import type { DashboardSnapshot } from "./dashboard-types.ts";
 import { renderDashboard } from "./dashboard/document.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
 import { isServiceRow } from "./tools/wire.ts";
+import { errorBytes, stackBytes, stackLines } from "./dashboard-services/errors.ts";
 
 type NewWindow = components["schemas"]["NewWindow"];
 type Placement = components["schemas"]["Placement"];
@@ -49,6 +50,18 @@ function init(value: unknown): value is Init {
     && directory(project) && (external === undefined || record(external) && fields(external, "root", "device", "inode") && directory(external));
 }
 
+const controls = /[\p{Cc}\p{Cf}]/u;
+
+export function isErrorLine(value: unknown): value is string {
+  return typeof value === "string" && !!value && value.isWellFormed() && !controls.test(value)
+    && Buffer.byteLength(value) <= errorBytes;
+}
+
+export function isStack(value: unknown): value is string {
+  return typeof value === "string" && !!value && value.isWellFormed() && !controls.test(value.replaceAll("\n", ""))
+    && value.split("\n").length <= stackLines && Buffer.byteLength(value) <= stackBytes;
+}
+
 function serviceSnapshot(value: Record<string, unknown>): Services | undefined {
   const directory = ".koapp/services";
   if (value.type === "services_unavailable" && fields(value, "type")) {
@@ -63,15 +76,19 @@ function serviceSnapshot(value: Record<string, unknown>): Services | undefined {
     title: row.title, description: row.description, connectedAt: Date.parse(row.connected_at), tools: row.tools,
   }));
   for (const failure of value.failures) {
-    if (!record(failure) || !fields(failure, "kind", "path", "error") || failure.kind !== "failed"
-      || typeof failure.path !== "string" || !failure.path.isWellFormed() || /[\p{Cc}\p{Cf}]/u.test(failure.path)
-      || typeof failure.error !== "string" || !failure.error || Buffer.byteLength(failure.error) > 1024
-      || !failure.error.isWellFormed() || /[\p{Cc}\p{Cf}]/u.test(failure.error)) return;
+    if (!record(failure) || typeof failure.path !== "string" || !failure.path.isWellFormed() || controls.test(failure.path)) return;
     if (failure.path !== directory) {
       const name = failure.path.slice(directory.length + 1);
       if (!failure.path.startsWith(`${directory}/`) || !name || name === "." || name === ".." || name.length > 512 || name.includes("/")) return;
     }
-    rows.push({ kind: "failed", path: failure.path, error: failure.error });
+    const { path, stack } = failure;
+    if (failure.kind === "starting" && fields(failure, "kind", "path", "step") && isErrorLine(failure.step)) {
+      rows.push({ kind: "starting", path, step: failure.step });
+    } else if (failure.kind === "failed" && isErrorLine(failure.error)
+      && fields(failure, "kind", "path", "error", ...(stack === undefined ? [] : ["stack"]))
+      && (stack === undefined || isStack(stack))) {
+      rows.push({ kind: "failed", path, error: failure.error, ...(stack !== undefined && { stack: stack as string }) });
+    } else return;
   }
   if (Buffer.byteLength(JSON.stringify({ type: "report", failures: value.failures })) + 1 > limit) return;
   return { kind: "live", rows };

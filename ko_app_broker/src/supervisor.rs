@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::admission::{self, Grant, Programs, Target};
 use crate::ipc::{RECORD_LIMIT, append_record, limited_record, record, until};
 use crate::lease::Lease;
-use crate::services::Failure;
+use crate::services::Notice;
 use crate::storage::worker::{self, Dispatch, Link, Progress, Stopped};
 use crate::tools::{Ticket, Tools};
 
@@ -58,7 +58,7 @@ enum Reply<'a> {
     },
     Services {
         rows: Vec<ServiceRow>,
-        failures: &'a [Failure],
+        failures: &'a [Notice],
     },
     ServicesUnavailable {},
     Opened {
@@ -91,7 +91,7 @@ impl std::fmt::Display for HostEof {
 
 impl std::error::Error for HostEof {}
 
-fn service_record(rows: Vec<ServiceRow>, failures: &[Failure]) -> io::Result<Queue> {
+fn service_record(rows: Vec<ServiceRow>, failures: &[Notice]) -> io::Result<Queue> {
     match limited_record(&Reply::Services { rows, failures }, SERVICES_LIMIT)? {
         Some(record) => Ok(record),
         None => record(&Reply::ServicesUnavailable {}),

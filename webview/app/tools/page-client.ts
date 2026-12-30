@@ -9,7 +9,7 @@ import { isTxOutcome } from "./transaction-wire.ts";
 import { transactionClient, type TransactionContext } from "./transactions.ts";
 
 export { DataWatchError, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
-export type { ClientOf, Contract, Json, JsonObject, Options, ToolName, ToolSummary } from "./definitions.ts";
+export type { ClientOf, Contract, Json, JsonObject, Options, ServiceDefinition, ToolName, ToolSummary } from "./definitions.ts";
 export type { TransactOptions, Transaction } from "./transactions.ts";
 export { newId } from "../row-id.ts";
 

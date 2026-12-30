@@ -5,9 +5,24 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { authorize } from "../dashboard-trust.ts";
-import { serviceHost } from "./host.ts";
+import { tool } from "../tools/definitions.ts";
+import { service } from "../tools/service.ts";
+import { serviceHost, type Row } from "./host.ts";
 
 type Edge = Parameters<typeof serviceHost>[1];
+type Connect = ReturnType<Edge["tools"]>["connect"];
+type Scope = Parameters<Edge["tools"]>[0];
+type Options = Partial<Omit<Edge, "tools" | "report">> & {
+  connect?: (name: string, scope: Scope, options: Parameters<Connect>[1]) => object | Promise<object>;
+};
+
+function fakeService(over: object = {}) {
+  return {
+    signal: new AbortController().signal, define: async () => {}, register: async () => {}, ready: async () => {}, ...over,
+  };
+}
+
+const failed = (rows: readonly Row[]) => rows.map(row => row.kind === "failed" ? row.error : row.step);
 
 async function fixture(t: TestContext, external = false) {
   const scratch = mkdtempSync(join(realpathSync(tmpdir()), "koapp-services-"));
@@ -24,17 +39,25 @@ async function fixture(t: TestContext, external = false) {
   });
   assert(project.type === "approved");
   const approved = project;
-  let failures: Parameters<Edge["report"]>[0] = [];
-  let reports = 0;
-  function host(tools: Edge["tools"], timeoutMs = 30_000) {
-    const host = serviceHost(approved, { tools, timeoutMs, report(value) { failures = value; ++reports; } });
-    t.after(host.close);
-    return host;
+  let rows: readonly Row[] = [];
+  function host(module: (scope: Scope) => object, { connect = () => fakeService(), ...options }: Options = {}) {
+    const made = serviceHost(approved, {
+      timeoutMs: 30_000, ...options,
+      tools: scope => ({
+        module: { service, tool, ...module(scope) },
+        connect: async (name, given) => await connect(name, scope, given) as Awaited<ReturnType<Connect>>,
+      }),
+      report(value) { rows = value; },
+    });
+    t.after(made.close);
+    // A start goes on after its scan.
+    return { ...made, started: async () => { await made.scan(); await made.idle(); } };
   }
-  return { root, dir, outside, host, failures: () => failures, reports: () => reports };
+  return { root, dir, outside, host, failures: () => rows };
 }
 
-const record = 'import { record } from "ko:app/tools";';
+const record = 'import { record, service } from "ko:app/tools";';
+const starting = (body: string, name = "main") => `export default service(${JSON.stringify(name)}, { start() { ${body} } });`;
 
 function replace(path: string, text: string) {
   writeFileSync(`${path}.new`, text);
@@ -45,22 +68,20 @@ test("isolated services collaborate through an injected SDK and close before rep
   const f = await fixture(t);
   const events: string[] = [];
   const calendarStarted = Promise.withResolvers<() => string>();
-  const host = f.host(({ onDispose }) => ({
-    record: (event: string) => events.push(event),
-    async enrollAndConnect(name: string, metadata: { title: string; description: string }) {
-      assert.deepEqual({ ...metadata }, name === "notes" ? { title: "Notes", description: "Keep notes." } : {
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+    connect(name, { onDispose }, { title, description }) {
+      assert.deepEqual({ title, description }, name === "notes" ? { title: "Notes", description: "Keep notes." } : {
         title: "Calendar", description: "Schedule events.",
       });
       onDispose(() => { events.push(`dispose:${name}`); });
-      return {
-        register: ({ schedule }: { schedule: () => string }) => calendarStarted.resolve(schedule),
-        client: async () => ({ schedule: await calendarStarted.promise }),
-        ready: () => { events.push(`sdk-ready:${name}`); },
-        close: () => { events.push(`close:${name}`); },
-      };
+      return fakeService({
+        register: async ({ schedule }: { schedule: unknown }) => { assert(schedule); calendarStarted.resolve(() => "scheduled"); },
+        client: () => ({ schedule: async () => (await calendarStarted.promise)() }),
+        ready: async () => { events.push(`sdk-ready:${name}`); },
+      });
     },
-  }));
-  await host.scan();
+  });
+  await host.started();
   assert.deepEqual(f.failures(), []);
   mkdirSync(f.dir);
   const lib = join(f.root, "lib.ts");
@@ -68,53 +89,55 @@ test("isolated services collaborate through an injected SDK and close before rep
   const calendar = join(f.dir, "calendar.mjs");
   const notes = join(f.dir, "notes.ts");
   writeFileSync(calendar, `
-    import { enrollAndConnect, record } from 'ko:app/tools';
+    import { service, tool, record } from 'ko:app/tools';
     import { next } from '../../lib.ts';
     import { basename } from 'node:path';
-    export async function main() {
-      if (import.meta.main || globalThis.started) throw Error('Not isolated.');
-      globalThis.started = true;
-      record('calendar:' + next() + ':' + basename(new URL(import.meta.url).pathname));
-      const service = await enrollAndConnect('calendar', { title: 'Calendar', description: 'Schedule events.' });
-      await service.register({ schedule: () => 'scheduled' });
-      await service.ready();
-      return service;
-    }
+    if (import.meta.main || globalThis.started) throw Error('Not isolated.');
+    globalThis.started = true;
+    export default service('calendar', {
+      title: 'Calendar', description: 'Schedule events.',
+      tools: { schedule: tool({ description: '', input: { type: 'object' }, output: { type: 'string' }, async run() { return ''; } }) },
+      start() {
+        record('calendar:' + next() + ':' + basename(new URL(import.meta.url).pathname));
+        return () => record('close:calendar');
+      },
+    });
   `);
   const notesSource = `
-    import { enrollAndConnect, record } from 'ko:app/tools';
+    import { service, record } from 'ko:app/tools';
     import { next } from ${JSON.stringify(pathToFileURL(lib).href)};
-    export async function main() {
-      if (globalThis.started) throw Error('Not isolated.');
-      globalThis.started = true;
-      record('notes:' + next());
-      const service = await enrollAndConnect('notes', { title: 'Notes', description: 'Keep notes.' });
-      record((await service.client('calendar')).schedule());
-      await service.ready();
-      return service;
-    }
+    if (globalThis.started) throw Error('Not isolated.');
+    globalThis.started = true;
+    export default service('notes', {
+      title: 'Notes', description: 'Keep notes.',
+      async start(self) {
+        record('notes:' + next());
+        record(await self.client('calendar').schedule());
+        return () => record('close:notes');
+      },
+    });
   `;
   writeFileSync(notes, notesSource);
   symlinkSync(calendar, join(f.dir, "z-alias.ts"));
   for (const name of [".hidden.ts", "ignored.d.ts", "ignored.d.cts"]) writeFileSync(join(f.dir, name), "throw Error('Ignored');");
   mkdirSync(join(f.dir, "nested.ts"));
   writeFileSync(join(f.dir, "nested.ts", "ignored.ts"), "throw Error('Ignored');");
-  await host.scan();
+  await host.started();
   assert.deepEqual(f.failures(), []);
   assert.deepEqual([...events].sort(), ["calendar:1:calendar.mjs", "notes:1", "scheduled", "sdk-ready:calendar", "sdk-ready:notes"]);
-  await host.scan();
+  await host.started();
   assert.equal(events.length, 5);
   replace(lib, "let count = 6; export const next = () => ++count;");
-  await host.scan();
+  await host.started();
   assert.deepEqual(f.failures(), []);
   assert.deepEqual(events.slice(5, 9).sort(), ["close:calendar", "close:notes", "dispose:calendar", "dispose:notes"]);
   assert(events.includes("calendar:7:calendar.mjs"));
   assert(events.includes("notes:7"));
   rmSync(notes);
-  await host.scan();
+  await host.started();
   assert.deepEqual(events.slice(-2), ["close:notes", "dispose:notes"]);
   writeFileSync(notes, notesSource);
-  await host.scan();
+  await host.started();
   assert.equal(events.filter(event => event === "sdk-ready:notes").length, 3);
   await Promise.all([host.close(), host.close()]);
   assert.equal(events.filter(event => event === "close:calendar").length, 2);
@@ -128,31 +151,31 @@ test("syntax, export and missing import failures settle without restarting healt
   const events: string[] = [];
   let scopes = 0;
   const host = f.host(() => (++scopes, { record: (event: string) => events.push(event) }));
-  writeFileSync(join(f.dir, "ok.ts"), `${record} export function main() { record('ok') }`);
-  writeFileSync(path, "export function main( {");
-  await host.scan();
+  writeFileSync(join(f.dir, "ok.ts"), `${record} ${starting("record('ok')", "ok")}`);
+  writeFileSync(path, "export default service( {");
+  await host.started();
   assert.deepEqual(events, ["ok"]);
-  assert.match(f.failures()[0].error, /build failed/i);
-  assert.doesNotMatch(f.failures()[0].error, /[\n\r]/);
+  assert.match(failed(f.failures())[0], /^Build failed: \.koapp\/services\/bad\.ts:1:\d+: Expected /);
+  assert.doesNotMatch(failed(f.failures())[0], /[\n\r]/);
   replace(path, "export const wrong = 0;");
-  await host.scan();
-  assert.match(f.failures()[0].error, /Expected an exported main/);
-  await host.scan();
+  await host.started();
+  assert.equal(failed(f.failures())[0], "Expected a default export from service().");
+  await host.started();
   assert.equal(scopes, 2);
-  replace(path, `${record} import { value } from '../../helper'; export function main() { record(value); }`);
-  await host.scan();
-  assert.match(f.failures()[0].error, /Could not resolve/);
-  await host.scan();
+  replace(path, `${record} import { value } from '../../helper'; ${starting("record(value)")}`);
+  await host.started();
+  assert.match(failed(f.failures())[0], /Could not resolve/);
+  await host.started();
   assert.equal(scopes, 2);
   writeFileSync(helper, "export const value = 'recovered';");
-  await host.scan();
+  await host.started();
   assert.deepEqual(f.failures(), []);
   assert.deepEqual(events, ["ok", "recovered"]);
   rmSync(helper);
-  await host.scan();
-  assert.match(f.failures()[0].error, /Could not resolve/);
+  await host.started();
+  assert.match(failed(f.failures())[0], /Could not resolve/);
   writeFileSync(helper, "export const value = 'restored';");
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["ok", "recovered", "restored"]);
 });
 
@@ -188,29 +211,29 @@ test("checks entry escapes, file URLs, package aliases and the post-build input 
   const source = `${record}
     import { local } from 'helper-package';
     import { value } from ${JSON.stringify(pathToFileURL(helper).href)};
-    export function main() { record(local ? value : 'bad package'); return { close() { record('close'); } }; }
+    ${starting("record(local ? value : 'bad package'); return () => record('close');")}
   `;
   writeFileSync(entry, source);
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["safe"]);
-  assert.match(f.failures()[0].error, /outside the approved/);
+  assert.match(failed(f.failures())[0], /outside the approved/);
   rmSync(pkg);
   symlinkSync(external, pkg);
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["safe", "close"]);
   assert.equal(f.failures().length, 2);
-  assert.match(f.failures()[1].error, /outside the approved/);
+  assert.match(failed(f.failures())[1], /outside the approved/);
   rmSync(pkg);
   symlinkSync(local, pkg);
   swap = true;
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["safe", "close"]);
-  assert.match(f.failures()[1].error, /outside the approved/);
-  await host.scan();
+  assert.match(failed(f.failures())[1], /outside the approved/);
+  await host.started();
   assert.deepEqual(events, ["safe", "close"]);
   swap = false;
   replace(helper, "export const value = 'restored';");
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["safe", "close", "restored"]);
 });
 
@@ -218,17 +241,17 @@ test("a changed external grant closes services and cannot be restored by changin
   const f = await fixture(t, true);
   const events: string[] = [];
   const host = f.host(() => ({ record: (event: string) => events.push(event) }));
-  writeFileSync(join(f.outside, "main.ts"), `${record} export function main() { record('start'); return { close() { record('close'); } }; }`);
-  await host.scan();
+  writeFileSync(join(f.outside, "main.ts"), `${record} ${starting("record('start'); return () => record('close');")}`);
+  await host.started();
   rmSync(f.dir);
   symlinkSync(f.root, f.dir);
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["start", "close"]);
   assert.equal(f.failures().length, 1);
-  assert.match(f.failures()[0].error, /Start the dashboard again/);
+  assert.match(failed(f.failures())[0], /Start the dashboard again/);
   rmSync(f.dir);
   symlinkSync(f.outside, f.dir);
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["start", "close"]);
 });
 
@@ -237,16 +260,16 @@ test("replacement at the project path revokes the grant", async t => {
   mkdirSync(f.dir);
   const events: string[] = [];
   const host = f.host(() => ({ record: (event: string) => events.push(event) }));
-  const source = `${record} export function main() { record('start'); return { close() { record('close'); } }; }`;
+  const source = `${record} ${starting("record('start'); return () => record('close');")}`;
   writeFileSync(join(f.dir, "main.ts"), source);
-  await host.scan();
+  await host.started();
   renameSync(f.root, `${f.root}.old`);
   mkdirSync(f.dir, { recursive: true });
   writeFileSync(join(f.dir, "main.ts"), source);
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["start", "close"]);
   assert.equal(f.failures().length, 1);
-  assert.match(f.failures()[0].error, /Project directory changed/);
+  assert.match(failed(f.failures())[0], /Project directory changed/);
 });
 
 test("shutdown aborts pending startup, disposes clients and closes a late result without reporting it", async t => {
@@ -263,52 +286,52 @@ test("shutdown aborts pending startup, disposes clients and closes a late result
       await gate.promise;
     },
     record(event: string) { events.push(event); closed.resolve(); },
-  }));
+  }), { timeoutMs: 500 });
   writeFileSync(join(f.dir, "main.js"), `${record}
     import { wait } from 'ko:app/tools';
-    export async function main() { await wait(); return { close() { record('late close'); } }; }
+    export default service('main', { async start() { await wait(); return () => record('late close'); } });
   `);
-  const scan = host.scan();
-  await Promise.race([began.promise, scan.then(() => assert.fail("main did not start"))]);
-  await Promise.all([host.close(), scan]);
+  await host.scan();
+  await began.promise;
+  await host.close();
   gate.resolve();
   await closed.promise;
   await host.scan();
   assert.deepEqual(events, ["dispose", "late close"]);
-  assert.equal(f.reports(), 0);
+  assert.deepEqual(f.failures(), []);
 });
 
 test("startup failure and timeout both dispose the acquired clients", async t => {
   const f = await fixture(t);
   mkdirSync(f.dir);
   const events: string[] = [];
-  const stalled = Promise.withResolvers<void>();
-  const broken = Promise.withResolvers<void>();
+  const hung = Promise.withResolvers<void>();
+  const disposed = Promise.withResolvers<void>();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const host = f.host(({ signal, onDispose }) => ({
     acquire(name: string) {
-      onDispose(() => { assert(signal.aborted); events.push(name); if (name === "broken") broken.resolve(); });
-      if (name === "stalled") stalled.resolve();
+      onDispose(() => { assert(signal.aborted); events.push(name); if (name === "broken") disposed.resolve(); });
+      if (name === "stalled") hung.resolve();
     },
-  }), 250);
+  }), { startMs: 250 });
   for (const [name, body] of [["broken", "throw Error('startup failed');"], ["stalled", "await new Promise(() => {});"]]) {
     writeFileSync(join(f.dir, `${name}.ts`), `
-      import { acquire } from 'ko:app/tools';
-      export async function main() { acquire(${JSON.stringify(name)}); ${body} }
+      import { acquire, service } from 'ko:app/tools';
+      export default service('${name}', { async start() { acquire(${JSON.stringify(name)}); ${body} } });
     `);
   }
-  const scan = host.scan();
-  await Promise.all([stalled.promise, broken.promise]);
-  await new Promise(setImmediate);
+  const started = host.started();
+  await Promise.all([hung.promise, disposed.promise]);
   t.mock.timers.tick(250);
-  await scan;
+  await started;
   assert.deepEqual(events.sort(), ["broken", "stalled"]);
-  assert.deepEqual(f.failures().map(row => row.error), ["startup failed", "Start the dashboard again. Service startup timed out."]);
+  const stalled = "Start the dashboard again. start(): did not end in 0.25 seconds.";
+  assert.deepEqual(failed(f.failures()), ["start(): startup failed", stalled]);
   for (const name of ["broken", "stalled"]) {
-    replace(join(f.dir, `${name}.ts`), `import { acquire } from 'ko:app/tools'; export function main() { acquire('${name} again'); }`);
+    replace(join(f.dir, `${name}.ts`), `import { acquire, service } from 'ko:app/tools'; ${starting("acquire('" + name + " again')", name)}`);
   }
-  await host.scan();
-  assert.deepEqual(f.failures().map(row => row.error), ["Start the dashboard again. Service startup timed out."]);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), [stalled]);
   assert.deepEqual(events, ["broken", "stalled"]);
   await host.close();
   assert.deepEqual(events, ["broken", "stalled", "broken again"]);
@@ -323,26 +346,25 @@ test("a close timeout quarantines both the original entry and its canonical targ
   const host = f.host(({ onDispose }) => ({
     record(event: string) { events.push(event); onDispose(() => { events.push(`dispose:${event}`); }); },
     closing: () => closing.resolve(),
-  }), 250);
+  }), { timeoutMs: 250 });
   const entry = join(f.dir, "service.ts");
   const target = join(f.root, "work.ts");
   symlinkSync(target, entry);
-  writeFileSync(target, `import { record, closing } from "ko:app/tools"; export function main() {
-    record('start'); return { close() { closing(); return new Promise(() => {}); } };
-  }`);
-  await host.scan();
-  replace(target, `${record} export function main() { record('canonical retry'); }`);
+  writeFileSync(target, `${record} import { closing } from "ko:app/tools";
+    ${starting("record('start'); return () => { closing(); return new Promise(() => {}); };")}`);
+  await host.started();
+  replace(target, `${record} ${starting("record('canonical retry')")}`);
   rmSync(entry);
   symlinkSync(target, join(f.dir, "alias.ts"));
-  writeFileSync(entry, `${record} export function main() { record('logical retry'); }`);
-  writeFileSync(join(f.dir, "unrelated.ts"), `${record} export function main() { record('unrelated'); }`);
-  const scan = host.scan();
+  writeFileSync(entry, `${record} ${starting("record('logical retry')")}`);
+  writeFileSync(join(f.dir, "unrelated.ts"), `${record} ${starting("record('unrelated')")}`);
+  const started = host.started();
   await closing.promise;
   t.mock.timers.tick(250);
-  await scan;
+  await started;
   assert.deepEqual(events, ["start", "dispose:start", "unrelated"]);
-  assert.deepEqual(f.failures().map(row => row.error), ["Start the dashboard again. Service close timed out."]);
-  await host.scan();
+  assert.deepEqual(failed(f.failures()), ["Start the dashboard again. Service close timed out."]);
+  await host.started();
   assert.deepEqual(events, ["start", "dispose:start", "unrelated"]);
 });
 
@@ -351,12 +373,13 @@ test("dynamic imports use the injected SDK and checked builtin require", async t
   mkdirSync(f.dir);
   const events: string[] = [];
   const host = f.host(() => ({ record: (event: string) => events.push(event) }));
-  writeFileSync(join(f.dir, "main.ts"), `export async function main() {
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+  export default service('main', { async start() {
     const { record } = await import('ko:app/tools');
     const { basename } = await import('node:path');
     record(basename('/sdk/loaded'));
-  }`);
-  await host.scan();
+  } });`);
+  await host.started();
   assert.deepEqual(f.failures(), []);
   assert.deepEqual(events, ["loaded"]);
 });
@@ -377,17 +400,17 @@ test("package manifest changes reload imports whose entry symlinks leave the pac
   symlinkSync(first, join(pkg, "one.js"));
   symlinkSync(second, join(pkg, "two.js"));
   writeFileSync(manifest, '{"main":"one.js"}');
-  writeFileSync(join(f.dir, "main.ts"), `${record} import { value } from 'helper-package'; export function main() { record(value); }`);
+  writeFileSync(join(f.dir, "main.ts"), `${record} import { value } from 'helper-package'; ${starting("record(value)")}`);
   const events: string[] = [];
   const host = f.host(() => ({ record: (event: string) => events.push(event) }));
-  await host.scan();
+  await host.started();
   assert.deepEqual(f.failures(), []);
   assert.deepEqual(events, ["first"]);
   replace(manifest, '{"main":"two.js"}');
-  await host.scan();
+  await host.started();
   assert.deepEqual(f.failures(), []);
   replace(manifest, '{"main":"two.js","exports":"./one.js"}');
-  await host.scan();
+  await host.started();
   assert.deepEqual(f.failures(), []);
   assert.deepEqual(events, ["first", "second", "first"]);
 });
@@ -402,17 +425,17 @@ test("a throwing error proxy cannot prevent scope cleanup or hide the exact entr
     record: (event: string) => events.push(event),
   }));
   writeFileSync(path, `
-    import { acquire } from 'ko:app/tools';
-    export function main() {
+    import { acquire, service } from 'ko:app/tools';
+    export default service('main', { start() {
       acquire();
       throw new Proxy({}, { get() { throw Error('getter'); }, getPrototypeOf() { throw Error('prototype'); } });
-    }
+    } });
   `);
-  await host.scan();
+  await host.started();
   assert.deepEqual(events, ["disposed"]);
-  assert.deepEqual(f.failures(), [{ kind: "failed", path, error: "Service failed." }]);
-  replace(path, `${record} export function main() { record('recovered'); }`);
-  await host.scan();
+  assert.deepEqual(f.failures(), [{ kind: "failed", path, error: "start(): Unknown error." }]);
+  replace(path, `${record} ${starting("record('recovered')")}`);
+  await host.started();
   assert.deepEqual(events, ["disposed", "recovered"]);
   assert.deepEqual(f.failures(), []);
 });
@@ -440,14 +463,339 @@ test("replacement waits for cleanup of a pending SDK acquisition registered in a
       return acquisition;
     },
   }));
-  writeFileSync(path, `import { acquire } from 'ko:app/tools'; export function main() { void acquire(); }`);
-  await host.scan();
-  replace(path, `${record} export function main() { record('replacement'); }`);
+  writeFileSync(path, `import { acquire, service } from 'ko:app/tools'; ${starting("void acquire()")}`);
+  await host.started();
+  replace(path, `${record} ${starting("record('replacement')")}`);
   const scan = host.scan();
   await Promise.race([disposal.promise, scan.then(() => assert.fail("Cleanup did not start."))]);
   assert.deepEqual(events, []);
   release.resolve();
   await scan;
+  await host.idle();
   assert.deepEqual(f.failures(), []);
   assert.deepEqual(events, ["acquired", "disposed", "replacement"]);
+});
+
+test("a slow connection does not hold the scan, shows its step and stops without quarantine", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const began = Promise.withResolvers<void>();
+  const other = Promise.withResolvers<void>();
+  let hold = true;
+  const host = f.host(() => ({ record: (event: string) => { events.push(event); if (event === "other") other.resolve(); } }), {
+    progressMs: 0,
+    connect(name, { onDispose }) {
+      if (name !== "slow" || !hold) return fakeService();
+      onDispose(() => { events.push("disposed"); });
+      began.resolve();
+      return new Promise<object>(() => {});
+    },
+  });
+  const path = join(f.dir, "slow.ts");
+  writeFileSync(path, `${record} ${starting("record('slow')", "slow")}`);
+  writeFileSync(join(f.dir, "other.ts"), `${record} ${starting("record('other')", "other")}`);
+  await host.scan();
+  await Promise.all([began.promise, other.promise]);
+  await host.scan();
+  assert.deepEqual(f.failures().find(row => row.path === path), { kind: "starting", path, step: "Connect" });
+  hold = false;
+  replace(path, `${record} ${starting("record('replacement')", "slow")}`);
+  await host.started();
+  assert.deepEqual(events, ["other", "disposed", "replacement"]);
+  assert.deepEqual(f.failures(), []);
+});
+
+test("an edit aborts a running start() and runs its late cleanup before the replacement", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const began = Promise.withResolvers<void>();
+  const host = f.host(() => ({ record: (event: string) => { events.push(event); began.resolve(); } }));
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, `${record} export default service('main', { async start(self, signal) {
+    record('start');
+    await new Promise(resolve => signal.addEventListener('abort', resolve));
+    return () => record('cleanup');
+  } });`);
+  await host.scan();
+  await began.promise;
+  replace(path, `${record} ${starting("record('replacement')")}`);
+  await host.started();
+  assert.deepEqual(events, ["start", "cleanup", "replacement"]);
+  assert.deepEqual(f.failures(), []);
+});
+
+test("a start() which ignores its stop is quarantined", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const began = Promise.withResolvers<void>();
+  const host = f.host(() => ({ record: () => began.resolve() }), { timeoutMs: 500 });
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, `${record} export default service('main', { async start() { record(); await new Promise(() => {}); } });`);
+  await host.scan();
+  await began.promise;
+  replace(path, `${record} ${starting("")}`);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), ["Start the dashboard again. start(): did not end after the service stopped."]);
+});
+
+test("tables, tools and start() of a definition run in order, and each error names its part", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: unknown[] = [];
+  const members: string[] = [];
+  const host = f.host(() => ({ record: (keys: string[]) => members.push(...keys) }), {
+    connect: name => fakeService({
+      define: async (table: string, _schema: unknown, options: object) => {
+        if (table === "Bad") throw new Error("Index indexes[0]: \"x\" is not a field of the table.");
+        events.push([name, table, JSON.parse(JSON.stringify(options))]);
+      },
+      register: async (tools: object) => { events.push([...Object.keys(tools)]); },
+      ready: async () => { events.push("ready"); },
+    }),
+  });
+  writeFileSync(join(f.dir, "a.ts"), `${record} import { tool } from 'ko:app/tools';
+    const run = tool({ description: '', input: { type: 'object' }, output: { type: 'null' }, async run() { return null; } });
+    export default service('a', {
+      tables: { One: { type: 'object' }, Two: { schema: { type: 'object' }, unique: [['x']] } },
+      tools: { run },
+      start(self) { record(Object.keys(self)); },
+    });`);
+  await host.started();
+  assert.deepEqual(events, [["a", "One", {}], ["a", "Two", { unique: [["x"]] }], ["run"], "ready"]);
+  assert.deepEqual(members.sort(), ["call", "client", "describe", "execute", "executeBatch", "identity", "listServices", "search", "transact", "watch"]);
+  events.length = 0;
+  for (const [name, body] of [
+    ["b", "tables: { Bad: { type: 'object' } }"],
+    ["c", "tools: { add: {} }"],
+    ["d", "tabels: {}"],
+    ["e", "start() { return 1; }"],
+    ["f", "start: 1"],
+    ["g", "tables: { Todo: { schema: { type: 'object' }, indexs: [] } }"],
+  ]) writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { ${body} });`);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), [
+    'Table "Bad": Index indexes[0]: "x" is not a field of the table.',
+    'Tool "add": Use tool() to define it.',
+    'Service "d": Unknown option "tabels".',
+    "Expected start() to return a cleanup function or nothing.",
+    'Service "f": Expected start to be a function.',
+    'Table "Todo": Unknown option "indexs".',
+  ]);
+  assert.deepEqual(events, []);
+});
+
+test("errors keep their text, show source positions and hide the secrets of the host", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const grant = "a".repeat(64);
+  const credential = "c".repeat(64);
+  const other = "d".repeat(64);
+  const host = f.host(() => ({}), {
+    secrets: [grant],
+    connect(_name, _scope, { onSecret }) { onSecret(credential); return fakeService(); },
+  });
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+type Unused = { value: string };
+export default service('main', { start() {
+  throw new Error('${grant} ${credential} ${other}\\nsecond');
+} });
+`);
+  await host.started();
+  const [row] = f.failures();
+  assert(row.kind === "failed");
+  assert.equal(row.error, `start(): [redacted] [redacted] ${other} second`);
+  assert.match(row.stack!, /\(\.koapp\/services\/main\.ts:4:\d+\)/);
+  assert.equal(row.stack!.includes(grant) || row.stack!.includes(credential) || row.stack!.includes(f.root), false);
+});
+
+test("an uncaught error names the service whose work threw it", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const caught = Promise.withResolvers<unknown>();
+  const host = f.host(() => ({
+    record: (error: unknown) => caught.resolve(host.fatal(error)),
+  }));
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, `${record} export default service('main', { start() { setTimeout(() => record('boom'), 0); } });`);
+  await host.started();
+  assert.deepEqual(await caught.promise, { kind: "failed", path, error: "Uncaught error, all services stopped: boom" });
+  assert.equal(host.fatal("outside").path, f.dir);
+});
+
+const gone = (controller: AbortController) => controller.abort(new Error("Service broker disconnected."));
+const lostRow = "Connection lost: Service broker disconnected. The service starts again.";
+
+test("a lost connection cleans up, shows why and starts again after a doubling wait", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const links: AbortController[] = [];
+  let time = 0;
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+    now: () => time,
+    progressMs: Infinity,
+    connect() {
+      const link = new AbortController();
+      links.push(link);
+      return fakeService({ signal: link.signal });
+    },
+  });
+  writeFileSync(join(f.dir, "main.ts"), `${record} ${starting("record('start'); return () => record('cleanup');")}`);
+  await host.started();
+  async function lose(wait: number) {
+    const count = links.length;
+    gone(links.at(-1)!);
+    await host.idle();
+    assert.deepEqual(failed(f.failures()), [lostRow]);
+    assert.equal(events.at(-1), "cleanup");
+    time += wait - 1;
+    await host.started();
+    assert.equal(links.length, count);
+    time += 1;
+    await host.started();
+    assert.equal(links.length, count + 1);
+    assert.deepEqual(f.failures(), []);
+  }
+  for (const wait of [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]) await lose(wait);
+  time += 60_000;
+  await lose(1000);
+});
+
+test("a connection which ends during the start gives its reason and starts again; own errors do not", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  let time = 0;
+  const counts = { define: 0, start: 0, connect: 0, own: 0 };
+  const host = f.host(() => ({ record: () => {} }), {
+    now: () => time,
+    progressMs: Infinity,
+    connect(name) {
+      const link = new AbortController();
+      const count = ++counts[name as keyof typeof counts];
+      if (name === "connect" && count === 1) throw new Error("Service broker disconnected.");
+      return fakeService({
+        signal: link.signal,
+        define: async () => {
+          if (name === "own") throw new Error("bad index");
+          if (name === "define" && count === 1) { gone(link); throw new DOMException("aborted", "AbortError"); }
+        },
+        ready: async () => {
+          if (name === "start" && count === 1) { gone(link); link.signal.throwIfAborted(); }
+        },
+      });
+    },
+  });
+  for (const name of Object.keys(counts)) {
+    writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { tables: { T: { type: 'object' } } });`);
+  }
+  await host.started();
+  assert.deepEqual(failed(f.failures()), [
+    "Service broker disconnected.", lostRow, 'Table "T": bad index', lostRow,
+  ]);
+  time += 1000;
+  await host.started();
+  assert.deepEqual(counts, { define: 2, start: 2, connect: 2, own: 1 });
+  assert.deepEqual(failed(f.failures()), ['Table "T": bad index']);
+});
+
+test("a start() whose connection ends gets the short limit: it starts again, or it is quarantined", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const links = new Map<string, AbortController>();
+  const began = new Map([["ends", Promise.withResolvers<void>()], ["stays", Promise.withResolvers<void>()]]);
+  const starts: string[] = [];
+  let time = 0;
+  // True for the first start of a service.
+  const firstStart = (name: string) => { began.get(name)!.resolve(); return !starts.includes(name) && starts.push(name) > 0; };
+  const host = f.host(() => ({ record: firstStart }), {
+    now: () => time,
+    progressMs: Infinity,
+    timeoutMs: 500,
+    connect(name) {
+      const link = new AbortController();
+      links.set(name, link);
+      return fakeService({ signal: link.signal });
+    },
+  });
+  for (const [name, after] of [["ends", "await new Promise(resolve => signal.addEventListener('abort', resolve));"],
+    ["stays", "await new Promise(() => {});"]]) {
+    writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { async start(self, signal) {
+      if (record('${name}')) ${after} } });`);
+  }
+  await host.scan();
+  await Promise.all([...began.values()].map(gate => gate.promise));
+  for (const link of links.values()) gone(link);
+  await host.idle();
+  assert.deepEqual(failed(f.failures()), [
+    lostRow, "Start the dashboard again. start(): did not end after its connection ended.",
+  ]);
+  const first = links.get("ends");
+  time += 1000;
+  await host.scan();
+  await host.idle();
+  assert.notEqual(links.get("ends"), first);
+  assert.deepEqual(failed(f.failures()), ["Start the dashboard again. start(): did not end after its connection ended."]);
+});
+
+test("a cleanup which throws or rejects has ended: an edit and a restart go on", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  let link = new AbortController();
+  let time = 0;
+  const host = f.host(({ onDispose }) => ({
+    record: (event: string) => { events.push(event); onDispose(() => { events.push("disposed"); }); },
+  }), {
+    now: () => time,
+    progressMs: Infinity,
+    connect() {
+      link = new AbortController();
+      return fakeService({ signal: link.signal });
+    },
+  });
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, `${record} ${starting("record('thrown'); return () => { throw new Error('no'); };")}`);
+  await host.started();
+  replace(path, `${record} ${starting("record('rejected'); return async () => { throw new Error('no'); };")}`);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), []);
+  gone(link);
+  await host.idle();
+  assert.deepEqual(failed(f.failures()), [lostRow]);
+  time += 1000;
+  await host.started();
+  assert.deepEqual(failed(f.failures()), []);
+  // A throwing cleanup at the stop of the host fails the stop, so none is left to run there.
+  rmSync(path);
+  await host.started();
+  assert.deepEqual(events, ["thrown", "disposed", "rejected", "disposed", "rejected", "disposed"]);
+});
+
+test("the step of a row is cleaned like an error", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const began = Promise.withResolvers<void>();
+  const secret = "e".repeat(64);
+  const host = f.host(() => ({}), {
+    progressMs: 0, secrets: [secret],
+    connect: () => fakeService({ define: () => { began.resolve(); return new Promise<void>(() => {}); } }),
+  });
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+    export default service('main', { tables: { 'a\\u0001b\\u200bc${secret}': { type: 'object' } } });`);
+  await host.scan();
+  await began.promise;
+  await host.scan();
+  assert.deepEqual(failed(f.failures()), ['Define table "a b c[redacted]"']);
+});
+
+test("start() which throws a value without text", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const host = f.host(() => ({}));
+  writeFileSync(join(f.dir, "a.ts"), `import { service } from 'ko:app/tools'; export default service('a', { start() { throw { code: 1 }; } });`);
+  writeFileSync(join(f.dir, "b.ts"), `import { service } from 'ko:app/tools'; export default service('b', { start() { throw ""; } });`);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), ["start(): Unknown error.", "start(): Unknown error."]);
 });
