@@ -1929,3 +1929,31 @@ fn a_plan_that_misses_a_reported_column_is_not_accepted() {
     assert!(!covers(&slots, &reported("sales.order", &[])));
     assert!(!covers(&[], &reported("sales.item", &[])));
 }
+
+#[test]
+fn table_and_new_functions_use_the_sqlite_plan() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    for sql in [
+        "SELECT value FROM json_each('[2,1]') ORDER BY value",
+        r#"SELECT c.id, j.value FROM "sales.customer" c, json_each(json_array(c.region)) j ORDER BY c.id"#,
+        r#"SELECT id FROM "sales.customer" WHERE region IN (SELECT value FROM json_each('["North"]')) ORDER BY id"#,
+        r#"SELECT id, printf('%s', region) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, concat(region, name) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, sign(length(region)) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, json_set('{}', '$.r', region) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, row_number() OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, random() AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, datetime('now') AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, changes() AS r FROM "sales.customer" ORDER BY id"#,
+    ] {
+        let query = statement(sql, vec![]);
+        let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Sqlite,
+            "{sql}"
+        );
+    }
+}

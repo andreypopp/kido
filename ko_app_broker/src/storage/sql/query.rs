@@ -116,51 +116,174 @@ impl Drop for Authorized<'_> {
     }
 }
 
-fn function_allowed(name: &str, mode: Mode) -> bool {
-    match name {
-        "date" | "datetime" | "julianday" | "strftime" | "time" | "unixepoch"
-        | "gen_random_uuid" => mode == Mode::Execute,
-        "avg" | "count" | "dense_rank" | "group_concat" | "json_group_array"
-        | "json_group_object" | "rank" | "row_number" | "sum" | "total" => true,
-        _ => scalar_function_allowed(name),
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Class {
+    /// A scalar result that only its arguments give. `min` and `max` are also aggregates.
+    Scalar,
+    /// An aggregate or window function.
+    Rows,
+    /// The date and time functions. The evaluator gives no value that depends on the clock.
+    Time,
+    /// The result can change while no table changes. A watch shows the value of its
+    /// last refresh, and the evaluator refuses it.
+    Volatile,
+    /// `load_extension` and `fts3_tokenizer` reach code and pointers of the process.
+    /// `rtreecheck` runs hidden SQL on the tables that its argument names.
+    /// `rtreenode` can read past the end of its blob.
+    /// `sqlite_log` writes to the log of the process.
+    /// The others are helpers of full-text tables, which are private.
+    Refused,
 }
 
-/// `min` and `max` are also aggregates when they have one argument.
-pub(super) fn scalar_function_allowed(name: &str) -> bool {
-    matches!(
-        name,
-        "abs"
-            | "char"
-            | "coalesce"
-            | "glob"
-            | "hex"
-            | "ifnull"
-            | "iif"
-            | "instr"
-            | "json"
-            | "json_array"
-            | "json_extract"
-            | "json_object"
-            | "kodb_timestamp"
-            | "kodb_uuid"
-            | "koapp_utf8"
-            | "length"
-            | "like"
-            | "lower"
-            | "ltrim"
-            | "max"
-            | "min"
-            | "nullif"
-            | "replace"
-            | "round"
-            | "rtrim"
-            | "substr"
-            | "substring"
-            | "trim"
-            | "typeof"
-            | "upper"
-    )
+/// Each function of the bundled SQLite and of `configure`, sorted by name.
+pub(super) const FUNCTIONS: &[(&str, Class)] = &{
+    use Class::{Refused, Rows, Scalar, Time, Volatile};
+    [
+        ("->", Scalar),
+        ("->>", Scalar),
+        ("abs", Scalar),
+        ("avg", Rows),
+        ("bm25", Refused),
+        ("changes", Volatile),
+        ("char", Scalar),
+        ("coalesce", Scalar),
+        ("concat", Scalar),
+        ("concat_ws", Scalar),
+        ("count", Rows),
+        ("cume_dist", Rows),
+        ("current_date", Volatile),
+        ("current_time", Volatile),
+        ("current_timestamp", Volatile),
+        ("date", Time),
+        ("datetime", Time),
+        ("dense_rank", Rows),
+        ("first_value", Rows),
+        ("format", Scalar),
+        ("fts3_tokenizer", Refused),
+        ("fts5", Refused),
+        ("fts5_get_locale", Refused),
+        ("fts5_insttoken", Scalar),
+        ("fts5_locale", Scalar),
+        ("fts5_source_id", Scalar),
+        ("gen_random_uuid", Volatile),
+        ("glob", Scalar),
+        ("group_concat", Rows),
+        ("hex", Scalar),
+        ("highlight", Refused),
+        ("if", Scalar),
+        ("ifnull", Scalar),
+        ("iif", Scalar),
+        ("instr", Scalar),
+        ("json", Scalar),
+        ("json_array", Scalar),
+        ("json_array_length", Scalar),
+        ("json_error_position", Scalar),
+        ("json_extract", Scalar),
+        ("json_group_array", Rows),
+        ("json_group_object", Rows),
+        ("json_insert", Scalar),
+        ("json_object", Scalar),
+        ("json_patch", Scalar),
+        ("json_pretty", Scalar),
+        ("json_quote", Scalar),
+        ("json_remove", Scalar),
+        ("json_replace", Scalar),
+        ("json_set", Scalar),
+        ("json_type", Scalar),
+        ("json_valid", Scalar),
+        ("jsonb", Scalar),
+        ("jsonb_array", Scalar),
+        ("jsonb_extract", Scalar),
+        ("jsonb_group_array", Rows),
+        ("jsonb_group_object", Rows),
+        ("jsonb_insert", Scalar),
+        ("jsonb_object", Scalar),
+        ("jsonb_patch", Scalar),
+        ("jsonb_remove", Scalar),
+        ("jsonb_replace", Scalar),
+        ("jsonb_set", Scalar),
+        ("julianday", Time),
+        ("koapp_utf8", Scalar),
+        ("kodb_timestamp", Scalar),
+        ("kodb_uuid", Scalar),
+        ("lag", Rows),
+        ("last_insert_rowid", Volatile),
+        ("last_value", Rows),
+        ("lead", Rows),
+        ("length", Scalar),
+        ("like", Scalar),
+        ("likelihood", Scalar),
+        ("likely", Scalar),
+        ("load_extension", Refused),
+        ("lower", Scalar),
+        ("ltrim", Scalar),
+        ("match", Refused),
+        ("matchinfo", Refused),
+        ("max", Scalar),
+        ("min", Scalar),
+        ("nth_value", Rows),
+        ("ntile", Rows),
+        ("nullif", Scalar),
+        ("octet_length", Scalar),
+        ("offsets", Refused),
+        ("optimize", Refused),
+        ("percent_rank", Rows),
+        ("printf", Scalar),
+        ("quote", Scalar),
+        ("random", Volatile),
+        ("randomblob", Volatile),
+        ("rank", Rows),
+        ("replace", Scalar),
+        ("round", Scalar),
+        ("row_number", Rows),
+        ("rtreecheck", Refused),
+        ("rtreedepth", Scalar),
+        ("rtreenode", Refused),
+        ("rtrim", Scalar),
+        ("sign", Scalar),
+        ("snippet", Refused),
+        ("soundex", Scalar),
+        ("sqlite_compileoption_get", Scalar),
+        ("sqlite_compileoption_used", Scalar),
+        ("sqlite_log", Refused),
+        ("sqlite_source_id", Scalar),
+        ("sqlite_version", Scalar),
+        ("strftime", Time),
+        ("string_agg", Rows),
+        ("substr", Scalar),
+        ("substring", Scalar),
+        ("subtype", Scalar),
+        ("sum", Rows),
+        ("time", Time),
+        ("timediff", Time),
+        ("total", Rows),
+        ("total_changes", Volatile),
+        ("trim", Scalar),
+        ("typeof", Scalar),
+        ("unhex", Scalar),
+        ("unicode", Scalar),
+        ("unistr", Scalar),
+        ("unistr_quote", Scalar),
+        ("unixepoch", Time),
+        ("unlikely", Scalar),
+        ("upper", Scalar),
+        ("zeroblob", Scalar),
+    ]
+};
+
+/// The table-valued functions that read only their arguments.
+const TABLE_FUNCTIONS: [&str; 2] = ["json_each", "json_tree"];
+
+pub(super) fn class(name: &str) -> Class {
+    FUNCTIONS
+        .binary_search_by_key(&name, |function| function.0)
+        .ok()
+        .and_then(|at| FUNCTIONS.get(at))
+        .map_or(Class::Refused, |function| function.1)
+}
+
+fn function_allowed(name: &str) -> bool {
+    class(name) != Class::Refused
 }
 
 fn authorize(
@@ -198,7 +321,7 @@ fn authorize(
         } else {
             match ctx.action {
                 Select | Recursive => true,
-                Function { function_name } => function_allowed(function_name, mode),
+                Function { function_name } => function_allowed(function_name),
                 Read {
                     table_name,
                     column_name,
@@ -213,6 +336,8 @@ fn authorize(
                             }
                             true
                         })
+                    } else if (main || empty_read) && TABLE_FUNCTIONS.contains(&name.as_str()) {
+                        true
                     } else if empty_read {
                         // SQLite sends an empty column and no database for some CTE and table reads.
                         !name.starts_with("sqlite_")

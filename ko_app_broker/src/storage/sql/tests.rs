@@ -676,7 +676,6 @@ fn checks_access_statement_shape_and_parameters() {
                 "SELECT randomblob(1)",
                 "SELECT * FROM pragma_table_info('other')",
                 "SELECT count(*) FROM pragma_table_info('other')",
-                "SELECT count(*) FROM json_each('[1,2]')",
                 "SELECT count(*) FROM sqlite_schema",
                 "SELECT count(*) FROM koapp_definitions",
                 "WITH p AS (SELECT * FROM koapp_services) SELECT count(*) FROM p",
@@ -691,17 +690,11 @@ fn checks_access_statement_shape_and_parameters() {
             ] {
                 assert!(exec(tx, denied).is_err(), "{denied}");
             }
-            for denied in [
-                "SELECT gen_random_uuid()",
-                "SELECT datetime('now')",
-                "SELECT CURRENT_TIMESTAMP",
-                r#"INSERT INTO "sales.item" VALUES (1, 0, 'id', 'ok') RETURNING id"#,
-            ] {
-                assert!(
-                    execute(tx, &statement(denied, vec![]), Mode::Watch).is_err(),
-                    "{denied}"
-                );
-            }
+            let denied = r#"INSERT INTO "sales.item" VALUES (1, 0, 'id', 'ok') RETURNING id"#;
+            assert!(
+                execute(tx, &statement(denied, vec![]), Mode::Watch).is_err(),
+                "{denied}"
+            );
             for sql in [
                 "SELECT :a, :b",
                 "SELECT $1, ?",
@@ -1054,6 +1047,125 @@ fn reports_the_columns_that_a_query_reads() {
                 assert_eq!(
                     reads,
                     BTreeMap::from([("sales.item".to_owned(), columns)]),
+                    "{sql}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn allows_builtin_functions_and_refuses_private_ones() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            insert(tx, A)?;
+            let run = |sql: &str, mode| execute(tx, &statement(sql, vec![]), mode);
+            for sql in [
+                "SELECT format('%d', 1), printf('%d', 1), json_set('{}', '$.a', 1), length(zeroblob(2))",
+                r#"SELECT lag(id) OVER (ORDER BY id), string_agg(label, ',') OVER () FROM "sales.item""#,
+            ] {
+                run(sql, Mode::Execute)?;
+                run(sql, Mode::Watch)?;
+            }
+            for call in [
+                "random()",
+                "randomblob(1)",
+                "changes()",
+                "total_changes()",
+                "last_insert_rowid()",
+                "CURRENT_DATE",
+                "CURRENT_TIMESTAMP",
+                "date('now')",
+                "timediff('now', 'now')",
+                "gen_random_uuid()",
+            ] {
+                let sql = format!("SELECT typeof({call})");
+                run(&sql, Mode::Execute)?;
+                run(&sql, Mode::Watch)?;
+            }
+            for call in [
+                "load_extension('x')",
+                "fts3_tokenizer('simple')",
+                "rtreecheck('sales.item')",
+                "rtreenode(2, x'00000000')",
+                "sqlite_log(1, 'x')",
+                "fts5(1)",
+            ] {
+                let error = run(&format!("SELECT {call}"), Mode::Execute).unwrap_err();
+                assert!(error.to_string().contains("not authorized"), "{call}: {error}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn reads_json_table_functions_and_no_private_table() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            insert(tx, A)?;
+            let context = QueryContext::new(tx)?;
+            let item = BTreeSet::from(["sales.item".to_owned()]);
+            for (sql, rows, sources) in [
+                ("SELECT value FROM json_each('[1,2]')", 2, BTreeSet::new()),
+                ("SELECT * FROM main.json_each('[1]')", 1, BTreeSet::new()),
+                (
+                    "SELECT count(*) FROM json_tree('[1,2]')",
+                    1,
+                    BTreeSet::new(),
+                ),
+                (
+                    "SELECT 1 WHERE 1 IN (SELECT value FROM json_each('[1]'))",
+                    1,
+                    BTreeSet::new(),
+                ),
+                (
+                    r#"SELECT j.key FROM "sales.item" i, json_each(json_array(i.amount)) j"#,
+                    1,
+                    item.clone(),
+                ),
+                (
+                    r#"SELECT count(*) FROM "sales.item", json_each('[1]')"#,
+                    1,
+                    item,
+                ),
+                (
+                    "WITH json_each(x) AS (SELECT 7) SELECT x FROM json_each",
+                    1,
+                    BTreeSet::new(),
+                ),
+            ] {
+                let query = statement(sql, vec![]);
+                for mode in [Mode::Execute, Mode::Watch] {
+                    let result = execute(tx, &query, mode)?;
+                    assert_eq!(
+                        (result.row_count, &result.sources),
+                        (rows, &sources),
+                        "{sql}"
+                    );
+                }
+                let reads = context.reads(&query).map_err(QueryError::into_sql)?;
+                assert!(reads.keys().eq(&sources), "{sql}: {reads:?}");
+            }
+            for sql in [
+                "SELECT * FROM pragma_table_info('sales.item')",
+                "SELECT * FROM pragma_function_list",
+                "SELECT count(*) FROM pragma_module_list",
+                "SELECT * FROM sqlite_schema",
+                "SELECT * FROM dbstat",
+                "SELECT count(*) FROM dbstat",
+                "SELECT * FROM fts3tokenize('simple', 'a')",
+                "SELECT * FROM generate_series(1, 2)",
+            ] {
+                assert!(
+                    execute(tx, &statement(sql, vec![]), Mode::Execute).is_err(),
                     "{sql}"
                 );
             }
