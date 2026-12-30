@@ -207,6 +207,9 @@ impl Supervisor<'_> {
     }
 
     fn pump(&mut self) -> io::Result<bool> {
+        if self.data.as_ref().is_some_and(data::Data::failed) {
+            return self.turn_data(Ok(()));
+        }
         self.turn_services()?;
         let Some(tools) = &mut self.tools else {
             return Ok(false);
@@ -244,10 +247,7 @@ impl Supervisor<'_> {
                 }
             }
         }
-        let data_failed = self.data.as_ref().is_some_and(data::Data::failed);
-        let catalog = if let Some((link, watch)) = &mut self.storage
-            && !data_failed
-        {
+        let catalog = if let Some((link, watch)) = &mut self.storage {
             let result = catalog(&mut self.grant, tools, link).map_err(io::Error::other);
             let interest = result.as_ref().map_or(Interest::Idle, |progress| {
                 Interest::of(true, *progress == Progress::Write)
@@ -262,7 +262,6 @@ impl Supervisor<'_> {
         let control = catalog.map(drop).and_then(|()| {
             self.storage
                 .as_ref()
-                .filter(|_| !data_failed)
                 .map_or(Ok(()), |(link, _)| link.child_alive())
         });
         let resume = self.turn_data(control)?;

@@ -1327,7 +1327,10 @@ example, an `execute` that never reached the worker can still require
 rollback. Give mandatory rollback priority over ordinary jobs. It uses
 the private key and does not require the original connection or a live
 client ticket. The supervisor must not treat a discarded job as proof
-that the worker closed the transaction.
+that the worker closed the transaction. An authorized job already on
+the link keeps its turn and its settlement deadline. If a partial
+observer record blocks an unsent job and rollback must proceed,
+discard the prepare before sending the rollback.
 
 An incomplete observer record does not prevent this cleanup. While
 it waits for a complete record, the supervisor can account for a

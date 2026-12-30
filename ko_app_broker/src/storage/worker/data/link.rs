@@ -308,46 +308,41 @@ impl DataLink {
     /// Drain all completions after link loss. Never retry an unknown outcome.
     /// The caller must clean up a successful Watch that it cannot deliver.
     pub fn take_completion(&mut self) -> Option<Completion> {
-        if self.dispatched.is_some() {
-            return None;
+        match self.take_finished(false)? {
+            Finished::Data(completion) => Some(completion),
+            Finished::Tx(_) => None,
         }
-        match self.completion.take() {
-            Some(Finished::Data(completion)) => return Some(completion),
-            other => self.completion = other,
-        }
-        if !self.failed || self.completion.is_some() {
-            return None;
-        }
-        let job = if self.active.as_ref().is_some_and(|job| !job.is_tx()) {
-            self.active.take()?
-        } else {
-            self.parked.pop_first()?.1
-        };
-        Some(Completion {
-            receipt: job.receipt,
-            result: Err(job.lost()),
-        })
     }
 
     pub(crate) fn take_tx_completion(&mut self) -> Option<TxCompletion> {
+        match self.take_finished(true)? {
+            Finished::Tx(completion) => Some(completion),
+            Finished::Data(_) => None,
+        }
+    }
+
+    fn take_finished(&mut self, tx: bool) -> Option<Finished> {
         if self.dispatched.is_some() {
             return None;
         }
-        match self.completion.take() {
-            Some(Finished::Tx(completion)) => return Some(completion),
-            other => self.completion = other,
+        if let Some(completion) = &self.completion {
+            return if matches!(completion, Finished::Tx(_)) == tx {
+                self.completion.take()
+            } else {
+                None
+            };
         }
-        if !self.failed
-            || self.completion.is_some()
-            || !self.active.as_ref().is_some_and(Job::is_tx)
-        {
+        if !self.failed {
             return None;
         }
-        let job = self.active.take()?;
-        Some(TxCompletion {
-            receipt: job.receipt,
-            result: Err(job.lost()),
-        })
+        let job = if self.active.as_ref().is_some_and(|job| job.is_tx() == tx) {
+            self.active.take()?
+        } else if !tx {
+            self.parked.pop_first()?.1
+        } else {
+            return None;
+        };
+        Some(job.error(job.lost()))
     }
 
     pub(crate) fn take_dispatched(&mut self) -> Option<Receipt> {

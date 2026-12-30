@@ -3,7 +3,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
-use ko_sys::event::{Interest, Token};
+use ko_sys::event::{Events, Interest, Token};
 use ko_wire::protocol::tools::{
     ErrorKind,
     data::{Operation, Outcome, Watch},
@@ -41,7 +41,7 @@ pub(super) struct Data {
     jobs: BTreeMap<Receipt, Job>,
     reclaim: VecDeque<(PeerKey, Watch)>,
     transaction: Option<(Receipt, TxJob)>,
-    rollback: Option<(TxJob, Instant)>,
+    rollback: Option<TxJob>,
     prefer_transaction: bool,
     loss: Option<Loss>,
 }
@@ -66,11 +66,7 @@ impl Data {
         if self.failed() {
             None
         } else {
-            self.link
-                .deadline()
-                .into_iter()
-                .chain(self.rollback.map(|(_, end)| end))
-                .min()
+            self.link.deadline()
         }
     }
 
@@ -176,7 +172,11 @@ impl Data {
                     .take()
                     .filter(|(receipt, _)| *receipt == completion.receipt)
                     .ok_or(io::ErrorKind::InvalidData)?;
-                self.complete_transaction(tools, job, completion.result)?;
+                if let Err(error) = self.complete_transaction(tools, job, completion.result)
+                    && !self.failed()
+                {
+                    self.loss = Some(Loss::Control(error));
+                }
                 changed = true;
                 continue;
             }
@@ -198,10 +198,15 @@ impl Data {
                         _ => None,
                     };
                     let result = completion.result.map_err(error_kind);
-                    let delivered = if let Some(lease) = grant.refresh()? {
-                        tools.complete_data(ticket, result, lease)?
-                    } else {
-                        tools.queue_data(ticket, result)?
+                    let delivered = match grant.refresh() {
+                        Ok(Some(lease)) => tools.complete_data(ticket, result, lease)?,
+                        Ok(None) => tools.queue_data(ticket, result)?,
+                        Err(error) => {
+                            if !self.failed() {
+                                self.loss = Some(Loss::Control(error));
+                            }
+                            tools.queue_data(ticket, result)?
+                        }
                     };
                     if !delivered
                         && let Some(watch) = watch
@@ -248,16 +253,12 @@ impl Data {
         tools.complete_transaction(job, result)
     }
 
-    fn reserve_rollback(&mut self, tools: &mut Tools) -> io::Result<()> {
-        if self.rollback.is_none()
-            && let Some(job) = tools.take_rollback()
-        {
-            self.rollback = Some((job, until(Duration::from_secs(5))?));
+    fn reserve_rollback(&mut self, tools: &mut Tools) -> bool {
+        if self.rollback.is_some() {
+            return false;
         }
-        if self.rollback.is_some_and(|(_, end)| end <= Instant::now()) {
-            self.loss = Some(Loss::Control(io::ErrorKind::TimedOut.into()));
-        }
-        Ok(())
+        self.rollback = tools.take_rollback();
+        self.rollback.is_some()
     }
 
     pub(super) fn turn(
@@ -266,7 +267,14 @@ impl Data {
         tools: &mut Tools,
         control_failure: Option<io::Error>,
     ) -> io::Result<bool> {
-        let result = self.pump(grant, tools, control_failure);
+        let result = self.pump(grant, tools, control_failure).and_then(|resume| {
+            if self.failed() {
+                return Ok(resume);
+            }
+            tools.turn(grant, &Events::default())?;
+            let changed = self.local(tools)?;
+            Ok(self.reserve_rollback(tools) || changed || resume)
+        });
         if let Some(watch) = self.watch {
             let interest = if self.failed() {
                 Interest::Idle
@@ -291,10 +299,7 @@ impl Data {
         if self.failed() {
             return self.drain(grant, tools);
         }
-        self.reserve_rollback(tools)?;
-        if self.failed() {
-            return self.drain(grant, tools);
-        }
+        self.reserve_rollback(tools);
         let capacity = self.link.capacity();
         self.advance(grant, tools)?;
         if self.failed() {
@@ -307,21 +312,18 @@ impl Data {
         }
         let changed = self.local(tools)?;
         resume |= changed;
-        self.reserve_rollback(tools)?;
-        if self.failed() {
-            return self.drain(grant, tools);
-        }
+        let mut reserved = self.reserve_rollback(tools);
         let admitted = if self.link.capacity() {
             self.admit(grant, tools)?
         } else {
             false
         };
         let after_admission = self.local(tools)?;
-        self.reserve_rollback(tools)?;
         if self.failed() {
             return self.drain(grant, tools);
         }
-        if changed || admitted || after_admission || self.rollback.is_some() {
+        reserved |= self.reserve_rollback(tools);
+        if changed || admitted || after_admission || reserved {
             let capacity = self.link.capacity();
             self.advance(grant, tools)?;
             if self.failed() {
@@ -354,7 +356,7 @@ impl Data {
                 }
                 continue;
             }
-            if let Some((job, _)) = self.rollback.take() {
+            if let Some(job) = self.rollback.take() {
                 tools.reject_unsent(job)?;
             }
             if self.jobs.is_empty()
@@ -369,10 +371,16 @@ impl Data {
     }
 
     fn admit(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<bool> {
-        if let Some((job, end)) = self.rollback.take() {
+        if let Some(job) = self.rollback.take() {
             if tools.rollback_current(job) {
-                let receipt = self.link.submit_tx(job.key(), TxOp::Rollback, end)?;
-                self.transaction = Some((receipt, job));
+                let end = until(Duration::from_secs(5))?;
+                match self.link.submit_tx(job.key(), TxOp::Rollback, end) {
+                    Ok(receipt) => self.transaction = Some((receipt, job)),
+                    Err(error) => {
+                        self.loss = Some(Loss::Control(error));
+                        tools.reject_unsent(job)?;
+                    }
+                }
             } else {
                 tools.reject_unsent(job)?;
             }
@@ -382,9 +390,12 @@ impl Data {
             return Ok(false);
         };
         if let Some((key, watch)) = self.reclaim.pop_front() {
-            if tools.data_peer_current(key, lease)
-                && let Some(peer) = self.peers.get(&key)
-            {
+            let current = tools.data_peer_current(key, lease);
+            if self.reserve_rollback(tools) {
+                self.reclaim.push_front((key, watch));
+                return Ok(true);
+            }
+            if current && let Some(peer) = self.peers.get(&key) {
                 let deadline = until(Duration::from_secs(25))?;
                 match self
                     .link
@@ -453,7 +464,7 @@ impl Data {
         lease: &crate::lease::Lease,
     ) -> io::Result<bool> {
         let Some(call) = tools.take_transaction(lease) else {
-            return Ok(false);
+            return Ok(self.reserve_rollback(tools));
         };
         let job = call.job;
         self.prefer_transaction = false;
@@ -465,7 +476,8 @@ impl Data {
             (TxOperation::Commit, None) => TxOp::Commit,
             _ => return Err(io::ErrorKind::InvalidData.into()),
         };
-        match self.link.submit_tx(job.key(), op, job.deadline()) {
+        let deadline = job.deadline().min(until(Duration::from_secs(5))?);
+        match self.link.submit_tx(job.key(), op, deadline) {
             Ok(receipt) => self.transaction = Some((receipt, job)),
             Err(_) => tools.reject_unsent(job)?,
         }
@@ -840,8 +852,7 @@ mod tests {
             ),
         );
         h.peer_turn();
-        h.data.reserve_rollback(&mut h.tools).unwrap();
-        assert!(h.data.rollback.is_some());
+        assert!(h.data.reserve_rollback(&mut h.tools));
         h.pending();
         h.turn().unwrap();
         let (discarded, _, _, _) = prepare(&mut h.worker);
@@ -863,12 +874,32 @@ mod tests {
         assert!(
             matches!(read::<Reply>(&mut peer), Reply::Error { id: reply, kind: ErrorKind::Cancelled, .. } if reply == id(3))
         );
+        h.peer_turn();
         assert_eq!(
             read::<Reply>(&mut peer),
             Reply::Transaction {
                 id: id(4),
                 outcome: TxOutcome::RolledBack {}
             }
+        );
+        h.stop();
+    }
+
+    #[test]
+    fn rejected_transaction_arms_the_reply_without_a_worker_job() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.connect();
+        send(
+            peer.get_ref(),
+            r#"{"type":"transaction","id":2,"op":{"type":"commit","tx":"00000000000000000000000000000000"}}"#,
+        );
+        h.peer_turn();
+        h.data.turn(&mut h.grant, &mut h.tools, None).unwrap();
+        assert!(h.data.transaction.is_none());
+        h.peer_turn();
+        assert!(
+            matches!(read::<Reply>(&mut peer), Reply::Error { id: reply, kind: ErrorKind::Refused, .. } if reply == id(2))
         );
         h.stop();
     }
