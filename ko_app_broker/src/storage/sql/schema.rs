@@ -59,25 +59,38 @@ pub(in crate::storage) fn verify_owner(
     )
 }
 
-pub(in crate::storage) fn column_spec(name: &str, field: &Field, required: bool) -> crate::ivm_plan::ColumnSpec {
+pub(in crate::storage) fn column_spec(
+    name: &str,
+    field: &Field,
+    required: bool,
+) -> crate::ivm_plan::ColumnSpec {
     use crate::ivm_plan::{ColumnSpec, Kind};
     let (ty, nullable) = match field {
         Field::Value(ty) => (ty, !required),
-        Field::Nullable { any_of: NullableField::ValueFirst(ty, _) | NullableField::NullFirst(_, ty) } => (ty, true),
+        Field::Nullable {
+            any_of: NullableField::ValueFirst(ty, _) | NullableField::NullFirst(_, ty),
+        } => (ty, true),
     };
     let kind = match ty {
         FieldType::Boolean {} => Kind::Bool,
         FieldType::Integer {} => Kind::NonNegativeInteger,
         FieldType::String { .. } => Kind::Text,
     };
-    ColumnSpec { name: name.into(), kind, nullable }
+    ColumnSpec {
+        name: name.into(),
+        kind,
+        nullable,
+    }
 }
 
 impl Table {
     pub(super) fn column_spec(&self, name: &str) -> Option<crate::ivm_plan::ColumnSpec> {
         let schema = &self.definition.schema;
         let field = schema.properties.get(name)?;
-        let required = schema.required.binary_search_by(|field| field.as_str().cmp(name)).is_ok();
+        let required = schema
+            .required
+            .binary_search_by(|field| field.as_str().cmp(name))
+            .is_ok();
         Some(column_spec(name, field, required))
     }
 

@@ -1,24 +1,105 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
+use ko_wire::protocol::tools::Service;
 use rusqlite::{Connection, Transaction};
 
 use super::super::{
-    Mode, QueryContext, QueryError, QueryResult, Statement, execute_batch_checked, execute_checked,
+    Mode, QueryContext, QueryError, QueryResult, Statement, check_transaction,
+    execute_batch_checked, execute_checked,
     query::{batch_budget, statement_budget},
-    schema::tables,
+    schema::{tables, verify_owner},
 };
 use super::{
-    Access, CapturePhase, CaptureStrategy, Changes, begin_capture, finish_baseline, finish_capture,
+    Access, CapturePhase, CaptureStrategy, Changes, begin_capture, finish_capture,
     install_baseline,
     reused::{Callback, Manifest, Method, projection},
 };
-use crate::storage::watch::{ProjectedRows, Registry};
+use crate::storage::{
+    Database, TxnFailure, function_error,
+    watch::{ProjectedRows, Registry},
+};
+
+pub(in crate::storage) struct Observer<'a>(Option<&'a mut dyn FnMut(CapturePhase)>);
+
+impl std::fmt::Debug for Observer<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Observer")
+            .field("enabled", &self.0.is_some())
+            .finish()
+    }
+}
+
+impl<'a> Observer<'a> {
+    pub(in crate::storage) const OFF: Self = Self(None);
+
+    #[cfg(test)]
+    pub(in crate::storage) fn timed(observe: &'a mut dyn FnMut(CapturePhase)) -> Self {
+        Self(Some(observe))
+    }
+
+    fn emit(&mut self, phase: CapturePhase) {
+        if let Some(observe) = self.0.as_deref_mut() {
+            observe(phase);
+        }
+    }
+}
 
 #[derive(Debug)]
-pub(in crate::storage) struct WriteResult {
-    pub(in crate::storage) results: Vec<QueryResult>,
-    pub(in crate::storage) changes: Option<Changes>,
-    pub(in crate::storage) projected: ProjectedRows,
+pub(in crate::storage) struct WriteResult<T> {
+    pub(in crate::storage) value: T,
+    pub(in crate::storage) capture: Option<(Changes, ProjectedRows)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::storage) enum Plan {
+    Keys(CaptureStrategy),
+    Projected,
+}
+
+#[derive(Debug)]
+pub(in crate::storage) enum WriteError<E> {
+    Transaction(rusqlite::Error),
+    Owner(rusqlite::Error),
+    Query(QueryError),
+    InvalidInput,
+    Preflight(E),
+}
+
+impl Database {
+    pub(in crate::storage) fn sealed_write<T, E>(
+        &mut self,
+        budget: Duration,
+        actor: &Service,
+        registry: &mut Registry,
+        job: (Plan, Option<Write<'_>>),
+        mut phase: Observer<'_>,
+        preflight: impl FnOnce(Vec<QueryResult>) -> Result<T, E>,
+    ) -> Result<WriteResult<T>, TxnFailure<WriteError<E>>> {
+        let id = self.id();
+        phase.emit(CapturePhase::Entry);
+        let result = self
+            .store
+            .checked_capture_transaction(budget, |tx, capture| {
+                let database = check_transaction(tx).map_err(WriteError::Transaction)?;
+                if database != id {
+                    return Err(WriteError::Transaction(function_error(
+                        "SQL database identity changed",
+                    )));
+                }
+                verify_owner(tx, actor).map_err(WriteError::Owner)?;
+                let (plan, write) = job;
+                let write = write.ok_or(WriteError::InvalidInput)?;
+                let WriteResult { value, capture } = capture
+                    .write(tx, plan, registry, write, &mut phase)
+                    .map_err(WriteError::Query)?;
+                let value = preflight(value).map_err(WriteError::Preflight)?;
+                Ok(WriteResult { value, capture })
+            });
+        if result.is_ok() {
+            phase.emit(CapturePhase::Committed);
+        }
+        result
+    }
 }
 
 #[derive(Debug, Default)]
@@ -37,19 +118,29 @@ fn verify_layout(tx: &Transaction<'_>, manifest: Option<&Manifest>) -> rusqlite:
     if let Some(manifest) = manifest {
         manifest.verify_idle(tx)
     } else {
-        tx.query_one("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)", [], |_| Ok(()))
+        tx.query_one(
+            "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
+            [],
+            |_| Ok(()),
+        )
     }
 }
 
 impl CaptureState {
-    pub(in crate::storage) fn transaction(&mut self, tx: &Transaction<'_>) -> rusqlite::Result<CaptureTxn<'_>> {
+    pub(in crate::storage) fn transaction(
+        &mut self,
+        tx: &Transaction<'_>,
+    ) -> rusqlite::Result<CaptureTxn<'_>> {
         if let Some(manifest) = self.manifest.as_deref() {
             manifest.verify_idle(tx)?;
         }
         if let Some(callback) = &self.callback {
             callback.verify_idle()?;
         }
-        Ok(CaptureTxn { pending: self.manifest.clone(), state: self })
+        Ok(CaptureTxn {
+            pending: self.manifest.clone(),
+            state: self,
+        })
     }
 }
 
@@ -62,14 +153,22 @@ pub(in crate::storage) enum Write<'a> {
 impl Write<'_> {
     fn baseline(self, tx: &Transaction<'_>) -> Result<Vec<QueryResult>, QueryError> {
         match self {
-            Self::One(statement) => execute_checked(tx, statement, Mode::Execute).map(|result| vec![result]),
+            Self::One(statement) => {
+                execute_checked(tx, statement, Mode::Execute).map(|result| vec![result])
+            }
             Self::Batch(statements) => execute_batch_checked(tx, statements),
         }
     }
 
-    fn checked(self, query: &QueryContext<'_, '_>, bytes: &mut usize) -> Result<Vec<QueryResult>, QueryError> {
+    fn checked(
+        self,
+        query: &QueryContext<'_, '_>,
+        bytes: &mut usize,
+    ) -> Result<Vec<QueryResult>, QueryError> {
         match self {
-            Self::One(statement) => query.run(statement, Mode::Execute, bytes).map(|result| vec![result]),
+            Self::One(statement) => query
+                .run(statement, Mode::Execute, bytes)
+                .map(|result| vec![result]),
             Self::Batch(statements) => query.run_batch(statements, bytes),
         }
     }
@@ -105,18 +204,20 @@ impl CaptureTxn<'_> {
         if self.state.callback.is_none() {
             self.state.callback = Some(Callback::register(db)?);
         }
-        self.state.callback.as_ref().ok_or_else(|| crate::storage::function_error("missing SQL capture callback"))
+        self.state
+            .callback
+            .as_ref()
+            .ok_or_else(|| crate::storage::function_error("missing SQL capture callback"))
     }
 
-    pub(in crate::storage) fn write(
+    fn write(
         &mut self,
         tx: &Transaction<'_>,
-        strategy: CaptureStrategy,
+        plan: Plan,
         registry: &mut Registry,
         write: Write<'_>,
-        phase: &mut impl FnMut(CapturePhase),
-        projected: bool,
-    ) -> Result<WriteResult, QueryError> {
+        phase: &mut Observer<'_>,
+    ) -> Result<WriteResult<Vec<QueryResult>>, QueryError> {
         use CapturePhase::*;
         use CaptureStrategy::*;
         let watched = registry.has_watches();
@@ -129,20 +230,26 @@ impl CaptureTxn<'_> {
             }
             Ok(())
         };
-        if strategy == PerWrite {
+        if plan == Plan::Keys(PerWrite) {
             self.uninstall(tx).map_err(QueryError::Storage)?;
-            phase(Checked);
+            phase.emit(Checked);
             sample(registry)?;
-            phase(Sampled);
+            phase.emit(Sampled);
             if watched {
                 begin_capture(tx).map_err(QueryError::Storage)?;
             }
-            phase(Armed);
+            phase.emit(Armed);
             let results = write.baseline(tx)?;
-            phase(Executed);
-            let changes = watched.then(|| finish_capture(tx)).transpose().map_err(QueryError::Storage)?;
-            phase(Finished);
-            return Ok(WriteResult { results, changes, projected: ProjectedRows::new() });
+            phase.emit(Executed);
+            let changes = watched
+                .then(|| finish_capture(tx))
+                .transpose()
+                .map_err(QueryError::Storage)?;
+            phase.emit(Finished);
+            return Ok(WriteResult {
+                value: results,
+                capture: changes.map(|changes| (changes, ProjectedRows::new())),
+            });
         }
 
         let mut bytes = match write {
@@ -153,15 +260,15 @@ impl CaptureTxn<'_> {
         if self.pending.is_none() {
             verify_layout(tx, None).map_err(QueryError::Storage)?;
         }
-        phase(Checked);
+        phase.emit(Checked);
         sample(registry)?;
-        phase(Sampled);
-        let method = match (watched, strategy) {
-            (true, PersistentHeap) => Some(Method::Heap),
-            (true, PersistentRust) => Some(Method::Rust),
+        phase.emit(Sampled);
+        let method = match (watched, plan) {
+            (true, Plan::Keys(PersistentHeap)) => Some(Method::Heap),
+            (true, Plan::Keys(PersistentRust) | Plan::Projected) => Some(Method::Rust),
             _ => None,
         };
-        let projection = if projected && method == Some(Method::Rust) {
+        let projection = if watched && plan == Plan::Projected {
             projection(tx, &tables, registry.capture_projection()).map_err(QueryError::Storage)?
         } else {
             Default::default()
@@ -175,41 +282,142 @@ impl CaptureTxn<'_> {
             let manifest = match self.pending.clone() {
                 Some(manifest) => manifest,
                 None => {
-                    let manifest = Manifest::install(tx, method, tables.keys().cloned().collect(), projection).map_err(QueryError::Storage)?;
+                    let manifest =
+                        Manifest::install(tx, method, tables.keys().cloned().collect(), projection)
+                            .map_err(QueryError::Storage)?;
                     self.pending = Some(manifest.clone());
                     manifest
                 }
             };
-            let query = QueryContext::with_capture(tx, tables, Access::Reused(manifest.clone())).map_err(QueryError::Storage)?;
+            let query = QueryContext::with_capture(tx, tables, Access::Reused(manifest.clone()))
+                .map_err(QueryError::Storage)?;
             let (results, changes, projected) = match method {
                 Method::Heap => {
                     manifest.arm_heap(tx).map_err(QueryError::Storage)?;
-                    phase(Armed);
+                    phase.emit(Armed);
                     let results = write.checked(&query, &mut bytes)?;
-                    phase(Executed);
+                    phase.emit(Executed);
                     let changes = manifest.finish_heap(tx).map_err(QueryError::Storage)?;
                     (results, changes, ProjectedRows::new())
                 }
                 Method::Rust => {
                     let callback = self.callback(tx).map_err(QueryError::Storage)?;
                     let armed = callback.arm(manifest).map_err(QueryError::Storage)?;
-                    phase(Armed);
+                    phase.emit(Armed);
                     let results = write.checked(&query, &mut bytes)?;
-                    phase(Executed);
+                    phase.emit(Executed);
                     let (changes, projected) = armed.finish().map_err(QueryError::Storage)?;
                     (results, changes, projected)
                 }
             };
-            phase(Finished);
-            return Ok(WriteResult { results, changes: Some(changes), projected });
+            phase.emit(Finished);
+            return Ok(WriteResult {
+                value: results,
+                capture: Some((changes, projected)),
+            });
         }
-        let accessors = watched.then(|| install_baseline(tx, &tables)).transpose().map_err(QueryError::Storage)?;
-        let query = QueryContext::with_capture(tx, tables, Access::Baseline(accessors.clone())).map_err(QueryError::Storage)?;
-        phase(Armed);
+        let accessors = watched
+            .then(|| install_baseline(tx, &tables))
+            .transpose()
+            .map_err(QueryError::Storage)?;
+        let query = QueryContext::with_capture(tx, tables, Access::Baseline(accessors))
+            .map_err(QueryError::Storage)?;
+        phase.emit(Armed);
         let results = write.checked(&query, &mut bytes)?;
-        phase(Executed);
-        let changes = accessors.as_ref().map(|names| finish_baseline(tx, query.tables(), names)).transpose().map_err(QueryError::Storage)?;
-        phase(Finished);
-        Ok(WriteResult { results, changes, projected: ProjectedRows::new() })
+        phase.emit(Executed);
+        let changes = query.finish_baseline().map_err(QueryError::Storage)?;
+        phase.emit(Finished);
+        Ok(WriteResult {
+            value: results,
+            capture: changes.map(|changes| (changes, ProjectedRows::new())),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::ErrorKind, time::Duration};
+
+    use super::*;
+    use crate::storage::{TxnFailure, tests::Project};
+
+    #[test]
+    fn unfinished_rust_arm_blocks_commit_even_after_drop_with_no_rows() {
+        let project = Project::new();
+        let mut db = project.open();
+        let budget = Duration::from_secs(8);
+        let result = db.store.checked_capture_transaction(budget, |tx, capture| {
+            let manifest = Manifest::install(tx, Method::Rust, Vec::new(), Default::default())?;
+            capture.pending = Some(manifest.clone());
+            drop(capture.callback(tx)?.arm(manifest)?);
+            Ok::<_, rusqlite::Error>(())
+        });
+        assert!(
+            matches!(result, Err(TxnFailure::Storage(error)) if error.kind() == ErrorKind::InvalidData)
+        );
+        db.store.transaction(budget, |_| Ok(())).unwrap();
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn reusable_heap_rewinds_saturated_log_to_savepoint() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&connection, std::fs::File::open("/dev/urandom").unwrap())
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        tx.execute_batch(r#"CREATE TABLE "test.item" (id TEXT PRIMARY KEY NOT NULL) STRICT;"#)
+            .unwrap();
+        let manifest = Manifest::install(
+            &tx,
+            Method::Heap,
+            vec!["test.item".into()],
+            Default::default(),
+        )
+        .unwrap();
+        manifest.arm_heap(&tx).unwrap();
+        tx.execute_batch(
+            r#"INSERT INTO "test.item" VALUES ('keep'); SAVEPOINT nested;
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 10001)
+            INSERT INTO "test.item" SELECT CAST(i AS TEXT) FROM n;"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::super::read_log(&tx, |_| true).unwrap(),
+            Changes::Reset
+        );
+        tx.execute_batch(
+            r#"ROLLBACK TO nested; RELEASE nested; INSERT INTO "test.item" VALUES ('next');"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.finish_heap(&tx).unwrap(),
+            Changes::Keys(std::collections::BTreeMap::from([(
+                "test.item".into(),
+                std::collections::BTreeSet::from(["keep".into(), "next".into()])
+            ),]))
+        );
+        manifest.verify_idle(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn poison_overrides_statement_rejection_and_blocks_next_job() {
+        let project = Project::new();
+        let mut db = project.open();
+        let budget = Duration::from_secs(8);
+        let result = db.store.checked_capture_transaction(budget, |tx, capture| {
+            let manifest = Manifest::install(tx, Method::Rust, Vec::new(), Default::default())?;
+            capture.pending = Some(manifest.clone());
+            let _armed = capture.callback(tx)?.arm(manifest)?;
+            tx.query_one("SELECT koapp_capture_record(0, NULL, 'id')", [], |_| Ok(()))
+        });
+        assert!(
+            matches!(result, Err(TxnFailure::Storage(error)) if error.kind() == ErrorKind::InvalidData)
+        );
+        assert_eq!(
+            db.store.transaction(budget, |_| Ok(())).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        db.close().unwrap();
     }
 }

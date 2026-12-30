@@ -135,6 +135,60 @@ fn encode(sequence: NonZeroU64, outcome: Outcome) -> Work<Output> {
         .map_err(|_| Rejection::Job(Failure::Refused))
 }
 
+fn finish_write<T>(
+    registry: &mut Registry,
+    result: Result<sql::WriteResult<T>, TxnFailure<sql::WriteError<Rejection>>>,
+) -> io::Result<Result<sql::WriteResult<T>, Failure>> {
+    use sql::WriteError::*;
+    finish(
+        registry,
+        match result {
+            Ok(value) => Ok(value),
+            Err(TxnFailure::Rejected(error)) => Err(TxnFailure::Rejected(match error {
+                Transaction(error) => storage(error),
+                Owner(Error::QueryReturnedNoRows) => Rejection::Job(Failure::Refused),
+                Owner(error) => storage(error),
+                Query(error) => query_error(error),
+                InvalidInput => Rejection::Job(Failure::Invalid),
+                Preflight(error) => error,
+            })),
+            Err(TxnFailure::BeginBusy) => Err(TxnFailure::BeginBusy),
+            Err(TxnFailure::Commit(error)) => Err(TxnFailure::Commit(error)),
+            Err(TxnFailure::Storage(error)) => Err(TxnFailure::Storage(error)),
+        },
+    )
+}
+
+fn sealed_output(
+    database: &mut Database,
+    registry: &mut Registry,
+    actor: &Service,
+    sequence: NonZeroU64,
+    write: Option<sql::Write<'_>>,
+    outcome: impl FnOnce(Vec<sql::QueryResult>) -> Work<Outcome>,
+) -> io::Result<Output> {
+    let result = database.sealed_write(
+        BUDGET,
+        actor,
+        registry,
+        (
+            sql::CapturePlan::Keys(sql::CaptureStrategy::PerWrite),
+            write,
+        ),
+        sql::Observer::OFF,
+        |rows| encode(sequence, outcome(rows)?),
+    );
+    match finish_write(registry, result)? {
+        Ok(write) => {
+            if let Some((changes, projected)) = write.capture {
+                registry.commit_projected(changes, projected);
+            }
+            Ok(write.value)
+        }
+        Err(kind) => Output::record(&Reply::Error { sequence, kind }),
+    }
+}
+
 pub(super) fn execute(
     database: &mut Database,
     registry: &mut Registry,
@@ -143,68 +197,85 @@ pub(super) fn execute(
     actor: &Service,
     op: Operation,
 ) -> io::Result<Output> {
+    let op = match op {
+        Operation::Execute { statement: command } => {
+            let command = sql::Statement::try_from(command).ok();
+            return sealed_output(
+                database,
+                registry,
+                actor,
+                sequence,
+                command.as_ref().map(sql::Write::One),
+                |mut rows| {
+                    let result = rows
+                        .pop()
+                        .ok_or_else(|| Rejection::Fatal(invalid()))?
+                        .try_into()
+                        .map_err(|_| Rejection::Job(Failure::Refused))?;
+                    Ok(Outcome::Executed { result })
+                },
+            );
+        }
+        Operation::ExecuteBatch { statements } => {
+            let commands = statements
+                .into_iter()
+                .map(sql::Statement::try_from)
+                .collect::<Result<Vec<_>, _>>()
+                .ok();
+            return sealed_output(
+                database,
+                registry,
+                actor,
+                sequence,
+                commands.as_deref().map(sql::Write::Batch),
+                |rows| {
+                    let results = rows
+                        .into_iter()
+                        .map(TryInto::try_into)
+                        .collect::<Result<_, _>>()
+                        .map_err(|_| Rejection::Job(Failure::Refused))?;
+                    Ok(Outcome::Batch { results })
+                },
+            );
+        }
+        op => op,
+    };
     let id = database.id();
     let mut registration = None;
     let mut watch_recovery = false;
-    let result = database.store.checked_capture_transaction(BUDGET, |tx, capture| {
-        verify(tx, id, Some(actor))?;
-        let mut changes = None;
-        let mut invalidate = false;
-        let outcome = match op {
-            Operation::Define { definition } => {
-                capture.uninstall(tx).map_err(verified)?;
-                sql::define(tx, actor, &definition).map_err(definition_error)?;
-                invalidate = true;
-                Outcome::Defined {}
-            }
-            Operation::Execute { statement: command } => {
-                let command = command
-                    .try_into()
-                    .map_err(|_| Rejection::Job(Failure::Invalid))?;
-                let mut write = capture.write(tx, sql::CaptureStrategy::PerWrite, registry, sql::Write::One(&command), &mut |_| {}, false).map_err(query_error)?;
-                changes = write.changes;
-                let result = write.results.pop().ok_or_else(|| Rejection::Fatal(invalid()))?;
-                Outcome::Executed {
-                    result: result
-                        .try_into()
-                        .map_err(|_| Rejection::Job(Failure::Refused))?,
+    let result = database
+        .store
+        .checked_capture_transaction(BUDGET, |tx, capture| {
+            verify(tx, id, Some(actor))?;
+            let mut invalidate = false;
+            let outcome = match op {
+                Operation::Define { definition } => {
+                    capture.uninstall(tx).map_err(verified)?;
+                    sql::define(tx, actor, &definition).map_err(definition_error)?;
+                    invalidate = true;
+                    Outcome::Defined {}
                 }
-            }
-            Operation::ExecuteBatch { statements } => {
-                let commands = statements
-                    .into_iter()
-                    .map(sql::Statement::try_from)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| Rejection::Job(Failure::Invalid))?;
-                let write = capture.write(tx, sql::CaptureStrategy::PerWrite, registry, sql::Write::Batch(&commands), &mut |_| {}, false).map_err(query_error)?;
-                changes = write.changes;
-                let results = write.results.into_iter()
-                    .map(TryInto::try_into)
-                    .collect::<Result<_, _>>()
-                    .map_err(|_| Rejection::Job(Failure::Refused))?;
-                Outcome::Batch { results }
-            }
-            Operation::Watch { statement: command } => {
-                let command = command
-                    .try_into()
-                    .map_err(|_| Rejection::Job(Failure::Invalid))?;
-                let outcome = registry.watch(tx, peer, actor, command).map_err(|error| {
-                    watch_recovery =
-                        matches!(error, WatchError::Storage(_) | WatchError::Interrupted);
-                    watch_error(error)
-                })?;
-                watch_recovery = true;
-                let Outcome::Reset { watch, .. } = outcome else {
-                    return Err(Rejection::Fatal(invalid()));
-                };
-                registration = Some(watch);
-                outcome
-            }
-            _ => return Err(Rejection::Fatal(invalid())),
-        };
-        let output = encode(sequence, outcome)?;
-        Ok((output, changes, invalidate))
-    });
+                Operation::Watch { statement: command } => {
+                    let command = command
+                        .try_into()
+                        .map_err(|_| Rejection::Job(Failure::Invalid))?;
+                    let outcome = registry.watch(tx, peer, actor, command).map_err(|error| {
+                        watch_recovery =
+                            matches!(error, WatchError::Storage(_) | WatchError::Interrupted);
+                        watch_error(error)
+                    })?;
+                    watch_recovery = true;
+                    let Outcome::Reset { watch, .. } = outcome else {
+                        return Err(Rejection::Fatal(invalid()));
+                    };
+                    registration = Some(watch);
+                    outcome
+                }
+                _ => return Err(Rejection::Fatal(invalid())),
+            };
+            let output = encode(sequence, outcome)?;
+            Ok((output, invalidate))
+        });
     if result.is_err() && watch_recovery {
         if let Some(watch) = registration {
             registry.unwatch(peer, watch);
@@ -212,10 +283,7 @@ pub(super) fn execute(
         registry.invalidate();
     }
     match finish(registry, result)? {
-        Ok((buffer, changes, invalidate)) => {
-            if let Some(changes) = changes {
-                registry.commit(changes);
-            }
+        Ok((buffer, invalidate)) => {
             if invalidate {
                 registry.invalidate();
             }
@@ -226,7 +294,11 @@ pub(super) fn execute(
 }
 
 #[cfg(test)]
-type ProjectedWrite = (Vec<sql::QueryResult>, sql::Changes, crate::storage::watch::ProjectedRows);
+type ProjectedWrite = (
+    Vec<sql::QueryResult>,
+    sql::Changes,
+    crate::storage::watch::ProjectedRows,
+);
 
 #[cfg(test)]
 impl Database {
@@ -248,8 +320,14 @@ impl Database {
         statements: &[sql::Statement],
         observe: impl FnMut(sql::CapturePhase),
     ) -> io::Result<(Vec<sql::QueryResult>, sql::Changes)> {
-        self.capture_candidate(strategy, actor, registry, statements, observe, false)
-            .map(|(results, changes, _)| (results, changes))
+        self.capture_candidate(
+            sql::CapturePlan::Keys(strategy),
+            actor,
+            registry,
+            statements,
+            observe,
+        )
+        .map(|(results, changes, _)| (results, changes))
     }
 
     pub(in crate::storage) fn capture_write_projected(
@@ -268,27 +346,37 @@ impl Database {
         statements: &[sql::Statement],
         observe: impl FnMut(sql::CapturePhase),
     ) -> io::Result<ProjectedWrite> {
-        self.capture_candidate(sql::CaptureStrategy::PersistentRust, actor, registry, statements, observe, true)
+        self.capture_candidate(
+            sql::CapturePlan::Projected,
+            actor,
+            registry,
+            statements,
+            observe,
+        )
     }
 
     fn capture_candidate(
         &mut self,
-        strategy: sql::CaptureStrategy,
+        plan: sql::CapturePlan,
         actor: &Service,
         registry: &mut Registry,
         statements: &[sql::Statement],
         mut observe: impl FnMut(sql::CapturePhase),
-        projected: bool,
     ) -> io::Result<ProjectedWrite> {
-        let id = self.id();
-        observe(sql::CapturePhase::Entry);
-        let result = self.store.checked_capture_transaction(BUDGET, |tx, capture| {
-            verify(tx, id, Some(actor))?;
-            capture.write(tx, strategy, registry, sql::Write::Batch(statements), &mut observe, projected).map_err(query_error)
-        });
-        let write = finish(registry, result)?.map_err(|kind| io::Error::other(format!("SQL write refused: {kind:?}")))?;
-        observe(sql::CapturePhase::Committed);
-        Ok((write.results, write.changes.unwrap_or_else(|| sql::Changes::Keys(Default::default())), write.projected))
+        let result = self.sealed_write(
+            BUDGET,
+            actor,
+            registry,
+            (plan, Some(sql::Write::Batch(statements))),
+            sql::Observer::timed(&mut observe),
+            Ok,
+        );
+        let write = finish_write(registry, result)?
+            .map_err(|kind| io::Error::other(format!("SQL write refused: {kind:?}")))?;
+        let (changes, projected) = write
+            .capture
+            .unwrap_or_else(|| (sql::Changes::Keys(Default::default()), Default::default()));
+        Ok((write.value, changes, projected))
     }
 }
 

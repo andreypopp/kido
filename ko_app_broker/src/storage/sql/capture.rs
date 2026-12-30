@@ -1,4 +1,7 @@
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use rusqlite::{Transaction, types::ValueRef};
 use uuid::Uuid;
@@ -12,7 +15,7 @@ use super::{
 pub(in crate::storage) mod job;
 mod reused;
 
-const MAX_MUTATIONS: i64 = 10_000;
+const MAX_MUTATIONS: usize = 10_000;
 pub(super) const HEAP: &str = "koapp_capture";
 const HEAP_DDL: &str = "CREATE TABLE koapp_capture (source TEXT, old_id TEXT, new_id TEXT)";
 
@@ -52,8 +55,13 @@ impl Access {
     pub(super) fn source(&self, name: &str) -> Option<&str> {
         match self {
             Self::Baseline(accessors) => Some(accessors.as_ref()?.get(name)?.as_str()),
-            Self::Idle(manifest) | Self::Reused(manifest) => manifest.source(name),
+            Self::Idle(_) => None,
+            Self::Reused(manifest) => manifest.source(name),
         }
+    }
+
+    pub(super) fn allows_write(&self) -> bool {
+        !matches!(self, Self::Idle(_))
     }
 
     pub(super) fn baseline_name(&self, token: &str) -> bool {
@@ -66,8 +74,14 @@ impl Access {
             Self::Baseline(_) => return false,
         };
         let mut bytes = Uuid::encode_buffer();
-        let tag = manifest.tag.as_hyphenated().encode_lower(&mut bytes).as_bytes();
-        sql.as_bytes().windows(tag.len()).any(|window| window.eq_ignore_ascii_case(tag))
+        let tag = manifest
+            .tag
+            .as_hyphenated()
+            .encode_lower(&mut bytes)
+            .as_bytes();
+        sql.as_bytes()
+            .windows(tag.len())
+            .any(|window| window.eq_ignore_ascii_case(tag))
     }
 
     pub(super) fn main_column(&self, column: &str, source: &str) -> bool {
@@ -92,7 +106,9 @@ impl Access {
     pub(super) fn insert(&self, table: &str, db: Option<&str>) -> bool {
         match self {
             Self::Baseline(_) => heap_insert(table, db),
-            Self::Reused(manifest) if manifest.method == reused::Method::Heap => heap_insert(table, db),
+            Self::Reused(manifest) if manifest.method == reused::Method::Heap => {
+                heap_insert(table, db)
+            }
             _ => false,
         }
     }
@@ -102,7 +118,10 @@ impl Access {
     }
 }
 
-pub(super) fn access(tx: &Transaction<'_>, tables: &BTreeMap<String, Table>) -> rusqlite::Result<Access> {
+pub(super) fn access(
+    tx: &Transaction<'_>,
+    tables: &BTreeMap<String, Table>,
+) -> rusqlite::Result<Access> {
     verify_access(tx, tables, true)
 }
 
@@ -113,21 +132,33 @@ enum Mutation {
     Delete,
 }
 
+impl Mutation {
+    const ALL: [Self; 3] = [Self::Insert, Self::Update, Self::Delete];
+
+    fn sql(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Insert => ("INSERT", "NULL", "NEW.id"),
+            Self::Update => ("UPDATE", "OLD.id", "NEW.id"),
+            Self::Delete => ("DELETE", "OLD.id", "NULL"),
+        }
+    }
+}
+
+fn log_body(source: &str, old: &str, new: &str, gate: &str) -> String {
+    format!(
+        "INSERT INTO {HEAP} SELECT '{source}', {old}, {new} \
+         WHERE {gate}NOT EXISTS (SELECT 1 FROM {HEAP} WHERE rowid > {MAX_MUTATIONS});"
+    )
+}
+
 fn triggers(tables: &BTreeMap<String, Table>) -> BTreeMap<String, (&str, String)> {
     let mut triggers = BTreeMap::new();
     for source in tables.keys() {
-        for action in [Mutation::Insert, Mutation::Update, Mutation::Delete] {
-            let (action, old, new) = match action {
-                Mutation::Insert => ("INSERT", "NULL", "NEW.id"),
-                Mutation::Update => ("UPDATE", "OLD.id", "NEW.id"),
-                Mutation::Delete => ("DELETE", "OLD.id", "NULL"),
-            };
+        for mutation in Mutation::ALL {
+            let (action, old, new) = mutation.sql();
             let name = format!("{HEAP}:{source}:{}", action.to_ascii_lowercase());
-            let body = format!(
-                "\"{name}\" AFTER {action} ON main.\"{source}\" BEGIN \
-                 INSERT INTO {HEAP} SELECT '{source}', {old}, {new} \
-                 WHERE NOT EXISTS (SELECT 1 FROM {HEAP} WHERE rowid > {MAX_MUTATIONS}); END"
-            );
+            let effect = log_body(source, old, new, "");
+            let body = format!("\"{name}\" AFTER {action} ON main.\"{source}\" BEGIN {effect} END");
             triggers.insert(name, (source.as_str(), body));
         }
     }
@@ -158,7 +189,8 @@ fn verify_access(
     while let Some(row) = rows.next()? {
         let kind = bounded_text(row, 0, 7)?;
         let name = bounded_text(row, 1, 400)?;
-        if idle && (name == reused::CONTROL || kind == "trigger" && name.matches(':').count() == 3) {
+        if idle && (name == reused::CONTROL || kind == "trigger" && name.matches(':').count() == 3)
+        {
             return Ok(Access::Idle(reused::Manifest::read_idle(tx, tables)?));
         }
         let expected = expected.get_or_insert_with(|| triggers(tables));
@@ -179,7 +211,9 @@ fn verify_access(
         return Err(invalid());
     }
     match expected {
-        Some(expected) if heap && accessors.len() == expected.len() => Ok(Access::Baseline(Some(accessors))),
+        Some(expected) if heap && accessors.len() == expected.len() => {
+            Ok(Access::Baseline(Some(accessors)))
+        }
         None => Ok(Access::Baseline(None)),
         _ => Err(invalid()),
     }
@@ -191,20 +225,33 @@ pub fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if verified(tx, &tables)?.is_some() {
         return Err(function_error("capture already active"));
     }
-    install_baseline(tx, &tables).map(drop)
+    create_baseline(tx, &triggers(&tables))
 }
 
-pub(in crate::storage) fn install_baseline(tx: &Transaction<'_>, tables: &BTreeMap<String, Table>) -> rusqlite::Result<BTreeMap<String, String>> {
+pub(in crate::storage) fn install_baseline(
+    tx: &Transaction<'_>,
+    tables: &BTreeMap<String, Table>,
+) -> rusqlite::Result<BTreeMap<String, String>> {
+    let triggers = triggers(tables);
+    create_baseline(tx, &triggers)?;
+    Ok(triggers
+        .into_iter()
+        .map(|(name, (source, _))| (name, source.to_owned()))
+        .collect())
+}
+
+fn create_baseline(
+    tx: &Transaction<'_>,
+    triggers: &BTreeMap<String, (&str, String)>,
+) -> rusqlite::Result<()> {
     tx.execute(
         &HEAP_DDL.replacen("CREATE TABLE", "CREATE TEMP TABLE", 1),
         [],
     )?;
-    let mut accessors = BTreeMap::new();
-    for (name, (source, body)) in triggers(tables) {
+    for (_, body) in triggers.values() {
         tx.execute(&format!("CREATE TEMP TRIGGER {body}"), [])?;
-        accessors.insert(name, source.to_owned());
     }
-    Ok(accessors)
+    Ok(())
 }
 
 pub fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
@@ -214,7 +261,11 @@ pub fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
     finish_baseline(tx, &tables, &triggers)
 }
 
-pub(in crate::storage) fn finish_baseline(tx: &Transaction<'_>, tables: &BTreeMap<String, Table>, triggers: &BTreeMap<String, String>) -> rusqlite::Result<Changes> {
+pub(in crate::storage) fn finish_baseline(
+    tx: &Transaction<'_>,
+    tables: &BTreeMap<String, Table>,
+    triggers: &BTreeMap<String, String>,
+) -> rusqlite::Result<Changes> {
     let changes = read_log(tx, |source| tables.contains_key(source))?;
     for trigger in triggers.keys() {
         tx.execute(&format!("DROP TRIGGER temp.\"{trigger}\""), [])?;

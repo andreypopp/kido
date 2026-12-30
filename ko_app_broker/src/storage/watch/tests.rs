@@ -333,7 +333,7 @@ fn check_sales_workloads(direct: bool) {
                         .next(tx, peer(1), client.watch, Some(client.version))
                         .unwrap();
                     if matches!(next, Next::Ready(Outcome::Patch { .. })) {
-                        patches += 1;
+                        patches = usize::saturating_add(patches, 1);
                     }
                     client.apply(next);
                     oracle(tx, query, client)?;

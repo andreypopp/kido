@@ -139,7 +139,9 @@ fn authorize(
                     column_name,
                 } => {
                     mode == Mode::Execute
-                        && ((main && table_name.eq_ignore_ascii_case(source) && policy.capture.main_column(column_name, source))
+                        && ((main
+                            && table_name.eq_ignore_ascii_case(source)
+                            && policy.capture.main_column(column_name, source))
                             || policy.capture.read(table_name, column_name, database))
                 }
                 Insert { table_name } => {
@@ -176,6 +178,7 @@ fn authorize(
                 }
                 Insert { table_name } | Delete { table_name } | Update { table_name, .. } => {
                     mode == Mode::Execute
+                        && policy.capture.allows_write()
                         && main
                         && policy.tables.contains_key(&table_name.to_ascii_lowercase())
                 }
@@ -408,11 +411,20 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         tables: BTreeMap<String, super::schema::Table>,
         capture: capture::Access,
     ) -> rusqlite::Result<Self> {
-        Ok(Self { tx, policy: build_policy(tx, tables, capture)? })
+        Ok(Self {
+            tx,
+            policy: build_policy(tx, tables, capture)?,
+        })
     }
 
-    pub(super) fn tables(&self) -> &BTreeMap<String, super::schema::Table> {
-        &self.policy.tables
+    pub(super) fn finish_baseline(&self) -> rusqlite::Result<Option<capture::Changes>> {
+        match &self.policy.capture {
+            capture::Access::Baseline(names) => names
+                .as_ref()
+                .map(|names| capture::finish_baseline(self.tx, &self.policy.tables, names))
+                .transpose(),
+            _ => Err(function_error("invalid SQL capture mode")),
+        }
     }
 
     pub(in crate::storage) fn is_utf8(&self) -> rusqlite::Result<bool> {
@@ -540,7 +552,9 @@ pub(in crate::storage) fn execute_batch_checked(
     statements: &[Statement],
 ) -> Result<Vec<QueryResult>, QueryError> {
     let mut bytes = batch_budget(statements)?;
-    QueryContext::new(tx).map_err(QueryError::Storage)?.run_batch(statements, &mut bytes)
+    QueryContext::new(tx)
+        .map_err(QueryError::Storage)?
+        .run_batch(statements, &mut bytes)
 }
 
 pub(super) fn batch_budget(statements: &[Statement]) -> Result<usize, QueryError> {
@@ -558,8 +572,15 @@ pub(super) fn batch_budget(statements: &[Statement]) -> Result<usize, QueryError
 }
 
 impl QueryContext<'_, '_> {
-    pub(super) fn run_batch(&self, statements: &[Statement], bytes: &mut usize) -> Result<Vec<QueryResult>, QueryError> {
-        statements.iter().map(|statement| self.run(statement, Mode::Execute, bytes)).collect()
+    pub(super) fn run_batch(
+        &self,
+        statements: &[Statement],
+        bytes: &mut usize,
+    ) -> Result<Vec<QueryResult>, QueryError> {
+        statements
+            .iter()
+            .map(|statement| self.run(statement, Mode::Execute, bytes))
+            .collect()
     }
 }
 

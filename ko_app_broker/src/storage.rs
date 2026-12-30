@@ -107,7 +107,11 @@ impl Database {
         )
         .map_err(sql_error)?;
         configure(&connection, entropy).map_err(sql_error)?;
-        let mut store = Store { connection, files, capture: sql::CaptureState::default() };
+        let mut store = Store {
+            connection,
+            files,
+            capture: sql::CaptureState::default(),
+        };
         let id = if let Some(id) = new_id {
             let mode: String = store
                 .connection
@@ -395,12 +399,17 @@ impl Store {
             })?;
         let mut capture = None;
         let result = with_budget(db, budget, || {
-            let scoped = capture.insert(self.capture.transaction(&tx)
-                .map_err(|error| TxnFailure::Storage(sql_error(error)))?);
+            let scoped = capture.insert(
+                self.capture
+                    .transaction(&tx)
+                    .map_err(|error| TxnFailure::Storage(sql_error(error)))?,
+            );
             let result = work(&tx, scoped);
             self.files.verify().map_err(TxnFailure::Storage)?;
             let value = result.map_err(TxnFailure::Rejected)?;
-            scoped.verify_commit(&tx).map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+            scoped
+                .verify_commit(&tx)
+                .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
             tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
             Ok(value)
         });
@@ -412,7 +421,9 @@ impl Store {
             )));
         }
         if let Some(capture) = capture {
-            capture.complete(result.is_ok()).map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+            capture
+                .complete(result.is_ok())
+                .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
         }
         result
     }
