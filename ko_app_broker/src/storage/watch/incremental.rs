@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, btree_set};
 use std::rc::Rc;
@@ -24,7 +25,10 @@ use super::{
 };
 
 /// The plan reads the same tables as SQLite, and each column that SQLite reported.
-pub(super) fn covers(plan: &[SourceSpec], reported: &BTreeMap<String, BTreeSet<String>>) -> bool {
+pub(super) fn covers(
+    plan: &[SourceSpec],
+    reported: &BTreeMap<TableName, BTreeSet<String>>,
+) -> bool {
     let tables = plan
         .iter()
         .map(|source| &source.name)
@@ -43,7 +47,7 @@ pub(super) fn covers(plan: &[SourceSpec], reported: &BTreeMap<String, BTreeSet<S
 /// Whether a plan can use what the statement reads, and counts the times it cannot.
 pub(super) fn accepts(
     plan: &[SourceSpec],
-    reads: Option<&BTreeMap<String, BTreeSet<String>>>,
+    reads: Option<&BTreeMap<TableName, BTreeSet<String>>>,
     stats: &mut WatchStats,
 ) -> bool {
     let accepted = reads.is_some_and(|reads| covers(plan, reads));
@@ -294,7 +298,9 @@ impl Incremental {
             .iter()
             .fold(self.live.retained_bytes(), |bytes, source| {
                 source.columns.iter().fold(
-                    bytes.saturating_add(128).saturating_add(source.name.len()),
+                    bytes
+                        .saturating_add(128)
+                        .saturating_add(source.name.as_str().len()),
                     |bytes, column| bytes.saturating_add(64).saturating_add(column.name.len()),
                 )
             })

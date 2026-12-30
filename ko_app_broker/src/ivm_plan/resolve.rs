@@ -54,7 +54,7 @@ impl<'a> Scopes<'a> {
         let mut matching = specs
             .iter()
             .enumerate()
-            .filter(|(_, spec)| spec.name.eq_ignore_ascii_case(table.name));
+            .filter(|(_, spec)| spec.name.is(table.name));
         let (schema, spec) = matching.next()?;
         let key = spec.columns.get(spec.primary_key)?;
         let name = table.alias.unwrap_or(table.name);

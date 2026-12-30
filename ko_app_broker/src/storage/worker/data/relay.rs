@@ -2996,7 +2996,7 @@ mod tests {
         let (page, size): (usize, usize) = db
             .query_row(
                 "SELECT rootpage, page_size FROM sqlite_schema, pragma_page_size
-                 WHERE name = 'example.item'",
+                 WHERE name = 'example.Item'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::TableName;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -68,7 +69,7 @@ fn fill(table: &str, first: u64, count: u64) -> String {
     )
 }
 
-fn tables(changes: Changes) -> BTreeMap<String, TableChanges> {
+fn tables(changes: Changes) -> BTreeMap<TableName, TableChanges> {
     let Changes::Tables(tables) = changes else {
         panic!("expected tables, not a reset");
     };
@@ -351,7 +352,7 @@ fn random_sequences_record_the_committed_rows() {
             let label = format!("seed {seed} pooled {pooled} old {old} round {round}");
             for (view, (table, before)) in [A, B].into_iter().zip(&before).enumerate() {
                 let after = fixture.snapshot(table);
-                let listed = changes.get(table).map(|table| {
+                let listed = changes.get(&table.into()).map(|table| {
                     let (recorded, keys) = keys(table);
                     assert_eq!(recorded.as_ref().unwrap().old, old, "{label}");
                     keys
@@ -421,7 +422,7 @@ fn each_fold_rule_gives_the_documented_change() {
                 format!(r#"DELETE FROM "p.a" WHERE id='{}'"#, id(A, 5)),
             ],
         ));
-        let (_, keys) = keys(&changes[A]);
+        let (_, keys) = keys(&changes[&A.into()]);
         assert_eq!(
             *keys,
             BTreeMap::from([
@@ -435,7 +436,7 @@ fn each_fold_rule_gives_the_documented_change() {
             "pooled {pooled}"
         );
         let changes = tables(fixture.commit(pooled, &[update("spare='y'", 4)]));
-        let (recorded, keys) = self::keys(&changes[A]);
+        let (recorded, keys) = self::keys(&changes[&A.into()]);
         assert_eq!(*keys, BTreeMap::from([(id(A, 4), RowChange::Unchanged)]));
         assert!(recorded.as_ref().unwrap().old);
     }
@@ -450,7 +451,7 @@ fn a_flag_change_reinstalls_the_triggers() {
             fixture.registry.record_old(old);
             let changes = tables(fixture.commit(pooled, &[format!(r#"UPDATE "p.a" SET n={n}"#)]));
             let before = if old { row(1, n - 1) } else { Image::Unknown };
-            let (_, keys) = keys(&changes[A]);
+            let (_, keys) = keys(&changes[&A.into()]);
             assert_eq!(
                 keys[&id(A, 1)],
                 changed(before, row(1, n)),
@@ -467,7 +468,7 @@ fn memory_pressure_drops_images_then_the_largest_table() {
         let mut fixture = Fixture::watched(Some((1 << 20, 0)));
         let changes = tables(fixture.commit(pooled, &[fill(B, 1, 200), fill(A, 1, 1200)]));
         assert!(matches!(
-            keys(&changes[A]).1[&id(A, 1)],
+            keys(&changes[&A.into()]).1[&id(A, 1)],
             RowChange::Changed {
                 after: Image::Row(_),
                 ..
@@ -478,11 +479,11 @@ fn memory_pressure_drops_images_then_the_largest_table() {
         let mut fixture = Fixture::watched(Some((1 << 18, 0)));
         let changes = tables(fixture.commit(pooled, &[fill(B, 1, 100), fill(A, 1, 1000)]));
         for table in [A, B] {
-            for change in keys(&changes[table]).1.values() {
+            for change in keys(&changes[&table.into()]).1.values() {
                 assert_eq!(*change, changed(Image::Absent, Image::Unknown), "{table}");
             }
         }
-        assert_eq!(keys(&changes[A]).1.len(), 1000);
+        assert_eq!(keys(&changes[&A.into()]).1.len(), 1000);
 
         // The largest table gives up its keys, and the other keeps them.
         let mut fixture = Fixture::watched(Some((1 << 19, 0)));
@@ -505,8 +506,8 @@ fn memory_pressure_drops_images_then_the_largest_table() {
                 r#"DELETE FROM "p.a" WHERE n>10"#.to_owned(),
             ],
         ));
-        assert_eq!(changes[A], TableChanges::All, "pooled {pooled}");
-        assert_eq!(keys(&changes[B]).1.len(), 100);
+        assert_eq!(changes[&A.into()], TableChanges::All, "pooled {pooled}");
+        assert_eq!(keys(&changes[&B.into()]).1.len(), 100);
         assert_eq!(fixture.registry.allowance().recorded(), 0);
         assert!(matches!(fixture.pull(1, B), Outcome::Patch { .. }));
         assert_eq!(fixture.registry.stats().reseeds, before.reseeds);
@@ -599,7 +600,7 @@ fn views_at_the_cap_leave_room_for_a_small_write() {
             &[format!(r#"UPDATE "p.a" SET n=999 WHERE id='{}'"#, id(A, 1))],
         ));
         assert_eq!(
-            keys(&changes[A]).1[&id(A, 1)],
+            keys(&changes[&A.into()]).1[&id(A, 1)],
             changed(row(1, 1), row(1, 999))
         );
         assert!(matches!(fixture.pull(0, A), Outcome::Patch { .. }));
@@ -612,7 +613,7 @@ fn a_commit_of_100000_rows_keeps_keys() {
     for pooled in [false, true] {
         let mut fixture = Fixture::watched(None);
         let changes = tables(fixture.commit(pooled, &[fill(A, 1, 100_000)]));
-        let (_, keys) = keys(&changes[A]);
+        let (_, keys) = keys(&changes[&A.into()]);
         assert_eq!(keys.len(), 100_000, "pooled {pooled}");
         assert_eq!(
             keys[&id(A, 100_000)],
@@ -782,7 +783,7 @@ fn a_wide_table_records_what_fits_in_the_arguments() {
         for value in [2, 3] {
             let changes =
                 tables(fixture.commit(false, &[format!(r#"UPDATE "p.w" SET {first}={value}"#)]));
-            let (recorded, keys) = keys(&changes["p.w"]);
+            let (recorded, keys) = keys(&changes[&"p.w".into()]);
             assert_eq!(
                 recorded.as_ref().map(|recorded| recorded.old),
                 new.then_some(old),

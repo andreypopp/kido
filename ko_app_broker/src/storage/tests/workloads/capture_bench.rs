@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -357,7 +358,7 @@ impl Run {
 struct Case<'a> {
     sample: Sample,
     writes: Vec<sql::Statement>,
-    keys: BTreeMap<String, BTreeSet<String>>,
+    keys: BTreeMap<TableName, BTreeSet<String>>,
     states: &'a [[Rows; 4]; 2],
     measure_phases: bool,
 }
@@ -793,7 +794,7 @@ fn verify_recorded(
     let sql::Changes::Tables(tables) = changes else {
         panic!("expected keys");
     };
-    let sql::TableChanges::Keys { keys, .. } = &tables["sales.order"] else {
+    let sql::TableChanges::Keys { keys, .. } = &tables[&"sales.order".into()] else {
         panic!("expected keys of sales.order");
     };
     for change in keys.values() {
@@ -1113,7 +1114,7 @@ fn images(changes: &sql::Changes, orders: usize, old: bool) -> &'static str {
     let sql::Changes::Tables(tables) = changes else {
         return "reset";
     };
-    let sql::TableChanges::Keys { keys, .. } = &tables["sales.order"] else {
+    let sql::TableChanges::Keys { keys, .. } = &tables[&"sales.order".into()] else {
         return "table_all";
     };
     assert_eq!(keys.len(), orders);

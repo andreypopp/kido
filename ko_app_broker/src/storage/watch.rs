@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU64;
@@ -193,7 +194,7 @@ enum State {
     Incremental {
         plan: Box<Incremental>,
         columns: Vec<String>,
-        sources: BTreeSet<String>,
+        sources: BTreeSet<TableName>,
         dirty: DirtyKeys,
         latest: Option<Edits>,
     },
@@ -404,10 +405,7 @@ impl Registry {
                 else {
                     return None;
                 };
-                Some((
-                    name.as_str(),
-                    projected::Layout::new(name, &recorded.spec, keys)?,
-                ))
+                Some((name, projected::Layout::new(name, &recorded.spec, keys)?))
             })
             .collect();
         for view in self.views.values_mut() {
@@ -443,7 +441,7 @@ impl Registry {
         self.account();
     }
 
-    fn recover_readers(&mut self, tables: &BTreeMap<String, TableChanges>) {
+    fn recover_readers(&mut self, tables: &BTreeMap<TableName, TableChanges>) {
         for view in self.views.values_mut() {
             if let State::Incremental { sources, .. } = &view.state
                 && sources
@@ -937,9 +935,11 @@ impl State {
     }
 
     fn retained_bytes(&self) -> usize {
-        let labels = |columns: &[String], sources: &BTreeSet<String>| {
-            columns.iter().chain(sources).fold(0_usize, |bytes, name| {
-                bytes.saturating_add(64).saturating_add(name.capacity())
+        let labels = |columns: &[String], sources: &BTreeSet<TableName>| {
+            let columns = columns.iter().map(String::capacity);
+            let sources = sources.iter().map(|name| name.as_str().len());
+            columns.chain(sources).fold(0_usize, |bytes, length| {
+                bytes.saturating_add(64).saturating_add(length)
             })
         };
         match self {

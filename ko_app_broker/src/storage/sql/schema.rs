@@ -1,3 +1,5 @@
+use crate::TableName;
+use crate::table_name::row_prefix;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
@@ -27,7 +29,7 @@ use super::{
 };
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
-    source TEXT PRIMARY KEY NOT NULL,
+    source TEXT PRIMARY KEY NOT NULL COLLATE NOCASE,
     service_name TEXT NOT NULL,
     service_id TEXT NOT NULL,
     definition TEXT NOT NULL
@@ -119,14 +121,10 @@ impl Table {
         if owner.name.as_ref().contains(':') {
             return Err("a service with \":\" in its name cannot define a table".into());
         }
-        let source = format!(
-            "{}.{}",
-            owner.name.as_ref(),
-            definition.name.to_ascii_lowercase()
-        );
+        let source = format!("{}.{}", owner.name.as_ref(), definition.name);
         let schema = &mut definition.schema;
         schema.required.sort_unstable();
-        let table = definition.name.to_ascii_lowercase();
+        let table = row_prefix(&definition.name);
         let id = format!(
             "field \"id\": must be the required row id of the table: id: id(\"{}\")",
             definition.name
@@ -309,7 +307,7 @@ fn label(index: &Index) -> String {
     format!("{unique}index on {}", fields.join(", "))
 }
 
-pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, Table>> {
+pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<TableName, Table>> {
     let invalid = || function_error("invalid SQL schema");
     let incompatible = || rusqlite::Error::UserFunctionError(Box::new(Incompatible));
     let mut statement = tx.prepare(
@@ -335,7 +333,7 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, 
         }
         let definition = decode(json.as_bytes()).map_err(|_| incompatible())?;
         let (expected, table) = Table::compile(owner, definition).map_err(|_| incompatible())?;
-        if source != expected || tables.insert(source, table).is_some() {
+        if source != expected || tables.insert(source.into(), table).is_some() {
             return Err(incompatible());
         }
     }
@@ -377,7 +375,9 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, 
 }
 
 #[cfg(test)]
-pub fn active_definitions(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, Definition>> {
+pub fn active_definitions(
+    tx: &Transaction<'_>,
+) -> rusqlite::Result<BTreeMap<TableName, Definition>> {
     check_transaction(tx)?;
     Ok(tables(tx)?
         .into_iter()
@@ -443,13 +443,17 @@ fn difference(
         let text = "the definition is too large, the limit is 32 KiB";
         return Err(refused(Rejection::Invalid, text));
     }
-    if let Some(existing) = tables.get(&source) {
+    if let Some((declared, existing)) = tables.get_key_value(&source.as_str().into()) {
         let bare = without_annotations(&table.definition);
+        if declared.as_str() != source {
+            let text = format!(
+                "table \"{declared}\" exists: \"{}\" differs from its name only in case",
+                bare.name
+            );
+            return Err(refused(Rejection::Conflict, &text));
+        }
         let changed = if existing.owner != table.owner {
             Some("it belongs to another service".into())
-        } else if existing.definition.name != bare.name {
-            let stored = &existing.definition.name;
-            Some(format!("its name is \"{stored}\", not \"{}\"", bare.name))
         } else {
             changed_field(&existing.definition.schema, &bare.schema)
         };
@@ -577,7 +581,7 @@ pub(in crate::storage) fn define_in(
             table,
             json,
         } => {
-            let existing = compiled.schema.tables.get(&source);
+            let existing = compiled.schema.tables.get(&source.as_str().into());
             let existing = &existing.ok_or(Rejection::Conflict)?.schema;
             schema.mark_ddl();
             for entry in existing.difference(&table.schema) {

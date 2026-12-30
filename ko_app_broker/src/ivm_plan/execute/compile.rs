@@ -299,7 +299,7 @@ impl Executable {
                 return None;
             }
             if schemas.insert(source.schema) {
-                metadata = metadata.checked_add(label_charge(&spec.name)?)?;
+                metadata = metadata.checked_add(label_charge(spec.name.as_str())?)?;
             }
             let columns = source
                 .required

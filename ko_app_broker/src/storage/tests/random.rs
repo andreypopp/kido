@@ -7,6 +7,7 @@
     reason = "test code"
 )]
 
+use crate::TableName;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -270,7 +271,7 @@ fn setup(project: &Project, statements: &[Statement]) -> Result<(Database, Servi
 }
 
 /// The tables that the program of `sql` opens.
-fn opened(tx: &Transaction<'_>, statement: &Statement) -> rusqlite::Result<BTreeSet<String>> {
+fn opened(tx: &Transaction<'_>, statement: &Statement) -> rusqlite::Result<BTreeSet<TableName>> {
     let mut roots = BTreeMap::new();
     let mut schema = tx.prepare("SELECT rootpage, tbl_name FROM main.sqlite_schema")?;
     let mut rows = schema.query([])?;
@@ -283,7 +284,7 @@ fn opened(tx: &Transaction<'_>, statement: &Statement) -> rusqlite::Result<BTree
     while let Some(row) = rows.next()? {
         let (opcode, database): (String, i64) = (row.get(1)?, row.get(4)?);
         if matches!(opcode.as_str(), "OpenRead" | "ReopenIdx") && database == 0 {
-            tables.insert(roots[&row.get::<_, i64>(3)?].to_ascii_lowercase());
+            tables.insert(TableName::from(roots[&row.get::<_, i64>(3)?].as_str()));
         }
     }
     Ok(tables)

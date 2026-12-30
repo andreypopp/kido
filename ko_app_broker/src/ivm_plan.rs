@@ -6,11 +6,12 @@ mod predicate;
 mod resolve;
 pub mod scalar;
 mod syntax;
+use crate::TableName;
 pub use predicate::{Atom, Comparison, Operand, Predicate, Test};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceSpec {
-    pub name: String,
+    pub name: TableName,
     pub columns: Vec<ColumnSpec>,
     pub primary_key: usize,
 }

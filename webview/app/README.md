@@ -234,7 +234,8 @@ export default service("todo", {
 ```
 
 - The key in `tables` is the table name in `id("Todo")`. SQL uses
-  `"service.table"`. A table without indexes can be only its schema.
+  `"service.table"` with that name, in any case of its letters. A table
+  without indexes can be only its schema.
 - `indexes` and `unique` are the complete set of the table. A table
   without them loses its earlier indexes.
 - `start(service, signal)` is optional. It runs after the tables exist

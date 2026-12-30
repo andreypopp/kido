@@ -573,6 +573,18 @@ mod tests {
     }
 
     #[test]
+    fn refuses_format_four_and_leaves_the_files() {
+        let project = Project::new();
+        let db = project.open();
+        db.store
+            .connection
+            .pragma_update(None, "user_version", 4)
+            .unwrap();
+        db.close().unwrap();
+        assert_reopen_refused(&project, INCOMPATIBLE);
+    }
+
+    #[test]
     fn malformed_catalog_rows_are_not_credential_rejections() {
         for corruption in [
             "UPDATE koapp_services SET name='Example'",
