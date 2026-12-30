@@ -900,6 +900,46 @@ test("Call stays authoritative after abort; eight calls retain credit until both
   }
 });
 
+test("1,000 watches open in a window of their own, which holds back no write, then update and close", async t => {
+  const f = await fixture(t);
+  const full = Promise.withResolvers<void>();
+  const held: (() => void)[] = [];
+  let holding = true;
+  let opened = 0;
+  let unwatched = 0;
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type !== "data") return false;
+    const { id, op } = frame;
+    if (op.type === "watch") {
+      const watch = String(++opened);
+      const open = () => peer.send({ type: "data", id, outcome: { ...watchReset(), watch } });
+      if (!holding) open();
+      else if (held.push(open) === 32) full.resolve();
+    } else if (op.type === "next") {
+      peer.send({ type: "data", id, outcome: { ...watchReset(), watch: op.watch, version: "2",
+        items: [{ key: "1", row: [{ type: "integer", value: "43" }] }] } });
+    } else if (op.type === "unwatch") {
+      unwatched++;
+      peer.send({ type: "data", id, outcome: { type: "unwatched", watch: op.watch } });
+    } else peer.send({ type: "data", id, outcome: { type: "executed", result: emptyQuery } });
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const watches = Array.from({ length: 1000 }, () => service.watch("SELECT 42"));
+  const iterators = watches.map(watch => watch[Symbol.asyncIterator]());
+  const first = Promise.all(iterators.map(iterator => iterator.next()));
+  await full.promise;
+  await service.execute("SELECT 1");
+  assert.equal(held.length, 32);
+  holding = false;
+  for (const open of held) open();
+  await first;
+  const updates = await Promise.all(iterators.map(iterator => iterator.next()));
+  assert.deepEqual(updates.map(update => update.value), watches.map(() => [{ value: 43 }]));
+  await Promise.all(watches.map(watch => watch.close()));
+  assert.equal(unwatched, 1000);
+});
+
 test("eight Returns drain independently of full ordinary and watch cleanup slots", { timeout: 5000 }, async t => {
   const f = await fixture(t);
   const full = Promise.withResolvers<void>();

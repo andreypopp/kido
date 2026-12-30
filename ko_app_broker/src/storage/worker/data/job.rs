@@ -183,8 +183,14 @@ pub(in crate::storage) fn query_error(error: sql::QueryError) -> Rejection {
 }
 
 fn watch_error(error: WatchError) -> Rejection {
+    if let WatchError::Full(_) = error {
+        return match Message::try_from(error.to_string()) {
+            Ok(text) => Rejection::Statement(Failure::Busy, text),
+            Err(_) => Rejection::Job(Failure::Busy),
+        };
+    }
     Rejection::Job(match error {
-        WatchError::Limit | WatchError::Busy => Failure::Busy,
+        WatchError::Limit | WatchError::Full(_) | WatchError::Busy => Failure::Busy,
         WatchError::Unknown | WatchError::Future => Failure::Invalid,
         WatchError::Rejected | WatchError::Interrupted => Failure::Refused,
         WatchError::Exhausted => return Rejection::Fatal(invalid()),

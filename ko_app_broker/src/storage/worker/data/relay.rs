@@ -18,7 +18,6 @@ use rusqlite::Connection;
 
 use super::child::{FromStorage, ToStorage, UNSENT, Work, error};
 use super::frame::{Input, Output};
-use super::known::Known;
 use super::read::{self, Read, Readers};
 use super::{Failure, Reply, Request, ToolOp, TxOp, TxResult, invalid};
 use crate::ipc::record;
@@ -47,8 +46,6 @@ struct Running {
 /// A job on a read thread.
 #[derive(Debug)]
 struct Reading {
-    /// The statement texts of the job.
-    texts: Vec<String>,
     /// The key of a job of a read transaction.
     key: Option<NonZeroU64>,
     /// Whether the job commits or rolls back, if it ends its read transaction.
@@ -117,7 +114,6 @@ pub(in crate::storage::worker) struct Relay<'a> {
     reading: BTreeMap<NonZeroU64, Reading>,
     gauge: Arc<Gauge>,
     gate: Gate,
-    known: Known,
     /// Unfinished transaction jobs of each key that are in the schedule.
     keys: BTreeMap<NonZeroU64, usize>,
     /// The keys of write transactions that did not end.
@@ -174,7 +170,6 @@ impl<'a> Relay<'a> {
             reading: BTreeMap::new(),
             gauge,
             gate: Gate::default(),
-            known: Known::default(),
             order: 0,
             queued: BTreeMap::new(),
             running: None,
@@ -481,9 +476,9 @@ impl<'a> Relay<'a> {
                 // `None`: at least one text is not known, and none is known to write.
                 let mut writes = Some(false);
                 for text in texts(work) {
-                    match self.known.writes(text) {
-                        Some(true) => return Kind::Write,
-                        Some(false) => (),
+                    match self.readers.readonly(text) {
+                        Some(false) => return Kind::Write,
+                        Some(true) => (),
                         None => writes = None,
                     }
                 }
@@ -801,7 +796,6 @@ impl<'a> Relay<'a> {
                 } => Some(false),
                 _ => None,
             },
-            texts: texts(&start.payload).map(str::to_owned).collect(),
             start: Instant::now(),
             sequence,
             cancel: start.cancel.clone(),
@@ -841,31 +835,17 @@ impl<'a> Relay<'a> {
             return self.held(order, key, job.sequence, outcome, returned);
         }
         let output = match outcome {
-            Outcome::Done(Read::Rows(output)) => {
-                for text in &job.texts {
-                    self.known.record(text, false);
-                }
-                output
-            }
+            Outcome::Done(Read::Rows(output)) => output,
             Outcome::Done(Read::Failed(output)) => output,
-            Outcome::Done(Read::Classified { work, reads }) if !job.cancel.is_cancelled() => {
-                if reads {
-                    for text in &job.texts {
-                        self.known.record(text, false);
-                    }
-                }
+            Outcome::Done(Read::Classified(work)) if !job.cancel.is_cancelled() => {
                 self.schedule.classified_read(order, work);
                 return Ok(());
             }
             Outcome::Done(Read::Writes(work)) if !job.cancel.is_cancelled() => {
-                // Which statement of a batch wrote is not known.
-                if let [text] = job.texts.as_slice() {
-                    self.known.record(text, true);
-                }
                 self.schedule.move_to_storage(order, work);
                 return Ok(());
             }
-            Outcome::Done(Read::Writes(_) | Read::Classified { .. }) => {
+            Outcome::Done(Read::Writes(_) | Read::Classified(_)) => {
                 error(job.sequence, Failure::Cancelled)?
             }
             Outcome::Done(Read::Fatal(error)) => return Err(error),
@@ -1941,7 +1921,6 @@ mod tests {
     #[test]
     fn one_commit_answers_every_parked_next() {
         let mut worker = Worker::open();
-        // The registry permits 16 watches of a peer and 128 in all.
         let mut parked = BTreeSet::new();
         for peer in 1..=8 {
             for _ in 0..16 {
@@ -2030,6 +2009,85 @@ mod tests {
     const SALES: &[u8] = br#"{"id":"00000000-0000-4000-8000-000000000001","name":"sales"}"#;
 
     #[test]
+    fn a_known_text_goes_to_its_lane_without_a_classify_step() {
+        let project = Project::new();
+        let mut db = project.open();
+        let store = db.store.schema.clone();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let read = r#"SELECT id FROM "sales.item""#;
+        let write = r#"INSERT INTO "sales.item" VALUES ('item_00000000000000000001')"#;
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
+        let mut registry = crate::storage::watch::Registry::new(db.id());
+        let mut execute = |db: &mut crate::storage::Database, op| {
+            crate::storage::worker::data::job::execute(
+                db,
+                &mut registry,
+                number(1),
+                crate::storage::watch::Peer::new(number(1)),
+                &actor,
+                op,
+                &Cancel::new(),
+            )
+            .unwrap();
+        };
+        execute(&mut db, Operation::Define { definition });
+        // A read stores the compiled schema, which a write transaction does not.
+        db.store
+            .transaction(GUARD, |tx| store.transaction().load(tx).map(drop))
+            .unwrap();
+        for sql in [read, write] {
+            execute(
+                &mut db,
+                Operation::Execute {
+                    statement: Statement {
+                        sql: sql.to_owned(),
+                        params: Vec::new(),
+                    },
+                },
+            );
+        }
+        let statement = |sql: &str| Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        let job = |op| Work::Job {
+            sequence: number(1),
+            peer: number(1),
+            actor: actor.clone(),
+            op,
+        };
+        let one = |sql| {
+            job(Operation::Execute {
+                statement: statement(sql),
+            })
+        };
+        let batch = |sql: [&str; 2]| {
+            job(Operation::ExecuteBatch {
+                statements: sql.map(statement).to_vec(),
+            })
+        };
+        link_alone(|relay, _| {
+            let wake = Arc::new(Wake::new().unwrap());
+            relay.readers = Readers::unused(wake, store.clone());
+            assert_eq!(relay.kind(&one(read)), Kind::Read);
+            assert_eq!(relay.kind(&one(write)), Kind::Write);
+            assert_eq!(relay.kind(&one("SELECT 2")), Kind::Execute);
+            assert_eq!(relay.kind(&batch([read, write])), Kind::Write);
+            assert_eq!(relay.kind(&batch([read, "SELECT 2"])), Kind::Execute);
+        });
+        db.close().unwrap();
+    }
+
+    #[test]
     fn a_job_starts_when_the_output_before_it_is_sent() {
         let (control, _control_peer) = UnixStream::pair().unwrap();
         let (data, peer) = UnixStream::pair().unwrap();
@@ -2047,7 +2105,10 @@ mod tests {
             replies,
             (Arc::clone(&wake), Arc::clone(&unsent)),
             Cancel::new(),
-            (Readers::unused(Arc::clone(&wake)), Arc::default()),
+            (
+                Readers::unused(Arc::clone(&wake), Default::default()),
+                Arc::default(),
+            ),
         );
         relay.limit = 0;
         std::thread::scope(|scope| {
@@ -2137,7 +2198,10 @@ mod tests {
             replies,
             (Arc::clone(&wake), Arc::default()),
             Cancel::new(),
-            (Readers::unused(Arc::clone(&wake)), Arc::default()),
+            (
+                Readers::unused(Arc::clone(&wake), Default::default()),
+                Arc::default(),
+            ),
         );
         relay.limit = 0;
         test(&mut relay, &inbox);

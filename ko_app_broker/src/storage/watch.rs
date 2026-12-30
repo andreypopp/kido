@@ -37,8 +37,8 @@ use fallback::{Fallback, Why};
 use incremental::{Deadline, Incremental};
 use sqlite::{same_result, same_values};
 
-const MAX_PEER_SUBSCRIPTIONS: usize = 16;
-const MAX_SUBSCRIPTIONS: usize = 128;
+/// A guard against a faulty client.
+const MAX_PEER_SUBSCRIPTIONS: usize = 16_384;
 const MAX_RETAINED: usize = 256 * 1024 * 1024;
 /// Changed keys over this number and over a third of a plan's rows seed it
 /// again instead of a step.
@@ -57,6 +57,8 @@ impl Peer {
 #[derive(Debug)]
 pub enum WatchError {
     Limit,
+    /// The connection has this many open watches.
+    Full(usize),
     Unknown,
     Future,
     Exhausted,
@@ -79,6 +81,12 @@ impl From<rusqlite::Error> for WatchError {
 impl fmt::Display for WatchError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self {
+            Self::Full(limit) => {
+                return write!(
+                    out,
+                    "this connection has {limit} open watches, which is the limit; close some"
+                );
+            }
             Self::Limit => "watch capacity exceeded",
             Self::Unknown => "unknown watch",
             Self::Future => "future watch version",
@@ -152,6 +160,7 @@ pub struct Registry {
     views: BTreeMap<Watch, View>,
     stats: WatchStats,
     allowance: Allowance,
+    watch_guard: usize,
     /// `None` gives a seed and a step all the time that they need.
     time_limit: Option<Duration>,
     #[cfg(test)]
@@ -219,6 +228,7 @@ impl Registry {
             views: BTreeMap::new(),
             stats: WatchStats::default(),
             allowance,
+            watch_guard: MAX_PEER_SUBSCRIPTIONS,
             time_limit: Some(TIME_LIMIT),
             #[cfg(test)]
             record_old: true,
@@ -236,6 +246,18 @@ impl Registry {
     #[cfg(test)]
     pub(in crate::storage) fn time_limit(&mut self, limit: Option<Duration>) {
         self.time_limit = limit;
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn watch_guard(&mut self, watches: usize) {
+        self.watch_guard = watches;
+    }
+
+    fn admit(&self, peer: Peer) -> Result<(), WatchError> {
+        match self.peers.get(&peer) {
+            Some(subs) if subs.len() >= self.watch_guard => Err(WatchError::Full(self.watch_guard)),
+            _ => Ok(()),
+        }
     }
 
     #[cfg(test)]
@@ -465,14 +487,7 @@ impl Registry {
         statement: Statement,
     ) -> Result<Outcome, WatchError> {
         self.caller(Caller::Watch)?;
-        if self
-            .peers
-            .get(&peer)
-            .is_some_and(|subs| subs.len() >= MAX_PEER_SUBSCRIPTIONS)
-            || self.peers.values().map(BTreeMap::len).sum::<usize>() >= MAX_SUBSCRIPTIONS
-        {
-            return Err(WatchError::Limit);
-        }
+        self.admit(peer)?;
         let token = match self.last_token {
             None => NonZeroU64::MIN,
             Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,

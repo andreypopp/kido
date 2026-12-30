@@ -11,7 +11,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
     panic::{AssertUnwindSafe, catch_unwind},
-    time::Duration,
 };
 
 use ko_wire::protocol::{
@@ -21,6 +20,7 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::Project;
+use crate::ipc::GUARD;
 use crate::storage::{
     Database,
     sql::{self, Statement},
@@ -41,7 +41,6 @@ use count::{Observer, Tally};
 use data::{Commit, IDS, MANY_IDS, Model, Rng};
 use query::{Expected, FIELDS, Query, Reason, TABLES, Ty, generate::generate as query_of};
 
-const WAIT: Duration = Duration::from_secs(8);
 const LEADER: u64 = 1;
 const LAGGER: u64 = 2;
 const OTHER: u64 = 3;
@@ -154,7 +153,7 @@ fn open_other(
     let schema = db.store.schema.clone();
     let (outcome, full) = db
         .store
-        .transaction(WAIT, |tx| {
+        .transaction(GUARD, |tx| {
             let peer = Peer::new(NonZeroU64::new(OTHER).unwrap());
             let compiled = schema.transaction().load(tx)?;
             let outcome = registry.watch(tx, &compiled, peer, service, query.statement());
@@ -181,7 +180,7 @@ fn pull_other(
     let schema = db.store.schema.clone();
     let (next, full) = db
         .store
-        .transaction(WAIT, |tx| {
+        .transaction(GUARD, |tx| {
             let peer = Peer::new(NonZeroU64::new(OTHER).unwrap());
             let compiled = schema.transaction().load(tx)?;
             let next = registry.next(tx, &compiled, peer, client.watch, Some(client.version));
@@ -248,7 +247,7 @@ fn setup(project: &Project, statements: &[Statement]) -> Result<(Database, Servi
         .collect();
     let service = services[0].clone();
     db.store
-        .transaction(WAIT, |tx| {
+        .transaction(GUARD, |tx| {
             for owner in &services {
                 sql::define(tx, owner, &decode(definition().as_bytes()).unwrap())?;
             }
@@ -309,7 +308,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
     for who in [LEADER, LAGGER] {
         let (opened_watch, full, tables) = db
             .store
-            .transaction(WAIT, |tx| {
+            .transaction(GUARD, |tx| {
                 let compiled = schema.transaction().load(tx)?;
                 let watch = registry.watch(tx, &compiled, peer(who), &service, statement.clone());
                 let full = oracle(tx, query);
@@ -352,7 +351,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             if let Some(observer) = &mut observer {
                 let snapshot = db
                     .store
-                    .transaction(WAIT, |tx| observer.snapshot(tx))
+                    .transaction(GUARD, |tx| observer.snapshot(tx))
                     .map_err(invalid)?;
                 observer.open(query, &full, snapshot);
             }
@@ -406,7 +405,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         let lags = at % 3 == 2 || at + 1 == case.commits.len();
         let (leader_next, lagger_next, full) = db
             .store
-            .transaction(WAIT, |tx| {
+            .transaction(GUARD, |tx| {
                 let compiled = schema.transaction().load(tx)?;
                 let mut next = |who, client: &Client| {
                     let (watch, after) = (client.watch, Some(client.version));
@@ -453,7 +452,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         if let (Some(observer), Some(tally)) = (&mut observer, tally.as_deref_mut()) {
             let snapshot = db
                 .store
-                .transaction(WAIT, |tx| observer.snapshot(tx))
+                .transaction(GUARD, |tx| observer.snapshot(tx))
                 .map_err(invalid)?;
             observer.commit(tally, query, commit, &full, snapshot);
         }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dataAccess } from "./data-access.ts";
 import { dataClient, type DataPort, type SqlScalar, type SqlStatement } from "./data-client.ts";
 import { MAX_PARAMS, type DataOperation, type DataResult } from "./data-wire.ts";
 import { id, nullable, num, obj, opt } from "./definitions.ts";
@@ -8,14 +9,19 @@ type Reset = Extract<DataResult, { type: "reset" }>;
 const reset: Reset = { type: "reset", watch: "1", version: "1", columns: ["n"],
   items: [{ key: "1", row: [{ type: "integer", value: "1" }] }] };
 
-function fake(request: DataPort["request"]) {
+function recorded(request: DataPort["request"]) {
   const lifetime = new AbortController();
   const calls: DataOperation[] = [];
-  const client = dataClient({ signal: lifetime.signal, request(op, signal) {
+  const port: DataPort = { signal: lifetime.signal, request(op, signal) {
     calls.push(op);
     return request(op, signal);
-  } });
-  return { client, calls, lifetime };
+  } };
+  return { port, calls, lifetime };
+}
+
+function fake(request: DataPort["request"]) {
+  const { port, calls, lifetime } = recorded(request);
+  return { client: dataClient(port), calls, lifetime };
 }
 
 test("maps SQL scalars without rounding and validates batch correspondence", async () => {
@@ -234,7 +240,7 @@ test("failed cleanup is sanitized, not retried, and retains a live slot", async 
   for (const reject of [true, false]) {
     const caller = new AbortController();
     let nextToken = 0;
-    const { client, calls } = fake(async (op, signal) => {
+    const { port, calls } = recorded(async (op, signal) => {
       if (op.type === "watch") return { ...reset, watch: String(++nextToken) };
       assert.equal(op.type, "unwatch");
       assert.ok(signal);
@@ -244,6 +250,7 @@ test("failed cleanup is sanitized, not retried, and retains a live slot", async 
       if (reject) throw new Error("Private transport text.");
       return { type: "unwatched", watch: "99" };
     });
+    const client = dataAccess(port, 3);
     const first = client.watch("select", [], { signal: caller.signal });
     const iterator = first[Symbol.asyncIterator]();
     await iterator.next();
@@ -256,22 +263,23 @@ test("failed cleanup is sanitized, not retried, and retains a live slot", async 
       return true;
     });
     assert.equal(first.close(), closing);
-    const others = Array.from({ length: 15 }, () => client.watch("select"));
+    const others = Array.from({ length: 2 }, () => client.watch("select"));
     await Promise.all(others.map(watch => watch[Symbol.asyncIterator]().next()));
     await assert.rejects(client.watch("overflow")[Symbol.asyncIterator]().next(), /Too many/);
     await Promise.all(others.map(watch => watch.close()));
     assert.equal(calls.filter(op => op.type === "unwatch" && op.watch === "1").length, 1);
-    assert.equal(calls.filter(op => op.type === "watch").length, 16);
+    assert.equal(calls.filter(op => op.type === "watch").length, 3);
   }
 });
 
 test("limits starting watches and releases a slot on teardown", async () => {
   const reply = Promise.withResolvers<DataResult>();
-  const { client, calls } = fake(async op => op.type === "watch" ? reply.promise : { type: "unwatched", watch: "1" });
-  const watches = Array.from({ length: 16 }, () => client.watch("select"));
+  const { port, calls } = recorded(async op => op.type === "watch" ? reply.promise : { type: "unwatched", watch: "1" });
+  const client = dataAccess(port, 3);
+  const watches = Array.from({ length: 3 }, () => client.watch("select"));
   const pending = watches.map(watch => watch[Symbol.asyncIterator]().next());
   await assert.rejects(client.watch("overflow")[Symbol.asyncIterator]().next(), /Too many/);
-  assert.equal(calls.length, 16);
+  assert.equal(calls.length, 3);
   const closing = watches[0]!.close();
   reply.resolve(reset);
   assert.deepEqual(await pending[0], { done: true, value: undefined });

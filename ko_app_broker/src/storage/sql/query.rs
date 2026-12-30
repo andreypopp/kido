@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -1121,7 +1122,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
 
     /// [`Self::opened`], which reads the program of a text once for each compiled
     /// schema.
-    fn verdict(&self, sql: &str, params: &[Scalar]) -> rusqlite::Result<Tables> {
+    fn verdict(&self, sql: &str, params: &[Scalar], readonly: bool) -> rusqlite::Result<Tables> {
         let stored = !self.policy.capture.has_temp_tables();
         #[cfg(test)]
         let stored = stored && !PROGRAM_GUARD_OFF.get();
@@ -1137,7 +1138,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         #[cfg(test)]
         verdicts::MISSES.set(verdicts::MISSES.get().saturating_add(1));
         let tables = Arc::new(self.opened(sql, Some(params))?);
-        verdicts.insert(sql, &tables);
+        verdicts.insert(sql, &tables, readonly);
         Ok(tables)
     }
 
@@ -1431,8 +1432,13 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         .map_err(QueryError::Storage)?;
         let mut opened = None;
         check::clear_refusal();
+        let readonly = Cell::new(false);
+        let prepared = |value| {
+            readonly.set(value);
+            prepared(value)
+        };
         let result = run_statement(self.tx, statement, mode, bytes, prepared, || {
-            opened = Some(self.verdict(&statement.sql, &statement.params)?);
+            opened = Some(self.verdict(&statement.sql, &statement.params, readonly.get())?);
             Ok(())
         })
         .map_err(|error| explain::refused_id(error, &self.policy.schema.tables));

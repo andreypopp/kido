@@ -875,10 +875,11 @@ fn admission_limits_and_typed_shared_keys() {
     assert_eq!(registry.stats().seeds, 5);
     registry.retire_peer(peer(10));
     let query = statement("SELECT 1 AS x", vec![]);
+    registry.watch_guard(2);
     db.store
         .transaction(WAIT, |tx| {
-            for generation in 1..=8 {
-                for _ in 0..16 {
+            for generation in 1..=2 {
+                for _ in 0..2 {
                     registry
                         .watch(
                             tx,
@@ -897,17 +898,9 @@ fn admission_limits_and_typed_shared_keys() {
                         &service,
                         query.clone()
                     ),
-                    Err(WatchError::Limit)
+                    Err(WatchError::Full(2))
                 ));
             }
-            assert!(matches!(
-                registry.watch(tx, &sql::compiled(tx), peer(9), &service, query.clone()),
-                Err(WatchError::Limit)
-            ));
-            registry.retire_peer(peer(8));
-            registry
-                .watch(tx, &sql::compiled(tx), peer(9), &service, query)
-                .unwrap();
             Ok(())
         })
         .unwrap();

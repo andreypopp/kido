@@ -114,6 +114,12 @@ impl SchemaStore {
         }
     }
 
+    /// Whether the text only read when it last ran with the newest schema.
+    pub(in crate::storage) fn readonly(&self, sql: &str) -> Option<bool> {
+        let newest = self.lock().ok()?.newest.clone()?;
+        newest.schema.verdicts.readonly(sql)
+    }
+
     fn get(&self, version: SchemaVersion) -> rusqlite::Result<Option<Arc<Compiled>>> {
         Ok(self.lock()?.get(version))
     }

@@ -7,7 +7,8 @@ use ko_wire::protocol::tools::{Service, data::Cell};
 
 use super::compare::Client;
 use super::data::Rng;
-use super::{Project, WAIT, setup};
+use super::{Project, setup};
+use crate::ipc::GUARD;
 use crate::storage::{
     Database,
     sql::{self, Scalar, Statement},
@@ -52,7 +53,7 @@ impl Watched {
         let schema = db.store.schema.clone();
         let outcome = db
             .store
-            .transaction(WAIT, |tx| {
+            .transaction(GUARD, |tx| {
                 let compiled = schema.transaction().load(tx)?;
                 Ok(registry.watch(tx, &compiled, peer(), &service, query.clone()))
             })
@@ -82,7 +83,7 @@ impl Watched {
     fn sqlite(&mut self, query: &Statement) -> Vec<Vec<Scalar>> {
         self.db
             .store
-            .transaction(WAIT, |tx| {
+            .transaction(GUARD, |tx| {
                 Ok(sql::execute(tx, query, sql::Mode::Watch).unwrap().rows)
             })
             .unwrap()
@@ -95,7 +96,7 @@ impl Watched {
         let next = self
             .db
             .store
-            .transaction(WAIT, |tx| {
+            .transaction(GUARD, |tx| {
                 let compiled = schema.transaction().load(tx)?;
                 let (watch, after) = (client.watch, Some(client.version));
                 Ok(registry.next(tx, &compiled, peer(), watch, after))

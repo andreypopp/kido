@@ -2,7 +2,7 @@ import type { Schema } from "@earendil-works/pi-schema";
 import type { JsonObject } from "./definitions.ts";
 import { dataWatch } from "./data-watch.ts";
 import { decodeRow, encodeScalar, safeInteger, type SqlRow, type SqlScalar } from "./data-values.ts";
-import { batchExcess, isDataOperation, MAX_PARAMS, MAX_WATCHES, type DataOperation, type DataResult,
+import { batchExcess, isDataOperation, MAX_PARAMS, type DataOperation, type DataResult,
   type Definition, type Query, type Statement } from "./data-wire.ts";
 import type { TxHandle } from "./transaction-wire.ts";
 
@@ -69,7 +69,7 @@ export function dataExecute(port: DataPort, current?: () => TxHandle | undefined
   };
 }
 
-export function dataAccess(port: DataPort, limit = MAX_WATCHES): Omit<DataClient, "define"> {
+export function dataAccess(port: DataPort, limit = Infinity): Omit<DataClient, "define"> {
   let watches = 0;
   return {
     execute: dataExecute(port),

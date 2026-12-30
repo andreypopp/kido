@@ -23,6 +23,7 @@ use super::{
     Database, Duration, Project, function_error, sql,
     watch::{Next, Peer, Registry, WatchPlan},
 };
+use crate::ipc::GUARD;
 use consumer::Consumer;
 use sales::{End, Rows, Statement, WORKLOADS, int, read, trace};
 
@@ -33,7 +34,6 @@ mod prepared;
 mod refresh_bench;
 mod scale;
 
-const BUDGET: Duration = Duration::from_secs(8);
 const CUSTOMER: &str = r#"{"name":"Customer","schema":{"type":"object","additionalProperties":false,
     "properties":{"id":{"type":"string","pattern":"^customer_[0-9a-hjkmnp-tv-z]{20}$"},"region":{"type":"string"},"name":{"type":"string"}},
     "required":["id","region","name"]}}"#;
@@ -70,7 +70,7 @@ fn checked<T>(
     work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
 ) -> io::Result<T> {
     let id = db.id;
-    db.store.transaction(BUDGET, |tx| {
+    db.store.transaction(GUARD, |tx| {
         if sql::check_transaction(tx)? != id {
             return Err(function_error("database identity changed"));
         }
@@ -428,7 +428,7 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>, pooled: bool) {
             );
         } else {
             let write = db.sealed_write(
-                BUDGET,
+                GUARD,
                 &service,
                 &mut registry,
                 (
