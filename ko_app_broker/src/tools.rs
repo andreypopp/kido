@@ -74,6 +74,7 @@ pub struct Metadata {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
+    Busy,
     Conflict,
     Credential,
 }
@@ -315,6 +316,7 @@ impl Tools {
                     peer,
                     id,
                     match rejection {
+                        Rejection::Busy => ErrorKind::Busy,
                         Rejection::Conflict => ErrorKind::Conflict,
                         Rejection::Credential => ErrorKind::Credential,
                     },

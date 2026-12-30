@@ -379,7 +379,7 @@ impl Store {
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
     ) -> io::Result<T> {
-        self.checked_transaction(budget, work)
+        self.checked_transaction(TransactionBehavior::Immediate, budget, work)
             .map_err(|error| match error {
                 TxnFailure::BeginBusy => io::Error::other("database is locked"),
                 TxnFailure::Rejected(error) | TxnFailure::Commit(error) => sql_error(error),
@@ -389,19 +389,25 @@ impl Store {
 
     fn checked_transaction<T, E>(
         &mut self,
+        behavior: TransactionBehavior,
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, TxnFailure<E>> {
         self.files.verify().map_err(TxnFailure::Storage)?;
         let db = &self.connection;
-        let tx =
-            Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(|error| {
-                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
-                    TxnFailure::BeginBusy
-                } else {
-                    TxnFailure::Storage(sql_error(error))
-                }
-            })?;
+        let tx = match Transaction::new_unchecked(db, behavior) {
+            Ok(tx) => tx,
+            Err(error) => {
+                finish_transaction(db, None).map_err(TxnFailure::Storage)?;
+                self.files.verify().map_err(TxnFailure::Storage)?;
+                return Err(match error.sqlite_error_code() {
+                    Some(
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked,
+                    ) => TxnFailure::BeginBusy,
+                    _ => TxnFailure::Storage(sql_error(error)),
+                });
+            }
+        };
         let result = with_budget(db, budget, || {
             let result = work(&tx);
             self.files.verify().map_err(TxnFailure::Storage)?;

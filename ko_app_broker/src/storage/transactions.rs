@@ -16,7 +16,7 @@ use super::{
 };
 
 const CAPACITY: usize = 8;
-const LIFETIME: Duration = Duration::from_secs(30);
+pub(super) const LIFETIME: Duration = Duration::from_secs(30);
 const OPERATION: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

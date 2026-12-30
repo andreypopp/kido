@@ -6,7 +6,7 @@ use ko_wire::protocol::tools::{
     Service,
     data::{Operation, Outcome, Version, Watch},
 };
-use rusqlite::{Error, ErrorCode, Transaction};
+use rusqlite::{Error, ErrorCode, Transaction, TransactionBehavior};
 
 use crate::storage::{
     Database, TxnFailure, sql, sql_error,
@@ -150,7 +150,12 @@ pub(super) fn execute(
     let id = database.id();
     let mut registration = None;
     let mut watch_recovery = false;
-    let result = database.store.checked_transaction(BUDGET, |tx| {
+    let behavior = if matches!(&op, Operation::Define { .. }) {
+        TransactionBehavior::Immediate
+    } else {
+        TransactionBehavior::Deferred
+    };
+    let result = database.store.checked_transaction(behavior, BUDGET, |tx| {
         verify(tx, id, Some(actor))?;
         let mut captured = false;
         let mut invalidate = false;
@@ -261,17 +266,19 @@ pub(super) fn next(
 ) -> io::Result<Next> {
     let id = database.id();
     let mut refresh_started = false;
-    let result = database.store.checked_transaction(BUDGET, |tx| {
-        verify(tx, id, Some(actor))?;
-        registry
-            .needs_refresh(peer, watch, after)
-            .map_err(watch_error)?;
-        refresh_started = true;
-        match registry.next(tx, peer, watch, after).map_err(watch_error)? {
-            watch::Next::Current(version) => Ok(Next::Current(version)),
-            watch::Next::Ready(outcome) => encode(sequence, outcome).map(Next::Ready),
-        }
-    });
+    let result = database
+        .store
+        .checked_transaction(TransactionBehavior::Deferred, BUDGET, |tx| {
+            verify(tx, id, Some(actor))?;
+            registry
+                .needs_refresh(peer, watch, after)
+                .map_err(watch_error)?;
+            refresh_started = true;
+            match registry.next(tx, peer, watch, after).map_err(watch_error)? {
+                watch::Next::Current(version) => Ok(Next::Current(version)),
+                watch::Next::Ready(outcome) => encode(sequence, outcome).map(Next::Ready),
+            }
+        });
     if result.is_err() && refresh_started {
         registry.invalidate();
     }
@@ -280,10 +287,12 @@ pub(super) fn next(
 
 pub(super) fn sample(database: &mut Database, registry: &mut Registry) -> io::Result<()> {
     let id = database.id();
-    let result = database.store.checked_transaction(BUDGET, |tx| {
-        verify(tx, id, None)?;
-        registry.sample(tx).map_err(verified)
-    });
+    let result = database
+        .store
+        .checked_transaction(TransactionBehavior::Deferred, BUDGET, |tx| {
+            verify(tx, id, None)?;
+            registry.sample(tx).map_err(verified)
+        });
     if result.is_err() {
         registry.invalidate();
     }
