@@ -2307,8 +2307,9 @@ has the name `service.table.field`, so that the SQLite error names the
 column.
 
 The DDL does not contain annotations. A repeated `define` that differs
-only in `title` or `description` updates the stored definition. Any
-other difference is a conflict. An identical `define` compares in a read
+only in `title`, `description` or the index list updates the stored
+definition. A difference in the columns is a conflict, also with another
+index list. An identical `define` compares in a read
 transaction and writes nothing, so it does not wait for the write lock
 and it does not invalidate the watches.
 
@@ -2403,12 +2404,71 @@ without an id makes a new row with a new id. With `OR REPLACE`, an
 explicit NULL id also gets a new id, in `INSERT` and in `UPDATE`,
 because SQLite replaces the NULL with the default.
 
+### Indexes
+
+The third argument of `define` gives the secondary indexes of a table:
+
+```ts
+await service.define("Order", order, {
+  indexes: [["customerId", "dueAt desc"], { on: ["dueAt"], where: "done = 0" }],
+  unique: [["number"], { on: ["number"], where: "deletedAt IS NULL" }],
+});
+```
+
+An entry is a list of field names, each with an optional ` asc` or
+` desc`, or `{ on, where }` for a partial index. The two lists are the
+complete set: `define` creates what is missing and drops all other
+secondary indexes, so a `define` without lists drops them all. The SDK
+refuses an unknown field, a repeated field in an entry and a repeated
+entry. The definition holds the indexes in one canonical order, so
+another order of the lists changes nothing. The name of an index is
+`service.table:` and 16 hex digits of the SHA-256 of its entry, and
+open compares its DDL as it compares the table DDL.
+
+A `where` is SQL of the app. It is the last part of one `CREATE INDEX`,
+which runs under an authorizer that allows only this index, the fields
+of its table and the scalar SQL functions of SQLite itself. It refuses
+the `koapp_*`, `kodb_*`, `fts5_*` and `sqlite_*` functions, the date
+functions and each function whose value depends on more than its
+arguments. A condition that fails on a row, such as one that makes a
+value that is too large, makes `define` invalid. SQLite refuses subqueries, parameters
+and other tables. The broker also refuses a text that the stored DDL
+does not keep, such as one with a final `;`. A refused text is invalid,
+and a unique index over duplicate rows is a conflict. In both cases
+nothing changes.
+
+A change of the lists is one transaction that holds the write lock, so
+all writes and watch steps of all apps wait for it. On a table of
+1,000,000 rows (release build, a loaded Mac), an index on two fields
+took 2.0 s, a unique index on one text 1.0 s and a partial index over a
+tenth of the rows 55 ms; a drop took at most 45 ms. A change invalidates
+the watches, which then send a new result. Two running versions of an
+app with different lists change the indexes at each start.
+
+An index helps a query that selects few rows by its first fields, that
+sorts by them, or that reads only its fields. SQLite has no statistics
+here, so it can take a poor index for a join: prefer few indexes that
+match the queries. A `date-time` field sorts by its text, which is the
+time order only when all values have the same offset and form.
+
+A refused `define` gives the app a text with its kind, such as
+`index on title: no such column: nope, in where "nope > 1"`. The text can
+have names and conditions of the app, and no values of rows: for an error
+of a row while an index is built, it has only the name of the SQLite
+error code.
+
 ### What open checks
 
 Open checks the database identity, the format (`user_version`), the
 catalog, and the table definitions against `sqlite_schema`. It runs
 `PRAGMA integrity_check` on the four `koapp_*` tables and their indexes
-only. SQLite recovers the WAL. The cost of the checks grows with the number of
+only. Another `user_version`, a stored definition that is JSON but does
+not compile, or table or index DDL that differs from the definitions gives
+the error that another version of koapp made the database, with the files
+to move or delete. SQLite errors of a damaged file and a definition that
+is not JSON give the text for damaged data. Damage that leaves valid JSON
+or changes the text of a table or index can still look like another
+version. SQLite recovers the WAL. The cost of the checks grows with the number of
 tables, services and tools, not with the number of rows, so open has no
 deadline of its own. SQLite reads the whole WAL to recover it. The
 start deadline of the supervisor (10 s for the complete start) still

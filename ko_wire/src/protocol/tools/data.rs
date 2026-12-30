@@ -554,6 +554,33 @@ pub struct ObjectSchema {
 pub struct Definition {
     pub name: String,
     pub schema: ObjectSchema,
+    /// The complete set of secondary indexes, strictly ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<Index>,
+}
+
+/// The order of the fields is the canonical order of a list of indexes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Index {
+    pub unique: bool,
+    pub on: Vec<IndexColumn>,
+    /// The condition of a partial index, as SQL.
+    #[serde(
+        rename = "where",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    pub condition: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndexColumn {
+    pub field: String,
+    pub desc: bool,
 }
 
 impl Definition {
@@ -573,6 +600,19 @@ impl Definition {
                 .required
                 .iter()
                 .all(|name| schema.properties.contains_key(name))
+            && self.indexes.is_sorted_by(|a, b| a < b)
+            && self.indexes.iter().all(|index| {
+                !index.on.is_empty()
+                    && unique(index.on.iter().map(|column| &column.field))
+                    && index
+                        .on
+                        .iter()
+                        .all(|column| schema.properties.contains_key(&column.field))
+                    && index
+                        .condition
+                        .as_ref()
+                        .is_none_or(|text| !text.is_empty() && !text.contains('\0'))
+            })
             && compact_fits(self, 32 * KIB)
     }
 }

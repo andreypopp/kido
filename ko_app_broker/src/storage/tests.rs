@@ -307,7 +307,7 @@ fn rejects_unrelated_sqlite_corruption_and_bad_metadata() {
     let before = fs::read(&path).unwrap();
     assert_eq!(
         Database::open(&project.target()).unwrap_err().to_string(),
-        "unknown database format"
+        INCOMPATIBLE
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     fs::remove_file(&path).unwrap();

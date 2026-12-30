@@ -32,6 +32,7 @@ const list = tool({
 export default service("calendar", {
   title: "Calendar",
   description: "Schedule and list workspace events.",
-  tables: { Event: event },
+  // The index is the order of the list of events.
+  tables: { Event: { schema: event, indexes: [["startsAt", "id"]] } },
   tools: { schedule, list },
 });
