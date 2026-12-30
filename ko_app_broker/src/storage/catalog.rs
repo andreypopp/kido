@@ -5,11 +5,13 @@ use std::{fmt, io, time::Duration};
 use ko_wire::protocol::tools::{
     Credential, Description, EnrollmentSecret, Service, ServiceId, ServiceName, Title,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params, types::ValueRef};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, types::ValueRef,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{DATABASE_DDL, Database, function_error, read_id};
+use super::{DATABASE_DDL, Database, Store, TxnFailure, function_error, read_id, sql_error};
 
 pub(super) const SERVICES_DDL: &str = "CREATE TABLE koapp_services (
     name TEXT PRIMARY KEY NOT NULL,
@@ -29,6 +31,7 @@ pub(super) struct ServiceMetadata {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum CatalogRejection {
+    Busy,
     Conflict,
     Credential,
 }
@@ -36,6 +39,7 @@ pub(super) enum CatalogRejection {
 impl fmt::Display for CatalogRejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Busy => "database is busy",
             Self::Conflict => "service name is already enrolled",
             Self::Credential => "invalid service credential",
         })
@@ -52,7 +56,7 @@ impl Database {
     ) -> io::Result<Result<ServiceMetadata, CatalogRejection>> {
         let digest = secret_digest(secret);
         let database = self.id;
-        self.store.transaction(Duration::from_secs(8), |tx| {
+        self.store.catalog_transaction(|tx| {
             if read_id(tx)? != Some(database) {
                 return Err(function_error("database identity changed"));
             }
@@ -113,7 +117,7 @@ impl Database {
     ) -> io::Result<Result<ServiceMetadata, CatalogRejection>> {
         let digest = secret_digest(&credential.secret);
         let database = self.id;
-        self.store.transaction(Duration::from_secs(8), |tx| {
+        self.store.catalog_transaction(|tx| {
             if read_id(tx)? != Some(database) {
                 return Err(function_error("database identity changed"));
             }
@@ -140,6 +144,23 @@ impl Database {
             update_metadata(tx, &mut metadata, title, description)?;
             Ok(Ok(metadata))
         })
+    }
+}
+
+impl Store {
+    fn catalog_transaction(
+        &mut self,
+        work: impl FnOnce(
+            &Transaction<'_>,
+        ) -> rusqlite::Result<Result<ServiceMetadata, CatalogRejection>>,
+    ) -> io::Result<Result<ServiceMetadata, CatalogRejection>> {
+        match self.checked_transaction(TransactionBehavior::Immediate, Duration::from_secs(8), work)
+        {
+            Ok(value) => Ok(value),
+            Err(TxnFailure::BeginBusy) => Ok(Err(CatalogRejection::Busy)),
+            Err(TxnFailure::Rejected(error) | TxnFailure::Commit(error)) => Err(sql_error(error)),
+            Err(TxnFailure::Storage(error)) => Err(error),
+        }
     }
 }
 

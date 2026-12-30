@@ -1,0 +1,388 @@
+use std::fs::File;
+use std::io;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ko_wire::protocol::tools::{Service, data};
+use rusqlite::{Connection, Transaction, TransactionBehavior, TransactionState};
+use uuid::Uuid;
+
+pub(super) use super::worker::data::Failure;
+use super::worker::data::job::{self, Rejection, Work};
+use super::{
+    BUSY, Database, DirectoryLock, finish_transaction, invalid, read_id, sql, sql_error,
+    with_budget, with_deadline,
+};
+
+const CAPACITY: usize = 8;
+pub(super) const LIFETIME: Duration = Duration::from_secs(30);
+const OPERATION: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Key(NonZeroU64);
+
+impl Key {
+    pub(super) fn new(value: NonZeroU64) -> Self {
+        Self(value)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Pool {
+    database_id: Uuid,
+    connections: Vec<Connection>,
+    poisoned: bool,
+    lock: Arc<DirectoryLock>,
+}
+
+impl Pool {
+    pub(super) fn open(database: &mut Database) -> io::Result<Self> {
+        let database_id = database.id();
+        let files = &mut database.store.files;
+        files.require_no_pool()?;
+        let mut connections = Vec::with_capacity(CAPACITY);
+        for _ in 0..CAPACITY {
+            let conn = files.connect(File::open("/dev/urandom")?)?;
+            let check = with_budget(&conn, OPERATION, || {
+                let mode: String = conn
+                    .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                    .map_err(sql_error)?;
+                if mode != "wal" || read_id(&conn).map_err(sql_error)? != Some(database_id) {
+                    return Err(invalid("invalid transaction database"));
+                }
+                Ok(())
+            });
+            files.verify()?;
+            check?;
+            connections.push(conn);
+        }
+        Ok(Self {
+            database_id,
+            connections,
+            poisoned: false,
+            lock: Arc::clone(&files.directory),
+        })
+    }
+
+    pub(super) fn slots(&mut self) -> Slots<'_> {
+        Slots {
+            database_id: self.database_id,
+            lock: &self.lock,
+            slots: self
+                .connections
+                .iter()
+                .map(|connection| Slot {
+                    connection,
+                    active: None,
+                })
+                .collect(),
+            poisoned: &mut self.poisoned,
+        }
+    }
+
+    pub(super) fn close(self) -> io::Result<()> {
+        let mut result = Ok(());
+        for conn in self.connections {
+            result = result.and(conn.close().map_err(|(_, error)| sql_error(error)));
+        }
+        result
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Slots<'pool> {
+    database_id: Uuid,
+    lock: &'pool Arc<DirectoryLock>,
+    slots: Vec<Slot<'pool>>,
+    poisoned: &'pool mut bool,
+}
+
+#[derive(Debug)]
+struct Slot<'pool> {
+    connection: &'pool Connection,
+    active: Option<Active<'pool>>,
+}
+
+#[derive(Debug)]
+struct Active<'pool> {
+    key: Key,
+    deadline: Instant,
+    tx: Transaction<'pool>,
+}
+
+impl Slot<'_> {
+    fn clear(&mut self) -> io::Result<()> {
+        finish_transaction(self.connection, self.active.take().map(|active| active.tx))
+    }
+}
+
+impl Slots<'_> {
+    pub(super) fn begin(
+        &mut self,
+        database: &mut Database,
+        key: Key,
+        deadline: Instant,
+    ) -> Job<()> {
+        let now = Instant::now();
+        self.prepare(database, now)?;
+        if self.slots.iter().any(|slot| slot.matches(key)) {
+            *self.poisoned = true;
+            self.abort_all()?;
+            return Err(invalid("duplicate active transaction key"));
+        }
+        if deadline <= now {
+            return Ok(Err(Failure::Refused));
+        }
+        let Some(slot) = self.slots.iter_mut().find(|slot| slot.active.is_none()) else {
+            return Ok(Err(Failure::Busy));
+        };
+        let deadline = deadline.min(now + LIFETIME);
+        let connection = slot.connection;
+        let result = bounded(connection, deadline.min(now + OPERATION), |budget| {
+            if !connection.is_autocommit() {
+                return Err(invalid("transaction remains active"));
+            }
+            match read_id(connection) {
+                Ok(Some(id)) if id == self.database_id => (),
+                Ok(_) => return Err(invalid("transaction database identity changed")),
+                Err(error) => return convert(Err(job::verified(error))),
+            }
+            if !budget.arm(connection)? {
+                return Ok(Err(Failure::Refused));
+            }
+            let tx = match Transaction::new_unchecked(connection, TransactionBehavior::Deferred) {
+                Ok(tx) => tx,
+                Err(error) => return convert(Err(job::verified(error))),
+            };
+            slot.active = Some(Active { key, deadline, tx });
+            Ok(budget.check(()))
+        });
+        complete(database, slot, self.poisoned, result, false)
+    }
+
+    pub(super) fn execute(
+        &mut self,
+        database: &mut Database,
+        key: Key,
+        actor: &Service,
+        statement: data::Statement,
+    ) -> Job<data::Query> {
+        let now = Instant::now();
+        self.prepare(database, now)?;
+        let Some(slot) = self.slots.iter_mut().find(|slot| slot.matches(key)) else {
+            return Ok(Err(Failure::Refused));
+        };
+        let Some(active) = &slot.active else {
+            return Err(invalid("missing transaction"));
+        };
+        let result = bounded(
+            slot.connection,
+            active.deadline.min(now + OPERATION),
+            |budget| {
+                convert(execute(
+                    &active.tx,
+                    self.database_id,
+                    actor,
+                    statement,
+                    budget,
+                ))
+            },
+        );
+        complete(database, slot, self.poisoned, result, false)
+    }
+
+    pub(super) fn end(&mut self, database: &mut Database, key: Key, commit: bool) -> Job<bool> {
+        let now = Instant::now();
+        self.prepare(database, now)?;
+        let Some(slot) = self.slots.iter_mut().find(|slot| slot.matches(key)) else {
+            return Ok(if commit {
+                Err(Failure::Refused)
+            } else {
+                Ok(false)
+            });
+        };
+        let Some(active) = &slot.active else {
+            return Err(invalid("missing transaction"));
+        };
+        let result = if commit {
+            bounded(
+                slot.connection,
+                active.deadline.min(now + OPERATION),
+                |budget| {
+                    let wrote = active
+                        .tx
+                        .transaction_state(Some("main"))
+                        .map_err(sql_error)?
+                        == TransactionState::Write;
+                    database.store.files.verify()?;
+                    if !budget.arm(slot.connection)? {
+                        return Ok(Err(Failure::Refused));
+                    }
+                    match active.tx.execute_batch("COMMIT") {
+                        Ok(()) if slot.connection.is_autocommit() => Ok(Ok(wrote)),
+                        Ok(()) => Err(invalid("transaction remains active after commit")),
+                        Err(_) => Ok(Err(Failure::UnknownOutcome)),
+                    }
+                },
+            )
+        } else {
+            Ok(Ok(false))
+        };
+        complete(database, slot, self.poisoned, result, true)
+    }
+
+    fn prepare(&mut self, database: &mut Database, now: Instant) -> io::Result<()> {
+        if *self.poisoned {
+            return Err(invalid("transaction pool is unusable"));
+        }
+        let result = (|| {
+            if !Arc::ptr_eq(self.lock, &database.store.files.directory)
+                || database.id() != self.database_id
+            {
+                return Err(invalid("wrong database for transaction pool"));
+            }
+            database.store.files.verify()?;
+            self.expire(now)
+        })();
+        if result.is_err() {
+            *self.poisoned = true;
+            self.abort_all()?;
+        }
+        result
+    }
+
+    pub(super) fn abort_all(&mut self) -> io::Result<()> {
+        self.clear_where(|_| true)
+    }
+
+    pub(super) fn expire(&mut self, now: Instant) -> io::Result<()> {
+        self.clear_where(|active| active.deadline <= now)
+    }
+
+    fn clear_where(&mut self, matches: impl Fn(&Active<'_>) -> bool) -> io::Result<()> {
+        let mut result = Ok(());
+        for slot in &mut self.slots {
+            if slot.active.as_ref().is_some_and(&matches) {
+                result = result.and(slot.clear());
+            }
+        }
+        *self.poisoned |= result.is_err();
+        result
+    }
+
+    pub(super) fn next_deadline(&self) -> Option<Instant> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.active.as_ref().map(|active| active.deadline))
+            .min()
+    }
+}
+
+impl Slot<'_> {
+    fn matches(&self, key: Key) -> bool {
+        self.active.as_ref().is_some_and(|active| active.key == key)
+    }
+}
+
+impl Drop for Slots<'_> {
+    fn drop(&mut self) {
+        let _ = self.abort_all();
+    }
+}
+
+fn complete<T>(
+    database: &mut Database,
+    slot: &mut Slot<'_>,
+    poisoned: &mut bool,
+    result: Job<T>,
+    ended: bool,
+) -> Job<T> {
+    let result = if ended || !matches!(result, Ok(Ok(_))) {
+        let cleanup = slot.clear();
+        let paths = database.store.files.verify();
+        cleanup.and(paths).and(result)
+    } else if let Err(error) = database.store.files.verify() {
+        slot.clear().and(Err(error))
+    } else {
+        result
+    };
+    *poisoned |= result.is_err();
+    result
+}
+
+type Job<T> = io::Result<Result<T, Failure>>;
+
+fn convert<T>(result: Work<T>) -> Job<T> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(Rejection::Job(failure)) => Ok(Err(failure)),
+        Err(Rejection::Fatal(error)) => Err(error),
+    }
+}
+
+#[derive(Debug)]
+struct Budget(Instant);
+
+impl Budget {
+    fn arm(&self, connection: &Connection) -> io::Result<bool> {
+        let left = self.0.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        connection.busy_timeout(left.min(BUSY)).map_err(sql_error)?;
+        Ok(true)
+    }
+
+    fn check<T>(&self, value: T) -> Result<T, Failure> {
+        if Instant::now() >= self.0 {
+            Err(Failure::Refused)
+        } else {
+            Ok(value)
+        }
+    }
+}
+
+fn bounded<T>(
+    connection: &Connection,
+    deadline: Instant,
+    work: impl FnOnce(&Budget) -> Job<T>,
+) -> Job<T> {
+    let budget = Budget(deadline);
+    if !budget.arm(connection)? {
+        return Ok(Err(Failure::Refused));
+    }
+    let result = with_deadline(connection, deadline, || work(&budget));
+    connection.busy_timeout(BUSY).map_err(sql_error)?;
+    result
+}
+
+fn execute(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    actor: &Service,
+    statement: data::Statement,
+    budget: &Budget,
+) -> Work<data::Query> {
+    job::verify(tx, id, Some(actor))?;
+    let statement =
+        sql::Statement::try_from(statement).map_err(|_| Rejection::Job(Failure::Invalid))?;
+    if !budget.arm(tx).map_err(Rejection::Fatal)? {
+        return Err(Rejection::Job(Failure::Refused));
+    }
+    let query = sql::execute_checked(tx, &statement, sql::Mode::Execute)
+        .map_err(job::query_error)?
+        .try_into()
+        .map_err(|_| Rejection::Job(Failure::Refused))?;
+    let outcome = data::Outcome::Executed { result: query };
+    outcome
+        .validate()
+        .map_err(|_| Rejection::Job(Failure::Refused))?;
+    let data::Outcome::Executed { result } = outcome else {
+        return Err(Rejection::Fatal(invalid("unexpected transaction result")));
+    };
+    budget.check(result).map_err(Rejection::Job)
+}
+
+#[cfg(test)]
+mod tests;

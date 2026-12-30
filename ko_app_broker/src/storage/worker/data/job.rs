@@ -6,7 +6,7 @@ use ko_wire::protocol::tools::{
     Service,
     data::{Operation, Outcome, Version, Watch},
 };
-use rusqlite::{Error, ErrorCode, Transaction};
+use rusqlite::{Error, ErrorCode, Transaction, TransactionBehavior};
 
 use crate::storage::{
     Database, TxnFailure, sql, sql_error,
@@ -18,21 +18,25 @@ use super::{Failure, Reply, invalid};
 
 const BUDGET: Duration = Duration::from_secs(2);
 
-enum Rejection {
+pub(in crate::storage) enum Rejection {
     Job(Failure),
     Fatal(io::Error),
 }
 
-type Work<T> = Result<T, Rejection>;
+pub(in crate::storage) type Work<T> = Result<T, Rejection>;
 
-fn verify(tx: &Transaction<'_>, database: uuid::Uuid, actor: Option<&Service>) -> Work<()> {
-    if sql::check_transaction(tx).map_err(storage)? != database {
+pub(in crate::storage) fn verify(
+    tx: &Transaction<'_>,
+    database: uuid::Uuid,
+    actor: Option<&Service>,
+) -> Work<()> {
+    if sql::check_transaction(tx).map_err(verified)? != database {
         return Err(Rejection::Fatal(invalid()));
     }
     if let Some(actor) = actor {
         sql::verify_owner(tx, actor).map_err(|error| match error {
             Error::QueryReturnedNoRows => Rejection::Job(Failure::Refused),
-            _ => storage(error),
+            _ => verified(error),
         })?;
     }
     Ok(())
@@ -45,7 +49,7 @@ fn storage(error: Error) -> Rejection {
     }
 }
 
-fn verified(error: Error) -> Rejection {
+pub(in crate::storage) fn verified(error: Error) -> Rejection {
     if error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) {
         return Rejection::Job(Failure::Refused);
     }
@@ -87,7 +91,7 @@ fn definition_error(error: Error) -> Rejection {
     verified(error)
 }
 
-fn query_error(error: sql::QueryError) -> Rejection {
+pub(in crate::storage) fn query_error(error: sql::QueryError) -> Rejection {
     match error {
         sql::QueryError::Statement(error) => statement(error),
         sql::QueryError::Storage(error) => verified(error),
@@ -146,7 +150,12 @@ pub(super) fn execute(
     let id = database.id();
     let mut registration = None;
     let mut watch_recovery = false;
-    let result = database.store.checked_transaction(BUDGET, |tx| {
+    let behavior = if matches!(&op, Operation::Define { .. }) {
+        TransactionBehavior::Immediate
+    } else {
+        TransactionBehavior::Deferred
+    };
+    let result = database.store.checked_transaction(behavior, BUDGET, |tx| {
         verify(tx, id, Some(actor))?;
         let mut captured = false;
         let mut invalidate = false;
@@ -257,17 +266,19 @@ pub(super) fn next(
 ) -> io::Result<Next> {
     let id = database.id();
     let mut refresh_started = false;
-    let result = database.store.checked_transaction(BUDGET, |tx| {
-        verify(tx, id, Some(actor))?;
-        registry
-            .needs_refresh(peer, watch, after)
-            .map_err(watch_error)?;
-        refresh_started = true;
-        match registry.next(tx, peer, watch, after).map_err(watch_error)? {
-            watch::Next::Current(version) => Ok(Next::Current(version)),
-            watch::Next::Ready(outcome) => encode(sequence, outcome).map(Next::Ready),
-        }
-    });
+    let result = database
+        .store
+        .checked_transaction(TransactionBehavior::Deferred, BUDGET, |tx| {
+            verify(tx, id, Some(actor))?;
+            registry
+                .needs_refresh(peer, watch, after)
+                .map_err(watch_error)?;
+            refresh_started = true;
+            match registry.next(tx, peer, watch, after).map_err(watch_error)? {
+                watch::Next::Current(version) => Ok(Next::Current(version)),
+                watch::Next::Ready(outcome) => encode(sequence, outcome).map(Next::Ready),
+            }
+        });
     if result.is_err() && refresh_started {
         registry.invalidate();
     }
@@ -276,10 +287,12 @@ pub(super) fn next(
 
 pub(super) fn sample(database: &mut Database, registry: &mut Registry) -> io::Result<()> {
     let id = database.id();
-    let result = database.store.checked_transaction(BUDGET, |tx| {
-        verify(tx, id, None)?;
-        registry.sample(tx).map_err(verified)
-    });
+    let result = database
+        .store
+        .checked_transaction(TransactionBehavior::Deferred, BUDGET, |tx| {
+            verify(tx, id, None)?;
+            registry.sample(tx).map_err(verified)
+        });
     if result.is_err() {
         registry.invalidate();
     }

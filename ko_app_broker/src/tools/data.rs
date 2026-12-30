@@ -26,7 +26,7 @@ pub struct DataCall {
 impl Tools {
     pub fn take_data(&mut self, lease: &Lease) -> Option<DataCall> {
         self.sweep(lease);
-        if !self.data_retired.is_empty() {
+        if !self.data_retired.is_empty() || self.rollback_queued() {
             return None;
         }
         let index = self.peers.iter().position(Peer::data_ready)?;
@@ -95,13 +95,24 @@ impl Tools {
         lease: &Lease,
     ) -> io::Result<bool> {
         self.sweep(lease);
+        self.queue_data(ticket, result)
+    }
+
+    pub(crate) fn queue_data(
+        &mut self,
+        ticket: Ticket,
+        result: Result<Outcome, ErrorKind>,
+    ) -> io::Result<bool> {
+        let now = Instant::now();
+        self.prune(|peer| (peer.key.is_none() || peer.mux())
+            && peer.next_deadline().is_none_or(|deadline| now < deadline));
         let Some(index) = self.peers.iter().position(|peer| peer.has_data(ticket)) else {
             return Ok(false);
         };
         let mut peer = self.peers.remove(index);
         let room = self.output_budget(&peer);
         let result = peer.complete_data(ticket, result, room);
-        let keep = result.is_ok() && peer.current(lease);
+        let keep = result.is_ok();
         self.finish(peer, keep);
         match result {
             Ok(deliver) => Ok(keep && deliver),

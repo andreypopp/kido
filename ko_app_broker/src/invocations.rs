@@ -177,6 +177,11 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
         Ok(provider)
     }
 
+    pub(super) fn staged_id(&self, ticket: T) -> Option<&InvocationId> {
+        let job = self.jobs.get(&ticket)?;
+        matches!(job.phase, Phase::Staged { .. }).then_some(&job.invocation)
+    }
+
     pub(super) fn dispatch(&mut self, ticket: T, now: Instant) -> Result<Targeted<P>, Error> {
         let job = self.jobs.get_mut(&ticket).ok_or(Error::Refused)?;
         if !matches!(job.phase, Phase::Staged { .. }) {

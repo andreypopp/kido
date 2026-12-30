@@ -19,6 +19,9 @@ mod data;
 mod invoke;
 mod peer;
 mod socket;
+mod transaction;
+
+pub(crate) use transaction::TransactionResult;
 
 pub use data::{DataCall, PeerKey};
 
@@ -75,6 +78,7 @@ pub struct Metadata {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
+    Busy,
     Conflict,
     Credential,
 }
@@ -111,6 +115,7 @@ pub struct Tools {
     proofs: Vec<Ticket>,
     catalog: Option<Catalog>,
     invocations: invoke::Invocations,
+    tx: transaction::Transport,
 }
 
 impl Tools {
@@ -131,6 +136,7 @@ impl Tools {
         let Some(lease) = grant.refresh()? else {
             let now = Instant::now();
             self.prune(|peer| peer.next_deadline().is_none_or(|deadline| now < deadline));
+            self.expire_transactions(None, now);
             self.expire_invocations(None, now);
             return self.interests(grant.poll(), false);
         };
@@ -307,6 +313,7 @@ impl Tools {
                     peer,
                     id,
                     match rejection {
+                        Rejection::Busy => ErrorKind::Busy,
                         Rejection::Conflict => ErrorKind::Conflict,
                         Rejection::Credential => ErrorKind::Credential,
                     },
@@ -393,6 +400,7 @@ impl Tools {
             proofs: Vec::new(),
             catalog: None,
             invocations: invoke::Invocations::new(),
+            tx: transaction::Transport::new(),
         }
     }
 
@@ -485,7 +493,9 @@ impl Tools {
         if !self.valid(lease) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.expire_invocations(None, Instant::now());
+        let now = Instant::now();
+        self.expire_transactions(None, now);
+        self.expire_invocations(None, now);
         let mut index = 0;
         while let Some(peer) = self.peers.get(index) {
             let event = events
@@ -626,6 +636,7 @@ impl Tools {
                 .iter()
                 .filter_map(Peer::next_deadline)
                 .chain(self.invocations.next_deadline())
+                .chain(self.tx.engine.deadline())
                 .min()
         };
         if deadline != self.armed || deadline.is_some() && !poll.is_active(self.timer) {
@@ -839,6 +850,11 @@ impl Tools {
             let op = match request {
                 Request::Ready { .. } => LiveOp::Ready,
                 Request::ListServices { .. } => LiveOp::List,
+                Request::Data {
+                    op: ko_wire::protocol::tools::data::Operation::Execute { statement },
+                    tx: Some(tx), ..
+                } => LiveOp::Transaction { op: transaction::Request::Execute { tx, statement }, bytes },
+                Request::Transaction { op, .. } => LiveOp::Transaction { op: transaction::Request::Control(op), bytes },
                 Request::Data { op, .. } => LiveOp::Data {
                     op: Box::new(op),
                     bytes,
@@ -854,11 +870,13 @@ impl Tools {
                     self.return_invocation(peer, id, &invocation, outcome)?;
                     continue;
                 }
-                Request::Invoke { op, .. } => LiveOp::Invoke {
+                Request::Invoke { op, tx, .. } => LiveOp::Invoke {
                     op: Box::new(op),
+                    tx,
                     bytes,
                 },
                 Request::Cancel { target, .. } if target.as_ref() < id.as_ref() => {
+                    self.cancel_transaction(peer, &target);
                     peer.cancel(id, target.clone())?;
                     self.cancel_invocation(peer, &target);
                     continue;
@@ -885,7 +903,8 @@ impl Tools {
         let budget = self.output_budget(peer);
         match op {
             LiveOp::Data { .. } => Err(io::ErrorKind::InvalidData.into()),
-            LiveOp::Invoke { op, .. } => self.dispatch_invocation(peer, id, *op, lease),
+            LiveOp::Invoke { op, tx, .. } => self.dispatch_invocation(peer, id, *op, tx, lease),
+            LiveOp::Transaction { op, .. } => self.stage_transaction(peer, id, op).map(|_| ()),
             LiveOp::Ready if matches!(&peer.phase, Phase::Live(row) if !row.ready) => {
                 peer.reply(&Reply::Ready { id }, budget)?;
                 self.ready_invocations(peer)
