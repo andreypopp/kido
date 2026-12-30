@@ -63,6 +63,8 @@ struct Prepared {
     inputs: usize,
     outputs: usize,
     binds: Vec<Bind>,
+    /// The inputs with REAL affinity.
+    reals: Vec<usize>,
     constant_bytes: usize,
 }
 
@@ -196,6 +198,11 @@ impl Evaluator {
             inputs: program.inputs.len(),
             outputs,
             binds,
+            reals: (0..)
+                .zip(&program.inputs)
+                .filter(|(_, input)| input.affinity == Affinity::Real)
+                .map(|(index, _)| index)
+                .collect(),
             constant_bytes,
         })
     }
@@ -217,6 +224,16 @@ impl Scalars for Evaluator {
             .get(program)
             .filter(|program| program.inputs == args.len())
             .ok_or_else(|| ScalarError::Storage("invalid scalar call".into()))?;
+        // A STRICT table stores 0.0 for -0.0 on this version, and a later one can keep
+        // -0.0. Thus only SQLite can answer.
+        let negative_zero = |value: &&Value| matches!(value, Value::Real(real) if real.get().to_bits() == (-0.0_f64).to_bits());
+        if program
+            .reals
+            .iter()
+            .any(|&input| args.get(input).is_some_and(negative_zero))
+        {
+            return Err(ScalarError::Evaluation);
+        }
         let mut statement = self.db.prepare_cached(&program.sql).map_err(failed)?;
         for (index, bind) in (1..).zip(&program.binds) {
             let value = match bind {
@@ -1962,5 +1979,41 @@ mod tests {
                 micros(seconds - opened)
             );
         }
+    }
+
+    #[test]
+    fn a_negative_zero_is_for_sqlite_when_the_input_is_a_real_column() {
+        let evaluator = |affinity| {
+            let program = Program {
+                expressions: vec!["atan2(score, -1)".to_owned()],
+                filter: None,
+                inputs: vec![Input {
+                    alias: "t".into(),
+                    name: "score".into(),
+                    affinity,
+                }],
+                parameters: Parameters::Positional(Vec::new()),
+            };
+            Evaluator::new(&[program], later()).unwrap()
+        };
+        let negative = Value::Real(Real::new(-0.0).unwrap());
+        let angle = |value: f64| Value::Real(Real::new(value).unwrap());
+
+        let mut column = evaluator(Affinity::Real);
+        let mut out = vec![Value::Integer(7)];
+        let mut budget = 1 << 20;
+        let result = column.eval(0, &[&negative], &mut budget, &mut out);
+        assert!(matches!(result, Err(ScalarError::Evaluation)), "{result:?}");
+        assert_eq!((out, budget), (vec![Value::Integer(7)], 1 << 20));
+        assert_eq!(
+            run(&mut column, &[angle(0.0)]).unwrap(),
+            Some(vec![angle(std::f64::consts::PI)])
+        );
+
+        let mut computed = evaluator(Affinity::None);
+        assert_eq!(
+            run(&mut computed, &[negative]).unwrap(),
+            Some(vec![angle(-std::f64::consts::PI)])
+        );
     }
 }

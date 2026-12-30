@@ -343,7 +343,7 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
 };
 
 /// The table-valued functions that read only their arguments.
-const TABLE_FUNCTIONS: [&str; 2] = ["json_each", "json_tree"];
+const TABLE_FUNCTIONS: [&str; 4] = ["json_each", "json_tree", "jsonb_each", "jsonb_tree"];
 
 pub(super) fn class(name: &str) -> Class {
     FUNCTIONS
@@ -472,6 +472,8 @@ enum Lexeme<'sql> {
     Quoted {
         body: &'sql str,
         quote: char,
+        /// The token before it is `=`, `<`, `>` or `|`.
+        operand: bool,
     },
 }
 
@@ -650,9 +652,12 @@ fn lex<'sql>(
             || (!ch.is_ascii() && ch != '\u{feff}')
     };
     let mut chars = sql.char_indices().peekable();
+    let mut after_operator = false;
     while let Some((start, ch)) = chars.next() {
+        let operand = after_operator;
         match ch {
             '?' if chars.peek().is_some_and(|(_, next)| next.is_ascii_digit()) => {
+                after_operator = false;
                 each(Lexeme::Numbered)?;
             }
             '-' if chars.next_if(|(_, next)| *next == '-').is_some() => {
@@ -666,18 +671,24 @@ fn lex<'sql>(
                 }
             }
             '\'' | '"' | '`' | '[' => {
+                after_operator = false;
                 let close = if ch == '[' { ']' } else { ch };
                 while let Some((end, _)) = chars.by_ref().find(|(_, ch)| *ch == close) {
                     if ch != '[' && chars.next_if(|(_, next)| *next == close).is_some() {
                         continue;
                     }
                     if let Some(body) = sql.get(start.saturating_add(1)..end) {
-                        each(Lexeme::Quoted { body, quote: close })?;
+                        each(Lexeme::Quoted {
+                            body,
+                            quote: close,
+                            operand,
+                        })?;
                     }
                     break;
                 }
             }
             ch if word(ch) => {
+                after_operator = false;
                 let mut end = start.saturating_add(ch.len_utf8());
                 while let Some((at, next)) = chars.next_if(|(_, next)| word(*next)) {
                     end = at.saturating_add(next.len_utf8());
@@ -686,7 +697,8 @@ fn lex<'sql>(
                     each(Lexeme::Word(text))?;
                 }
             }
-            _ => (),
+            ch if ch.is_ascii_whitespace() || ch == '\u{feff}' => (),
+            ch => after_operator = matches!(ch, '=' | '<' | '>' | '|'),
         }
     }
     Ok(())
@@ -707,7 +719,7 @@ fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<BT
                 joins |= word.eq_ignore_ascii_case("using") || word.eq_ignore_ascii_case("natural");
             }
             // SQLite reports a CTE name in the same authorizer field as a trigger name.
-            Lexeme::Quoted { body, quote } => {
+            Lexeme::Quoted { body, quote, .. } => {
                 if !body.contains(quote)
                     && body
                         .get(..capture::HEAP.len())
@@ -739,7 +751,13 @@ fn names(sql: &str) -> rusqlite::Result<BTreeSet<String>> {
             Lexeme::Word(word) => {
                 names.insert(word.to_ascii_lowercase());
             }
-            Lexeme::Quoted { body, quote } => {
+            // No table name can follow these characters in the grammar of SQLite.
+            Lexeme::Quoted {
+                quote: '\'',
+                operand: true,
+                ..
+            } => (),
+            Lexeme::Quoted { body, quote, .. } => {
                 let doubled = [quote, quote].iter().collect::<String>();
                 let name = body.replace(&doubled, quote.encode_utf8(&mut [0; 4]));
                 names.insert(name.to_ascii_lowercase());

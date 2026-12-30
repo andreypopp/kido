@@ -1726,3 +1726,132 @@ fn the_program_check_accepts_the_text_that_runs_without_it() {
         .unwrap();
     db.close().unwrap();
 }
+
+/// SQLite registers each of these modules at its first use, so each one has a new database.
+#[test]
+fn the_binary_table_functions_read_only_their_arguments() {
+    for name in ["json_each", "json_tree", "jsonb_each", "jsonb_tree"] {
+        for mode in [Mode::Execute, Mode::Watch] {
+            let count = if name.ends_with("tree") { 3 } else { 2 };
+            for (sql, rows) in [
+                (format!("SELECT count(*) FROM {name}('[1,2]')"), count),
+                (
+                    format!(
+                        "SELECT count(*) FROM {name}('[1,2]') AS a
+                         JOIN {name}('[1,2]') AS b USING (fullkey)"
+                    ),
+                    count,
+                ),
+            ] {
+                let project = Project::new();
+                let (mut db, ..) = item(&project);
+                db.store
+                    .transaction(Duration::from_secs(8), |tx| {
+                        let result = execute(tx, &statement(&sql, vec![]), mode)?;
+                        assert_eq!(result.rows, [[Scalar::Integer(rows)]], "{sql}");
+                        assert!(result.sources.is_empty(), "{sql}");
+                        Ok(())
+                    })
+                    .unwrap();
+                db.close().unwrap();
+            }
+            let project = Project::new();
+            let (mut db, ..) = item(&project);
+            db.store
+                .transaction(Duration::from_secs(8), |tx| {
+                    let columns = format!(
+                        r#"SELECT key, type, atom, json(value) AS value
+                           FROM {name}('{{"b":2}}') WHERE key IS NOT NULL"#
+                    );
+                    let result = execute(tx, &statement(&columns, vec![]), mode)?;
+                    assert_eq!(
+                        result.rows,
+                        [[
+                            Scalar::Text("b".into()),
+                            Scalar::Text("integer".into()),
+                            Scalar::Integer(2),
+                            Scalar::Text("2".into())
+                        ]],
+                        "{name}"
+                    );
+                    let nested = format!("SELECT value FROM {name}('[[1]]')");
+                    let result = execute(tx, &statement(&nested, vec![]), mode);
+                    // The binary functions give a container as a BLOB, which is no result.
+                    assert_eq!(result.is_err(), name.starts_with("jsonb"), "{name}");
+                    Ok(())
+                })
+                .unwrap();
+            db.close().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_literal_after_an_operator_is_not_a_name() {
+    use super::query::PROGRAM_GUARD_OFF;
+
+    let project = Project::new();
+    let (mut db, ..) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            let values = [
+                "a.value = 'rtree'",
+                "a.value <> 'koapp_x'",
+                "a.value || 'sqlite_y' = ''",
+                "a.value = /* c */ 'koapp_x'",
+                "a.value =\n'rtree'",
+                "a.value >\n-- c\n'koapp_x'",
+                "a.value < 'koapp_services'",
+            ];
+            let joins = [
+                "json_each('[1]') AS a JOIN json_each('[1]') AS b USING (key)",
+                r#""sales.item" AS i JOIN "sales.item" AS j USING (id), json_each('[1]') AS a"#,
+            ];
+            let mut private = [
+                "FROM 'koapp_services' JOIN (SELECT 'n' AS name) USING (name)",
+                "FROM (SELECT 'n' AS name) JOIN/* = */'koapp_services' USING (name)",
+                "FROM (SELECT 'n' AS name) NATURAL JOIN 'koapp_services'",
+                "FROM (SELECT 'n' AS name) JOIN (SELECT 'n' AS name) USING (name), 'koapp_services'",
+                "FROM (SELECT 'n' AS name) JOIN main.'koapp_services' USING (name)",
+                // The token before this literal is IN, and it is no operator.
+                "FROM (SELECT 'n' AS name) JOIN (SELECT 'n' AS name) USING (name)
+                 WHERE name IN 'koapp_services'",
+                "FROM json_each('[1]') AS a JOIN json_each('[1]') AS b USING (key)
+                 WHERE a.value = 'x' UNION SELECT name FROM 'koapp_services'",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            // The qualifier is not collected, but the name in FROM is.
+            private.extend(spellings("koapp_services").iter().map(|table| {
+                format!(
+                    "FROM {table} JOIN (SELECT 'n' AS name) USING (name)
+                     WHERE name = 'koapp_services'.name"
+                )
+            }));
+            PROGRAM_GUARD_OFF.set(true);
+
+                for mode in [Mode::Execute, Mode::Watch] {
+                    for join in joins {
+                        for value in values {
+                            let sql = format!("SELECT count(*) FROM {join} WHERE {value}");
+                            let result = execute(tx, &statement(&sql, vec![]), mode);
+                            assert!(result.is_ok(), "{sql}: {result:?}");
+                        }
+                    }
+                    for from in &private {
+                        let sql = format!("SELECT count(*) {from}");
+                        let result = execute(tx, &statement(&sql, vec![]), mode);
+                        let error = result.err().map(|error| error.to_string());
+                        assert!(
+                            error.is_some_and(|error| error.contains("not authorized")),
+                            "{sql}"
+                        );
+                    }
+                }
+
+            PROGRAM_GUARD_OFF.set(false);
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}

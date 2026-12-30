@@ -794,7 +794,9 @@ fn rebuild(
     stats: &mut WatchStats,
 ) -> Result<(State, usize), WatchError> {
     let oracle = query(context, statement, stats)?;
-    if !sqlite_only && let Some(plan) = Incremental::seed(context, statement, &oracle, available)? {
+    if !sqlite_only
+        && let Some(plan) = Incremental::seed(context, statement, &oracle, available, stats)?
+    {
         let state = State::Incremental {
             plan: Box::new(plan),
             columns: oracle.columns.clone(),
