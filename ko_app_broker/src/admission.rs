@@ -688,6 +688,22 @@ pub(crate) mod tests {
     use ko_wire::ids::Instance;
     use std::io::PipeWriter;
 
+    pub(crate) fn wait_for_session_lock<T>(mut acquire: impl FnMut() -> io::Result<T>) -> T {
+        let started = Instant::now();
+        loop {
+            match acquire() {
+                Ok(value) => return value,
+                Err(err)
+                    if err.kind() == io::ErrorKind::WouldBlock
+                        && started.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::yield_now();
+                }
+                Err(err) => panic!("cannot acquire session lock: {err:?}"),
+            }
+        }
+    }
+
     #[test]
     fn a_background_terminal_is_not_admitted() {
         for (input, output) in [(true, false), (false, true), (false, false)] {
@@ -721,8 +737,14 @@ pub(crate) mod tests {
             io::ErrorKind::WouldBlock
         );
         drop(lock(&dir, &session("session_2")).unwrap());
+        let duplicate = held.try_clone().unwrap();
         drop(held);
-        drop(lock(&dir, &first).unwrap());
+        assert_eq!(
+            lock(&dir, &first).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(duplicate);
+        drop(wait_for_session_lock(|| lock(&dir, &first)));
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
             lock(&dir, &first).unwrap_err().kind(),
@@ -793,7 +815,7 @@ pub(crate) mod tests {
             .mode(0o600)
             .open(root.join("session.lock"))
             .unwrap();
-        session.try_lock().unwrap();
+        wait_for_session_lock(|| session.try_lock().map_err(io::Error::from));
         (fixture_grant(root, observer, session), keep, output)
     }
 
@@ -866,6 +888,7 @@ pub(crate) mod tests {
         );
         grant.stop().unwrap();
         fs::remove_dir_all(&root).unwrap();
+
     }
 
     fn fixture() -> (Observer, PipeWriter, PipeWriter) {

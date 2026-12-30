@@ -3,6 +3,7 @@
 pub mod admission;
 mod ipc;
 pub mod lease;
+pub mod services;
 pub mod storage;
 pub mod supervisor;
 pub mod tools;

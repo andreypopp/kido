@@ -550,7 +550,7 @@ mod tests {
     use std::net::Shutdown;
     use std::os::unix::fs::PermissionsExt;
 
-    use crate::admission::tests::{SIGNAL_TEST, grant_fixture};
+    use crate::admission::tests::{SIGNAL_TEST, grant_fixture, wait_for_session_lock};
     use crate::ipc::RECORD_LIMIT;
     use crate::storage::tests::{Project, start_worker};
     use ko_sys::signal::Signal;
@@ -900,7 +900,7 @@ mod tests {
                 pending.clear();
             }
             assert_eq!(link.child.reap().unwrap(), Exit::Exited(0));
-            lock.try_lock().unwrap();
+            wait_for_session_lock(|| lock.try_lock().map_err(io::Error::from));
         }
         fs::remove_dir_all(&root).unwrap();
     }

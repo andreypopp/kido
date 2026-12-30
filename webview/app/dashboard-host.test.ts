@@ -6,14 +6,14 @@ import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { supervisor } from "./dashboard-host.ts";
+import { dashboardCalls, supervisor } from "./dashboard-host.ts";
 
 const init = { type: "init", project: { type: "approved", root: "/project", device: "1", inode: "2" }, owner: "pane_1", session: "session_1" };
 const body = { parent: init.owner, session: init.session, name: "Todo" };
 const placement = { pane: "pane_2", window: "window_2", session: init.session };
 const line = (value: unknown) => JSON.stringify(value) + "\n";
 
-async function pair(t: TestContext, deadlines?: Parameters<typeof supervisor>[2]) {
+async function pair(t: TestContext, deadlines?: Parameters<typeof supervisor>[2], owner = init.owner) {
   const dir = await mkdtemp("/tmp/ko-dash-test-");
   const path = join(dir, "s");
   const server = createServer({ allowHalfOpen: true });
@@ -24,7 +24,7 @@ async function pair(t: TestContext, deadlines?: Parameters<typeof supervisor>[2]
   const peer = createConnection({ path, allowHalfOpen: true });
   const [socket] = await connected;
   t.after(() => { peer.destroy(); socket.destroy(); });
-  return { peer, edge: supervisor(socket, init.owner, deadlines) };
+  return { peer, edge: supervisor(socket, owner, deadlines) };
 }
 
 test("dashboard sends only one live launch and does not retry refusals", async t => {
@@ -39,7 +39,7 @@ test("dashboard sends only one live launch and does not retry refusals", async t
   await assert.rejects(edge.open(body, new AbortController().signal), /Cannot open/);
   const [bytes] = await request;
   assert.equal(bytes.toString(), line({ type: "open", body }));
-  peer.write(line({ type: "error", detail: "not for the browser" }));
+  peer.write(line({ type: "error" }));
   await assert.rejects(first, { message: "Cannot open this app." });
   const next = once(peer, "data");
   const second = edge.open(body, new AbortController().signal);
@@ -93,6 +93,220 @@ test("dashboard revokes a pending launch on EOF", async t => {
   peer.end();
   await assert.rejects(opened, /authorization ended/);
   await assert.rejects(edge.open(body, new AbortController().signal), /authorization ended/);
+});
+
+const serviceRequest = line({ type: "services" });
+const serviceRow = {
+  connection: "a".repeat(32), id: "ba81fb1a-7fff-4bd0-8f25-f2796f002c23", name: "todo", title: "Todo",
+  description: "Track tasks.", connected_at: "2025-03-19T13:15:00.000Z", ready: false, tools: ["todo.list"],
+};
+const failure = { kind: "failed", path: ".koapp/services/tasks.ts", error: "Cannot load the service." };
+const feed = { type: "services", rows: [serviceRow], failures: [failure] };
+
+async function live(t: TestContext, deadlines?: Parameters<typeof supervisor>[2]) {
+  const { peer, edge } = await pair(t, deadlines);
+  peer.write(line({ ...init, services: true }));
+  await edge.ready;
+  return { peer, edge };
+}
+
+test("service snapshots use the larger bound and preserve producer order and duplicate names", async t => {
+  const { peer, edge } = await live(t);
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    ...serviceRow, connection: i.toString(16).padStart(32, "0"), description: "×".repeat(2048), ready: i === 1,
+  }));
+  const request = once(peer, "data");
+  const reading = edge.services();
+  assert.equal((await request)[0].toString(), serviceRequest);
+  const bytes = Buffer.from(line({ ...feed, rows, failures: [failure, { ...failure, error: "Service failed." }] }));
+  assert.ok(bytes.length > 65536);
+  peer.write(bytes.subarray(0, 511));
+  peer.write(bytes.subarray(511, 65536));
+  peer.write(bytes.subarray(65536));
+  assert.deepEqual(await reading, { kind: "live", rows: [
+    ...rows.map(row => ({ kind: row.ready ? "ready" : "connected", key: row.connection, id: row.id,
+      name: row.name, title: row.title, description: row.description, connectedAt: Date.parse(row.connected_at), tools: row.tools })),
+    failure, { ...failure, error: "Service failed." },
+  ] });
+  const oversize = edge.services();
+  const unavailable = JSON.stringify({ type: "services_unavailable" });
+  peer.write(unavailable.padEnd(4194303) + "\n");
+  assert.deepEqual(await oversize, { kind: "unavailable", reason: "The service snapshot is too large." });
+  const empty = edge.services();
+  peer.write(line({ ...feed, rows: [], failures: [] }));
+  assert.deepEqual(await empty, { kind: "live", rows: [] });
+});
+
+test("open reply keeps the original response bound after a large service read", async t => {
+  const { peer, edge } = await live(t);
+  const readRequest = once(peer, "data");
+  const reading = edge.services();
+  assert.equal((await readRequest)[0].toString(), serviceRequest);
+  peer.write(line(feed));
+  assert.equal((await reading).kind, "live");
+  const opening = edge.open(body);
+  peer.write(JSON.stringify({ type: "opened", placement }).padEnd(65536) + "\n");
+  await assert.rejects(opening, /authorization ended/);
+});
+
+test("private pane, session, and window IDs fit in u64", async t => {
+  const max = "18446744073709551615";
+  const overflow = "18446744073709551616";
+  const admitted = { ...init, owner: `pane_${max}`, session: `session_${max}` };
+  const { peer, edge } = await pair(t, undefined, admitted.owner);
+  peer.write(line(admitted));
+  assert.deepEqual(await edge.ready, admitted);
+  const placed = { session: admitted.session, window: `window_${max}`, pane: `pane_${max}` };
+  const opening = edge.open({ ...body, session: admitted.session });
+  peer.write(line({ type: "opened", placement: placed }));
+  assert.deepEqual(await opening, placed);
+  const invalid = edge.open({ ...body, session: admitted.session });
+  peer.write(line({ type: "opened", placement: { ...placed, window: `window_${overflow}` } }));
+  await assert.rejects(invalid, /authorization ended/);
+  for (const bad of [
+    { ...admitted, owner: `pane_${overflow}` },
+    { ...admitted, session: `session_${overflow}` },
+  ]) {
+    const { peer, edge } = await pair(t, undefined, bad.owner);
+    peer.write(line(bad));
+    await assert.rejects(edge.ready, /authorization ended/);
+  }
+});
+
+test("invalid service replies end authorization", async t => {
+  for (const [name, reply] of Object.entries({
+    oversized: JSON.stringify(feed).padEnd(4194304) + "\n",
+    malformed: "{\n",
+    extra: line({ ...feed, token: "token" }),
+    mixed: line(feed) + line({ type: "services_unavailable" }),
+    duplicate: line({ ...feed, rows: [serviceRow, serviceRow] }),
+    tooManyRows: line({ ...feed, rows: Array.from({ length: 129 }, (_, i) => ({ ...serviceRow, connection: i.toString(16).padStart(32, "0") })) }),
+    rowToken: line({ ...feed, rows: [{ ...serviceRow, token: "token" }] }),
+    invalidTool: line({ ...feed, rows: [{ ...serviceRow, tools: ["other.list"] }] }),
+    unsafePath: line({ ...feed, failures: [{ ...failure, path: ".koapp/services/../private.ts" }] }),
+    rawPath: line({ ...feed, failures: [{ ...failure, path: "/project/.koapp/services/tasks.ts" }] }),
+    control: line({ ...feed, failures: [{ ...failure, error: "Cannot load.\n" }] }),
+    longError: line({ ...feed, failures: [{ ...failure, error: "×".repeat(513) }] }),
+    longReport: line({ ...feed, failures: Array(65).fill({ ...failure, error: "x".repeat(1024) }) }),
+    opened: line({ type: "opened", placement }),
+  })) await t.test(name, async t => {
+    const { peer, edge } = await live(t);
+    const reading = edge.services();
+    peer.write(reply);
+    await assert.rejects(reading, /authorization ended/);
+    assert.equal(edge.signal.aborted, true);
+  });
+});
+
+test("service reads behind an open and opens behind a read each reserve one turn", async t => {
+  const { peer, edge } = await live(t);
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal),
+  });
+  const signal = new AbortController().signal;
+  const first = once(peer, "data");
+  const reading = calls.services.run(signal);
+  const canceled = new AbortController();
+  const reserved = calls.open.run("todo", canceled.signal);
+  const waiting = assert.rejects(reserved, /Cannot open/);
+  await assert.rejects(calls.open.run("todo", signal), /already opening/);
+  assert.equal((await first)[0].toString(), serviceRequest);
+  canceled.abort();
+  peer.write(line(feed));
+  assert.equal((await reading).kind, "live");
+  await waiting;
+
+  const openRequest = once(peer, "data");
+  const late = new AbortController();
+  const opening = calls.open.run("todo", late.signal);
+  const refusal = assert.rejects(opening, /Cannot open/);
+  const after = calls.services.run(signal);
+  const shared = calls.services.run(signal);
+  assert.equal((await openRequest)[0].toString(), line({ type: "open", body }));
+  late.abort();
+  await assert.rejects(calls.open.run("todo", signal), /already opening/);
+  const readRequest = once(peer, "data");
+  peer.write(line({ type: "error" }));
+  await refusal;
+  assert.equal((await readRequest)[0].toString(), serviceRequest);
+  peer.write(line(feed));
+  assert.deepEqual(await after, await shared);
+  assert.equal((await after).kind, "live");
+
+  const next = once(peer, "data");
+  const nextRead = calls.services.run(signal);
+  const eventuallyOpen = calls.open.run("todo", signal);
+  assert.equal((await next)[0].toString(), serviceRequest);
+  const openAfterRead = once(peer, "data");
+  peer.write(line(feed));
+  assert.equal((await nextRead).kind, "live");
+  assert.equal((await openAfterRead)[0].toString(), line({ type: "open", body }));
+  peer.write(line({ type: "opened", placement }));
+  await eventuallyOpen;
+});
+
+test("a reserved read dispatches only if it still has subscribers", async t => {
+  const { peer, edge } = await live(t);
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal),
+  });
+  const signal = new AbortController().signal;
+  for (const keepSubscriber of [true, false]) {
+    const outgoing = once(peer, "data");
+    const opening = calls.open.run("todo", signal);
+    assert.equal((await outgoing)[0].toString(), line({ type: "open", body }));
+    const first = new AbortController(), second = new AbortController();
+    const one = calls.services.run(first.signal), two = calls.services.run(second.signal);
+    first.abort();
+    if (!keepSubscriber) second.abort();
+    const next = once(peer, "data");
+    peer.write(line({ type: "opened", placement }));
+    await opening;
+    if (keepSubscriber) {
+      assert.equal((await next)[0].toString(), serviceRequest);
+      peer.write(line(feed));
+      assert.equal((await two).kind, "live");
+      await one;
+    } else {
+      await Promise.all([one, two]);
+      const final = calls.open.run("todo", signal);
+      assert.equal((await next)[0].toString(), line({ type: "open", body }));
+      peer.write(line({ type: "opened", placement }));
+      await final;
+    }
+  }
+});
+
+test("a service reply without a request ends authorization", async t => {
+  const { peer, edge } = await live(t);
+  const ended = once(edge.signal, "abort");
+  peer.write(line(feed));
+  await ended;
+  await assert.rejects(edge.services(), /authorization ended/);
+});
+
+test("cancellation skips an unsent read and drains a sent read", async t => {
+  const { peer, edge } = await live(t);
+  const canceled = AbortSignal.abort();
+  await assert.rejects(edge.services(canceled), error => error === canceled.reason);
+  const outgoing = once(peer, "data");
+  const late = new AbortController();
+  const reading = edge.services(late.signal);
+  assert.equal((await outgoing)[0].toString(), serviceRequest);
+  late.abort();
+  await assert.rejects(edge.open(body), /Cannot open/);
+  peer.write(line(feed));
+  assert.equal((await reading).kind, "live");
+  const next = once(peer, "data");
+  const opening = edge.open(body);
+  assert.equal((await next)[0].toString(), line({ type: "open", body }));
+  peer.write(line({ type: "opened", placement }));
+  assert.deepEqual(await opening, placement);
+});
+
+test("a service read with no reply ends at the whole-read deadline", async t => {
+  const { edge } = await live(t, { init: 1000, partial: 1000, open: 1000, services: 25 });
+  await assert.rejects(edge.services(), /authorization ended/);
 });
 
 test("dashboard ends a partial reply within its deadline", async t => {

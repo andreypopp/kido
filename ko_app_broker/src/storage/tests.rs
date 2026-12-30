@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use crate::admission::tests::wait_for_session_lock;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
@@ -43,7 +44,7 @@ impl Project {
             .mode(0o600)
             .open(self.0.join("session.lock"))
             .unwrap();
-        file.try_lock().unwrap();
+        wait_for_session_lock(|| file.try_lock().map_err(io::Error::from));
         file
     }
 
@@ -173,7 +174,7 @@ fn worker_closes_before_ack_and_on_parent_eof_or_path_replacement() {
                 _ => None,
             }
         );
-        session.try_lock().unwrap();
+        wait_for_session_lock(|| session.try_lock().map_err(io::Error::from));
         if action == "replace" {
             assert_eq!(fs::read(state.join("db")).unwrap(), b"replacement");
         }

@@ -23,6 +23,7 @@ type Generation = {
   disposers: Dispose[];
   close?: Dispose;
   closing?: Promise<void>;
+  cleaned?: true;
   failure?: Failure;
 };
 
@@ -64,6 +65,7 @@ export function serviceHost(project: Approved, edge: Edge) {
   const directory = join(project.root, ".koapp", "services");
   const deadline = edge.timeoutMs ?? 4000;
   const entries = new Map<string, Generation>();
+  const retiring = new Set<Generation>();
   const quarantined = new Map<string, { target: string; failure: Failure }>();
   const stop = new AbortController();
   let scanning: Promise<void> | undefined;
@@ -115,7 +117,7 @@ export function serviceHost(project: Approved, edge: Edge) {
           if (rejected) throw rejected.reason;
         }, deadline, "dispose");
       }
-    });
+    }).finally(() => { gen.cleaned = true; });
   }
 
   function quarantine(entry: Entry, error: unknown) {
@@ -137,8 +139,10 @@ export function serviceHost(project: Approved, edge: Edge) {
 
   async function retire(gen: Generation) {
     entries.delete(gen.entry.target);
+    retiring.add(gen);
     try { await clean(gen); }
     catch (error) { quarantine(gen.entry, error); }
+    finally { retiring.delete(gen); }
   }
 
   async function start(entry: Entry, previous?: ServiceInputs) {
@@ -229,15 +233,17 @@ export function serviceHost(project: Approved, edge: Edge) {
   }
 
   return {
+    get revoked(): boolean { return revoked !== undefined; },
     scan(): Promise<void> {
       if (stop.signal.aborted) return Promise.resolve();
       return scanning ??= Promise.resolve().then(() => stop.signal.aborted ? undefined : sweep()).finally(() => { scanning = undefined; });
     },
     close(): Promise<void> {
       if (closing) return closing;
+      const active = [...entries.values(), ...retiring].filter(gen => !gen.cleaned);
       closing = Promise.resolve().then(async () => {
-        try { await scanning; }
-        finally { await Promise.all([...entries.values()].map(retire)); }
+        const results = await Promise.allSettled([...active.map(clean), scanning]);
+        if (results.some(result => result.status === "rejected")) throw new Error("Service host cleanup failed.");
       });
       stop.abort();
       return closing;

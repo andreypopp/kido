@@ -15,7 +15,15 @@ const appIdLabel = (app: App) => app.id + (app.kind === 'directory' ? '/' : '');
 const appPath = (app: App) => `.koapp/apps/${app.id}${app.kind === 'directory' ? '/page.ts' : ''}`;
 const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const rowLabel = (row: Entry) => row.kind === 'failed' ? fileName(row.path) : row.title || row.name;
-const rowKey = (row: Entry) => row.kind === 'failed' ? `file:${row.path}` : `connection:${row.key}`;
+function keyedRows(rows: readonly Entry[]) {
+  const occurrences = new Map<string, number>();
+  return rows.map(row => {
+    if (row.kind !== 'failed') return { row, id: `connection:${row.key}` };
+    const occurrence = occurrences.get(row.path) ?? 0;
+    occurrences.set(row.path, occurrence + 1);
+    return { row, id: `file:${occurrence}:${row.path}` };
+  });
+}
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 const includes = (value: string | undefined, query: string) => value?.toLowerCase().includes(query) ?? false;
 const connectedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
@@ -58,7 +66,7 @@ function Details({ row }: { row: Entry }) {
   </div>;
 }
 
-function Inspector({ row }: { row: Entry }) {
+function Inspector({ row, id }: { row: Entry; id: string }) {
   const scroll = useRef<HTMLDivElement>(null);
   const [scrollable, setScrollable] = useState(false);
   useLayoutEffect(() => {
@@ -71,18 +79,17 @@ function Inspector({ row }: { row: Entry }) {
     observer.observe(node.firstElementChild);
     return () => observer.disconnect();
   }, []);
-  const identity = rowKey(row);
-  useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [identity]);
+  useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [id]);
   return <div className="inspector"><div className="inspector-scroll" ref={scroll} role="region" aria-label="Service details" tabIndex={scrollable ? 0 : -1}>
     <Band width="pane" tint="neutral" bar="none"><Details row={row} /></Band>
   </div></div>;
 }
 
-function ServiceRow({ row, selected, duplicate, sameName, select }: { row: Entry; selected: boolean; duplicate: boolean; sameName: boolean; select(): void }) {
+function ServiceRow({ row, id, selected, duplicate, sameName, select }: { row: Entry; id: string; selected: boolean; duplicate: boolean; sameName: boolean; select(): void }) {
   const label = rowLabel(row);
   const title = row.kind === 'failed' ? label : `${label} · ${row.name} · ${connectedTime.format(row.connectedAt)}`;
   const [word, tone] = row.kind === 'failed' ? ['Failed', 'ko-dot-error'] : row.kind === 'ready' ? ['Ready', 'ko-dot-running'] : ['Connected', ''];
-  return <button type="button" className="ko-row service" data-entry={rowKey(row)} aria-pressed={selected} title={title} onClick={select}>
+  return <button type="button" className="ko-row service" data-entry={id} aria-pressed={selected} title={title} onClick={select}>
     <span className="service-label">
       <span className="ko-row-info service-name">{duplicate && row.kind !== 'failed' ? row.name : label}</span>
       {sameName && row.kind !== 'failed' && <span className="short-time">{shortTime.format(row.connectedAt)}</span>}
@@ -168,18 +175,20 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
   const filter = home ? setAppsQuery : setServicesQuery;
   const search = query.trim().toLowerCase();
   const appMatches = !home ? [] : !search ? apps : apps.filter(app => includes(appIdLabel(app), search) || includes(app.name, search) || (app.kind === 'directory' && includes(app.description, search)));
-  const live = !home && services.kind === 'live';
+  const live = services.kind === 'live';
   const rows = live ? services.rows : [];
-  const serviceMatches = !search ? rows : rows.filter(row => row.kind === 'failed'
-    ? includes(rowLabel(row), search) || includes(row.error, search)
-    : includes(row.name, search) || includes(row.title, search) || includes(row.description, search) || row.tools.some(tool => includes(tool, search)));
-  const visibleIds = serviceMatches.map(rowKey);
+  const serviceSearch = servicesQuery.trim().toLowerCase();
+  const keyed = keyedRows(rows);
+  const serviceMatches = !serviceSearch ? keyed : keyed.filter(({ row }) => row.kind === 'failed'
+    ? includes(rowLabel(row), serviceSearch) || includes(row.error, serviceSearch)
+    : includes(row.name, serviceSearch) || includes(row.title, serviceSearch) || includes(row.description, serviceSearch) || row.tools.some(tool => includes(tool, serviceSearch)));
+  const visibleIds = serviceMatches.map(({ id }) => id);
   const selectedId = live ? recoverId(selection, priorIds.current, visibleIds) : selection;
   if (selectedId !== selection) setSelection(selectedId);
   useLayoutEffect(() => {
     if (live) priorIds.current = visibleIds;
   });
-  const selected = selectedId === undefined ? undefined : serviceMatches[visibleIds.indexOf(selectedId)];
+  const selected = serviceMatches.find(({ id }) => id === selectedId);
 
   function navigate() {
     if (home) appsScroll.current = window.scrollY;
@@ -235,16 +244,20 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
       setPending(new Set(launching.current));
     }
   }
-  const connections = rows.filter(row => row.kind !== 'failed');
-  const ready = connections.filter(row => row.kind === 'ready').length;
-  const tools = new Set(connections.flatMap(row => row.tools)).size;
+  const connections = home ? [] : rows.filter(row => row.kind !== 'failed');
+  const toolNames = new Set<string>();
+  let ready = 0;
+  for (const row of connections) {
+    if (row.kind === 'ready') ready++;
+    for (const tool of row.tools) toolNames.add(tool);
+  }
   const failures = rows.length - connections.length;
   const duplicateApps = duplicates(home ? apps.map(app => app.name.toLowerCase()) : []);
   const duplicateServices = duplicates(connections.map(rowLabel));
   const sameNamedServices = duplicates(connections.map(titleAndName));
   const filterLabel = home ? 'Filter apps' : 'Filter services and tools';
   const results = home ? appMatches.length : serviceMatches.length;
-  const health = services.kind === 'live' ? 'Live' : services.kind === 'connecting' ? 'Connecting…' : services.kind === 'failed' ? 'Failed' : services.kind === 'unavailable' ? 'Unavailable' : 'Disconnected';
+  const health = { live: 'Live', connecting: 'Connecting…', failed: 'Failed', unavailable: 'Unavailable', disconnected: 'Disconnected', reconnecting: 'Disconnected' }[services.kind];
   return <Page><div className={`dashboard ${view}`} ref={content} onKeyDown={moveFocus}>
     <header>
       {!home && <TextButton kind="rest" label="Back to Apps" onClick={navigate}>‹ Apps</TextButton>}
@@ -253,7 +266,7 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
       {home ? <TextButton kind="rest" label="Services" onClick={navigate}>Services ›</TextButton> : <span className="health" role="status">{health}</span>}
     </header>
     {!home && services.kind === 'live' && rows.length > 0 && <div className="totals">
-      {count(connections.length, 'connection')} · {ready} ready · {count(tools, 'tool')}{failures > 0 && <span> · {failures} failed</span>}
+      {count(connections.length, 'connection')} · {ready} ready · {count(toolNames.size, 'tool')}{failures > 0 && <span> · {failures} failed</span>}
     </div>}
     {(home ? apps.length > 0 : rows.length > 0) && <>
       <div className="filter"><LineField key={view} state="rest" kind="exact" value={query} inputRef={field} onChange={filter} placeholder={filterLabel} label={filterLabel} hint="/" onKeyDown={event => {
@@ -265,7 +278,7 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
         }
         if (event.key === 'Enter' && !event.repeat) {
           if (home && appMatches[0]) void launch(appMatches[0].id);
-          else if (!home && serviceMatches[0]) setSelection(rowKey(serviceMatches[0]));
+          else if (!home && serviceMatches[0]) setSelection(serviceMatches[0].id);
         }
       }} /></div>
       {results === 0 && <div className="nomatch">No matches<TextButton kind="main" onClick={() => { filter(''); field.current?.focus(); }}>Clear filter</TextButton></div>}
@@ -285,8 +298,8 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
       </Band></div>}
     </> : services.kind === 'live' ? <>
       {rows.length === 0 && <div className="empty"><strong>No services are connected.</strong><div>koapp loads services from <code>.koapp/services</code>.</div></div>}
-      {serviceMatches.length > 0 && <div className="service-index">{serviceMatches.map(row => <ServiceRow key={rowKey(row)} row={row} selected={row === selected} duplicate={duplicateServices.has(rowLabel(row))} sameName={row.kind !== 'failed' && sameNamedServices.has(titleAndName(row))} select={() => setSelection(rowKey(row))} />)}</div>}
-      {selected && <Inspector row={selected} />}
+      {serviceMatches.length > 0 && <div className="service-index">{serviceMatches.map(({ row, id }) => <ServiceRow key={id} id={id} row={row} selected={id === selectedId} duplicate={duplicateServices.has(rowLabel(row))} sameName={row.kind !== 'failed' && sameNamedServices.has(titleAndName(row))} select={() => setSelection(id)} />)}</div>}
+      {selected && <Inspector {...selected} />}
     </> : services.kind === 'unavailable' ? <div className="empty">{services.reason}</div> : services.kind !== 'connecting' && <Band tint="neutral" bar="warning" width="pane">
       <strong>{services.kind === 'failed' ? 'Cannot start the broker.' : 'Cannot reach the broker.'}</strong>
       <div className="reason secondary">{services.reason}{services.kind === 'reconnecting' && ' Reconnecting…'}</div>

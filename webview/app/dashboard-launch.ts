@@ -7,7 +7,7 @@ import { type Approved, checkProject } from "./dashboard-trust.ts";
 type NewWindow = components["schemas"]["NewWindow"];
 type Placement = components["schemas"]["Placement"];
 
-function wireId(value: unknown, prefix: string): boolean {
+export function wireId(value: unknown, prefix: string): value is string {
   if (typeof value !== "string" || !value.startsWith(prefix)) return false;
   const digits = value.slice(prefix.length);
   return /^(0|[1-9][0-9]*)$/.test(digits)
