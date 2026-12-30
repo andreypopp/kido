@@ -1,6 +1,6 @@
-import { isDataOperation, isDataResult, type DataOperation } from "./data-wire.ts";
+import { isDataOperation, isDataResult } from "./data-wire.ts";
 import { isInvokeEvent, isInvokeOperation, isInvokeOutcome } from "./invoke-wire.ts";
-import { isTxHandle, isTxOperation, isTxOutcome, type TxHandle } from "./transaction-wire.ts";
+import { isTxHandle, isTxOperation, isTxOutcome } from "./transaction-wire.ts";
 
 export const MAX_REQUEST_ID = 0xffff_ffff;
 export const PRE_AUTH_BYTES = 65_536;
