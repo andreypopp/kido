@@ -27,7 +27,7 @@ mod tests;
 
 use dirty::DirtyKeys;
 use incremental::Incremental;
-use sqlite::{Sample, same_result, same_values};
+use sqlite::{same_result, same_values, schema_version};
 
 const MAX_PEER_SUBSCRIPTIONS: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 128;
@@ -118,13 +118,14 @@ pub struct WatchStats {
     pub sqlite_queries: u64,
     pub reseeds: u64,
     pub resets: u64,
+    pub read_misses: u64,
     pub retained_bytes: usize,
 }
 
 #[derive(Debug)]
 pub struct Registry {
     database: Uuid,
-    observed: Option<Sample>,
+    observed: Option<i64>,
     sqlite_only: bool,
     last_token: Option<NonZeroU64>,
     peers: BTreeMap<Peer, BTreeMap<Watch, Watch>>,
@@ -200,12 +201,12 @@ impl Registry {
     }
 
     pub fn sample(&mut self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
-        match Sample::read(tx, self.database) {
-            Ok(sample) => {
-                if self.observed.is_some_and(|observed| observed != sample) {
+        match schema_version(tx, self.database) {
+            Ok(schema) => {
+                if self.observed.is_some_and(|observed| observed != schema) {
                     self.invalidate();
                 }
-                self.observed = Some(sample);
+                self.observed = Some(schema);
                 Ok(())
             }
             Err(error) => {

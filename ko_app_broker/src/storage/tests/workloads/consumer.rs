@@ -1,20 +1,20 @@
 use std::collections::BTreeSet;
 
-use ko_wire::protocol::tools::data::{Cell, Item, Outcome, Version, Watch};
+use ko_wire::protocol::tools::data::{Cell, Item, Key, Outcome, Row, Version, Watch};
 use rusqlite::types::{Value, ValueRef};
 
 use super::Rows;
 
 #[derive(Debug)]
-pub(super) struct Consumer {
-    pub(super) watch: Watch,
-    pub(super) version: Version,
+pub(in crate::storage) struct Consumer {
+    pub(in crate::storage) watch: Watch,
+    pub(in crate::storage) version: Version,
     columns: Vec<String>,
     ordered: Vec<Item>,
 }
 
 impl Consumer {
-    pub(super) fn new(outcome: Outcome) -> Self {
+    pub(in crate::storage) fn new(outcome: Outcome) -> Self {
         outcome.validate().unwrap();
         let Outcome::Reset {
             watch,
@@ -33,7 +33,7 @@ impl Consumer {
         }
     }
 
-    pub(super) fn deliver(&mut self, outcome: Outcome) -> Result<(), &'static str> {
+    pub(in crate::storage) fn deliver(&mut self, outcome: Outcome) -> Result<(), &'static str> {
         outcome.validate()?;
         match outcome {
             Outcome::Reset {
@@ -94,6 +94,14 @@ impl Consumer {
         Ok(())
     }
 
+    pub(in crate::storage) fn rows(&self) -> Vec<Row> {
+        self.ordered.iter().map(|item| item.row.clone()).collect()
+    }
+
+    pub(in crate::storage) fn keys(&self) -> Vec<Key> {
+        self.ordered.iter().map(|item| item.key).collect()
+    }
+
     pub(super) fn verify(&self, columns: &[&str], expected: &Rows, label: &str) {
         assert_eq!(self.columns, columns, "{label}");
         let actual: Rows = self
@@ -121,7 +129,7 @@ impl Consumer {
 
 #[test]
 fn rejects_inconsistent_patches_without_advancing() {
-    use ko_wire::protocol::tools::data::{Key, Put, Row};
+    use ko_wire::protocol::tools::data::Put;
     let watch = "1".to_owned().try_into().unwrap();
     let from = "2".to_owned().try_into().unwrap();
     let to = "3".to_owned().try_into().unwrap();

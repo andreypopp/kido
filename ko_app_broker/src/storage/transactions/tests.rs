@@ -64,6 +64,7 @@ fn exec(
 ) -> Job<data::Query> {
     slots.execute(
         db,
+        &Registry::new(db.id()),
         key,
         actor,
         data::Statement {
@@ -71,6 +72,10 @@ fn exec(
             params,
         },
     )
+}
+
+fn end(slots: &mut Slots<'_>, db: &mut Database, key: Key, commit: bool) -> Job<bool> {
+    slots.end(db, &mut Registry::new(db.id()), key, commit)
 }
 
 #[test]
@@ -137,7 +142,7 @@ fn dated_todo_calendar_commit_and_rollback() {
                     .rows,
                 []
             );
-            assert_eq!(slots.end(&mut db, root, commit).unwrap(), Ok(commit));
+            assert_eq!(end(&mut slots, &mut db, root, commit).unwrap(), Ok(commit));
             assert_eq!(
                 exec(&mut slots, &mut db, reader, &calendar, join, vec![])
                     .unwrap()
@@ -145,7 +150,7 @@ fn dated_todo_calendar_commit_and_rollback() {
                     .rows,
                 []
             );
-            assert_eq!(slots.end(&mut db, reader, true).unwrap(), Ok(false));
+            assert_eq!(end(&mut slots, &mut db, reader, true).unwrap(), Ok(false));
             let counts = db.store.connection.query_row(
                 r#"SELECT (SELECT count(*) FROM "todo.todo"), (SELECT count(*) FROM "calendar.event")"#,
                 [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))).unwrap();
@@ -201,7 +206,7 @@ fn begin_does_not_pin_a_snapshot_and_contended_writer_releases_slot() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(slots.end(&mut db, key(2), true).unwrap(), Ok(true));
+    assert_eq!(end(&mut slots, &mut db, key(2), true).unwrap(), Ok(true));
     assert_eq!(
         exec(
             &mut slots,
@@ -249,10 +254,10 @@ fn begin_does_not_pin_a_snapshot_and_contended_writer_releases_slot() {
         Err(Failure::Busy)
     );
     assert_eq!(
-        slots.end(&mut db, key(3), true).unwrap(),
+        end(&mut slots, &mut db, key(3), true).unwrap(),
         Err(Failure::Refused)
     );
-    assert_eq!(slots.end(&mut db, key(1), false).unwrap(), Ok(false));
+    assert_eq!(end(&mut slots, &mut db, key(1), false).unwrap(), Ok(false));
     assert_eq!(slots.begin(&mut db, key(4), deadline()).unwrap(), Ok(()));
     exec(
         &mut slots,
@@ -264,7 +269,7 @@ fn begin_does_not_pin_a_snapshot_and_contended_writer_releases_slot() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(slots.end(&mut db, key(4), true).unwrap(), Ok(true));
+    assert_eq!(end(&mut slots, &mut db, key(4), true).unwrap(), Ok(true));
 }
 
 #[test]
@@ -286,9 +291,9 @@ fn capacity_expiry_and_shutdown() {
         );
         assert_eq!(slots.next_deadline(), Some(early));
         slots.expire(early).unwrap();
-        assert_eq!(slots.end(&mut db, key(1), false).unwrap(), Ok(false));
+        assert_eq!(end(&mut slots, &mut db, key(1), false).unwrap(), Ok(false));
         assert_eq!(
-            slots.end(&mut db, key(1), true).unwrap(),
+            end(&mut slots, &mut db, key(1), true).unwrap(),
             Err(Failure::Refused)
         );
         assert_eq!(slots.begin(&mut db, key(9), deadline()).unwrap(), Ok(()));
@@ -370,7 +375,7 @@ fn statement_and_actor_errors_abort_the_whole_transaction() {
             Err(failure)
         );
         assert_eq!(
-            slots.end(&mut db, key(n), true).unwrap(),
+            end(&mut slots, &mut db, key(n), true).unwrap(),
             Err(Failure::Refused)
         );
     }
@@ -419,8 +424,14 @@ fn interrupted_verification_rolls_back_only_the_affected_key() {
         complete(&mut db, slot, slots.poisoned, result, false).unwrap(),
         Err(Failure::Refused)
     );
-    assert_eq!(slots.end(&mut db, affected, false).unwrap(), Ok(false));
-    assert_eq!(slots.end(&mut db, affected, false).unwrap(), Ok(false));
+    assert_eq!(
+        end(&mut slots, &mut db, affected, false).unwrap(),
+        Ok(false)
+    );
+    assert_eq!(
+        end(&mut slots, &mut db, affected, false).unwrap(),
+        Ok(false)
+    );
     let rows = exec(
         &mut slots,
         &mut db,
@@ -433,7 +444,7 @@ fn interrupted_verification_rolls_back_only_the_affected_key() {
     .unwrap()
     .rows;
     assert_eq!(rows, []);
-    assert_eq!(slots.end(&mut db, other, true).unwrap(), Ok(false));
+    assert_eq!(end(&mut slots, &mut db, other, true).unwrap(), Ok(false));
 }
 
 #[test]
@@ -493,8 +504,692 @@ fn wrong_owner_and_replaced_path_are_fatal() {
     assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
     fs::rename(project.state().join("db"), project.state().join("old-db")).unwrap();
     assert_eq!(
-        slots.end(&mut db, key(1), true).unwrap_err().kind(),
+        end(&mut slots, &mut db, key(1), true).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
     assert_eq!(slots.next_deadline(), None);
+}
+
+mod live {
+    use ko_wire::protocol::tools::data::{Outcome, Row};
+
+    use super::*;
+    use crate::storage::{
+        sql::{CapturePlan, Observer, Write},
+        tests::workloads::consumer::Consumer,
+        watch::{Next, Peer, WatchPlan},
+    };
+
+    const EVENTS: &str = r#"SELECT id, startsAt FROM "calendar.event" ORDER BY id"#;
+    const IDS: &str = r#"SELECT id FROM "calendar.event" ORDER BY id"#;
+    const COUNT: &str = r#"SELECT count(*) AS n FROM "calendar.event""#;
+    const INSERT: &str = r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#;
+    const LATER: &str = "2026-08-01T10:00:00Z";
+
+    fn peer() -> Peer {
+        Peer::new(NonZeroU64::MIN)
+    }
+
+    fn id(n: u32) -> data::Cell {
+        text(&format!("00000000-0000-4000-8000-{n:012}"))
+    }
+
+    #[derive(Debug)]
+    struct Fixture {
+        db: Database,
+        todo: Service,
+        calendar: Service,
+        registry: Registry,
+        _project: Project,
+    }
+
+    #[derive(Debug)]
+    struct View {
+        sql: &'static str,
+        client: Consumer,
+    }
+
+    impl Fixture {
+        fn new() -> (Self, Pool) {
+            let project = Project::new();
+            let mut db = project.open();
+            let todo = owner(&mut db, "todo", TODO);
+            let calendar = owner(&mut db, "calendar", CALENDAR);
+            let registry = Registry::new(db.id());
+            let pool = Pool::open(&mut db).unwrap();
+            let fixture = Self {
+                db,
+                todo,
+                calendar,
+                registry,
+                _project: project,
+            };
+            (fixture, pool)
+        }
+
+        fn begin(&mut self, slots: &mut Slots<'_>, n: u64) {
+            assert_eq!(
+                slots.begin(&mut self.db, key(n), deadline()).unwrap(),
+                Ok(())
+            );
+        }
+
+        fn run(
+            &mut self,
+            slots: &mut Slots<'_>,
+            n: u64,
+            sql: &str,
+            params: Vec<data::Cell>,
+        ) -> Result<Vec<Row>, Failure> {
+            let actor = if sql.contains(r#"INTO "todo."#) {
+                &self.todo
+            } else {
+                &self.calendar
+            };
+            let statement = data::Statement {
+                sql: sql.to_owned(),
+                params,
+            };
+            slots
+                .execute(&mut self.db, &self.registry, key(n), actor, statement)
+                .unwrap()
+                .map(|query| query.rows)
+        }
+
+        fn end(&mut self, slots: &mut Slots<'_>, n: u64, commit: bool) {
+            let result = slots
+                .end(&mut self.db, &mut self.registry, key(n), commit)
+                .unwrap();
+            assert!(result.is_ok(), "{result:?}");
+        }
+
+        fn transact(&mut self, slots: &mut Slots<'_>, writes: &[(&str, Vec<data::Cell>)]) {
+            self.begin(slots, 1);
+            for (sql, params) in writes {
+                self.run(slots, 1, sql, params.clone()).unwrap();
+            }
+            self.end(slots, 1, true);
+        }
+
+        fn primary(&mut self, sql: &str, params: Vec<data::Cell>) {
+            let statement = sql::Statement::try_from(data::Statement {
+                sql: sql.to_owned(),
+                params,
+            })
+            .unwrap();
+            let Ok(write) = self.db.sealed_write(
+                OPERATION,
+                &self.calendar,
+                &mut self.registry,
+                (CapturePlan::default(), Some(Write::One(&statement))),
+                Observer::OFF,
+                |_| Ok::<_, ()>(()),
+            ) else {
+                panic!("primary write failed: {sql}")
+            };
+            if let Some((changes, projected)) = write.capture {
+                self.registry.commit_projected(changes, projected);
+            }
+        }
+
+        fn watch(&mut self, sql: &'static str) -> View {
+            let statement = sql::Statement {
+                sql: sql.to_owned(),
+                params: Vec::new(),
+            };
+            let (registry, actor) = (&mut self.registry, &self.calendar);
+            let Ok(reset) =
+                self.db
+                    .store
+                    .checked_transaction(TransactionBehavior::Deferred, OPERATION, |tx| {
+                        Ok::<_, ()>(registry.watch(tx, peer(), actor, statement).unwrap())
+                    })
+            else {
+                panic!("cannot watch {sql}")
+            };
+            let view = View {
+                sql,
+                client: Consumer::new(reset),
+            };
+            assert_eq!(self.plan(&view), WatchPlan::Incremental, "{sql}");
+            view
+        }
+
+        fn plan(&self, view: &View) -> WatchPlan {
+            self.registry.plan(peer(), view.client.watch).unwrap()
+        }
+
+        fn dirty(&self, view: &View) -> bool {
+            self.registry
+                .needs_refresh(peer(), view.client.watch, Some(view.client.version))
+                .unwrap()
+        }
+
+        fn refresh(&mut self, view: &mut View) -> Outcome {
+            let statement = sql::Statement {
+                sql: view.sql.to_owned(),
+                params: Vec::new(),
+            };
+            let (registry, client) = (&mut self.registry, &view.client);
+            let Ok((outcome, expected)) =
+                self.db
+                    .store
+                    .checked_transaction(TransactionBehavior::Deferred, OPERATION, |tx| {
+                        let next = registry
+                            .next(tx, peer(), client.watch, Some(client.version))
+                            .unwrap();
+                        let outcome = match next {
+                            Next::Ready(outcome) => outcome,
+                            Next::Current(version) => Outcome::Idle {
+                                watch: client.watch,
+                                version,
+                            },
+                        };
+                        let rows = sql::execute(tx, &statement, sql::Mode::Watch)?;
+                        Ok::<_, rusqlite::Error>((
+                            outcome,
+                            data::Query::try_from(rows).unwrap().rows,
+                        ))
+                    })
+            else {
+                panic!("cannot read {}", view.sql)
+            };
+            view.client.deliver(outcome.clone()).unwrap();
+            assert_eq!(view.client.rows(), expected, "{}", view.sql);
+            outcome
+        }
+
+        /// A refresh which applies the captured changes. Returns the rows and probes used.
+        fn patched(&mut self, view: &mut View) -> (u64, u64) {
+            let before = self.registry.stats();
+            let outcome = self.refresh(view);
+            let after = self.registry.stats();
+            assert!(matches!(outcome, Outcome::Patch { .. }), "{outcome:?}");
+            assert_eq!(self.plan(view), WatchPlan::Incremental);
+            assert_eq!(
+                (after.reseeds, after.sqlite_queries, after.resets),
+                (before.reseeds, before.sqlite_queries, before.resets)
+            );
+            (
+                after.direct_rows.saturating_sub(before.direct_rows),
+                after.key_probes.saturating_sub(before.key_probes),
+            )
+        }
+    }
+
+    #[test]
+    fn commit_patches_live_watches() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let mut events = f.watch(EVENTS);
+        f.transact(
+            &mut slots,
+            &[
+                (INSERT, vec![id(1), text(DATE)]),
+                (INSERT, vec![id(2), text(DATE)]),
+                (INSERT, vec![id(3), text(DATE)]),
+            ],
+        );
+        assert_eq!(f.patched(&mut events), (3, 0));
+        f.transact(
+            &mut slots,
+            &[
+                (
+                    r#"UPDATE "calendar.event" SET startsAt = $1 WHERE id = $2"#,
+                    vec![text(LATER), id(1)],
+                ),
+                (r#"DELETE FROM "calendar.event" WHERE id = $1"#, vec![id(2)]),
+                (INSERT, vec![id(4), text(DATE)]),
+            ],
+        );
+        assert_eq!(f.patched(&mut events), (3, 0));
+    }
+
+    #[test]
+    fn two_actors_in_one_transaction_patch_a_join() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let mut join = f.watch(
+            r#"SELECT todo.id, event.id AS event_id, event.startsAt, todo.done FROM "todo.todo" AS todo JOIN "calendar.event" AS event ON todo.eventId = event.id ORDER BY todo.id, event.id"#,
+        );
+        f.transact(
+            &mut slots,
+            &[
+                (INSERT, vec![id(2), text(DATE)]),
+                (
+                    r#"INSERT INTO "todo.todo" (id, dueTo, done, eventId) VALUES ($1, $2, false, $3)"#,
+                    vec![id(1), text(DATE), id(2)],
+                ),
+            ],
+        );
+        assert_eq!(f.patched(&mut join).1, 0);
+        assert_eq!(join.client.rows().len(), 1);
+    }
+
+    #[test]
+    fn abandoned_transactions_publish_nothing() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let mut events = f.watch(EVENTS);
+        let version = events.client.version;
+
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        f.end(&mut slots, 1, false);
+
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        assert_eq!(
+            f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)]),
+            Err(Failure::Conflict)
+        );
+
+        let early = crate::ipc::until(Duration::from_secs(10)).unwrap();
+        assert_eq!(slots.begin(&mut f.db, key(1), early).unwrap(), Ok(()));
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        slots.expire(early).unwrap();
+
+        assert!(!f.dirty(&events));
+        assert!(matches!(f.refresh(&mut events), Outcome::Idle { .. }));
+        assert_eq!(events.client.version, version);
+        // The same connection, with the installation which the rollbacks left.
+        f.transact(&mut slots, &[(INSERT, vec![id(2), text(DATE)])]);
+        assert_eq!(f.patched(&mut events), (1, 0));
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, IDS, vec![]).unwrap();
+        f.end(&mut slots, 1, true);
+        assert!(!f.dirty(&events));
+    }
+
+    #[test]
+    fn repeated_and_moved_keys_reach_their_final_state() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        f.transact(
+            &mut slots,
+            &[
+                (INSERT, vec![id(1), text(DATE)]),
+                (INSERT, vec![id(2), text(DATE)]),
+                (INSERT, vec![id(3), text(DATE)]),
+            ],
+        );
+        let mut events = f.watch(EVENTS);
+        let update = r#"UPDATE "calendar.event" SET startsAt = $1 WHERE id = $2"#;
+        f.transact(
+            &mut slots,
+            &[
+                (update, vec![text(DATE), id(1)]),
+                (update, vec![text(LATER), id(1)]),
+                (r#"DELETE FROM "calendar.event" WHERE id = $1"#, vec![id(2)]),
+                (INSERT, vec![id(2), text(LATER)]),
+                (
+                    r#"UPDATE "calendar.event" SET id = $1 WHERE id = $2"#,
+                    vec![id(4), id(3)],
+                ),
+            ],
+        );
+        assert_eq!(f.patched(&mut events).1, 0);
+        assert_eq!(events.client.rows().len(), 3);
+    }
+
+    #[test]
+    fn watches_which_open_during_a_transaction_see_the_commit() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, IDS, vec![]).unwrap();
+        let mut before = f.watch(EVENTS);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        f.end(&mut slots, 1, true);
+        assert_eq!(f.patched(&mut before), (1, 0));
+        f.registry.retire_peer(peer());
+
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, INSERT, vec![id(2), text(DATE)])
+            .unwrap();
+        let mut after = f.watch(EVENTS);
+        assert_eq!(after.client.rows().len(), 1);
+        f.end(&mut slots, 1, true);
+        assert!(f.dirty(&after));
+        f.refresh(&mut after);
+        assert_eq!(after.client.rows().len(), 2);
+    }
+
+    #[test]
+    fn a_wider_projection_probes_the_keys_of_a_pinned_capture() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let mut ids = f.watch(IDS);
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        let mut events = f.watch(EVENTS);
+        f.run(&mut slots, 1, INSERT, vec![id(2), text(LATER)])
+            .unwrap();
+        f.end(&mut slots, 1, true);
+        assert_eq!(f.patched(&mut ids), (2, 0));
+        let (_, probes) = f.patched(&mut events);
+        assert_eq!(probes, 2);
+        assert_eq!(events.client.rows().len(), 2);
+    }
+
+    #[test]
+    fn the_mutation_limit_covers_the_whole_transaction() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let mut count = f.watch(COUNT);
+        let values = |n| {
+            (0..n)
+                .map(|i| format!("({i})"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let insert = format!(
+            r#"INSERT INTO "calendar.event" (id, startsAt)
+            SELECT gen_random_uuid(), $1 FROM (VALUES {}) AS a, (VALUES {}) AS b"#,
+            values(100),
+            values(60)
+        );
+        let before = f.registry.stats();
+        f.transact(
+            &mut slots,
+            &[(&insert, vec![text(DATE)]), (&insert, vec![text(DATE)])],
+        );
+        f.refresh(&mut count);
+        assert_eq!(f.registry.stats().reseeds, before.reseeds.saturating_add(1));
+        assert_eq!(
+            count.client.rows(),
+            [Row(vec![data::Cell::Integer {
+                value: "12000".to_owned().try_into().unwrap()
+            }])]
+        );
+    }
+
+    #[test]
+    fn pool_and_primary_commits_on_one_row_keep_commit_order() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let mut events = f.watch(EVENTS);
+        let update = r#"UPDATE "calendar.event" SET startsAt = $1 WHERE id = $2"#;
+        let date = |day: u32| text(&format!("2026-09-{day:02}T10:00:00Z"));
+        f.primary(INSERT, vec![id(1), date(1)]);
+        f.begin(&mut slots, 1);
+        f.primary(update, vec![date(2), id(1)]);
+        f.run(&mut slots, 1, update, vec![date(3), id(1)]).unwrap();
+        f.end(&mut slots, 1, true);
+        f.primary(update, vec![date(4), id(1)]);
+        assert_eq!(f.patched(&mut events).1, 0);
+        f.primary(update, vec![date(5), id(1)]);
+        f.transact(&mut slots, &[(update, vec![date(6), id(1)])]);
+        assert_eq!(f.patched(&mut events).1, 0);
+        assert_eq!(events.client.rows()[0].0[1], text("2026-09-06T10:00:00Z"));
+    }
+
+    fn define_extra(f: &mut Fixture) {
+        let definition = decode(
+            br#"{"name":"extra","schema":{"type":"object","additionalProperties":false,
+            "properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#,
+        )
+        .unwrap();
+        let actor = &f.calendar;
+        f.db.store
+            .transaction(OPERATION, |tx| sql::define(tx, actor, &definition))
+            .unwrap();
+        f.registry.invalidate();
+    }
+
+    const EXTRA: &str = r#"SELECT id FROM "calendar.extra" ORDER BY id"#;
+
+    #[test]
+    fn an_old_snapshot_ignores_a_table_defined_after_it() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, IDS, vec![]).unwrap();
+        define_extra(&mut f);
+        let _extra = f.watch(EXTRA);
+        assert_eq!(f.run(&mut slots, 1, IDS, vec![]), Ok(vec![]));
+        f.end(&mut slots, 1, true);
+    }
+
+    #[test]
+    fn a_define_between_transactions_replaces_the_installation() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let mut events = f.watch(EVENTS);
+        f.transact(&mut slots, &[(INSERT, vec![id(1), text(DATE)])]);
+        assert_eq!(f.patched(&mut events), (1, 0));
+        define_extra(&mut f);
+        let mut extra = f.watch(EXTRA);
+        f.refresh(&mut events);
+        f.transact(
+            &mut slots,
+            &[
+                (
+                    r#"INSERT INTO "calendar.extra" (id) VALUES ($1)"#,
+                    vec![id(7)],
+                ),
+                (INSERT, vec![id(2), text(DATE)]),
+            ],
+        );
+        assert_eq!(f.patched(&mut extra), (1, 0));
+        assert_eq!(f.patched(&mut events), (1, 0));
+    }
+
+    const TODOS: &str = r#"SELECT id, done FROM "todo.todo" ORDER BY id"#;
+    const TODO_INSERT: &str =
+        r#"INSERT INTO "todo.todo" (id, dueTo, done, eventId) VALUES ($1, $2, false, $3)"#;
+
+    #[test]
+    fn a_watch_on_an_unwatched_table_opens_during_a_capture() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let _todos = f.watch(TODOS);
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        let mut events = f.watch(EVENTS);
+        f.end(&mut slots, 1, true);
+        f.patched(&mut events);
+        assert_eq!(events.client.rows().len(), 1);
+    }
+
+    #[test]
+    fn a_watch_which_replaces_all_others_during_a_capture_sees_the_commit() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let _todos = f.watch(TODOS);
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        f.registry.retire_peer(peer());
+        let mut events = f.watch(EVENTS);
+        f.end(&mut slots, 1, true);
+        f.patched(&mut events);
+        assert_eq!(events.client.rows().len(), 1);
+    }
+
+    #[test]
+    fn a_write_without_a_capture_starts_none_later() {
+        for (sql, params) in [
+            (INSERT, vec![id(2), text(DATE)]),
+            (TODO_INSERT, vec![id(3), text(DATE), id(1)]),
+        ] {
+            let (mut f, mut pool) = Fixture::new();
+            let mut slots = pool.slots();
+            f.begin(&mut slots, 1);
+            f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+                .unwrap();
+            let mut events = f.watch(EVENTS);
+            f.run(&mut slots, 1, sql, params).unwrap();
+            let slot = slots
+                .slots
+                .iter()
+                .find(|slot| slot.matches(key(1)))
+                .unwrap();
+            let triggers: u32 = slot
+                .connection
+                .query_row("SELECT count(*) FROM temp.sqlite_schema", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(triggers, 0);
+            let before = f.registry.stats();
+            f.end(&mut slots, 1, true);
+            assert!(f.dirty(&events));
+            f.refresh(&mut events);
+            assert_eq!(f.registry.stats().reseeds, before.reseeds.saturating_add(1));
+        }
+    }
+
+    #[test]
+    fn a_define_before_the_first_statement_is_part_of_its_snapshot() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        f.begin(&mut slots, 1);
+        define_extra(&mut f);
+        let mut extra = f.watch(EXTRA);
+        let insert = r#"INSERT INTO "calendar.extra" (id) VALUES ($1)"#;
+        f.run(&mut slots, 1, insert, vec![id(7)]).unwrap();
+        f.end(&mut slots, 1, true);
+        assert_eq!(f.patched(&mut extra), (1, 0));
+    }
+
+    #[test]
+    fn a_define_after_the_first_read_refuses_the_write() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, IDS, vec![]).unwrap();
+        define_extra(&mut f);
+        let events = f.watch(EVENTS);
+        assert_eq!(
+            f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)]),
+            Err(Failure::Busy)
+        );
+        assert_eq!(slots.next_deadline(), None);
+        assert!(!f.dirty(&events));
+    }
+
+    #[test]
+    fn failed_statements_close_the_slot_and_publish_nothing() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        f.transact(&mut slots, &[(INSERT, vec![id(1), text(DATE)])]);
+        let mut events = f.watch(EVENTS);
+        for (sql, params, failure) in [
+            (
+                r#"INSERT OR FAIL INTO "calendar.event" (id, startsAt) VALUES ($1, $3), ($2, $3)"#,
+                vec![id(2), id(1), text(DATE)],
+                Failure::Conflict,
+            ),
+            (
+                r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2) RETURNING x'01'"#,
+                vec![id(2), text(DATE)],
+                Failure::Invalid,
+            ),
+        ] {
+            f.begin(&mut slots, 1);
+            f.run(&mut slots, 1, INSERT, vec![id(3), text(DATE)])
+                .unwrap();
+            assert_eq!(f.run(&mut slots, 1, sql, params), Err(failure));
+            assert_eq!(slots.next_deadline(), None);
+            assert!(!f.dirty(&events), "{sql}");
+        }
+        f.transact(&mut slots, &[(INSERT, vec![id(4), text(DATE)])]);
+        assert_eq!(f.patched(&mut events), (1, 0));
+    }
+
+    #[test]
+    fn savepoints_are_refused_and_abort_the_transaction() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        let events = f.watch(EVENTS);
+        for sql in ["SAVEPOINT nested", "ROLLBACK TO nested", "RELEASE nested"] {
+            f.begin(&mut slots, 1);
+            f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+                .unwrap();
+            assert_eq!(
+                f.run(&mut slots, 1, sql, vec![]),
+                Err(Failure::Refused),
+                "{sql}"
+            );
+            assert_eq!(slots.next_deadline(), None);
+            assert!(!f.dirty(&events), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_replace_which_deletes_two_rows_patches_them() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut slots = pool.slots();
+        f.transact(
+            &mut slots,
+            &[
+                (INSERT, vec![id(1), text(DATE)]),
+                (INSERT, vec![id(2), text(DATE)]),
+            ],
+        );
+        let mut events = f.watch(EVENTS);
+        f.transact(
+            &mut slots,
+            &[(
+                r#"INSERT OR REPLACE INTO "calendar.event" (id, startsAt) VALUES ($1, $3), ($2, $3)"#,
+                vec![id(1), id(2), text(LATER)],
+            )],
+        );
+        assert_eq!(f.patched(&mut events).1, 0);
+        assert_eq!(events.client.rows().len(), 2);
+    }
+
+    #[test]
+    fn projected_values_over_the_budget_probe_every_key() {
+        let (mut f, mut pool) = Fixture::new();
+        let definition = decode(
+            br#"{"name":"note","schema":{"type":"object","additionalProperties":false,
+            "properties":{"id":{"type":"string","format":"uuid"},"body":{"type":"string"}},
+            "required":["id","body"]}}"#,
+        )
+        .unwrap();
+        let actor = &f.calendar;
+        f.db.store
+            .transaction(OPERATION, |tx| sql::define(tx, actor, &definition))
+            .unwrap();
+        let mut slots = pool.slots();
+        let mut count =
+            f.watch(r#"SELECT count(*) AS n FROM "calendar.note" WHERE body != 'none'"#);
+        let insert = r#"INSERT INTO "calendar.note" (id, body)
+            SELECT gen_random_uuid(), $1 FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9))"#;
+        let body = text(&"x".repeat(512 * 1024));
+        let before = f.registry.stats();
+        f.transact(
+            &mut slots,
+            &[(insert, vec![body.clone()]), (insert, vec![body])],
+        );
+        f.refresh(&mut count);
+        let after = f.registry.stats();
+        assert_eq!(after.key_probes.saturating_sub(before.key_probes), 20);
+        assert_eq!(after.reseeds, before.reseeds);
+        assert_eq!(f.plan(&count), WatchPlan::Incremental);
+    }
+
+    #[test]
+    fn dropped_slots_leave_the_connections_ready_to_capture() {
+        let (mut f, mut pool) = Fixture::new();
+        let mut events = f.watch(EVENTS);
+        let mut slots = pool.slots();
+        f.begin(&mut slots, 1);
+        f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
+            .unwrap();
+        drop(slots);
+        assert!(!f.dirty(&events));
+        let mut slots = pool.slots();
+        f.transact(&mut slots, &[(INSERT, vec![id(2), text(DATE)])]);
+        assert_eq!(f.patched(&mut events), (1, 0));
+    }
 }

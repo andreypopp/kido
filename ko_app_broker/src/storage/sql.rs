@@ -11,7 +11,8 @@ mod query;
 mod schema;
 
 pub(super) use capture::job::{
-    CaptureState, CaptureTxn, Observer, Plan as CapturePlan, Write, WriteError, WriteResult,
+    CaptureState, CaptureTxn, Observer, PinnedCapture, Plan as CapturePlan, Write, WriteError,
+    WriteResult,
 };
 #[cfg(test)]
 pub(super) use capture::{CapturePhase, CaptureStrategy};

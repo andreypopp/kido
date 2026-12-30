@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::time::Duration;
 
 use ko_wire::protocol::{
@@ -8,10 +7,10 @@ use ko_wire::protocol::{
         data::{Cell, Item},
     },
 };
-use rusqlite::{Connection, types::Value as SqlValue};
+use rusqlite::types::Value as SqlValue;
 
 use super::*;
-use crate::storage::{Database, configure, function_error, tests::Project};
+use crate::storage::{Database, function_error, tests::Project};
 
 use crate::storage::tests::sales;
 
@@ -780,10 +779,12 @@ fn shared_fallback_refresh_and_recovery() {
         (1, 2)
     );
     assert_eq!((&a.items, a.version), (&b.items, b.version));
-    let other = Connection::open(project.state().join("db")).unwrap();
-    configure(&other, File::open("/dev/urandom").unwrap()).unwrap();
-    other
-        .execute(r#"UPDATE "sales.order" SET status = 'external'"#, [])
+    db.store
+        .transaction(WAIT, |tx| {
+            let extra = br#"{"name":"extra","schema":{"type":"object","additionalProperties":false,
+                "properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#;
+            sql::define(tx, &service, &decode(extra).unwrap())
+        })
         .unwrap();
     db.store
         .transaction(WAIT, |tx| {
