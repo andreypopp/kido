@@ -332,6 +332,13 @@ impl Executable {
             .collect();
         let kind = |column: Column| types.get(column.source)?.get(column.index).copied();
         let mut approximate = vec![false; plan.sink.names.len()];
+        let mut grouping = parts.grouping;
+        // A sum of reals is its own aggregate, which only the groups run.
+        for (column, aggregate) in grouping.iter_mut().flat_map(|group| &mut group.metrics) {
+            if *aggregate == multi_group::Aggregate::Sum && kind(*column)? == Kind::Real {
+                *aggregate = multi_group::Aggregate::RealSum;
+            }
+        }
         let sources = inputs.len();
         let mut nodes: Vec<Node> = inputs
             .into_iter()
@@ -369,7 +376,7 @@ impl Executable {
         let order = &plan.sink.order;
         let visible = last.get(..plan.sink.names.len())?;
         let width;
-        let operator = if let Some(Grouping { keys, metrics }) = parts.grouping {
+        let operator = if let Some(Grouping { keys, metrics }) = grouping {
             if parts.distinct {
                 return None;
             }
@@ -394,8 +401,7 @@ impl Executable {
             };
             for (flag, reads) in approximate.iter_mut().zip(visible) {
                 if let Some(Field::Metric(at)) = reads.field() {
-                    let &(column, aggregate) = metrics.get(at)?;
-                    *flag = aggregate == multi_group::Aggregate::Sum && kind(column)? == Kind::Real;
+                    *flag = metrics.get(at)?.1 == multi_group::Aggregate::RealSum;
                 }
             }
             let aggregator = match metrics.as_slice() {
@@ -403,12 +409,10 @@ impl Executable {
                     sum: None,
                     state: group(),
                 },
-                &[(column, multi_group::Aggregate::Sum)] if kind(column)? == Kind::Integer => {
-                    Aggregator::Single {
-                        sum: Some(column),
-                        state: group(),
-                    }
-                }
+                &[(column, multi_group::Aggregate::Sum)] => Aggregator::Single {
+                    sum: Some(column),
+                    state: group(),
+                },
                 _ => Aggregator::Multi {
                     state: Groups::new(global, metrics.iter().map(|&(_, kind)| kind).collect()),
                     metrics,
