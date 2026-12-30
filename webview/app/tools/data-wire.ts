@@ -34,6 +34,7 @@ const MAX_ROWS = 10000;
 const MAX_CELLS = 250000;
 export const MAX_BATCH = 32;
 export const MAX_PARAMS = 256;
+export const MAX_WATCHES = 16;
 const text = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
 const id = (value: unknown): value is string => text(value) && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(value);
 const decimal = (value: unknown): value is string => text(value) && /^(?:0|[1-9][0-9]{0,19})$/u.test(value);

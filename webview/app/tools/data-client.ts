@@ -1,6 +1,7 @@
+import { snapshotSchema } from "./data-snapshot.ts";
 import { dataWatch } from "./data-watch.ts";
 import { decodeRow, encodeScalar, safeInteger, type SqlRow, type SqlScalar } from "./data-values.ts";
-import { isDataOperation, MAX_BATCH, MAX_PARAMS, type DataOperation, type DataResult,
+import { isDataOperation, MAX_BATCH, MAX_PARAMS, MAX_WATCHES, type DataOperation, type DataResult,
   type Definition, type Query, type Statement } from "./data-wire.ts";
 
 export { DataWatchError } from "./data-watch.ts";
@@ -60,7 +61,7 @@ export function dataClient(port: DataPort): DataClient {
 
   return {
     async define(name, schema, options) {
-      const reply = await request({ type: "define", definition: { name, schema } }, options);
+      const reply = await request({ type: "define", definition: { name, schema: snapshotSchema(schema) } }, options);
       if (reply.type !== "defined") throw new Error("Invalid define reply.");
     },
     async execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options) {
@@ -78,7 +79,7 @@ export function dataClient(port: DataPort): DataClient {
       const op = { type: "watch", statement: statement(sql, params) } as const;
       validate(op);
       return dataWatch<R>(port, op, () => {
-        if (watches >= 16) throw new Error("Too many active data watches.");
+        if (watches >= MAX_WATCHES) throw new Error("Too many active data watches.");
         watches++;
         return () => { watches--; };
       }, signalFor(options));

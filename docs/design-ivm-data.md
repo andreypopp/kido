@@ -102,8 +102,12 @@ The adapter takes responsibility for a watch as soon as the port hands
 it the initial reset with a valid watch ID. It must release the watch
 even if it cannot convert a cell in that reset. An abort, `close()` and
 iterator `return()` share one cleanup operation. Cleanup must not use
-the cancelled pull signal. The port is responsible for a late success
-that it does not hand to the adapter. The port must reserve capacity
-for cleanup and bound its duration. It must confirm release or confirm
-that the watch is already absent. If the outcome is uncertain, retire
-that connection. Until then, a live client cannot reuse the slot.
+the cancelled pull signal. If the hosted port has sent the initial
+request, it waits for the reply even after cancellation. It passes
+a successful reset to the adapter even then. The adapter takes the ID
+before it checks for cancellation. It does not publish a cancelled
+snapshot. Only the adapter sends `unwatch`. The port must
+reserve capacity for cleanup and bound its duration. Only an
+`unwatched` reply for the same ID permits reuse of the slot on a
+live connection. If the port cannot confirm removal, it must end
+that connection.

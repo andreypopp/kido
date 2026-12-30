@@ -1,3 +1,5 @@
+import { isDataOperation, isDataResult, type DataOperation } from "./data-wire.ts";
+
 export const MAX_REQUEST_ID = 0xffff_ffff;
 export const PRE_AUTH_BYTES = 65_536;
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
@@ -107,6 +109,7 @@ const checks = {
     record({ type: literal("auth"), id, credential }, { title, description }),
     record({ type: literal("ready"), id }),
     record({ type: literal("list_services"), id }),
+    record({ type: literal("data"), id, op: isDataOperation }),
     record({ type: literal("cancel"), id, target: id }),
   ),
   reply: oneOf(
@@ -114,6 +117,7 @@ const checks = {
     record({ type: literal("authenticated"), id, service }),
     record({ type: literal("ready"), id }),
     record({ type: literal("services"), id, rows: array(serviceRow) }),
+    record({ type: literal("data"), id, outcome: isDataResult }),
     record({ type: literal("cancel_ack"), id }),
     record({ type: literal("error"), id, kind, message }),
   ),
@@ -163,6 +167,14 @@ export function decodeFrame<D extends Direction>(direction: D, line: Uint8Array,
     invalid();
   }
   return parse(direction, body);
+}
+
+const dataPrefix = (id: number) => `{"type":"data","id":${id},"op":`;
+
+export function prepareDataFrame(op: DataOperation) {
+  const encoded = encodeFrame("request", { type: "data", id: MAX_REQUEST_ID, op }, "established");
+  const payload = encoded.subarray(dataPrefix(MAX_REQUEST_ID).length);
+  return { bytes: encoded.length, encode: (id: number) => Buffer.concat([encoder.encode(dataPrefix(id)), payload]) };
 }
 
 export function encodeFrame(...[direction, value, limit]: EncodeArgs): Uint8Array {
