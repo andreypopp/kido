@@ -13,9 +13,7 @@ use rusqlite::{Connection, types::Value as SqlValue};
 use super::*;
 use crate::storage::{Database, configure, function_error, tests::Project};
 
-#[path = "../../../tests/sales/mod.rs"]
-#[allow(dead_code, clippy::arithmetic_side_effects)]
-mod sales;
+use crate::storage::tests::sales;
 
 const WAIT: Duration = Duration::from_secs(8);
 const CUSTOMER: &[u8] = br#"{"name":"customer","schema":{"type":"object","additionalProperties":false,

@@ -7,6 +7,15 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::thread::{self, JoinHandle};
 
+#[path = "../../tests/sales/mod.rs"]
+#[allow(
+    dead_code,
+    reason = "The standalone SQLite integration test uses the bare schema and edge fixtures"
+)]
+#[allow(clippy::arithmetic_side_effects)]
+pub(super) mod sales;
+mod workloads;
+
 #[derive(Debug)]
 pub(super) struct Project(PathBuf);
 
