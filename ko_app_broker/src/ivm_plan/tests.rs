@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use rusqlite::{Connection, params_from_iter, types};
+use rusqlite::{Connection, types};
 
 use super::execute::{Change, Executable, Limits, Live, Value};
 use super::logical::Node;
@@ -239,12 +239,9 @@ fn rejects_unmodeled_semantics() {
         "SELECT todo.rowid FROM todo ORDER BY id",
         "SELECT id FROM todo WHERE done=false ORDER BY id",
         "SELECT amount$1 FROM todo ORDER BY id",
-        "SELECT id FROM todo ORDER BY title",
-        "SELECT id FROM todo LIMIT 1",
         "SELECT id FROM todo ORDER BY id LIMIT 1 OFFSET -1",
         "SELECT id FROM todo ORDER BY id LIMIT -1",
         "SELECT id FROM todo ORDER BY id LIMIT ?",
-        "SELECT id FROM todo ORDER BY title LIMIT 1",
         "SELECT id FROM todo ORDER BY id ASC DESC",
         "SELECT id FROM todo ORDER BY 1",
         "SELECT id FROM todo ORDER BY id COLLATE BINARY",
@@ -272,7 +269,6 @@ fn rejects_unmodeled_semantics() {
         "SELECT title, COUNT(*) FROM todo GROUP BY done ORDER BY done",
         "SELECT COUNT(*) FROM todo GROUP BY done ORDER BY id",
         "SELECT title AS id, id AS k FROM todo GROUP BY id, title ORDER BY todo.id, todo.title",
-        "SELECT DISTINCT title, done FROM todo ORDER BY title",
         "SELECT DISTINCT title FROM todo ORDER BY id",
         "SELECT \"missing\" FROM todo ORDER BY id",
         "SELECT a.id FROM todo AS a JOIN todo AS b USING (id) ORDER BY a.id,b.id",
@@ -323,13 +319,10 @@ fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
     let sql = "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.ref=b.id ORDER BY a.id";
     assert!(compile(sql, &[], &sources).is_some());
     for query in [
-        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.ref ORDER BY a.id",
-        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id ORDER BY b.id",
         "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.n=b.id ORDER BY a.id,b.id",
         "SELECT a.id FROM item AS a JOIN item AS b ON a.id=c.id JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
         "SELECT a.id FROM item AS a JOIN item AS b ON b.ref=b.id JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
         "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id LEFT JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
-        "SELECT a.id FROM item AS a JOIN item AS b ON a.id=b.id JOIN item AS c ON b.id=c.id ORDER BY a.id",
     ] {
         assert_eq!(compile(query, &[], &sources), None, "{query}");
     }
@@ -353,10 +346,6 @@ fn join_order_and_group_scope() {
         .unwrap()
         .nullable = true;
     let base = "FROM \"sales.order\" AS o JOIN \"sales.customer\" AS c ON o.status = c.region";
-    assert_eq!(
-        compile(&format!("SELECT o.id {base} ORDER BY o.id"), &[], &sources),
-        None
-    );
     let both_keys = compile(
         &format!("SELECT o.id {base} ORDER BY o.id, c.id"),
         &[],
@@ -393,6 +382,36 @@ fn join_order_and_group_scope() {
         ),
         None
     );
+}
+
+#[test]
+fn hidden_terms_give_every_row_one_place() {
+    let sources = sales();
+    let join = "FROM \"sales.order\" AS o LEFT JOIN \"sales.customer\" AS c ON o.status = c.region";
+    for (sql, plan) in [
+        // The primary keys of all inputs, without the ones that the order has.
+        (
+            format!("SELECT o.id {join}"),
+            "scan t0 [0, 3]; scan t1 [0, 1]; Left join n0 n1 c1=c1; map n2 [0, 2]; sink id by c0 asc first,c1 asc first",
+        ),
+        (
+            format!("SELECT o.id {join} ORDER BY c.id DESC LIMIT 2"),
+            "scan t0 [0, 3]; scan t1 [0, 1]; Left join n0 n1 c1=c1; map n2 [0, 2]; sink id by c1 desc last,c0 asc first limit 2 offset 0",
+        ),
+        // The group columns.
+        (
+            "SELECT count(*) FROM \"sales.order\" GROUP BY status".to_owned(),
+            "scan t0 [0, 3]; aggregate n0 [1] []; map n1 [1, 0]; sink count(*) by c1 asc first",
+        ),
+        // The selected columns of a DISTINCT.
+        (
+            "SELECT DISTINCT status, id FROM \"sales.order\" ORDER BY status".to_owned(),
+            "scan t0 [0, 3]; map n0 [1, 0]; distinct n1; sink status,id by c0 asc first,c1 asc first",
+        ),
+    ] {
+        let compiled = compile(&sql, &[], &sources).expect(&sql);
+        assert_eq!(render(&compiled), plan, "{sql}");
+    }
 }
 
 fn shop() -> [SourceSpec; 2] {
@@ -494,7 +513,9 @@ fn changes(
     changes
 }
 
-fn assert_matches(db: &Connection, sql: &str, params: &[Value], live: &Live) {
+/// Compares a plan with SQLite's rows without the window: the same rows in each
+/// group of rows that the statement does not order, and our window of them.
+pub(super) fn assert_modulo_ties(db: &Connection, sql: &str, params: &[Value], live: &Live) {
     let sqlite = |value: &Value| match value {
         Value::Null => types::Value::Null,
         Value::Bool(value) => types::Value::Integer(i64::from(*value)),
@@ -502,20 +523,46 @@ fn assert_matches(db: &Connection, sql: &str, params: &[Value], live: &Live) {
         Value::Real(value) => types::Value::Real(value.get()),
         Value::Text(text) => types::Value::Text(text.to_string()),
     };
-    let mut statement = db.prepare_cached(sql).unwrap();
+    let full = live.unwindowed().unwrap_or(sql);
+    let mut statement = db.prepare_cached(full).unwrap();
     let width = statement.column_count();
-    let expected: Vec<Vec<types::Value>> = statement
-        .query_map(params_from_iter(params.iter().map(sqlite)), |row| {
-            (0..width).map(|at| row.get(at)).collect()
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let actual: Vec<Vec<_>> = live
-        .rows()
-        .map(|(_, row)| row.iter().map(sqlite).collect())
-        .collect();
-    assert_eq!(actual, expected, "{sql} {params:?}");
+    // SQLite numbers `$n` by appearance, the planner by `n`.
+    for at in 1..=statement.parameter_count() {
+        let named = statement
+            .parameter_name(at)
+            .and_then(|name| name.strip_prefix('$'))
+            .map(|number| number.parse().unwrap());
+        let value = params.get(named.unwrap_or(at).wrapping_sub(1)).unwrap();
+        statement.raw_bind_parameter(at, sqlite(value)).unwrap();
+    }
+    let mut result = statement.raw_query();
+    let mut expected = Vec::new();
+    while let Some(row) = result.next().unwrap() {
+        let row: Vec<types::Value> = (0..width).map(|at| row.get(at).unwrap()).collect();
+        expected.push(format!("{row:?}"));
+    }
+    let shown = |row: &[Value]| format!("{:?}", row.iter().map(sqlite).collect::<Vec<_>>());
+    let mut ours = Vec::new();
+    let mut groups = Vec::new();
+    for (tied, row) in live.tied_rows() {
+        if !tied {
+            groups.push(ours.len());
+        }
+        ours.push(shown(row));
+    }
+    assert_eq!(ours.len(), expected.len(), "{sql} {params:?}");
+    groups.push(ours.len());
+    for bounds in groups.windows(2) {
+        let [mut ours, mut expected] =
+            [&ours, &expected].map(|rows| rows.get(bounds[0]..bounds[1]).unwrap().to_vec());
+        ours.sort();
+        expected.sort();
+        assert_eq!(ours, expected, "{sql} {params:?}");
+    }
+    let (offset, limit) = live.window();
+    let visible: Vec<_> = live.rows().map(|(_, row)| shown(row)).collect();
+    let window: Vec<_> = ours.into_iter().skip(offset).take(limit).collect();
+    assert_eq!(visible, window, "{sql} {params:?}");
 }
 
 #[test]
@@ -616,11 +663,11 @@ fn every_accepted_combination_of_clauses_matches_sqlite_after_seed_and_step() {
         };
         let inputs = exec.inputs().to_vec();
         let live = exec.seed(changes(&before, &specs, &inputs, None)).unwrap();
-        assert_matches(&before, sql, &params, &live);
+        assert_modulo_ties(&before, sql, &params, &live);
         let (live, _) = live
             .step(changes(&after, &specs, &inputs, Some(&changed)))
             .unwrap();
-        assert_matches(&after, sql, &params, &live);
+        assert_modulo_ties(&after, sql, &params, &live);
         compared += 1;
     };
     for select in selects {

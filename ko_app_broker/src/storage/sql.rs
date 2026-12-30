@@ -35,7 +35,7 @@ pub use capture::{Changes, Image, Recorded, RowChange, TableChanges};
 pub use capture::{begin_capture, finish_capture};
 pub(super) use check::register;
 pub use query::{Mode, QueryResult, Scalar, Statement};
-pub(super) use query::{Projection, QueryContext, QueryError};
+pub(super) use query::{Projection, QueryContext, QueryError, RowSink};
 #[cfg(test)]
 pub(super) use query::{execute_batch_checked, execute_checked};
 pub(super) use row_id::register as register_new_id;

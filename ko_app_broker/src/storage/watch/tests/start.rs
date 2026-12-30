@@ -216,6 +216,20 @@ fn the_version_grows_only_if_the_rows_differ() {
 }
 
 #[test]
+fn the_keys_of_replaced_rows_are_kept() {
+    let mut f = Fixture::new();
+    for _ in 0..5 {
+        f.insert(0);
+    }
+    let (watch, opened) = f.open(1, NAMES);
+    f.run(&read(opened));
+    f.write("DELETE FROM \"sales.customer\" WHERE name > 'n00001'");
+    f.again(1, watch);
+    assert_eq!(f.rows(1, watch).0, 1);
+    assert_eq!(f.registry.keys(peer(1), watch).unwrap(), 5);
+}
+
+#[test]
 fn a_run_ends_with_the_last_subscriber() {
     let mut f = Fixture::new();
     let (first, opened) = f.open(1, NAMES);

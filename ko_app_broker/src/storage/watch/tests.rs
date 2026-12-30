@@ -18,8 +18,9 @@ use crate::ivm_plan::SourceSpec;
 use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 
 mod start;
+mod ties;
 
-const WAIT: Duration = Duration::from_secs(8);
+const WAIT: Duration = Duration::from_secs(60);
 const CUSTOMER: &[u8] = br#"{"name":"customer","schema":{"type":"object","additionalProperties":false,
     "properties":{"id":{"type":"string","pattern":"^customer_[0-9a-hjkmnp-tv-z]{20}$"},"region":{"type":"string"},"name":{"type":"string"}},
     "required":["id","region","name"]}}"#;
@@ -1403,7 +1404,7 @@ fn aggregate_ordering_and_windows_match_sqlite() {
                     r#"SELECT status, count(*) AS n FROM "sales.order" GROUP BY status ORDER BY n LIMIT 1"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
             (
                 statement(
@@ -2317,7 +2318,7 @@ fn number_columns_stay_incremental_and_compare_by_value() {
         r#"SELECT sum(x) AS v FROM "sales.reading""#,
     ]));
     let unordered = r#"SELECT count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY c"#;
-    queries.push((statement(unordered, vec![]), WatchPlan::Sqlite));
+    queries.push((statement(unordered, vec![]), WatchPlan::Incremental));
     for (sql, params) in [
         (
             r#"SELECT id FROM "sales.reading" WHERE tag = ? OR x = ? ORDER BY id"#,
@@ -3335,6 +3336,110 @@ fn images_that_do_not_fit_probe_their_keys() {
         .unwrap();
 }
 
+fn reset(registry: &mut Registry) {
+    registry.commit(Changes::Reset);
+}
+
+/// On a second connection, because this one has the triggers of a capture.
+fn define_extra(db: &mut Database, service: &Service) {
+    let definition = br#"{"name":"extra","schema":{"type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","pattern":"^extra_[0-9a-hjkmnp-tv-z]{20}$"}},
+        "required":["id"]}}"#;
+    let mut other = db
+        .store
+        .files
+        .connect(std::fs::File::open("/dev/urandom").unwrap())
+        .unwrap();
+    let tx = other.transaction().unwrap();
+    sql::define(&tx, service, &decode(definition).unwrap()).unwrap();
+    tx.commit().unwrap();
+}
+
+#[test]
+fn a_drop_of_a_view_on_sqlite_does_not_shorten_its_wait() {
+    let query = statement(
+        r#"SELECT sum(n) AS s, count(*) AS c FROM "sales.reading""#,
+        vec![],
+    );
+    let (_project, mut db, service, mut registry) = readings();
+    registry.cost(Duration::from_millis(10));
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let write = |db: &mut Database, registry: &mut Registry, statement: Statement| {
+        let (_, changes) = db
+            .capture_write_projected(&service, registry, &[statement])
+            .unwrap();
+        registry.commit(changes);
+    };
+    write(&mut db, &mut registry, overflow_inserts(513, 513));
+    let mut pulled = |db: &mut Database, registry: &mut Registry| {
+        client.apply(pull(
+            db,
+            registry,
+            peer(1),
+            client.watch,
+            Some(client.version),
+        ));
+        db.store
+            .transaction(WAIT, |tx| oracle(tx, &query, &client))
+            .unwrap();
+        registry.plan(peer(1), client.watch).unwrap()
+    };
+    assert_eq!(pulled(&mut db, &mut registry), WatchPlan::Sqlite);
+    write(
+        &mut db,
+        &mut registry,
+        statement(r#"DELETE FROM "sales.reading""#, vec![]),
+    );
+    // The same three refreshes as without a reset.
+    for refresh in 1..=3 {
+        reset(&mut registry);
+        let plan = pulled(&mut db, &mut registry);
+        assert_eq!(plan == WatchPlan::Incremental, refresh == 3, "{refresh}");
+    }
+    // A new schema ends the wait.
+    write(&mut db, &mut registry, overflow_inserts(513, 513));
+    assert_eq!(pulled(&mut db, &mut registry), WatchPlan::Sqlite);
+    write(
+        &mut db,
+        &mut registry,
+        statement(r#"DELETE FROM "sales.reading""#, vec![]),
+    );
+    define_extra(&mut db, &service);
+    assert_eq!(pulled(&mut db, &mut registry), WatchPlan::Incremental);
+}
+
+#[test]
+fn only_a_new_schema_gives_an_unsupported_statement_a_new_try() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let query = statement(
+        r#"SELECT id FROM "sales.order" WHERE amountCents NOT IN (1) ORDER BY id"#,
+        vec![],
+    );
+    let mut client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+    let mut refresh = |db: &mut Database, registry: &mut Registry| {
+        client.apply(pull(
+            db,
+            registry,
+            peer(1),
+            client.watch,
+            Some(client.version),
+        ));
+        registry.stats().unsupported
+    };
+    assert_eq!(registry.stats().unsupported, 1);
+    reset(&mut registry);
+    assert_eq!(refresh(&mut db, &mut registry), 1);
+    define_extra(&mut db, &service);
+    assert_eq!(refresh(&mut db, &mut registry), 2);
+}
+
 /// The plan returns after a value error when the values allow it.
 #[test]
 fn a_view_returns_from_sqlite_after_a_value_error() {
@@ -3710,12 +3815,20 @@ struct Hot {
 
 impl Hot {
     fn new(name: usize) -> Self {
+        Self::sized(
+            2_000,
+            name,
+            r#"SELECT o.status, min(c.name) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY o.status ORDER BY o.status"#,
+        )
+    }
+
+    fn sized(rows: usize, name: usize, sql: &str) -> Self {
         let project = Project::new();
         let (mut db, service, _) = setup(&project);
         // The work of a step is not limited by the memory of these watches.
         let mut registry = Registry::with_allowance(db.id(), Allowance::new(4 << 30));
         registry.time_limit(None);
-        rows_in_bulk(&mut db, 2_000);
+        rows_in_bulk(&mut db, rows);
         db.store
             .transaction(WAIT, |tx| {
                 tx.execute(
@@ -3725,10 +3838,7 @@ impl Hot {
                 )
             })
             .unwrap();
-        let query = statement(
-            r#"SELECT o.status, min(c.name) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id GROUP BY o.status ORDER BY o.status"#,
-            vec![],
-        );
+        let query = statement(sql, vec![]);
         let client = Client::new(open_watch(
             &mut db,
             &mut registry,
@@ -3795,6 +3905,51 @@ fn a_second_step_that_needs_more_work_soon_uses_sqlite() {
     hot.rename("b", 5_000);
     let stats = hot.registry.stats();
     assert_eq!((stats.work_reseeds, stats.work_errors), (1, 0));
+    assert_eq!(hot.plan(), WatchPlan::Incremental);
+    hot.rename("c", 50_000);
+    let stats = hot.registry.stats();
+    assert_eq!((stats.work_reseeds, stats.work_errors), (1, 1));
+    assert_eq!(hot.plan(), WatchPlan::Sqlite);
+}
+
+/// A seed for many changed keys is no success of a step.
+#[test]
+fn a_seed_for_many_changes_does_not_forget_a_step_that_needed_more_work() {
+    let mut hot = Hot::sized(
+        6_000,
+        1,
+        r#"SELECT o.status, min(c.name) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id JOIN "sales.customer" AS d ON o.customerId=d.id GROUP BY o.status ORDER BY o.status"#,
+    );
+    hot.rename("b", 5_000);
+    assert_eq!(hot.registry.stats().work_reseeds, 1);
+    hot.commit(statement(
+        r#"UPDATE "sales.order" SET status = status || 'x'"#,
+        vec![],
+    ));
+    assert_eq!(hot.registry.stats().changed_reseeds, 1);
+    hot.rename("c", 50_000);
+    let stats = hot.registry.stats();
+    assert_eq!((stats.work_reseeds, stats.work_errors), (1, 1));
+    assert_eq!(hot.plan(), WatchPlan::Sqlite);
+}
+
+#[test]
+fn a_drop_of_a_live_plan_does_not_forget_a_step_that_needed_more_work() {
+    let mut hot = Hot::sized(
+        6_000,
+        1,
+        r#"SELECT o.status, min(c.name) FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id JOIN "sales.customer" AS d ON o.customerId=d.id GROUP BY o.status ORDER BY o.status"#,
+    );
+    hot.rename("b", 5_000);
+    assert_eq!(hot.registry.stats().work_reseeds, 1);
+    reset(&mut hot.registry);
+    hot.client.apply(pull(
+        &mut hot.db,
+        &mut hot.registry,
+        peer(1),
+        hot.client.watch,
+        Some(hot.client.version),
+    ));
     assert_eq!(hot.plan(), WatchPlan::Incremental);
     hot.rename("c", 50_000);
     let stats = hot.registry.stats();

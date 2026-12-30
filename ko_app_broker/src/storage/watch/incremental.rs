@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, btree_set};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -13,13 +14,13 @@ use crate::ivm_plan::{
 
 use super::super::{
     function_error,
-    sql::{Projection, QueryContext, QueryError, QueryResult, Scalar, Statement},
+    sql::{Projection, QueryContext, QueryError, QueryResult, RowSink, Scalar, Statement},
 };
 use super::{
-    WatchStats,
+    Room, WatchStats,
     dirty::{DirtyKeys, Image},
     fallback::Why,
-    near_tie,
+    near_tie::{self, Agreement},
     sqlite::source_specs,
 };
 
@@ -92,16 +93,19 @@ fn scratch(work: usize, seeded: usize, rows: usize, memory: usize) -> usize {
 }
 
 impl Incremental {
-    /// `available` is what the plan can hold.
+    /// `room.available` is what the plan can hold.
     pub(super) fn seed(
         context: &QueryContext<'_, '_>,
         statement: &Statement,
         oracle: &QueryResult,
-        available: usize,
-        memory: usize,
+        room: Room,
         deadline: &Deadline,
         stats: &mut WatchStats,
+        last_key: u64,
     ) -> rusqlite::Result<Result<Self, Why>> {
+        let Room {
+            available, memory, ..
+        } = room;
         if !context.is_utf8()? {
             return Ok(Err(Why::Unsupported));
         }
@@ -153,6 +157,7 @@ impl Incremental {
             return Ok(Err(Why::Unsupported));
         }
         executable.set_deadline(deadline.at());
+        executable.set_last_key(last_key);
         let approximate = executable.approximate().to_vec();
         let order = executable.seed_order();
         let mut portions = 0;
@@ -180,8 +185,52 @@ impl Incremental {
                         .zip(&approximate)
                         .all(|((value, expected), &sum)| same(value, expected, sum))
             });
-        if !strict {
-            let near_tie = live.candidates().is_some_and(|candidates| {
+        // Rows that are tied in the order of the statement can have any order.
+        let tied = !strict && {
+            let room = available.saturating_sub(live.retained_bytes());
+            let full = |sink: RowSink<'_>| {
+                let Some(sql) = live.unwindowed() else {
+                    return Ok(());
+                };
+                let full = Statement {
+                    sql: sql.to_owned(),
+                    params: statement.params.clone(),
+                };
+                let mut rows = 0_u32;
+                context
+                    .watch_rows(&full, &mut |row| {
+                        rows = rows.wrapping_add(1);
+                        if rows.is_multiple_of(256) && deadline.expired() {
+                            return ControlFlow::Break(());
+                        }
+                        sink(row)
+                    })
+                    .map(drop)
+                    .map_err(QueryError::into_sql)
+            };
+            match near_tie::agree(
+                live.tied_rows(),
+                live.window(),
+                &oracle.rows,
+                &approximate,
+                room,
+                full,
+            )? {
+                Agreement::Yes => true,
+                Agreement::No => false,
+                Agreement::NoMemory => return Ok(Err(Why::Memory)),
+            }
+        };
+        if !strict && !tied {
+            if deadline.expired() {
+                return Ok(Err(Why::Time));
+            }
+            let room = available.saturating_sub(live.retained_bytes());
+            let candidates = match live.candidates(room) {
+                Ok(candidates) => candidates,
+                Err(failure) => return Ok(Err(failure.into())),
+            };
+            let near_tie = candidates.is_some_and(|candidates| {
                 let rows = candidates
                     .rows
                     .iter()
@@ -212,7 +261,7 @@ impl Incremental {
         if incremental.retained_bytes() > available {
             return Ok(Err(Why::Memory));
         }
-        if !strict {
+        if !strict && !tied {
             stats.near_ties = stats.near_ties.saturating_add(1);
         }
         Ok(Ok(incremental))

@@ -514,6 +514,12 @@ pub struct Executable {
     approximate: Vec<bool>,
     nodes: Vec<Node>,
     prefix: Option<prefix::Prefix>,
+    /// The sort terms of the statement, before the hidden ones.
+    ties: usize,
+    /// The statement without its window.
+    unwindowed: Option<String>,
+    /// Row keys start after this one.
+    last_key: u64,
     limits: Limits,
     /// When a step or a portion stops its work.
     deadline: Option<Instant>,

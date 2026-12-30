@@ -2490,6 +2490,8 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
     db.store
         .transaction(Duration::from_secs(600), |tx| {
             insert(tx, A)?;
+            // One for all statements: it compiles the schema.
+            let streaming = QueryContext::new(tx)?;
             let forms = READS
                 .iter()
                 .map(|form| (form, false))
@@ -2529,6 +2531,13 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                         for &mode in modes {
                             let run = || execute(tx, &statement(&sql, vec![]), mode);
                             assert!(run().is_err(), "{sql}");
+                            if mode == Mode::Watch {
+                                let streamed = streaming
+                                    .watch_rows(&statement(&sql, vec![]), &mut |_| {
+                                        std::ops::ControlFlow::Break(())
+                                    });
+                                assert!(streamed.is_err(), "rows: {sql}");
+                            }
                             PROGRAM_GUARD_OFF.set(true);
                             let by_name = run();
                             PROGRAM_GUARD_OFF.set(false);

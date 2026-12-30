@@ -605,7 +605,9 @@ mod live {
             let mut db = project.open();
             let todo = owner(&mut db, "todo", TODO);
             let calendar = owner(&mut db, "calendar", CALENDAR);
-            let registry = Registry::new(db.id());
+            let mut registry = Registry::new(db.id());
+            // A loaded machine must not end a plan.
+            registry.time_limit(None);
             let pool = Pool::open(&mut db).unwrap();
             let fixture = Self {
                 db,

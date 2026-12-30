@@ -42,6 +42,15 @@ impl SortKey {
         Some(Ordering::Equal)
     }
 
+    /// Whether the first `terms` terms do not tell the two rows apart.
+    pub(super) fn ties(&self, other: &Self, terms: usize) -> bool {
+        self.0
+            .iter()
+            .zip(other.0.iter())
+            .take(terms)
+            .all(|(a, b)| a == b)
+    }
+
     pub(super) fn retained_bytes(&self) -> Result<usize, Error> {
         self.0.iter().try_fold(0usize, |total, term| {
             let (Direction::Asc(value) | Direction::Desc(std::cmp::Reverse(value))) = &term.value;

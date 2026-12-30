@@ -2354,6 +2354,18 @@ mod tests {
             execute_data(&mut link, peer, watch(private)).unwrap_err(),
             data::Failure::Refused
         );
+        {
+            let mut db = rusqlite::Connection::open(project.state().join("db")).unwrap();
+            let tx = db.transaction().unwrap();
+            let compiled = crate::storage::sql::compiled(&tx);
+            let context = crate::storage::sql::QueryContext::reading(&tx, &compiled).unwrap();
+            let query = crate::storage::sql::Statement {
+                sql: private.to_owned(),
+                params: Vec::new(),
+            };
+            let refused = context.watch_rows(&query, &mut |_| std::ops::ControlFlow::Break(()));
+            assert!(refused.is_err());
+        }
         let Outcome::Reset {
             watch,
             mut version,

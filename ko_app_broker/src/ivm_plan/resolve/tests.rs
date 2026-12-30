@@ -348,11 +348,7 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
         edit(filtered, "'a'", "1"),
         edit(grouped, "GROUP BY status", "GROUP BY status HAVING n>'1'"),
         edit(one, "ORDER", "HAVING id='a' ORDER"),
-        // The proof of a total order.
-        edit(one, "BY id", "BY status"),
-        edit(joined, "BY o.id", "BY o.status"),
-        edit(grouped, "ORDER BY status", "ORDER BY n"),
-        edit(one, "ORDER BY id", "LIMIT 1"),
+        // DISTINCT orders by its columns only.
         edit(one, "BY id", "BY count(*)"),
         edit(one, "SELECT id", "SELECT DISTINCT status"),
         // Joins.
