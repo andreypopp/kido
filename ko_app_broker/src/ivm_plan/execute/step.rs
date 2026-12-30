@@ -1,13 +1,10 @@
 use std::collections::BTreeSet;
 
-use super::super::layout::{Layout, Rows, charge_groups, sum_value};
-use super::super::{
-    Change, Column, Delta, Edits, INPUT_DELTA_BYTES, JOIN_PAIR_BYTES, Key, Limits, Put, Row, Value,
-    allocate_key, chain, charge, pair_budget, spend, text_len,
-};
+use super::sort::{Rows, SortKey, charge_groups, sum_value};
 use super::{
-    Aggregation, Aggregator, Error, Field, Filters, Form, Live, Operator, Projection, Sorted,
-    Stream,
+    Aggregation, Aggregator, Change, Column, Delta, Edits, Field, Filters, Form, INPUT_DELTA_BYTES,
+    JOIN_PAIR_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, Sorted, StepError, Stream,
+    Value, allocate_key, chain, charge, pair_budget, spend, text_len,
 };
 use crate::ivm::{self, Batch, BatchBuilder, BatchMode};
 
@@ -88,7 +85,7 @@ impl Aggregation {
                 .copied()
                 .map(read)
                 .collect::<Result<Row, _>>()?;
-            projected.add((Layout::sort(sort, read)?, row), weight)
+            projected.add((SortKey::new(sort, read)?, row), weight)
         };
         let global = keys.is_empty();
         match aggregator {
@@ -125,7 +122,7 @@ impl Aggregation {
                 }
             }
             Aggregator::Multi { metrics, state } => {
-                use super::super::multi_group::Aggregate;
+                use super::multi_group::Aggregate;
                 let mut delta = BatchBuilder::new(mode, *input_cost)?;
                 for (rows, weight) in input.tuples() {
                     if !filters.accepts(rows, ledger)? {
@@ -209,7 +206,7 @@ impl Projection {
                 .iter()
                 .map(|&column| rows.get(column).cloned())
                 .collect::<Result<Row, _>>()?;
-            let sort = Layout::sort(&self.sort, |column| rows.get(column).cloned())?;
+            let sort = SortKey::new(&self.sort, |column| rows.get(column).cloned())?;
             projected.add((sort, row), weight)?;
         }
         projected.finish()
@@ -217,7 +214,7 @@ impl Projection {
 }
 
 impl Live {
-    pub(in super::super) fn rows(&self) -> impl Iterator<Item = (Key, &Row)> {
+    pub fn rows(&self) -> impl Iterator<Item = (Key, &Row)> {
         let prefix = self.plan.prefix.as_ref();
         self.ordered
             .iter()
@@ -229,23 +226,24 @@ impl Live {
             })
     }
 
-    pub(in super::super) fn retained_bytes(&self) -> usize {
+    pub fn retained_bytes(&self) -> usize {
         self.retained
     }
 
-    pub(in super::super) fn step(
+    pub fn step(
         self,
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
     ) -> Result<(Self, Edits), ivm::Error> {
         self.step_with_mode(changes, BatchMode::Tree)
     }
 
-    pub(in super::super) fn step_with_mode(
+    pub(crate) fn step_with_mode(
         self,
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
         mode: BatchMode,
     ) -> Result<(Self, Edits), ivm::Error> {
-        self.apply(changes, false, mode).map_err(Error::into_ivm)
+        self.apply(changes, false, mode)
+            .map_err(StepError::into_ivm)
     }
 
     /// Runs one step. Any error drops the whole state.
@@ -254,7 +252,7 @@ impl Live {
         changes: impl IntoIterator<Item = Result<Change, ivm::Error>>,
         seed: bool,
         mode: BatchMode,
-    ) -> Result<(Self, Edits), Error> {
+    ) -> Result<(Self, Edits), StepError> {
         let limits = self.plan.limits;
         let mut ledger = Ledger {
             scratch: limits.scratch_bytes,

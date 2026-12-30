@@ -13,9 +13,11 @@ mod number;
 mod ordered;
 mod ordered_bag;
 mod outer;
+mod partial;
 mod real_sum;
 mod semi;
 mod set;
+mod sides;
 mod top_k;
 
 pub use group::{Group, Totals, average};
@@ -24,9 +26,11 @@ pub use number::Number;
 pub use ordered::Ordered;
 pub use ordered_bag::OrderedBag;
 pub use outer::{OuterJoin, OuterKind};
+pub use partial::{Metric, MetricKind, Numeric, PartialJoin, Tally};
 pub use real_sum::{RealSum, average_real};
 pub use semi::{SemiJoin, SemiKind};
 pub use set::{SetKind, SetOperation};
+pub use sides::{JoinIndex, JoinSide, Snapshot, Staged, join_sides};
 pub use top_k::TopK;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

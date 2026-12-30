@@ -255,6 +255,7 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("jsonb_set", Scalar),
         ("julianday", Time),
         ("koapp_utf8", Scalar),
+        ("koapp_valid", Scalar),
         ("kodb_timestamp", Scalar),
         ("kodb_uuid", Scalar),
         ("lag", Rows),

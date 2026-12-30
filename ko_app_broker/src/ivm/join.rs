@@ -31,7 +31,7 @@ impl<K, L, R> Join<K, L, R> {
     }
 }
 
-fn stage<'a, K: Ord, R: Ord>(
+pub(super) fn stage<'a, K: Ord, R: Ord>(
     index: &Index<K, R>,
     delta: &'a Batch<(K, R)>,
 ) -> Result<Index<&'a K, &'a R, Change>, Error> {

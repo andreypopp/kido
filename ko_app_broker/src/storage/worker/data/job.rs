@@ -870,4 +870,85 @@ mod tests {
         pool.close().unwrap();
         db.close().unwrap();
     }
+
+    #[test]
+    fn each_capture_method_refuses_a_private_table_behind_using() {
+        use std::num::NonZeroU64;
+
+        use crate::storage::watch::{Peer, Registry};
+        use ko_wire::protocol::tools::{EnrollmentSecret, ServiceName};
+
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &ServiceName::try_from("sales".to_owned()).unwrap(),
+                &EnrollmentSecret::try_from("1".repeat(64)).unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let mut registry = Registry::new(db.id());
+        let statement = |sql: &str| sql::Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        db.store
+            .transaction(BUDGET, |tx| {
+                sql::define(tx, &actor, &definition)?;
+                let watched = statement(r#"SELECT id FROM "sales.item""#);
+                let peer = Peer::new(NonZeroU64::MIN);
+                registry.watch(tx, peer, &actor, watched).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let private = [
+            r#"INSERT INTO "sales.item" (id) SELECT '00000000-0000-4000-8000-000000000009'
+               FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
+               WHERE hex(digest) = '6E'"#,
+            r#"UPDATE "sales.item" SET id = '00000000-0000-4000-8000-000000000008'
+               FROM (SELECT digest FROM (SELECT 'n' AS digest)
+               FULL JOIN koapp_services USING (digest)) AS s"#,
+        ];
+        let strategies = [
+            Some(sql::CaptureStrategy::PerWrite),
+            Some(sql::CaptureStrategy::PersistentHeap),
+            Some(sql::CaptureStrategy::PersistentRust),
+            None,
+        ];
+        for (n, strategy) in strategies.into_iter().enumerate() {
+            let mut write = |sql: &str| {
+                let statements = [statement(sql)];
+                match strategy {
+                    Some(strategy) => {
+                        db.capture_write(strategy, &actor, &mut registry, &statements)
+                    }
+                    None => db.capture_write_projected(&actor, &mut registry, &statements),
+                }
+            };
+            let id = format!("00000000-0000-4000-8000-00000000000{n}");
+            write(&format!(r#"INSERT INTO "sales.item" (id) VALUES ('{id}')"#)).unwrap();
+            for sql in private {
+                assert!(write(sql).is_err(), "{strategy:?}: {sql}");
+            }
+            let (results, _) = write(&format!(
+                r#"UPDATE "sales.item" SET id = '{id}' FROM (SELECT id AS found
+                   FROM (SELECT 'n' AS id) FULL JOIN "sales.item" USING (id)) AS s
+                   WHERE "sales.item".id = '{id}' RETURNING id"#
+            ))
+            .unwrap();
+            assert_eq!(results.len(), 1, "{strategy:?}");
+            let (results, _) = write(r#"SELECT count(*) FROM "sales.item""#).unwrap();
+            let count = i64::try_from(n + 1).unwrap();
+            assert_eq!(
+                results.first().unwrap().rows,
+                [[sql::Scalar::Integer(count)]],
+                "{strategy:?}"
+            );
+        }
+        db.close().unwrap();
+    }
 }

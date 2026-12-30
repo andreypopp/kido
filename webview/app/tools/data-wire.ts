@@ -1,13 +1,8 @@
+import { FORMATS, type Field, type FieldType, type TableSchema } from "./table-schema.ts";
+
 export type Cell = { type: "null" } | { type: "bool"; value: boolean }
   | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string };
-export type FieldType = { type: "boolean" } | { type: "integer" } | { type: "number" } | {
-  type: "string"; format?: "uuid" | "date-time"; minLength?: number; pattern?: string;
-};
-type NullType = { type: "null" };
-export type Field = FieldType | { anyOf: [FieldType, NullType] | [NullType, FieldType] };
-export type Definition = { name: string; schema: {
-  type: "object"; properties: Record<string, Field>; required: string[]; additionalProperties: false;
-} };
+export type Definition = { name: string; schema: TableSchema };
 export type Statement = { sql: string; params: Cell[] };
 export type Query = { columns: string[]; rows: Cell[][]; row_count: string };
 type Item = { key: string; row: Cell[] };
@@ -70,28 +65,42 @@ function cell(value: unknown): value is Cell {
   }
 }
 
-function fieldType(value: unknown): value is FieldType {
-  if (!record(value)) return false;
-  if (value.type === "boolean" || value.type === "integer" || value.type === "number") return shape(value, ["type"]);
-  return value.type === "string" && shape(value, ["type"], ["format", "minLength", "pattern"])
-    && (!Object.hasOwn(value, "format") || value.format === "uuid" || value.format === "date-time")
-    && (!Object.hasOwn(value, "minLength") || typeof value.minLength === "number"
-      && Number.isInteger(value.minLength) && value.minLength >= 0 && value.minLength <= 2147483647)
-    && (!Object.hasOwn(value, "pattern") || text(value.pattern));
+const finite = (value: unknown): value is number => Number.isFinite(value);
+const length = (value: unknown) => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 2147483647;
+const BOUNDS = { minimum: finite, maximum: finite, exclusiveMinimum: finite, exclusiveMaximum: finite,
+  multipleOf: (value: unknown) => finite(value) && value > 0 };
+const FIELD_TYPES: Record<FieldType["type"], { literal: (value: unknown) => value is unknown;
+  keywords: Record<string, (value: unknown) => boolean> }> = {
+  boolean: { literal: (value): value is boolean => typeof value === "boolean", keywords: {} },
+  integer: { literal: (value): value is number => Number.isInteger(value), keywords: BOUNDS },
+  number: { literal: finite, keywords: BOUNDS },
+  string: { literal: text, keywords: { minLength: length, maxLength: length, pattern: value => value === "\\S",
+    format: value => FORMATS.some(format => format === value) } },
+};
+function annotated(value: Record<string, unknown>): boolean {
+  return ["title", "description"].every(key => !Object.hasOwn(value, key) || text(value[key]));
 }
-const nullType = (value: unknown): value is NullType => record(value) && value.type === "null" && shape(value, ["type"]);
+function fieldType(value: unknown): value is FieldType {
+  if (!record(value) || typeof value.type !== "string" || !Object.hasOwn(FIELD_TYPES, value.type)) return false;
+  const { literal, keywords } = FIELD_TYPES[value.type as FieldType["type"]];
+  return annotated(value) && Object.entries(value).every(([key, argument]) => {
+    if (key === "type" || key === "title" || key === "description") return true;
+    if (key === "enum") return array(argument, Infinity, literal) && argument.length > 0;
+    return Object.hasOwn(keywords, key) && keywords[key]!(argument);
+  });
+}
+const nullType = (value: unknown) => record(value) && value.type === "null" && shape(value, ["type"]);
 function field(value: unknown): value is Field {
   if (fieldType(value)) return true;
   if (!record(value) || !shape(value, ["anyOf"]) || !Array.isArray(value.anyOf) || value.anyOf.length !== 2) return false;
-  const [a, b] = value.anyOf;
-  return (nullType(a) && fieldType(b)) || (fieldType(a) && nullType(b));
+  return fieldType(value.anyOf[0]) && nullType(value.anyOf[1]);
 }
 function definition(value: unknown): value is Definition {
   if (!record(value) || !shape(value, ["name", "schema"]) || !id(value.name)) return false;
   const schema = value.schema;
-  if (!record(schema) || !shape(schema, ["type", "properties", "required", "additionalProperties"])
-    || schema.type !== "object" || schema.additionalProperties !== false || !record(schema.properties)
-    || !array(schema.required, MAX_COLUMNS, id) || !unique(schema.required)) return false;
+  if (!record(schema) || !shape(schema, ["type", "properties", "required", "additionalProperties"], ["title", "description"])
+    || !annotated(schema) || schema.type !== "object" || schema.additionalProperties !== false
+    || !record(schema.properties) || !array(schema.required, MAX_COLUMNS, id) || !unique(schema.required)) return false;
   const entries = Object.entries(schema.properties);
   const properties = schema.properties;
   return entries.length > 0 && entries.length <= MAX_COLUMNS && entries.every(([name, value]) => id(name) && field(value))

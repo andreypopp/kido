@@ -1,5 +1,8 @@
+mod bench;
+mod sqlite;
+
 use super::*;
-use crate::ivm_plan::ColumnSpec;
+use crate::ivm_plan::{ColumnSpec, SourceSpec};
 
 fn text(value: &str) -> Value {
     Value::Text(value.into())
@@ -507,7 +510,7 @@ fn scale_budget_and_wide_order_charge() {
     assert!(
         live(wide).retained_bytes() - wide_base
             == live(narrow).retained_bytes() - narrow_base
-                + 15 * (size_of::<layout::SortValue>() + 2)
+                + 15 * (size_of::<sort::SortValue>() + 2)
     );
 }
 

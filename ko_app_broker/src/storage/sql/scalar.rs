@@ -1322,6 +1322,10 @@ mod tests {
             ("jsonb_replace", r#"jsonb_replace("t"."doc", '$.x', 2)"#),
             ("jsonb_set", r#"jsonb_set("t"."doc", '$.y', 2)"#),
             ("koapp_utf8", r#"koapp_utf8("t"."label")"#),
+            (
+                "koapp_valid",
+                r#"koapp_valid('{"type":"string","minLength":2}', "t"."label")"#,
+            ),
             ("kodb_timestamp", "kodb_timestamp(NULL)"),
             ("kodb_uuid", "kodb_uuid(NULL)"),
             ("length", r#"length("t"."label")"#),
