@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::ivm::{Batch, Error, Join};
 use crate::ivm_plan::{Column, JoinKind};
 
-use super::{Delta, Row, Value, layout::Rows, spend, text_len};
+use super::{Delta, Row, Value, sort::Rows, spend, text_len};
 
 type Tuple = Rc<[Option<Row>]>;
 const KEYED_BYTES: usize = 512;
