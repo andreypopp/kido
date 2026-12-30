@@ -2394,6 +2394,89 @@ fn a_real_sum_one_ulp_from_sqlite_stays_incremental() {
         .unwrap();
 }
 
+#[test]
+fn averages_and_totals_match_sqlite_through_null_empty_and_returning_groups() {
+    // Every REAL value is a multiple of 1/8, so SQLite's sum is exact too.
+    let queries = incremental([
+        r#"SELECT avg(n) AS a, total(n) AS t, avg(x) AS b, total(x) AS u, sum(n) AS s, count(*) AS c FROM "sales.reading""#,
+        r#"SELECT tag, avg(n) AS a, total(n) AS t, avg(x) AS b, total(x) AS u FROM "sales.reading" GROUP BY tag ORDER BY tag"#,
+        r#"SELECT tag, avg(x) AS b FROM "sales.reading" GROUP BY tag HAVING avg(x) > 0 AND total(n) <> 0 ORDER BY avg(x), tag"#,
+        r#"SELECT tag, avg(n) AS a FROM "sales.reading" GROUP BY tag HAVING total(x) >= 0 ORDER BY total(x) DESC, avg(n), tag"#,
+        r#"SELECT avg(n) AS a FROM "sales.reading""#,
+        r#"SELECT total(x) AS u FROM "sales.reading""#,
+    ]);
+    check_readings(
+        &queries,
+        &[
+            vec![
+                reading(1, "a", "1", "2"),
+                reading(2, "a", "2", "3.0"),
+                reading(3, "b", "3", "5"),
+                reading(4, "c", "NULL", "NULL"),
+                reading(5, "d", &MAX.to_string(), "0.125"),
+                reading(6, "d", &MAX.to_string(), "1"),
+                reading(7, "d", "-3", "-1"),
+            ],
+            // The sums stay, the counts do not.
+            vec![reading(8, "a", "0", "0")],
+            vec![reading(9, "d", &format!("-{MAX}"), "7")],
+            vec![r#"DELETE FROM "sales.reading" WHERE tag='b'"#.into()],
+            vec![reading(10, "b", "-5", "-7.5")],
+            vec![r#"UPDATE "sales.reading" SET n=NULL, x=NULL WHERE tag='a'"#.into()],
+            vec![r#"UPDATE "sales.reading" SET n=-n, x=-x"#.into()],
+            vec![r#"DELETE FROM "sales.reading""#.into()],
+        ],
+    );
+}
+
+#[test]
+fn a_real_average_and_total_one_ulp_from_sqlite_stay_incremental() {
+    let query = statement(
+        r#"SELECT avg(x) AS a, total(x) AS t FROM "sales.reading""#,
+        vec![],
+    );
+    let (_project, mut db, service, mut registry) = readings();
+    // The exact sum rounds up. SQLite's compensated sum rounds to 1.0.
+    let rows = [1.0, 2f64.powi(-53), 2f64.powi(-106), 0.0]
+        .into_iter()
+        .zip(1u32..)
+        .map(|(x, n)| {
+            let mut row = statement(&reading(n, "a", "1", "?"), vec![]);
+            row.params = vec![Scalar::Real(x)];
+            row
+        })
+        .collect::<Vec<_>>();
+    publish(&mut db, &mut registry, &rows, true);
+    let client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    db.store
+        .transaction(WAIT, |tx| {
+            let result = sql::execute(tx, &query, sql::Mode::Watch)?;
+            for (cell, theirs) in client.items[0].row.0.iter().zip(&result.rows[0]) {
+                let (Cell::Real { value }, Scalar::Real(theirs)) = (cell, theirs) else {
+                    panic!("{cell:?} {theirs:?}")
+                };
+                let ours = f64::from_bits(u64::from_str_radix(value.as_ref(), 16).unwrap());
+                assert_ne!(ours.to_bits(), theirs.to_bits());
+                assert!(
+                    (ours - theirs).abs() <= 1e-12 * theirs.abs(),
+                    "{ours} {theirs}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn overflow_inserts(positive: u32, negative: u32) -> Statement {
     statement(
         &format!(

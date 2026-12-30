@@ -136,7 +136,7 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
 }
 
 /// A decimal literal that Rust and SQLite read to the same bits. Rust is exact.
-/// SQLite is not: a test compares the accepted forms, and below 10^-10 they differ.
+/// SQLite is not: it differs below 10^-10, and newer versions above 10^19.
 fn real(sql: &str) -> Option<(Real, &str)> {
     let unsigned = sql.strip_prefix(['-', '+']).unwrap_or(sql);
     let (whole, mut tail) = unsigned.split_at_checked(digits(unsigned))?;
@@ -163,7 +163,7 @@ fn real(sql: &str) -> Option<(Real, &str)> {
     let scale = exponent.checked_sub(i32::try_from(fraction.len()).ok()?)?;
     if whole.is_empty()
         || significant > 15
-        || !(-10..=22).contains(&scale)
+        || !(-10..=19).contains(&scale)
         || tail.starts_with(|c| c == '.' || u8::try_from(c).is_ok_and(ident_continue))
     {
         return None;
