@@ -10,6 +10,10 @@ use super::{
 
 const INTEGER: Kind = Kind::Integer;
 
+fn numeric(kind: Kind) -> bool {
+    matches!(kind, Kind::Integer | Kind::Real)
+}
+
 #[derive(Debug)]
 struct Scope<'a> {
     name: &'a str,
@@ -105,14 +109,14 @@ impl<'a> Scopes<'a> {
             syntax::Expr::Count(Some(name)) => Expr::Count(Some(self.column(name)?)),
             syntax::Expr::Sum(name) => {
                 let column = self.column(name)?;
-                if self.spec(column)?.kind != INTEGER {
+                if !numeric(self.spec(column)?.kind) {
                     return None;
                 }
                 Expr::Sum(column)
             }
             syntax::Expr::Extreme(end, name) => {
                 let column = self.column(name)?;
-                if matches!(self.spec(column)?.kind, Kind::Bool | Kind::Real) {
+                if self.spec(column)?.kind == Kind::Bool {
                     return None;
                 }
                 Expr::Extreme(end, column)
@@ -223,7 +227,8 @@ fn predicates<C>(
                 let (column, kind) = resolve(atom.column.expr)?;
                 let test = atom.test.map(|literal| match literal {
                     Literal::Null => Some(Operand::Null),
-                    Literal::Integer(value) => (kind == INTEGER).then_some(Operand::Integer(value)),
+                    Literal::Integer(value) => numeric(kind).then_some(Operand::Integer(value)),
+                    Literal::Real(value) => numeric(kind).then_some(Operand::Real(value)),
                     Literal::Text(value) => {
                         (kind == Kind::Text).then(|| Operand::Text(value.replace("''", "'")))
                     }
@@ -233,8 +238,12 @@ fn predicates<C>(
                     Literal::Marker(marker) => match (binder.bind(marker)?, kind) {
                         ((_, ParameterKind::Null), _) => Some(Operand::Null),
                         ((index, ParameterKind::Text), Kind::Text)
-                        | ((index, ParameterKind::Bool), Kind::Bool)
-                        | ((index, ParameterKind::Integer), INTEGER) => {
+                        | ((index, ParameterKind::Bool), Kind::Bool) => {
+                            Some(Operand::Parameter(index))
+                        }
+                        ((index, ParameterKind::Integer | ParameterKind::Real), _)
+                            if numeric(kind) =>
+                        {
                             Some(Operand::Parameter(index))
                         }
                         _ => None,
@@ -345,26 +354,6 @@ impl Block<'_> {
                 .exprs
                 .iter()
                 .any(|expr| !matches!(expr, Expr::Column(_)))
-    }
-
-    /// Whether a join, a filter, a group, an order or a DISTINCT compares a
-    /// number column, which the engine only outputs and counts.
-    fn compares_real(&self) -> bool {
-        let real = |column| {
-            self.scopes
-                .spec(column)
-                .is_some_and(|spec| spec.kind == Kind::Real)
-        };
-        let real_expr = |expr: &Expr| matches!(*expr, Expr::Column(column) if real(column));
-        self.joins.iter().any(|join| real(join.new))
-            || self.filters.iter().any(|term| {
-                term.clone()
-                    .map(&mut |atom| (!real(atom.column)).then_some(atom))
-                    .is_none()
-            })
-            || self.group.iter().any(|&column| real(column))
-            || self.order.iter().any(|(expr, ..)| real_expr(expr))
-            || self.distinct && self.outputs.exprs.iter().any(real_expr)
     }
 
     /// Whether the order decides the place of every row.
@@ -510,10 +499,7 @@ fn block<'a>(
         order,
         window,
     };
-    (!block.compares_real()
-        && block.total()?
-        && (block.window.is_none() || !block.order.is_empty()))
-    .then_some(block)
+    (block.total()? && (block.window.is_none() || !block.order.is_empty())).then_some(block)
 }
 
 /// Where each column of the sources is in a row of the joins.

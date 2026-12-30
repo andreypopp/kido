@@ -106,7 +106,7 @@ fn real_values_are_identified_by_bits_and_must_be_finite() {
 }
 
 #[test]
-fn a_real_source_value_or_parameter_is_refused_at_every_position() {
+fn a_real_value_is_refused_by_an_integer_column_and_a_window() {
     let spec = [source(
         "t",
         &[("id", Kind::Text, false), ("n", Kind::Integer, true)],
@@ -146,14 +146,37 @@ fn a_real_source_value_or_parameter_is_refused_at_every_position() {
             );
         }
     }
+    let query = "SELECT id FROM t ORDER BY id LIMIT ?";
+    assert!(Executable::compile(query, &[real], &spec, Limits::default()).is_none());
+}
+
+#[test]
+fn negative_zero_in_a_number_column_is_refused_and_as_a_parameter_allowed() {
+    let spec = [source(
+        "t",
+        &[("id", Kind::Text, false), ("x", Kind::Real, true)],
+        0,
+    )];
+    let zero = |x| Value::Real(Real::new(x).unwrap());
     for query in [
-        "SELECT id FROM t WHERE n > ? ORDER BY id",
-        "SELECT count(*) FROM t HAVING sum(n) > ?",
-        "SELECT id FROM t ORDER BY id LIMIT ?",
+        "SELECT x FROM t ORDER BY id",
+        "SELECT id FROM t WHERE x = 0 ORDER BY id",
     ] {
-        let params = std::slice::from_ref(&real);
-        assert!(Executable::compile(query, params, &spec, Limits::default()).is_none());
+        let compile = || Executable::compile(query, &[], &spec, Limits::default()).unwrap();
+        let row = [text("a"), zero(-0.0)];
+        let changes = || [change(0, "a", Some(&row))];
+        assert!(matches!(
+            compile().seed(changes()),
+            Err(Error::InvalidValue)
+        ));
+        let live = compile().seed([]).unwrap();
+        assert!(matches!(live.step(changes()), Err(Error::InvalidValue)));
     }
+    let query = "SELECT id FROM t WHERE x = ? ORDER BY id";
+    let plan = Executable::compile(query, &[zero(-0.0)], &spec, Limits::default()).unwrap();
+    let row = [text("a"), zero(0.0)];
+    let live = plan.seed([change(0, "a", Some(&row))]).unwrap();
+    assert_eq!(live.rows().count(), 1);
 }
 
 #[test]
