@@ -4,6 +4,7 @@ import { decodeJson, encodeJson, isInvokeEvent, isInvokeOperation, isInvokeOutco
 
 export interface InvokePort {
   readonly signal: AbortSignal;
+  readonly returnSlots?: number;
   // Abort the port before rejecting a registration whose outcome is unknown.
   // Return uses reserved control credit and commits to dispatch synchronously.
   request(op: InvokeOperation, signal?: AbortSignal): Promise<InvokeOutcome>;
@@ -30,6 +31,8 @@ export function invocationClient(port: InvokePort) {
   let handlersInFlight = 0;
   let argBytes = 0;
   let resultBytes = 0;
+  let returnsInFlight = 0;
+  const returnWaiters = new Set<() => void>();
   let phase: "open" | "registering" | "announcing" | "ready" = "open";
   let closing: Promise<void> | undefined;
 
@@ -106,7 +109,7 @@ export function invocationClient(port: InvokePort) {
       // Only the sender knows whether Ready already reached the broker.
       phase = "announcing";
       await send({ signal: scoped });
-      lifetime.signal.throwIfAborted();
+      if (closing) lifetime.signal.throwIfAborted();
       phase = "ready";
     } catch (error) {
       phase = "open";
@@ -196,13 +199,27 @@ export function invocationClient(port: InvokePort) {
     let returnSent = false;
     const task = Promise.resolve().then(async () => {
       const outcome = await interruptible(scoped, () => pending);
-      const reply = await interruptible(signal, () => {
-        scoped.throwIfAborted();
-        returnSent = true;
-        // Drain a dispatched Return even if its invocation is interrupted.
-        return port.request({ type: "return", invocation, outcome }, signal);
-      });
-      if (!isInvokeOutcome(reply) || reply.type !== "returned") throw new Error("Invalid tool return reply.");
+      while (returnsInFlight >= (port.returnSlots ?? Infinity)) {
+        const available = Promise.withResolvers<void>();
+        returnWaiters.add(available.resolve);
+        try { await interruptible(scoped, () => available.promise); }
+        finally { returnWaiters.delete(available.resolve); }
+      }
+      scoped.throwIfAborted();
+      returnsInFlight++;
+      try {
+        const reply = await interruptible(signal, () => {
+          scoped.throwIfAborted();
+          returnSent = true;
+          // Drain a dispatched Return even if its invocation is interrupted.
+          return port.request({ type: "return", invocation, outcome }, signal);
+        });
+        if (!isInvokeOutcome(reply) || reply.type !== "returned") throw new Error("Invalid tool return reply.");
+      } finally {
+        returnsInFlight--;
+        for (const wake of returnWaiters) wake();
+        returnWaiters.clear();
+      }
     }).catch(() => {
       if (!signal.aborted && (returnSent || !scoped.aborted)) {
         lifetime.abort(new Error("Cannot return the tool result."));

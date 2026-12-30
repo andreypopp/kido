@@ -14,6 +14,7 @@
   {"label":"unsolicited Invoke","direction":"reply","valid":true,"line":"{\"type\":\"event\",\"event\":{\"type\":\"invoke\",\"invocation\":\"0123456789abcdef0123456789abcdef\",\"caller\":{\"id\":\"01234567-89ab-4cde-8fab-0123456789ab\",\"name\":\"todo\"},\"name\":\"list\",\"args\":\"{}\"}}\n"},
   {"label":"unsolicited Interrupt","direction":"reply","valid":true,"line":"{\"type\":\"event\",\"event\":{\"type\":\"interrupt\",\"invocation\":\"0123456789abcdef0123456789abcdef\"}}\n"},
   {"label":"event cannot have a request ID","direction":"reply","valid":false,"line":"{\"type\":\"event\",\"id\":4,\"event\":{\"type\":\"interrupt\",\"invocation\":\"0123456789abcdef0123456789abcdef\"}}\n"},
+  {"label":"interrupt event must have an invocation ID","direction":"reply","valid":false,"line":"{\"type\":\"event\",\"event\":{\"type\":\"interrupt\"}}\n"},
   {"label":"client cannot send an event","direction":"request","valid":false,"line":"{\"type\":\"event\",\"event\":{\"type\":\"interrupt\",\"invocation\":\"0123456789abcdef0123456789abcdef\"}}\n"},
   {"label":"invoke reply must have a request ID","direction":"reply","valid":false,"line":"{\"type\":\"invoke\",\"outcome\":{\"type\":\"returned\"}}\n"},
   {"label":"invoke rejects duplicate nested argument members","direction":"request","valid":false,"line":"{\"type\":\"invoke\",\"id\":4,\"op\":{\"type\":\"call\",\"name\":\"calendar.list\",\"args\":\"{\\\"x\\\":1,\\\"x\\\":2}\"}}\n"},

@@ -175,10 +175,8 @@ export function decodeFrame<D extends Direction>(direction: D, line: Uint8Array,
 }
 
 export function prepareOperationFrame(request: { type: "data"; op: DataOperation } | { type: "invoke"; op: InvokeOperation }) {
-  const prefix = (id: number) => `{"type":"${request.type}","id":${id},"op":`;
-  const encoded = encodeFrame("request", {
-    type: request.type, id: MAX_REQUEST_ID, op: request.op,
-  } as Request, "established");
+  const prefix = (id: number) => `{"id":${id},`;
+  const encoded = encodeFrame("request", { id: MAX_REQUEST_ID, ...request }, "established");
   const payload = encoded.subarray(prefix(MAX_REQUEST_ID).length);
   return { bytes: encoded.length, encode: (id: number) => Buffer.concat([encoder.encode(prefix(id)), payload]) };
 }

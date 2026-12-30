@@ -596,7 +596,10 @@ A full client refuses another ordinary operation without closing the
 connection. Tool returns have eight separate slots. Each return has
 room for a 1 MiB JSON result, the extra escaping of that text inside
 the frame and 1024 bytes for the envelope. A return does not wait for
-an ordinary slot or use the space for watch cleanup.
+an ordinary slot or use the space for watch cleanup. If all return
+slots are full, a completed handler waits within the invocation and
+result byte limits. An interrupt can still suppress that return until
+the port accepts it.
 
 The writer assigns increasing request IDs in transmission order.
 The reader matches each reply by ID and expected type. It can receive
@@ -604,8 +607,10 @@ parts of a frame or several frames in one read. The request must have
 been sent before the first part of its reply. Replies can arrive out
 of order. An authenticated socket also accepts invocation and interrupt
 events without a request ID, even when it has no pending requests.
-The client dispatches these events in frame order. A handler can start
-work before the promise for `ready()` resumes. A second `ready()` fails
+The client dispatches these events in frame order. An invocation cannot
+start before the client writes `ready()`, even if the frame ends after
+that write. A handler can start work before the promise for `ready()`
+resumes. A second `ready()` fails
 locally and does not prevent a list on the same connection.
 The client does not show the broker's
 error text, which can contain private data.

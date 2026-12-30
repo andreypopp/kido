@@ -4,7 +4,7 @@ import { credential } from "./credentials.ts";
 import { dataClient, type DataClient } from "./data-client.ts";
 import { arr, bool, int, lit, nullable, num, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient } from "./invoke-client.ts";
-import { checkSignal, socketPath, ToolsSocket } from "./socket.ts";
+import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
 import { isServiceName, type Service as Identity, type ServiceRow } from "./wire.ts";
 
 type Binding = {
@@ -52,7 +52,8 @@ export async function connectService(link: ToolsSocket, { stateHome, database, n
 
 function authenticatedService(link: ToolsSocket, service: Identity): Service {
   link.signal.throwIfAborted();
-  const invokes = invocationClient({ signal: link.signal, request: (op, signal) => link.invoke(op, signal) });
+  const invokes = invocationClient({ signal: link.signal, returnSlots: RETURN_SLOTS,
+    request: (op, signal) => link.invoke(op, signal) });
   const retire = () => { if (!link.signal.aborted) void link.close(); };
   if (invokes.signal.aborted) retire();
   else {

@@ -153,6 +153,37 @@ test("Omit optional fields without accepting explicit undefined", async () => {
   await f.close();
 });
 
+test("Dispatched Call keeps the port's authoritative outcome", async () => {
+  const dispatched = Promise.withResolvers<void>();
+  const called = Promise.withResolvers<InvokeOutcome>();
+  const f = fixture(op => {
+    if (op.type !== "call") return;
+    dispatched.resolve();
+    return called.promise;
+  });
+  const caller = new AbortController();
+  const pending = f.service.call("calendar.list", {}, { signal: caller.signal });
+  await dispatched.promise;
+  caller.abort();
+  called.resolve({ type: "called", result: "[]" });
+  assert.deepEqual(await pending, []);
+});
+
+test("Dispatched Ready keeps the port's authoritative outcome", async () => {
+  const f = fixture();
+  const announcing = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const outcome = f.ready(async () => {
+    announcing.resolve();
+    await ready.promise;
+  });
+  const rejected = assert.rejects(outcome, { kind: "unknown_outcome" });
+  await announcing.promise;
+  f.controller.abort(new Error("Service broker disconnected."));
+  ready.reject(Object.assign(new Error("Service operation outcome is unknown."), { kind: "unknown_outcome" }));
+  await rejected;
+});
+
 test("Interrupt aborts nested calls and suppresses late replies", async () => {
   const began = Promise.withResolvers<AbortSignal>();
   const late = Promise.withResolvers<string>();
