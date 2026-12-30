@@ -5,7 +5,9 @@ const limit = 65_536;
 const services = ".koapp/services";
 const initMs = 5000;
 const writeMs = 3000;
-export type Failures = Parameters<Parameters<typeof serviceHost>[1]["report"]>[0];
+// An uncaught error must not delay the end of the host.
+const fatalMs = 500;
+export type Rows = Parameters<Parameters<typeof serviceHost>[1]["report"]>[0];
 type Pulse = "alive" | "started";
 
 export function initInput(receive: (value: unknown) => void, fail: () => void) {
@@ -36,37 +38,34 @@ export function initInput(receive: (value: unknown) => void, fail: () => void) {
   };
 }
 
-const safeErrors = new Set([
-  "Expected an exported main() function.", "Expected main() to return an object or void.",
-  "Expected close to be a function.", "Service build timed out.", "Service startup timed out.",
-  "Expected a stable, regular service file.", "Service path is outside the approved directories",
-]);
+function shownPath(root: string, path: string): string {
+  const prefix = `${root === "/" ? "" : root}/${services}`;
+  const tail = path.startsWith(`${prefix}/`) ? path.slice(prefix.length + 1) : "";
+  const name = tail.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/[0-9a-f]{32,}/gi, "[redacted]").slice(0, 512).toWellFormed();
+  return name ? `${services}/${name}` : services;
+}
 
-export function reportLine(root: string, failures: Failures): string {
+export function fatalLine(root: string, failure: Extract<Rows[number], { kind: "failed" }>): string {
+  return JSON.stringify({ type: "fatal", failure: { ...failure, path: shownPath(root, failure.path) } }) + "\n";
+}
+
+export function reportLine(root: string, rows: Rows): string {
   const prefix = '{"type":"report","failures":[';
   const suffix = "]}\n";
   const overflow = JSON.stringify({ kind: "failed", path: services, error: "Additional service failures omitted." });
-  let length = prefix.length + suffix.length;
-  const entries: string[] = [];
-  const pathPrefix = `${root === "/" ? "" : root}/${services}`;
-  for (const { path, error } of failures) {
-    const tail = path.startsWith(`${pathPrefix}/`) ? path.slice(pathPrefix.length + 1) : "";
-    const name = tail.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/[0-9a-f]{32,}/gi, "[redacted]").slice(0, 512).toWellFormed();
-    const entry = JSON.stringify({
-      kind: "failed", path: name ? `${services}/${name}` : services,
-      error: safeErrors.has(error) ? error : error.startsWith("Build failed with ")
-        ? "Service build failed." : "Service could not start or stop.",
-    });
-    const size = Buffer.byteLength(entry) + (entries.length ? 1 : 0);
-    if (length + size > limit) {
-      while (length + overflow.length + (entries.length ? 1 : 0) > limit) {
-        length -= Buffer.byteLength(entries.pop()!) + (entries.length ? 1 : 0);
-      }
-      entries.push(overflow);
-      break;
+  const shown = rows.map(row => ({ ...row, path: shownPath(root, row.path) }));
+  let entries = shown.map(row => JSON.stringify(row));
+  const size = () => Buffer.byteLength(prefix + entries.join(",") + suffix);
+  if (size() > limit) entries = shown.map(row => JSON.stringify(row.kind === "failed" ? { ...row, stack: undefined } : row));
+  if (size() > limit) {
+    let length = prefix.length + suffix.length + overflow.length;
+    let kept = 0;
+    for (const entry of entries) {
+      length += Buffer.byteLength(entry) + 1;
+      if (length > limit) break;
+      kept++;
     }
-    entries.push(entry);
-    length += size;
+    entries = [...entries.slice(0, kept), overflow];
   }
   return prefix + entries.join(",") + suffix;
 }
@@ -78,6 +77,7 @@ export function output(write: (line: string, done: (error?: Error | null) => voi
   let report: string | undefined;
   let alive = false;
   let lastType: Pulse | "report" | undefined;
+  let afterWrite: (() => void) | undefined;
 
   function send(line: string, type: typeof lastType, done?: () => void) {
     lastType = type;
@@ -85,7 +85,7 @@ export function output(write: (line: string, done: (error?: Error | null) => voi
     timer = setTimeout(fail, writeMs);
     try {
       write(line, error => {
-        if (stopped) return;
+        if (stopped) { afterWrite?.(); return; }
         clearTimeout(timer);
         timer = undefined;
         if (error || performance.now() >= deadline) fail();
@@ -108,11 +108,32 @@ export function output(write: (line: string, done: (error?: Error | null) => voi
 
   return {
     start(done: () => void) { send('{"type":"started"}\n', "started", done); },
-    report(root: string, failures: Failures) {
+    report(root: string, rows: Rows) {
       if (stopped) return;
-      const line = reportLine(root, failures);
+      const line = reportLine(root, rows);
       report = line === last ? undefined : line;
       flush();
+    },
+    /** The last message. `done` runs one time, when it is written or after its limit. */
+    fatal(line: string, done: () => void) {
+      if (stopped) return;
+      stopped = true;
+      report = undefined;
+      clearTimeout(timer);
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(deadline);
+        done();
+      };
+      const deadline = setTimeout(end, fatalMs);
+      const send = () => {
+        try { write(line, end); }
+        catch { end(); }
+      };
+      if (timer) afterWrite = send;
+      else send();
     },
     alive() { if (!stopped) { alive = true; flush(); } },
     stop() { stopped = true; report = undefined; clearTimeout(timer); },

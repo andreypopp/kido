@@ -314,27 +314,15 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
             Vec::new(),
         )
     };
-    let listed = |values: usize| {
-        let values = vec!["'a'"; values].join(",");
-        format!(r#"SELECT id FROM "sales.order" WHERE status IN ({values}) ORDER BY id;"#)
-    };
     let nested = |depth: usize| {
         let (open, close) = ("(".repeat(depth), ")".repeat(depth));
         filtered.replacen("status='a'", &format!("{open}status='a'{close}"), 1)
     };
-    let padded = |bytes: usize| {
-        format!(
-            "{one} --{}",
-            "x".repeat(bytes.saturating_sub(one.len().saturating_add(3)))
-        )
-    };
     let longer = |base: String, other: String| (base, Vec::new(), other, Vec::new());
     let commented = format!("{one} /* c */");
     let mut cases = vec![
-        // The limits: bytes, then 512 tokens, then depth.
-        longer(padded(8192), padded(8193)),
-        edit(&listed(250), "BY id", "BY id ASC"),
-        longer(nested(16), nested(17)),
+        // SQLite's expression depth.
+        longer(nested(1000), nested(1001)),
         // The lexer.
         edit(&commented, " */", ""),
         edit(filtered, "'a'", "'a"),

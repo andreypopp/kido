@@ -41,22 +41,18 @@ pub enum Operand {
 }
 
 impl<A> Predicate<A> {
+    /// Loops, not adapters: an expression is deep, and each adapter adds frames.
     pub(super) fn map<B>(self, f: &mut impl FnMut(A) -> Option<B>) -> Option<Predicate<B>> {
-        Some(match self {
-            Self::Atom(atom) => Predicate::Atom(f(atom)?),
-            Self::And(terms) => Predicate::And(
-                terms
-                    .into_iter()
-                    .map(|term| term.map(f))
-                    .collect::<Option<_>>()?,
-            ),
-            Self::Or(terms) => Predicate::Or(
-                terms
-                    .into_iter()
-                    .map(|term| term.map(f))
-                    .collect::<Option<_>>()?,
-            ),
-        })
+        let (terms, join): (_, fn(Vec<_>) -> _) = match self {
+            Self::Atom(atom) => return f(atom).map(Predicate::Atom),
+            Self::And(terms) => (terms, Predicate::And),
+            Self::Or(terms) => (terms, Predicate::Or),
+        };
+        let mut mapped = Vec::with_capacity(terms.len());
+        for term in terms {
+            mapped.push(term.map(f)?);
+        }
+        Some(join(mapped))
     }
 
     pub(super) fn matches<E>(&self, f: &mut impl FnMut(&A) -> Result<bool, E>) -> Result<bool, E> {

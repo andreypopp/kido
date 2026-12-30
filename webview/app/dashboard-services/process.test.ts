@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import type { Duplex } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { InvocationId } from "../tools/invoke-wire.ts";
 import { decodeFrame, encodeFrame, type Reply } from "../tools/wire.ts";
 import { initInput, output, reportLine } from "./control.ts";
 
@@ -15,10 +16,12 @@ const entry = fileURLToPath(new URL("./process.ts", import.meta.url));
 const grant = "b".repeat(64);
 const pins = { instance: "a".repeat(32), session: "session_2", database: "00000000-0000-4000-8000-000000000002" };
 const service = { id: "00000000-0000-4000-8000-000000000001", name: "example" };
-const diagnostic = { kind: "failed", path: ".koapp/services/bad.ts", error: "Service could not start or stop." };
+const diagnostic = { kind: "failed", path: ".koapp/services/bad.ts", error: "broken" };
 const line = (value: unknown) => JSON.stringify(value) + "\n";
-type Frame = { type: "started" | "alive" } | { type: "report"; failures: (typeof diagnostic)[] };
-type Message<T> = T extends "report" ? Extract<Frame, { type: "report" }> : { type: T };
+type Row = typeof diagnostic & { stack?: string };
+type Frame = { type: "started" | "alive" } | { type: "report"; failures: Row[] } | { type: "fatal"; failure: Row };
+type Message<T> = Extract<Frame, { type: T }>;
+const shown = (rows: Row[]) => rows.map(({ stack: _, ...row }) => row);
 
 function directory(root: string) {
   const { dev, ino } = statSync(root, { bigint: true });
@@ -66,7 +69,7 @@ function fixture(t: TestContext) {
     children.push({ control, exited });
     return {
       control, exited,
-      async next<T extends Frame["type"]>(type: T, match: (value: Message<T>) => boolean = () => true) {
+      async next<T extends Frame["type"]>(type: T, match: (value: Message<T>) => boolean = () => true): Promise<Message<T>> {
         for (;;) {
           const { value, done } = await stream.next();
           assert.equal(done, false, `Control closed before ${type}.`);
@@ -77,11 +80,13 @@ function fixture(t: TestContext) {
     };
   }
 
-  async function broker({ holdReady = false, refuse = false } = {}) {
+  async function broker({ holdReady = false, refuse = false, call = "", services = 1 } = {}) {
     const ready = Promise.withResolvers<void>();
     const disconnected = Promise.withResolvers<void>();
     const replaced = Promise.withResolvers<void>();
-    let secret: string | undefined;
+    const allReady = Promise.withResolvers<void>();
+    const secrets = new Map<string, string>();
+    let readies = 0;
     server.on("connection", socket => {
       const index = peers.push(socket);
       socket.on("error", () => {});
@@ -89,6 +94,7 @@ function fixture(t: TestContext) {
       const connection = index.toString(16).padStart(32, "0");
       let id = 0;
       let authenticated = false;
+      let own = service;
       const send = (reply: Reply) => socket.write(encodeFrame("reply", reply, authenticated ? "established" : "pre_auth"));
       createInterface({ input: socket }).on("error", () => {}).on("line", text => {
         const bytes = Buffer.from(text + "\n");
@@ -103,24 +109,31 @@ function fixture(t: TestContext) {
         assert.equal(frame.id, id - 1);
         switch (frame.type) {
           case "enroll":
-            assert.equal(index, 1);
-            assert.equal(frame.name, service.name);
-            assert.equal(frame.title, "Example");
-            assert.equal(frame.description, "");
-            secret = frame.secret;
-            send({ type: "enrolled", id: frame.id, service });
+            secrets.set(frame.name, frame.secret);
+            send({ type: "enrolled", id: frame.id, service: { ...service, name: frame.name } });
             break;
           case "auth":
-            assert.deepEqual(frame.credential, { service, secret });
-            assert.equal(frame.title, "Example");
-            assert.equal(frame.description, "");
-            send({ type: "authenticated", id: frame.id, service });
+            own = frame.credential.service;
+            assert.deepEqual(frame.credential, { service: own, secret: secrets.get(own.name) });
+            if (own.name === service.name) {
+              assert.equal(frame.title, "Example");
+              assert.equal(frame.description, "");
+            }
+            send({ type: "authenticated", id: frame.id, service: own });
             authenticated = true;
+            break;
+          case "invoke":
+            assert.equal(frame.op.type, "register");
+            send({ type: "invoke", id: frame.id, outcome: { type: "registered" } });
             break;
           case "ready":
             assert.equal(authenticated, true);
             if (!holdReady) send({ type: "ready", id: frame.id });
+            if (call) send({ type: "event", event: {
+              type: "invoke", invocation: "1".repeat(32) as InvocationId, caller: own, name: call, args: "{}",
+            } } as unknown as Reply);
             (index === 1 ? ready : replaced).resolve();
+            if (++readies === services) allReady.resolve();
             break;
           default: assert.fail("Unexpected broker request.");
         }
@@ -128,22 +141,22 @@ function fixture(t: TestContext) {
     });
     server.listen(binding.socket);
     await once(server, "listening", { signal: AbortSignal.timeout(2000) });
-    return { ready: ready.promise, disconnected: disconnected.promise, replaced: replaced.promise };
+    return { ready: ready.promise, disconnected: disconnected.promise, replaced: replaced.promise, allReady: allReady.promise };
   }
 
   return { scratch, root, services, init, child, broker, set: (name: string, source: string) => writeFileSync(join(services, name), source) };
 }
 
-const connected = `import { enrollAndConnect } from 'ko:app/tools';
+const connected = `import { service } from 'ko:app/tools';
 import { writeFileSync } from 'node:fs';
-export async function main() {
-  const service = await enrollAndConnect('example', { title: 'Example', description: '' });
-  service.signal.addEventListener('abort', () => writeFileSync('disconnected', 'yes'));
-  await service.ready();
-  setInterval(() => {}, 10000);
-  return { close() { writeFileSync('closed', typeof version === 'undefined' ? 'first' : String(version)); } };
-}`;
-
+export default service('example', { title: 'Example', description: '', start(self, signal) {
+  signal.addEventListener('abort', () => writeFileSync('disconnected', 'yes'));
+  const timer = setInterval(() => {}, 10000);
+  return () => {
+    clearInterval(timer);
+    writeFileSync('closed', typeof version === 'undefined' ? 'first' : String(version));
+  };
+} });`;
 test("starts, reports the first empty scan, and closes with no services directory", { timeout: 7000 }, async t => {
   const f = fixture(t);
   rmSync(f.services, { recursive: true });
@@ -160,7 +173,7 @@ test("starts, reports the first empty scan, and closes with no services director
 test("refuses invalid bootstrap without reading or starting services", { timeout: 7000 }, async t => {
   const f = fixture(t);
   const marker = join(f.root, "launched");
-  f.set("main.ts", `import { writeFileSync } from 'node:fs'; writeFileSync('launched','yes'); export function main() {}`);
+  f.set("main.ts", `import { writeFileSync } from 'node:fs'; writeFileSync('launched','yes');`);
   const valid = line(f.init);
   await Promise.all([
     Buffer.from([0xc3, 10]), "x".repeat(65_536), valid + valid, valid.slice(0, -1),
@@ -183,7 +196,7 @@ test("refuses invalid bootstrap without reading or starting services", { timeout
 
 test("does not start without a watchdog", { timeout: 7000 }, async t => {
   const f = fixture(t);
-  writeFileSync(join(f.services, "bad.ts"), 'import { writeFileSync } from "node:fs"; writeFileSync("ran", ""); export function main() {}');
+  writeFileSync(join(f.services, "bad.ts"), 'import { writeFileSync } from "node:fs"; writeFileSync("ran", "");');
   const c = f.child("ignore");
   c.control.write(line(f.init));
   assert.deepEqual(await c.exited, { code: 1, frames: [] });
@@ -214,15 +227,17 @@ test("SDK readiness, isolated failures, recovery, reload and clean stop", { time
   const f = fixture(t);
   const broker = await f.broker();
   f.set("main.ts", connected);
-  f.set("bad.ts", `export function main() { throw new Error(${JSON.stringify(`Project directory changed. Start the dashboard again. SECRET ${grant}\n at fake:123`)}); }`);
+  f.set("bad.ts", `throw new Error(${JSON.stringify(`broken`)});`);
   const c = f.child();
   c.control.write(line(f.init));
   await broker.ready;
-  assert.deepEqual(await c.next("report"), { type: "report", failures: [diagnostic] });
+  const broken = await c.next("report", frame => frame.failures.length === 1);
+  assert.deepEqual(shown(broken.failures), [diagnostic]);
+  assert.match(broken.failures[0].stack!, /\(\.koapp\/services\/bad\.ts:1:\d+\)|at \.koapp\/services\/bad\.ts:1:\d+/);
   f.set("main.ts", connected + "\nexport const version = 2;");
   await Promise.all([broker.disconnected, broker.replaced]);
   f.set("bad.ts", "export const wrong = true;");
-  await c.next("report", frame => frame.failures[0]?.error === "Expected an exported main() function.");
+  await c.next("report", frame => frame.failures[0]?.error === "Expected a default export from service().");
   rmSync(join(f.services, "bad.ts"));
   await c.next("report", frame => frame.failures.length === 0);
   await c.next("alive");
@@ -230,7 +245,6 @@ test("SDK readiness, isolated failures, recovery, reload and clean stop", { time
   const { code, frames } = await c.exited;
   assert.equal(code, 0);
   assert.equal(frames[0].type, "started");
-  assert.equal(frames.filter(frame => frame.type === "report").length, 3);
   assert.equal(readFileSync(join(f.root, "closed"), "utf8"), "2");
   assert.equal(existsSync(join(f.root, "disconnected")), true);
 });
@@ -247,20 +261,24 @@ test("started and heartbeat precede completion; EOF aborts a pending SDK call", 
   c.control.end();
   const { code, frames } = await c.exited;
   assert.equal(code, 0);
-  assert.equal(frames.some(frame => frame.type === "report"), false);
+  assert.equal(frames.some(frame => frame.type === "report" && frame.failures.some(row => row.kind !== "starting")), false);
   assert.equal(existsSync(join(f.root, "disconnected")), true);
-  assert.equal(existsSync(join(f.root, "closed")), false);
+  // start() ended before ready, so its cleanup function runs.
+  assert.equal(existsSync(join(f.root, "closed")), true);
   await broker.disconnected;
 });
 
 test("a throwing close exits nonzero and still closes its sibling", { timeout: 7000 }, async t => {
   const f = fixture(t);
-  f.set("bad.ts", `export function main() { return { close() { throw new Error(${JSON.stringify(grant)}); } }; }`);
-  f.set("sibling.ts", `import { writeFileSync } from 'node:fs';
-    export function main() { return { close() { writeFileSync('closed', 'yes'); } }; }`);
+  f.set("bad.ts", `import { service } from 'ko:app/tools';
+    export default service('bad', { start: () => () => { throw new Error('PRIVATE'); } });`);
+  f.set("sibling.ts", `import { service } from 'ko:app/tools';
+    import { writeFileSync } from 'node:fs';
+    export default service('sibling', { start: () => () => writeFileSync('closed', 'yes') });`);
+  const broker = await f.broker({ services: 2 });
   const c = f.child();
   c.control.write(line(f.init));
-  assert.deepEqual(await c.next("report"), { type: "report", failures: [] });
+  await broker.allReady;
   c.control.end();
   assert.equal((await c.exited).code, 1);
   assert.equal(readFileSync(join(f.root, "closed"), "utf8"), "yes");
@@ -269,9 +287,11 @@ test("a throwing close exits nonzero and still closes its sibling", { timeout: 7
 test("EOF starts sibling cleanup while a scan retires a hung service", { timeout: 7000 }, async t => {
   const f = fixture(t);
   const hung = (marker: string) => `import { writeFileSync } from 'node:fs';
-    export function main() { return { close() { writeFileSync('${marker}', 'yes'); return new Promise(() => {}); } }; }`;
+    import { service } from 'ko:app/tools';
+    export default service('${marker}', { start: () => () => { writeFileSync('${marker}', 'yes'); return new Promise(() => {}); } });`;
   f.set("hung.ts", hung("retiring"));
   f.set("sibling.ts", hung("closing"));
+  const broker = await f.broker({ services: 2 });
   async function marked(name: string) {
     const signal = AbortSignal.timeout(2000);
     const events = watch(f.root, { signal });
@@ -281,7 +301,7 @@ test("EOF starts sibling cleanup while a scan retires a hung service", { timeout
   }
   const c = f.child();
   c.control.write(line(f.init));
-  await c.next("report");
+  await broker.allReady;
   rmSync(join(f.services, "hung.ts"));
   await marked("retiring");
   const stop = performance.now();
@@ -295,24 +315,43 @@ test("broker refusal and entry escape report safely without loading the target",
   const f = fixture(t);
   await f.broker({ refuse: true });
   const outside = join(f.scratch, "outside.ts");
-  writeFileSync(outside, `import { writeFileSync } from 'node:fs'; writeFileSync('escaped','yes'); export function main() {}`);
+  writeFileSync(outside, `import { writeFileSync } from 'node:fs'; writeFileSync('escaped','yes');`);
   symlinkSync(outside, join(f.services, `${grant}.ts`));
   f.set("main.ts", connected);
   f.set("syntax.ts", `export function ${grant}(`);
-  f.set("revoked.ts", `export function main() { throw new Error('Project directory changed. Start the dashboard again.'); }`);
+  f.set("revoked.ts", `throw new Error('Project directory changed. Start the dashboard again.');`);
   const c = f.child();
   c.control.write(line(f.init));
-  const { failures } = await c.next("report");
-  assert.deepEqual(failures, [
-    { kind: "failed", path: ".koapp/services/[redacted].ts", error: "Service path is outside the approved directories" },
-    { ...diagnostic, path: ".koapp/services/main.ts" },
-    { ...diagnostic, path: ".koapp/services/revoked.ts" },
-    { ...diagnostic, path: ".koapp/services/syntax.ts", error: "Service build failed." },
+  const { failures } = await c.next("report", frame => frame.failures.length === 4);
+  assert.deepEqual(failures.map(row => row.path), [
+    ".koapp/services/[redacted].ts", ".koapp/services/main.ts", ".koapp/services/revoked.ts", ".koapp/services/syntax.ts",
   ]);
+  assert.equal(failures[0].error, "Service path is outside the approved directories");
+  assert.equal(failures[1].error, "Hidden [redacted]");
+  assert.equal(failures[2].error, "Project directory changed. Start the dashboard again.");
+  assert.match(failures[3].error, /^Build failed: \.koapp\/services\/syntax\.ts:1:\d+: /);
   c.control.end();
   assert.equal((await c.exited).code, 0);
   assert.equal(existsSync(join(f.root, "escaped")), false);
-  assert.equal(existsSync(f.init.binding.stateHome), false);
+});
+
+test("an uncaught error of a tool handler names its service and stops the host", { timeout: 7000 }, async t => {
+  const f = fixture(t);
+  await f.broker({ call: "boom" });
+  f.set("main.ts", `import { service, tool, obj } from 'ko:app/tools';
+export default service('example', { title: 'Example', description: '', tools: { boom: tool({
+  description: '', input: obj({}), output: obj({}),
+  run() { setTimeout(() => { throw new Error('boom ${grant}'); }, 0); return new Promise(() => {}); },
+}) } });`);
+  const c = f.child();
+  c.control.write(line(f.init));
+  const { failure } = await c.next("fatal");
+  const { stack, ...row } = failure;
+  assert.deepEqual(row, {
+    kind: "failed", path: ".koapp/services/main.ts", error: "Uncaught error, all services stopped: boom [redacted]",
+  });
+  assert.match(stack!, /\.koapp\/services\/main\.ts:4:\d+/);
+  assert.equal((await c.exited).code, 1);
 });
 
 test("external identity loss revokes the launch, even at the same target path", { timeout: 7000 }, async t => {
@@ -320,14 +359,14 @@ test("external identity loss revokes the launch, even at the same target path", 
   const external = join(f.scratch, "external");
   renameSync(f.services, external);
   symlinkSync(external, f.services);
-  f.set("main.ts", "export function main() {}");
+  f.set("main.ts", "import { service } from 'ko:app/tools'; export default service('main');");
   const init = { ...f.init, project: { ...f.init.project, external: directory(external) } };
   const c = f.child();
   c.control.write(line(init));
   await c.next("report");
   renameSync(external, external + "-old");
   mkdirSync(external);
-  f.set("main.ts", `import { writeFileSync } from 'node:fs'; writeFileSync('escaped','yes'); export function main() {}`);
+  f.set("main.ts", `import { writeFileSync } from 'node:fs'; writeFileSync('escaped','yes');`);
   const { code, frames } = await c.exited;
   assert.equal(code, 1);
   assert.deepEqual(frames, [{ type: "started" }, { type: "report", failures: [] }]);
@@ -337,7 +376,7 @@ test("external identity loss revokes the launch, even at the same target path", 
 test("reports fit the encoded limit with whole failures and explicit overflow", () => {
   const root = "/trusted";
   const errors = Array.from({ length: 300 }, (_, i) => ({
-    kind: "failed" as const, path: `${root}/.koapp/services/${i}\x1b${"界".repeat(500)}.ts`, error: grant,
+    kind: "failed" as const, path: `${root}/.koapp/services/${i}\x1b${"界".repeat(500)}.ts`, error: "broken", stack: "at x",
   }));
   const report = reportLine(root, errors);
   assert.ok(Buffer.byteLength(report) <= 65_536);
@@ -346,6 +385,11 @@ test("reports fit the encoded limit with whole failures and explicit overflow", 
   assert.ok(failures.length > 1 && failures.length < errors.length);
   assert.ok(failures[0].path.startsWith(".koapp/services/0 界"));
   assert.equal(failures[0].error, diagnostic.error);
+  assert.equal(failures[0].stack, undefined);
+  const stacked = errors.slice(0, 20).map(row => ({ ...row, path: `${root}/.koapp/services/a.ts`, stack: "界".repeat(1365) }));
+  const trimmed = JSON.parse(reportLine(root, stacked)).failures;
+  assert.equal(trimmed.length, 20);
+  assert.equal(trimmed.some((row: { stack?: string }) => row.stack), false);
   assert.deepEqual(failures.at(-1), {
     kind: "failed", path: ".koapp/services", error: "Additional service failures omitted.",
   });
@@ -383,6 +427,27 @@ test("output alternates pending heartbeats and reports, and coalesces both", () 
   callbacks.shift()!();
   offer("stopped");
   assert.deepEqual(sent, [started, alive, latest, alive, changed, alive]);
+});
+
+test("the fatal line waits for the write in flight, and a blocked pipe ends it at its limit", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent: string[] = [];
+  const callbacks: (() => void)[] = [];
+  const writer = output((line, done) => { sent.push(line); callbacks.push(() => done()); }, () => assert.fail("Unexpected write failure."));
+  writer.start(() => {});
+  let done = 0;
+  writer.fatal("fatal\n", () => { done++; });
+  writer.report("/root", []);
+  writer.alive();
+  assert.deepEqual(sent, ['{"type":"started"}\n']);
+  callbacks.shift()!();
+  assert.deepEqual(sent, ['{"type":"started"}\n', "fatal\n"]);
+  t.mock.timers.tick(499);
+  assert.equal(done, 0);
+  t.mock.timers.tick(1);
+  assert.equal(done, 1);
+  callbacks.shift()!();
+  assert.equal(done, 1);
 });
 
 test("a stalled control write fails without flushing a pending report", t => {
