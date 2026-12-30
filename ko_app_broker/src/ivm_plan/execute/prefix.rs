@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::ivm::{Batch, Error, Ordered};
 
-use super::{Edits, Key, Put, Row, allocate_key, layout::SortKey, spend};
+use super::{Edits, Key, Put, Row, allocate_key, sort::SortKey, spend};
 
 #[derive(Debug)]
 pub(super) struct Prefix {
