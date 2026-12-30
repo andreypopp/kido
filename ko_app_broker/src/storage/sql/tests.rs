@@ -1947,7 +1947,7 @@ fn the_second_run_of_a_text_is_a_hit_on_every_connection() {
         "second"
     );
     tx.commit().unwrap();
-    for connection in [&other, pool.connections().next().unwrap()] {
+    for connection in [&other, pool.connection()] {
         let tx = read(connection);
         assert_eq!(counted(&store, &tx, BY_ID, id()), (item.clone(), 1, 0));
     }
@@ -2221,12 +2221,7 @@ fn a_program_is_the_same_on_each_connection() {
         format!("WITH c AS (SELECT id FROM {extra}) SELECT count(*) FROM c, {item}"),
         format!("SELECT j.value FROM {item}, json_each('[1]') AS j"),
     ] {
-        let tables = [
-            &db.store.connection,
-            &reader,
-            pool.connections().next().unwrap(),
-        ]
-        .map(|connection| {
+        let tables = [&db.store.connection, &reader, pool.connection()].map(|connection| {
             let tx = read(connection);
             let compiled = latest(&store, &tx);
             QueryContext::reading(&tx, &compiled)
