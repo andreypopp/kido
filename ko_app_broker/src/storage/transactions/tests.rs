@@ -913,8 +913,9 @@ mod live {
     }
 
     #[test]
-    fn the_mutation_limit_covers_the_whole_transaction() {
+    fn the_changed_keys_of_all_statements_count_together() {
         let (mut f, mut pool) = Fixture::new();
+        f.registry.time_limit(None);
         let mut slots = pool.slots();
         let mut count = f.watch(COUNT);
         let values = |n| {
@@ -935,7 +936,12 @@ mod live {
             &[(&insert, vec![text(DATE)]), (&insert, vec![text(DATE)])],
         );
         f.refresh(&mut count);
-        assert_eq!(f.registry.stats().reseeds, before.reseeds.saturating_add(1));
+        let after = f.registry.stats();
+        assert_eq!(
+            after.changed_reseeds,
+            before.changed_reseeds.saturating_add(1)
+        );
+        assert_eq!(after.reseeds, before.reseeds);
         assert_eq!(
             count.client.rows(),
             [Row(vec![data::Cell::Integer {
@@ -1160,8 +1166,9 @@ mod live {
     }
 
     #[test]
-    fn values_over_the_dirty_image_budget_probe_their_keys() {
+    fn large_images_that_fit_need_no_probe() {
         let (mut f, mut pool) = Fixture::new();
+        f.registry.time_limit(None);
         let definition = decode(
             br#"{"name":"note","schema":{"type":"object","additionalProperties":false,
             "properties":{"id":{"type":"string","pattern":"^note_[0-9a-hjkmnp-tv-z]{20}$"},"body":{"type":"string"}},
@@ -1185,8 +1192,7 @@ mod live {
         );
         f.refresh(&mut count);
         let after = f.registry.stats();
-        // The dirty keys hold 1 MiB of images: one value fits.
-        assert_eq!(after.key_probes.saturating_sub(before.key_probes), 19);
+        assert_eq!(after.key_probes, before.key_probes);
         assert_eq!(after.reseeds, before.reseeds);
         assert_eq!(f.plan(&count), WatchPlan::Incremental);
     }

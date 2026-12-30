@@ -1,13 +1,14 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, btree_set};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Row, Rows, types::ValueRef};
 
-use crate::ivm::Error;
+use crate::ivm::{BatchMode, Error};
 use crate::ivm_plan::{
     INTEGERS, Kind, SourceSpec,
-    execute::{Change, Edits, Executable, Limits, Live, Real, Value, near},
+    execute::{Change, Edits, Executable, Failure, Limits, Live, Real, Seed, Value, near},
 };
 
 use super::super::{
@@ -17,6 +18,7 @@ use super::super::{
 use super::{
     WatchStats,
     dirty::{DirtyKeys, Image},
+    fallback::Why,
     near_tie,
     sqlite::source_specs,
 };
@@ -55,18 +57,53 @@ pub(super) fn accepts(
 pub(super) struct Incremental {
     pub(super) sources: Vec<SourceSpec>,
     pub(super) live: Live,
+    /// The work of the seed, and the rows that it read.
+    work: usize,
+    rows: usize,
+    /// The bytes that all watches can hold.
+    memory: usize,
+    /// The time of the seed, and the plans of this view that failed before it.
+    pub(super) cost: Duration,
+    pub(super) failures: u32,
+    /// The steps that succeeded since a step needed more than its work limit.
+    pub(super) since_work: Option<u32>,
+}
+
+/// After this many steps that succeeded, a step that needs more work than its
+/// limit seeds again at once.
+const FORGET_WORK_STEPS: u32 = 64;
+
+/// The least work limit of a step and of a portion. Work is short-lived, so the
+/// memory of the watches does not limit it below this.
+const MIN_SCRATCH: usize = 64 * 1024 * 1024;
+
+/// A step can use four times the work of the seed, scaled by the number of
+/// rows: a change of every row is about twice the seed.
+fn scratch(work: usize, seeded: usize, rows: usize, memory: usize) -> usize {
+    let scaled = (work as u128)
+        .saturating_mul(4)
+        .saturating_mul(rows as u128)
+        .checked_div(seeded.max(1) as u128)
+        .unwrap_or(0);
+    usize::try_from(scaled)
+        .unwrap_or(usize::MAX)
+        .min(memory)
+        .max(MIN_SCRATCH)
 }
 
 impl Incremental {
+    /// `available` is what the plan can hold.
     pub(super) fn seed(
         context: &QueryContext<'_, '_>,
         statement: &Statement,
         oracle: &QueryResult,
         available: usize,
+        memory: usize,
+        deadline: &Deadline,
         stats: &mut WatchStats,
-    ) -> rusqlite::Result<Option<Self>> {
+    ) -> rusqlite::Result<Result<Self, Why>> {
         if !context.is_utf8()? {
-            return Ok(None);
+            return Ok(Err(Why::Unsupported));
         }
         let Some(params) = statement
             .params
@@ -74,15 +111,20 @@ impl Incremental {
             .map(value)
             .collect::<Option<Vec<_>>>()
         else {
-            return Ok(None);
+            return Ok(Err(Why::Unsupported));
         };
+        if deadline.expired() {
+            return Ok(Err(Why::Time));
+        }
         let specs = source_specs(context.definitions());
         let limits = Limits {
-            retained_bytes: available.min(Limits::default().retained_bytes),
+            retained_bytes: available,
+            scratch_bytes: memory.max(MIN_SCRATCH),
             ..Limits::default()
         };
-        let Some(executable) = Executable::compile(&statement.sql, &params, &specs, limits) else {
-            return Ok(None);
+        let Some(mut executable) = Executable::compile(&statement.sql, &params, &specs, limits)
+        else {
+            return Ok(Err(Why::Unsupported));
         };
         let sources = executable
             .inputs()
@@ -104,22 +146,29 @@ impl Incremental {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| function_error("invalid compiled watch sources"))?;
         if executable.columns() != oracle.columns {
-            return Ok(None);
+            return Ok(Err(Why::Unsupported));
         }
         let reads = context.reads(statement).map_err(QueryError::into_sql)?;
         if !accepts(&sources, reads.as_ref(), stats) {
-            return Ok(None);
+            return Ok(Err(Why::Unsupported));
         }
+        executable.set_deadline(deadline.at());
         let approximate = executable.approximate().to_vec();
-        let Some(live) = read_changes(
+        let order = executable.seed_order();
+        let mut portions = 0;
+        let live = read_changes(
             context,
             &sources,
+            &order,
             None,
+            deadline,
             &mut WatchStats::default(),
-            |changes| executable.seed(changes),
-        )?
-        else {
-            return Ok(None);
+            |changes| seed_in_portions(executable, changes, &mut portions),
+        )?;
+        stats.seed_portions = stats.seed_portions.saturating_add(portions);
+        let live = match live {
+            Ok(live) => live,
+            Err(failure) => return Ok(Err(deadline.why(failure))),
         };
         let len = live.rows().count();
         let strict = len == oracle.rows.len()
@@ -147,17 +196,26 @@ impl Incremental {
                 )
             });
             if !near_tie {
-                return Ok(None);
+                return Ok(Err(Why::Unsupported));
             }
         }
-        let incremental = Self { sources, live };
+        let incremental = Self {
+            sources,
+            work: live.work(),
+            rows: live.source_rows(),
+            live,
+            memory,
+            cost: Duration::ZERO,
+            failures: 0,
+            since_work: None,
+        };
         if incremental.retained_bytes() > available {
-            return Ok(None);
+            return Ok(Err(Why::Memory));
         }
         if !strict {
             stats.near_ties = stats.near_ties.saturating_add(1);
         }
-        Ok(Some(incremental))
+        Ok(Ok(incremental))
     }
 
     pub(super) fn fully_projected(&self, dirty: &DirtyKeys) -> bool {
@@ -172,22 +230,63 @@ impl Incremental {
         self,
         context: Option<&QueryContext<'_, '_>>,
         dirty: &DirtyKeys,
+        available: usize,
+        deadline: &Deadline,
         stats: &mut WatchStats,
-    ) -> rusqlite::Result<Option<(Self, Edits)>> {
-        let Self { sources, live } = self;
+    ) -> rusqlite::Result<Result<(Self, Edits), Why>> {
+        let Self {
+            sources,
+            mut live,
+            work,
+            rows,
+            memory,
+            cost,
+            failures,
+            since_work,
+        } = self;
+        let limit = scratch(work, rows, live.source_rows(), memory);
+        live.set_limits(available, limit, deadline.at());
         let result = match context {
-            Some(context) => read_changes(context, &sources, Some(dirty), stats, |changes| {
-                live.step(changes)
-            })?,
+            Some(context) => {
+                let order = (0..sources.len()).collect::<Vec<_>>();
+                read_changes(
+                    context,
+                    &sources,
+                    &order,
+                    Some(dirty),
+                    deadline,
+                    stats,
+                    |changes| live.try_step(changes, BatchMode::Tree),
+                )?
+            }
             None => {
-                let mut budget = Budget::new();
                 let changes = dirty
                     .images()
-                    .map(|(slot, id, image)| budget.direct(slot, id, image, stats));
-                live.step_with_mode(changes, dirty.batch_mode()).ok()
+                    .map(|(slot, id, image)| direct(slot, id, image, deadline, stats));
+                live.try_step(changes, dirty.batch_mode())
             }
         };
-        Ok(result.map(|(live, edits)| (Self { sources, live }, edits)))
+        Ok(match result {
+            Ok((live, edits)) => Ok((
+                Self {
+                    sources,
+                    live,
+                    work,
+                    rows,
+                    memory,
+                    cost,
+                    failures: match since_work {
+                        Some(steps) if steps.saturating_add(1) >= FORGET_WORK_STEPS => 0,
+                        _ => failures,
+                    },
+                    since_work: since_work
+                        .map(|steps| steps.saturating_add(1))
+                        .filter(|&steps| steps < FORGET_WORK_STEPS),
+                },
+                edits,
+            )),
+            Err(failure) => Err(deadline.why(failure)),
+        })
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
@@ -222,60 +321,154 @@ enum Cursor<'stmt, 'tx, 'keys> {
     Empty,
 }
 
+/// The time that a seed or a step can take before SQLite answers instead.
 #[derive(Debug)]
-struct Budget {
-    rows: usize,
-    bytes: usize,
+pub(super) struct Deadline {
     start: Instant,
+    limit: Option<Duration>,
+    passed: Cell<bool>,
 }
 
-impl Budget {
-    fn new() -> Self {
-        let limits = Limits::default();
+impl Deadline {
+    pub(super) fn start(limit: Option<Duration>) -> Self {
         Self {
-            rows: limits.input_rows,
-            bytes: limits.scratch_bytes,
             start: Instant::now(),
+            limit,
+            passed: Cell::new(false),
         }
     }
 
-    fn direct(
-        &mut self,
-        slot: usize,
-        id: &Rc<str>,
-        image: &Image,
-        stats: &mut WatchStats,
-    ) -> Result<Change, Error> {
-        self.spend(image.bytes)?;
-        stats.direct_rows = stats.direct_rows.saturating_add(1);
-        Ok(Change {
-            source: slot,
-            id: id.clone(),
-            current: image.current.clone(),
-        })
+    pub(super) fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn at(&self) -> Option<Instant> {
+        self.limit.and_then(|limit| self.start.checked_add(limit))
     }
 
     fn expired(&self) -> bool {
-        self.start.elapsed() >= Duration::from_secs(2)
+        let expired = self
+            .limit
+            .is_some_and(|limit| self.start.elapsed() >= limit);
+        self.passed.set(self.passed.get() || expired);
+        expired
     }
 
-    fn spend(&mut self, bytes: usize) -> Result<(), Error> {
+    /// The error only stops the plan; [`Deadline::why`] names the reason.
+    fn check(&self) -> Result<(), Error> {
         if self.expired() {
             return Err(Error::WorkLimit);
         }
-        self.rows = self.rows.checked_sub(1).ok_or(Error::WorkLimit)?;
-        self.bytes = self.bytes.checked_sub(bytes).ok_or(Error::WorkLimit)?;
         Ok(())
+    }
+
+    fn why(&self, failure: Failure) -> Why {
+        if self.passed.get() {
+            Why::Time
+        } else {
+            failure.into()
+        }
     }
 }
 
-fn read_changes<T>(
+fn direct(
+    slot: usize,
+    id: &Rc<str>,
+    image: &Image,
+    deadline: &Deadline,
+    stats: &mut WatchStats,
+) -> Result<Change, Error> {
+    deadline.check()?;
+    stats.direct_rows = stats.direct_rows.saturating_add(1);
+    Ok(Change {
+        source: slot,
+        id: id.clone(),
+        current: image.current.clone(),
+    })
+}
+
+/// A portion of a seed ends at the first of these two bounds.
+const PORTION_ROWS: usize = 4_096;
+const PORTION_BYTES: usize = 1024 * 1024;
+
+/// A plan that has a part of the rows. It borrows nothing, so it can be dropped
+/// between two portions.
+#[derive(Debug)]
+pub(super) struct Seeding(Seed);
+
+impl Seeding {
+    pub(super) fn new(executable: Executable) -> Result<Self, Failure> {
+        executable.seeding().map(Self)
+    }
+
+    pub(super) fn portion(self, rows: Vec<Change>) -> Result<Self, Failure> {
+        self.0.portion(rows.into_iter().map(Ok)).map(Self)
+    }
+
+    fn work(&self) -> usize {
+        self.0.work()
+    }
+
+    pub(super) fn finish(self) -> Result<Live, Failure> {
+        self.0.finish()
+    }
+}
+
+fn seed_in_portions(
+    executable: Executable,
+    changes: &mut dyn Iterator<Item = Result<Change, Error>>,
+    portions: &mut u64,
+) -> Result<Live, Failure> {
+    let mut seeding = Seeding::new(executable)?;
+    // Fewer rows after a portion that needed much work.
+    let mut size = PORTION_ROWS;
+    loop {
+        let mut rows = Vec::new();
+        let mut bytes = 0_usize;
+        for change in &mut *changes {
+            let change = change?;
+            bytes = bytes.saturating_add(change_bytes(&change));
+            rows.push(change);
+            if rows.len() >= size || bytes >= PORTION_BYTES {
+                break;
+            }
+        }
+        if rows.is_empty() {
+            return seeding.finish();
+        }
+        let before = seeding.work();
+        seeding = seeding.portion(rows)?;
+        size = if seeding.work().saturating_sub(before) > MIN_SCRATCH {
+            (size / 2).max(1)
+        } else {
+            size.saturating_mul(2).min(PORTION_ROWS)
+        };
+        *portions = portions.saturating_add(1);
+    }
+}
+
+fn change_bytes(change: &Change) -> usize {
+    change
+        .current
+        .iter()
+        .flat_map(|row| row.iter())
+        .fold(128, |bytes, value| {
+            bytes.saturating_add(64).saturating_add(match value {
+                Value::Text(text) => text.len(),
+                _ => 0,
+            })
+        })
+}
+
+fn read_changes<T, E>(
     context: &QueryContext<'_, '_>,
     sources: &[SourceSpec],
+    order: &[usize],
     dirty: Option<&DirtyKeys>,
+    deadline: &Deadline,
     stats: &mut WatchStats,
-    consume: impl FnOnce(&mut dyn Iterator<Item = Result<Change, Error>>) -> Result<T, Error>,
-) -> rusqlite::Result<Option<T>> {
+    consume: impl FnOnce(&mut dyn Iterator<Item = Result<Change, Error>>) -> Result<T, E>,
+) -> rusqlite::Result<Result<T, E>> {
     let projection = if dirty.is_some() {
         Projection::Probe
     } else {
@@ -298,34 +491,33 @@ fn read_changes<T>(
                 (None, None) => Cursor::Empty,
             })
             .collect::<Vec<_>>();
-        let mut budget = Budget::new();
-        let mut slot = 0_usize;
+        let mut next_source = 0_usize;
         let mut storage_error = None;
         let mut changes = std::iter::from_fn(|| {
             loop {
+                let slot = *order.get(next_source)?;
                 let cursor = cursors.get_mut(slot)?;
                 let spec = sources.get(slot)?;
                 let next = match cursor {
                     Cursor::Scan(rows) => rows.next().and_then(|row| {
-                        row.map(|row| decode(row, slot, spec, &mut budget))
-                            .transpose()
+                        row.map(|row| decode(row, slot, spec, deadline)).transpose()
                     }),
                     Cursor::Keys(stmt, keys, dirty) => keys
                         .next()
                         .map(|key| {
                             if let Some((id, image)) = dirty.image(slot, key) {
-                                return Ok(budget.direct(slot, id, image, stats));
+                                return Ok(direct(slot, id, image, deadline, stats));
                             }
                             let stmt = stmt
                                 .as_mut()
                                 .ok_or_else(|| function_error("missing watch projection"))?;
-                            if budget.expired() {
+                            if deadline.expired() {
                                 return Ok(Err(Error::WorkLimit));
                             }
                             stats.key_probes = stats.key_probes.saturating_add(1);
                             let mut rows = stmt.query([key])?;
                             if let Some(row) = rows.next()? {
-                                let decoded = decode(row, slot, spec, &mut budget)?;
+                                let decoded = decode(row, slot, spec, deadline)?;
                                 if decoded
                                     .as_ref()
                                     .is_ok_and(|change| change.id.as_ref() != key)
@@ -335,12 +527,10 @@ fn read_changes<T>(
                                 }
                                 Ok(decoded)
                             } else {
-                                Ok(budget.spend(128_usize.saturating_add(key.len())).map(|()| {
-                                    Change {
-                                        source: slot,
-                                        id: Rc::from(key.as_str()),
-                                        current: None,
-                                    }
+                                Ok(deadline.check().map(|()| Change {
+                                    source: slot,
+                                    id: Rc::from(key.as_str()),
+                                    current: None,
                                 }))
                             }
                         })
@@ -349,7 +539,7 @@ fn read_changes<T>(
                 };
                 match next {
                     Ok(Some(item)) => return Some(item),
-                    Ok(None) => slot = slot.saturating_add(1),
+                    Ok(None) => next_source = next_source.saturating_add(1),
                     Err(error) => {
                         storage_error = Some(error);
                         return Some(Err(Error::InvalidValue));
@@ -360,7 +550,7 @@ fn read_changes<T>(
         let result = consume(&mut changes);
         match storage_error {
             Some(error) => Err(error),
-            None => Ok(result.ok()),
+            None => Ok(result),
         }
     })
 }
@@ -369,18 +559,10 @@ fn decode(
     row: &Row<'_>,
     source: usize,
     spec: &SourceSpec,
-    budget: &mut Budget,
+    deadline: &Deadline,
 ) -> rusqlite::Result<Result<Change, Error>> {
     let invalid = || function_error("invalid watch source value");
-    let mut bytes = 128_usize;
-    for index in 0..spec.columns.len() {
-        let text = match row.get_ref(index)? {
-            ValueRef::Text(text) => text.len(),
-            _ => 0,
-        };
-        bytes = bytes.saturating_add(64).saturating_add(text);
-    }
-    if let Err(error) = budget.spend(bytes) {
+    if let Err(error) = deadline.check() {
         return Ok(Err(error));
     }
     let values = spec
@@ -430,6 +612,18 @@ pub(super) fn same(value: &Value, expected: &Scalar, sum: bool) -> bool {
 mod tests {
     use super::*;
     use crate::ivm_plan::execute::Real;
+
+    #[test]
+    fn a_step_has_the_scaled_work_of_the_seed() {
+        const MIB: usize = 1 << 20;
+        let memory = 1024 * MIB;
+        assert_eq!(scratch(0, 0, 0, memory), 64 * MIB);
+        assert_eq!(scratch(50 * MIB, 10, 30, memory), 600 * MIB);
+        assert_eq!(scratch(100 * MIB, 10, 1, memory), 64 * MIB);
+        assert_eq!(scratch(usize::MAX, 1, 3, memory), memory);
+        // The floor does not depend on the memory of the watches.
+        assert_eq!(scratch(10 * MIB, 1, 1, MIB), 64 * MIB);
+    }
 
     #[test]
     fn only_a_sum_of_reals_may_differ_a_little_from_sqlite() {

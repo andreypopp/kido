@@ -213,6 +213,15 @@ Storage errors and deadlines are never a reason for a requery.
   at the edge of a window differs, run the query without an effective
   window: replace a limit `v` with `-1-0*(v)` and an offset `v` with
   `0*(v)`. The complete result must then agree.
+- Rows that are equal in all terms of `ORDER BY` can have any order, also
+  at the cut of a window. This is a decision of the user. A query needs no
+  total order, and no `ORDER BY` at all. The compiler adds hidden last
+  terms to the order of the sink: the primary keys of all inputs, the
+  group columns, or the selected columns of a `DISTINCT`. Rows that do not
+  change thus keep their place. The first result must agree with SQLite in
+  the set of the visible rows, except for the rows that are tied at an
+  edge of the window, and in the order of rows that are not tied. After a
+  later return to SQLite, a watch can show other tied rows.
 - Columns that depend on a real `SUM`, `AVG` or `TOTAL` have a tolerance
   in that comparison. All other values are exact.
 - A `LIMIT` in a derived table can make another valid cut. Compare the

@@ -276,7 +276,9 @@ fn predicates<C>(
 
 fn window(bounds: Option<&Bounds<'_>>, binder: &mut Binder<'_>) -> Option<Option<Window>> {
     let mut value = |literal| match literal {
-        Literal::Integer(value) => Some(WindowValue::Constant(usize::try_from(value).ok()?)),
+        // No result has more rows than `usize` counts.
+        Literal::Integer(value) => (value >= 0)
+            .then(|| WindowValue::Constant(usize::try_from(value).unwrap_or(usize::MAX))),
         Literal::Marker(marker) => {
             let (index, kind) = binder.bind(marker)?;
             (kind == ParameterKind::Integer).then_some(WindowValue::Parameter(index))
