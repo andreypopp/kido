@@ -1,8 +1,14 @@
 use std::fs::{self, Metadata};
 use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ko_sys::fd::{self, Waited, Want};
+
+use crate::ipc::until;
 
 #[derive(Debug)]
 pub(super) struct Socket {
@@ -38,6 +44,53 @@ fn private_directory(path: &Path) -> io::Result<Identity> {
 
 fn socket_node(meta: &Metadata) -> bool {
     meta.file_type().is_socket() && meta.uid() == ko_sys::sock::uid()
+}
+
+/// Removes the session's socket when nothing listens on it. The caller holds the session lock,
+/// so no other broker can bind the path meanwhile.
+///
+/// A broker that dies closes its descriptors one by one. If its listener is still open, the
+/// connection made here ends with it, and the next attempt is refused.
+pub fn remove_abandoned(path: &Path, held: &Metadata, limit: Duration) -> io::Result<()> {
+    let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = private_directory(directory)?;
+    verify_lock(&path.with_extension("lock"), held)?;
+    let end = until(limit)?;
+    loop {
+        let meta = match path.symlink_metadata() {
+            Ok(meta) if socket_node(&meta) => meta,
+            Ok(_) => return Err(io::ErrorKind::PermissionDenied.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        match ko_sys::sock::connect_nonblocking(path) {
+            Ok(stream) => {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero()
+                    || fd::wait(stream.as_fd(), Want::Read, None, Some(left))? == Waited::TimedOut
+                {
+                    return Err(io::ErrorKind::AddrInUse.into());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                if private_directory(directory)? != parent {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                return remove_node(path, Identity::from(&meta));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn remove_node(path: &Path, node: Identity) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if socket_node(&meta) && Identity::from(&meta) == node => fs::remove_file(path),
+        Ok(_) => Err(io::ErrorKind::PermissionDenied.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 impl Socket {
@@ -101,14 +154,7 @@ impl Socket {
         if private_directory(&self.directory)? != self.parent {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        match self.path.symlink_metadata() {
-            Ok(meta) if socket_node(&meta) && Identity::from(&meta) == node => {
-                fs::remove_file(&self.path)?;
-            }
-            Ok(_) => return Err(io::ErrorKind::PermissionDenied.into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
-        }
+        remove_node(&self.path, node)?;
         self.node = None;
         Ok(())
     }

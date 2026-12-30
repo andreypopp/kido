@@ -7,7 +7,7 @@ use std::num::NonZeroU64;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{Error, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{MAX_FRAME_BYTES, present};
 
@@ -182,43 +182,323 @@ pub enum ObjectType {
     Object,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum StringFormat {
-    Uuid,
-    DateTime,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum FieldType {
-    Boolean {},
-    Integer {},
-    Number {},
-    String {
+    Boolean {
         #[serde(
+            rename = "enum",
             default,
             deserialize_with = "present",
             skip_serializing_if = "Option::is_none"
         )]
-        #[schemars(with = "StringFormat")]
-        format: Option<StringFormat>,
-        #[serde(
-            rename = "minLength",
-            default,
-            deserialize_with = "present",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "i32", range(min = 0))]
-        min_length: Option<i32>,
+        #[schemars(with = "Vec<bool>")]
+        values: Option<Vec<bool>>,
         #[serde(
             default,
             deserialize_with = "present",
             skip_serializing_if = "Option::is_none"
         )]
         #[schemars(with = "String")]
-        pattern: Option<String>,
+        title: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        description: Option<String>,
     },
+    Integer {
+        #[serde(
+            rename = "enum",
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Vec<Number>")]
+        values: Option<Vec<Number>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        title: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        description: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        minimum: Option<Number>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        maximum: Option<Number>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        exclusive_minimum: Option<Number>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        exclusive_maximum: Option<Number>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        multiple_of: Option<Number>,
+    },
+    Number {
+        #[serde(
+            rename = "enum",
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Vec<Number>")]
+        values: Option<Vec<Number>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        title: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        description: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        minimum: Option<Number>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        maximum: Option<Number>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        exclusive_minimum: Option<Number>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        exclusive_maximum: Option<Number>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Number")]
+        multiple_of: Option<Number>,
+    },
+    String {
+        #[serde(
+            rename = "enum",
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Vec<String>")]
+        values: Option<Vec<String>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        title: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        description: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "i32", range(min = 0))]
+        min_length: Option<u32>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "i32", range(min = 0))]
+        max_length: Option<u32>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Pattern")]
+        pattern: Option<Pattern>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Format")]
+        format: Option<Format>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Pattern {
+    #[serde(rename = "\\S")]
+    NonSpace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Format {
+    Uuid,
+    DateTime,
+    Date,
+    Time,
+    Email,
+    Uri,
+}
+
+/// A finite number. An integer up to 2^53 has the JSON text that JavaScript writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Number(f64);
+
+impl Eq for Number {}
+
+impl Number {
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl JsonSchema for Number {
+    fn schema_name() -> Cow<'static, str> {
+        "Number".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type":"number"})
+    }
+}
+
+impl Serialize for Number {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.fract() == 0.0 && self.0.abs() <= 9_007_199_254_740_992.0 {
+            serializer.serialize_i64(self.0 as i64)
+        } else {
+            serializer.serialize_f64(self.0)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Number {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let number = f64::deserialize(deserializer)?;
+        if !number.is_finite() {
+            return Err(D::Error::custom("a number must be finite"));
+        }
+        Ok(Self(number))
+    }
+}
+
+impl FieldType {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Boolean { values, .. } => values.as_ref().is_none_or(|v| !v.is_empty()),
+            Self::Integer {
+                values,
+                multiple_of,
+                ..
+            } => {
+                values
+                    .as_ref()
+                    .is_none_or(|v| !v.is_empty() && v.iter().all(|n| n.0.fract() == 0.0))
+                    && multiple_of.is_none_or(|n| n.0 > 0.0)
+            }
+            Self::Number {
+                values,
+                multiple_of,
+                ..
+            } => {
+                values.as_ref().is_none_or(|v| !v.is_empty())
+                    && multiple_of.is_none_or(|n| n.0 > 0.0)
+            }
+            Self::String {
+                values,
+                min_length,
+                max_length,
+                ..
+            } => {
+                values.as_ref().is_none_or(|v| !v.is_empty())
+                    && [min_length, max_length]
+                        .iter()
+                        .all(|n| n.is_none_or(|n| i32::try_from(n).is_ok()))
+            }
+        }
+    }
+
+    pub fn without_annotations(&self) -> Self {
+        let mut bare = self.clone();
+        let (Self::Boolean {
+            title, description, ..
+        }
+        | Self::Integer {
+            title, description, ..
+        }
+        | Self::Number {
+            title, description, ..
+        }
+        | Self::String {
+            title, description, ..
+        }) = &mut bare;
+        *title = None;
+        *description = None;
+        bare
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -228,37 +508,40 @@ pub enum NullType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum NullableField {
-    ValueFirst(FieldType, NullType),
-    NullFirst(NullType, FieldType),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Field {
     Value(FieldType),
     Nullable {
         #[serde(rename = "anyOf")]
-        any_of: NullableField,
+        any_of: (FieldType, NullType),
     },
 }
 
 impl Field {
-    fn valid(&self) -> bool {
-        let kind = match self {
-            Self::Value(kind)
-            | Self::Nullable {
-                any_of: NullableField::ValueFirst(kind, _) | NullableField::NullFirst(_, kind),
-            } => kind,
-        };
-        !matches!(kind, FieldType::String { min_length: Some(length), .. } if *length < 0)
+    pub fn kind(&self) -> &FieldType {
+        match self {
+            Self::Value(kind) | Self::Nullable { any_of: (kind, _) } => kind,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectSchema {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    pub description: Option<String>,
     #[serde(rename = "type")]
     pub kind: ObjectType,
     pub properties: BTreeMap<String, Field>,
@@ -285,7 +568,7 @@ impl Definition {
             && schema
                 .properties
                 .iter()
-                .all(|(name, field)| identifier(name) && field.valid())
+                .all(|(name, field)| identifier(name) && field.kind().valid())
             && schema.required.len() <= MAX_COLUMNS
             && unique(schema.required.iter())
             && schema

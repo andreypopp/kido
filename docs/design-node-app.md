@@ -653,8 +653,9 @@ commit means the broker owns any remaining cleanup. A `cancel_ack`
 alone does not give that guarantee.
 
 For a valid scoped `execute` on an authenticated connection, a broker
-reply of `invalid` means that storage rejected the statement and closed
-the transaction. The socket records that fact only for the matching
+reply of `invalid` or `conflict` means that storage rejected the
+statement and closed the transaction. The socket records that kind only
+for the matching
 owned root. It can then finish rollback locally and preserve the original
 SQL error. A local validation error or a generic `refused` reply does
 not prove that storage closed the transaction. If a commit is refused
@@ -1799,6 +1800,18 @@ shutdown it removes only the socket that it bound. The supervisor must
 call `Tools::stop` with the same grant on every exit path, before it
 releases the lock.
 
+The broker cannot always reach that step. When a pane is deleted,
+`ko-pane` sends `SIGKILL` to the process group as soon as its leader has
+exited after the `SIGHUP`. If the leader is a shell script that started
+the dashboard, the broker gets only a few milliseconds. The storage child
+has its own group and holds the session lock, so it survives and removes
+the socket when its run ends (`remove_abandoned` in
+`ko_app_broker/src/tools/socket.rs`). The end of its link does not prove
+that the broker is dead. Thus it removes the socket only after a
+connection is refused, and waits at most one second for that. If the
+storage child is killed too, the socket stays until the next dashboard
+of that session.
+
 The supervisor uses one poll for the observer, the dashboard host,
 the listener and its peers, the proof commands and the storage child.
 It services them even while it waits for an app launch. It must drain
@@ -1953,9 +1966,10 @@ can process a storage acknowledgment while the observer has a partial
 record. It must not write to a client until it has a fresh lease. The
 broker stops if it cannot confirm that storage closed a transaction.
 
-For an authenticated client with valid request IDs, an `invalid` reply
-to a well-formed transactional `execute` means that storage rejected
-the statement and closed the transaction. Preserve this error. A local
+For an authenticated client with valid request IDs, an `invalid` or
+`conflict` reply to a well-formed transactional `execute` means that
+storage rejected the statement and closed the transaction. Preserve
+this error. A local
 validation error or a `refused` reply to a later rollback does not by
 itself prove that the transaction closed.
 
@@ -2105,10 +2119,25 @@ its checks and its catalog entry is one transaction.
 closed object schemas. On open and before service SQL, storage checks
 the owner and compares the physical schema with the objects it would
 create from the stored definitions. The name of a table alone never
-grants access. Column constraints check UTF-8, UUIDs and timestamps
-without replacing the text. SQLite applies these constraints on writes
-and checks the stored rows during the integrity check at open. The
-exact stored text identifies a row. A declared `INT`
+grants access.
+
+A column constraint is a SQLite `CHECK` clause.
+`ko_app_broker/src/storage/sql/check.rs` makes it from the field type.
+A plain boolean, integer, number or string gets a fixed SQL expression.
+Each keyword other than `title` and `description` calls the function
+`koapp_valid`, and the canonical field type is a JSON argument of that
+call in the DDL. The function accepts the same values as pi-schema.
+NULL passes; `NOT NULL` is a separate property of the column. SQLite
+applies the constraints on writes and checks the stored rows during the
+integrity check at open. It does not replace the text. Each constraint
+has the name `service.table.field`, so that the SQLite error names the
+column.
+
+The DDL does not contain annotations. A repeated `define` that differs
+only in `title` or `description` updates the stored definition. Any
+other difference is a conflict.
+
+The exact stored text identifies a row. A declared `INT`
 column is a boolean. A declared `INTEGER` column holds a signed
 integer from -9007199254740991 to 9007199254740991, the exact range of
 a JavaScript number. This distinction keeps the SQLite row ID and

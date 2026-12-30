@@ -1031,3 +1031,36 @@ fn cleanup_does_not_remove_other_files_or_replacements() {
     fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(bind().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
 }
+
+#[test]
+fn only_a_socket_without_a_listener_is_abandoned() {
+    let dir = Scratch::new();
+    let path = dir.0.join("node.sock");
+    let held = lock(&dir.0, "node");
+    let remove = |limit| remove_abandoned(&path, &held.metadata().unwrap(), limit);
+    let short = Duration::from_millis(50);
+    remove(short).unwrap();
+
+    let live = Socket::bind_session(&dir.0, "node", &held.metadata().unwrap()).unwrap();
+    assert_eq!(remove(short).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    assert!(path.exists());
+    drop(live);
+
+    // The broker's listener can close after its link to the storage process.
+    let dying = UnixListener::bind(&path).unwrap();
+    std::thread::scope(|scope| {
+        let removal = scope.spawn(|| remove(Duration::from_secs(5)));
+        drop(dying.accept().unwrap());
+        drop(dying);
+        removal.join().unwrap().unwrap();
+    });
+    assert!(!path.exists());
+
+    drop(UnixListener::bind(&path).unwrap());
+    let other = lock(&dir.0, "other");
+    let refused = remove_abandoned(&path, &other.metadata().unwrap(), short);
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert!(path.exists());
+    remove(short).unwrap();
+    assert!(!path.exists());
+}

@@ -148,7 +148,7 @@ export async function main() {
           throw error;
         }
       }, options), error => error === statementError
-        && typeof error === "object" && error !== null && "kind" in error && error.kind === "invalid");
+        && typeof error === "object" && error !== null && "kind" in error && error.kind === "conflict");
       assert.ok(scheduledEventId);
       stage = "sql_rollback";
       const finalEvents = (await planner.execute(eventQuery, [], options)).rows;
@@ -162,7 +162,7 @@ export async function main() {
         committed: { todoId: added.id, eventId: event.id, title: event.title, dueTo: added.dueTo,
           startsAt: event.startsAt, todoCreatedBy: added.createdBy, eventCreatedBy: event.createdBy,
           plannerId: planner.identity.id, todoServiceId: todoService.id, done: true, undatedEventId: undated.eventId },
-        sqlRollback: { kind: "invalid", scheduledEventId, todos: finalTodos.length, events: finalEvents.length },
+        sqlRollback: { kind: "conflict", scheduledEventId, todos: finalTodos.length, events: finalEvents.length },
       } as const;
     };
 
