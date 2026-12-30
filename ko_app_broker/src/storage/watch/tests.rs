@@ -1988,7 +1988,6 @@ fn table_and_new_functions_use_the_sqlite_plan() {
         r#"SELECT id, row_number() OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, random() AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, datetime('now') AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, changes() AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, sqrt(length(id)) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT median(length(id)) AS r FROM "sales.customer""#,
     ] {

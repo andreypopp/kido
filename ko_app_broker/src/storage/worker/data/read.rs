@@ -12,7 +12,7 @@ use std::time::Duration;
 use ko_sys::event::Wake;
 
 use ko_wire::protocol::tools::{Service, data::Operation};
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, Transaction};
 use uuid::Uuid;
 
 use super::child::Work;
@@ -173,8 +173,7 @@ pub(in crate::storage::worker) fn run(
     db: &mut Connection,
     cancel: &Cancel,
     (files, database): (&Files, Uuid),
-    // `run_statement` of `sql/query.rs` calls it after `prepare`, when its owner adds that.
-    _only_reads: &dyn Fn(),
+    only_reads: &dyn Fn(),
     work: Work,
 ) -> Read {
     let Work::Job {
@@ -186,7 +185,15 @@ pub(in crate::storage::worker) fn run(
     else {
         return Read::Fatal(invalid());
     };
-    match query(db, cancel, (files, database), sequence, &actor, &op) {
+    match query(
+        db,
+        cancel,
+        (files, database),
+        only_reads,
+        sequence,
+        &actor,
+        &op,
+    ) {
         Ok(Some(output)) => Read::Rows(output),
         Ok(None) => Read::Writes(Work::Job {
             sequence,
@@ -207,6 +214,7 @@ fn query(
     db: &mut Connection,
     cancel: &Cancel,
     (files, database): (&Files, Uuid),
+    only_reads: &dyn Fn(),
     sequence: NonZeroU64,
     actor: &Service,
     op: &Operation,
@@ -220,28 +228,21 @@ fn query(
     let tx = db.transaction().map_err(job::storage)?;
     let outcome = cancel::run(&tx, cancel, || {
         job::verify(&tx, database, Some(actor))?;
-        match op {
-            Operation::Execute { statement } => {
-                let statement = sql::Statement::try_from(statement.clone())
-                    .map_err(|_| Rejection::Job(Failure::Invalid))?;
-                match sql::execute_checked(&tx, &statement, sql::Mode::Execute) {
-                    Ok(rows) => job::executed(vec![rows]).map(Some),
-                    Err(error) => writes(error),
-                }
-            }
-            Operation::ExecuteBatch { statements } => {
-                let statements = statements
-                    .iter()
-                    .cloned()
-                    .map(sql::Statement::try_from)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| Rejection::Job(Failure::Invalid))?;
-                match sql::execute_batch_checked(&tx, &statements) {
-                    Ok(rows) => job::batch(rows).map(Some),
-                    Err(error) => writes(error),
-                }
-            }
-            _ => Err(Rejection::Fatal(invalid())),
+        let (statements, batch) = match op {
+            Operation::Execute { statement } => (std::slice::from_ref(statement), false),
+            Operation::ExecuteBatch { statements } => (statements.as_slice(), true),
+            _ => return Err(Rejection::Fatal(invalid())),
+        };
+        let statements = statements
+            .iter()
+            .cloned()
+            .map(sql::Statement::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Rejection::Job(Failure::Invalid))?;
+        match read_only(&tx, &statements, batch, only_reads) {
+            Ok(rows) if batch => job::batch(rows).map(Some),
+            Ok(rows) => job::executed(rows).map(Some),
+            Err(error) => writes(error),
         }
     })
     .map_err(job::storage)?;
@@ -255,6 +256,30 @@ fn query(
         Some(outcome) => job::encode(sequence, outcome).map(Some),
         None => Ok(None),
     }
+}
+
+/// Runs the statements of a job while they only read. It calls `only_reads` when it knows
+/// that each of them does, before the last one runs. The first one that writes ends the
+/// job before its first step.
+fn read_only(
+    tx: &Transaction<'_>,
+    statements: &[sql::Statement],
+    batch: bool,
+    only_reads: &dyn Fn(),
+) -> Result<Vec<sql::QueryResult>, sql::QueryError> {
+    let mut unknown = statements.len();
+    let query = sql::QueryContext::new(tx).map_err(sql::QueryError::Storage)?;
+    query.run_prepared(statements, batch, &mut |readonly| {
+        if !readonly {
+            let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY);
+            return Err(rusqlite::Error::SqliteFailure(code, None));
+        }
+        unknown = unknown.saturating_sub(1);
+        if unknown == 0 {
+            only_reads();
+        }
+        Ok(())
+    })
 }
 
 fn writes<T>(error: sql::QueryError) -> Result<Option<T>, Rejection> {

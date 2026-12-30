@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use rusqlite::{
@@ -357,12 +357,49 @@ fn function_allowed(name: &str) -> bool {
     class(name) != Class::Refused
 }
 
-fn authorize(
-    db: &Connection,
+/// Which of `changes()`, `total_changes()` and `last_insert_rowid()` a statement can call.
+/// They are values of one connection, which other apps also use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counters {
+    /// A single `execute` and a watch.
+    Refused,
+    /// A batch or a transaction, with whether a statement before this one wrote.
+    Work { written: bool },
+}
+
+impl Counters {
+    /// The text of the refusal of a call of `name`.
+    fn refusal(self, name: &str) -> Option<&'static str> {
+        macro_rules! after_a_write {
+            ($name:literal) => {
+                concat!(
+                    $name,
+                    "() works only after a write in the same executeBatch() or transact(); ",
+                    "use RETURNING or transact()"
+                )
+            };
+        }
+        let written = self == Self::Work { written: true };
+        match name.to_ascii_lowercase().as_str() {
+            "changes" => (!written).then_some(after_a_write!("changes")),
+            "last_insert_rowid" => (!written).then_some(after_a_write!("last_insert_rowid")),
+            "total_changes" => (self == Self::Refused).then_some(concat!(
+                "total_changes() works only in the same executeBatch() or transact(); ",
+                "use RETURNING or transact()"
+            )),
+            _ => None,
+        }
+    }
+}
+
+fn authorize<'db>(
+    db: &'db Connection,
     mode: Mode,
     policy: Arc<Policy>,
     sources: Arc<Mutex<Reads>>,
-) -> rusqlite::Result<Authorized<'_>> {
+    counters: Counters,
+    refused: Arc<OnceLock<&'static str>>,
+) -> rusqlite::Result<Authorized<'db>> {
     db.authorizer(Some(move |ctx: AuthContext<'_>| {
         use AuthAction::*;
         let database = ctx.database_name;
@@ -392,7 +429,14 @@ fn authorize(
         } else {
             match ctx.action {
                 Select | Recursive => true,
-                Function { function_name } => function_allowed(function_name),
+                Function { function_name } => match counters.refusal(function_name) {
+                    Some(text) => {
+                        // The first refusal ends the statement.
+                        let _ = refused.set(text);
+                        false
+                    }
+                    None => function_allowed(function_name),
+                },
                 Read {
                     table_name,
                     column_name,
@@ -781,6 +825,11 @@ fn denied() -> rusqlite::Error {
     )
 }
 
+/// The refusal of a counter function says more than "not authorized".
+fn explained(error: rusqlite::Error, refused: &OnceLock<&'static str>) -> rusqlite::Error {
+    refused.get().map_or(error, |text| function_error(text))
+}
+
 impl Policy {
     fn private(&self, name: &str) -> bool {
         !self.tables.contains_key(name)
@@ -843,6 +892,7 @@ fn run_statement(
     statement: &Statement,
     mode: Mode,
     bytes: &mut usize,
+    prepared: impl FnOnce(bool) -> rusqlite::Result<()>,
     check: impl FnOnce() -> rusqlite::Result<BTreeSet<String>>,
 ) -> rusqlite::Result<QueryResult> {
     let mut batch = Batch::new(tx, &statement.sql);
@@ -855,6 +905,7 @@ fn run_statement(
     {
         return Err(function_error("invalid SQL statement"));
     }
+    prepared(stmt.readonly())?;
     bind(&mut stmt, &statement.params)?;
     if stmt.column_count() > MAX_COLUMNS {
         return Err(function_error("SQL column limit exceeded"));
@@ -1058,11 +1109,14 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             .and_then(|names| names.map(|names| self.policy.joined(names)).transpose())
             .map_err(QueryError::Statement)?;
         let reads = Arc::default();
+        let refused = Arc::<OnceLock<&'static str>>::default();
         let guard = authorize(
             self.tx,
             Mode::Watch,
             self.policy.clone(),
             Arc::clone(&reads),
+            Counters::Refused,
+            Arc::clone(&refused),
         )
         .map_err(QueryError::Storage)?;
         let opened = self
@@ -1071,7 +1125,9 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             .map(drop)
             .and_then(|()| self.opened(&statement.sql, Some(&statement.params)));
         drop(guard);
-        let opened = opened.map_err(QueryError::Statement)?;
+        let opened = opened
+            .map_err(|error| explained(error, &refused))
+            .map_err(QueryError::Statement)?;
         let reads = recorded(reads)?;
         // A join with USING reads columns, and a program can open tables, without a READ.
         let complete = joined.is_none() && opened.iter().all(|table| reads.contains_key(table));
@@ -1084,19 +1140,101 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         mode: Mode,
         bytes: &mut usize,
     ) -> Result<QueryResult, QueryError> {
+        self.run_one(statement, mode, bytes, Counters::Refused, |_| Ok(()))
+    }
+
+    /// A statement of a transaction. `written` says whether a statement before it wrote.
+    pub(super) fn run_in_transaction(
+        &self,
+        statement: &Statement,
+        bytes: &mut usize,
+        written: &mut bool,
+    ) -> Result<QueryResult, QueryError> {
+        let counters = Counters::Work { written: *written };
+        let mut writes = false;
+        let result = self.run_one(statement, Mode::Execute, bytes, counters, |readonly| {
+            writes = !readonly;
+            Ok(())
+        })?;
+        *written |= writes;
+        Ok(result)
+    }
+
+    /// The statements of one `execute`, or of one batch. It calls `prepared` for each
+    /// statement before its first step, with whether the statement only reads. An error
+    /// of `prepared` ends the work.
+    pub(in crate::storage) fn run_prepared(
+        &self,
+        statements: &[Statement],
+        batch: bool,
+        prepared: &mut dyn FnMut(bool) -> rusqlite::Result<()>,
+    ) -> Result<Vec<QueryResult>, QueryError> {
+        let mut bytes = if batch {
+            batch_budget(statements)?
+        } else {
+            for statement in statements {
+                input(statement).map_err(QueryError::Statement)?;
+            }
+            MAX_BYTES
+        };
+        self.run_all(statements, batch, &mut bytes, prepared)
+    }
+
+    fn run_all(
+        &self,
+        statements: &[Statement],
+        batch: bool,
+        bytes: &mut usize,
+        prepared: &mut dyn FnMut(bool) -> rusqlite::Result<()>,
+    ) -> Result<Vec<QueryResult>, QueryError> {
+        let mut written = false;
+        statements
+            .iter()
+            .map(|statement| {
+                let counters = if batch {
+                    Counters::Work { written }
+                } else {
+                    Counters::Refused
+                };
+                self.run_one(statement, Mode::Execute, bytes, counters, |readonly| {
+                    written |= !readonly;
+                    prepared(readonly)
+                })
+            })
+            .collect()
+    }
+
+    fn run_one(
+        &self,
+        statement: &Statement,
+        mode: Mode,
+        bytes: &mut usize,
+        counters: Counters,
+        prepared: impl FnOnce(bool) -> rusqlite::Result<()>,
+    ) -> Result<QueryResult, QueryError> {
         let joined = preflight(&statement.sql, &self.policy.capture)
             .and_then(|names| names.map_or(Ok(Vec::new()), |names| self.policy.joined(names)))
             .map_err(QueryError::Statement)?;
         let sources = Arc::default();
-        let guard = authorize(self.tx, mode, self.policy.clone(), Arc::clone(&sources))
-            .map_err(QueryError::Storage)?;
-        let result = run_statement(self.tx, statement, mode, bytes, || {
+        let refused = Arc::<OnceLock<&'static str>>::default();
+        let guard = authorize(
+            self.tx,
+            mode,
+            self.policy.clone(),
+            Arc::clone(&sources),
+            counters,
+            Arc::clone(&refused),
+        )
+        .map_err(QueryError::Storage)?;
+        let result = run_statement(self.tx, statement, mode, bytes, prepared, || {
             self.opened(&statement.sql, Some(&statement.params))
         });
         drop(guard);
         let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
         sources.extend(joined);
-        let mut result = result.map_err(QueryError::Statement)?;
+        let mut result = result
+            .map_err(|error| explained(error, &refused))
+            .map_err(QueryError::Statement)?;
         sources.append(&mut result.sources);
         for source in &sources {
             charge(
@@ -1141,7 +1279,14 @@ impl QueryContext<'_, '_> {
             Projection::Probe => "WHERE \"id\" = ?1",
         };
         let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-        let _guard = authorize(self.tx, Mode::Watch, self.policy.clone(), Arc::default())?;
+        let _guard = authorize(
+            self.tx,
+            Mode::Watch,
+            self.policy.clone(),
+            Arc::default(),
+            Counters::Refused,
+            Arc::default(),
+        )?;
         let mut statements = Vec::new();
         for source in sources {
             let Some(source) = source else {
@@ -1210,10 +1355,7 @@ impl QueryContext<'_, '_> {
         statements: &[Statement],
         bytes: &mut usize,
     ) -> Result<Vec<QueryResult>, QueryError> {
-        statements
-            .iter()
-            .map(|statement| self.run(statement, Mode::Execute, bytes))
-            .collect()
+        self.run_all(statements, true, bytes, &mut |_| Ok(()))
     }
 }
 

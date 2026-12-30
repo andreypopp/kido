@@ -1535,6 +1535,140 @@ mod tests {
     }
 
     #[test]
+    fn the_first_run_of_a_long_read_holds_back_nothing_on_its_connection() {
+        let mut worker = Worker::open();
+        let long = worker.run(1, counting("unknown", i64::MAX));
+        super::super::probe::wait(&counting_sql("unknown"));
+        let short = worker.run(1, statement(ITEMS));
+        assert_eq!(rows_of(worker.result(short)), 0);
+        let write = worker.run(1, insert(1));
+        assert!(worker.result(write).is_ok());
+        let batched = worker.run(1, batch(&[ITEMS, ITEMS]));
+        assert!(worker.result(batched).is_ok());
+        worker.send(&Request::Cancel { target: long });
+        assert_eq!(worker.result(long), Err(Failure::Cancelled));
+        worker.close();
+    }
+
+    #[test]
+    fn a_failed_unknown_statement_releases_the_requests_behind_it() {
+        let mut worker = Worker::open();
+        // The first one fails in the prepare. The check of the tables refuses the second
+        // one, after the report that it only reads.
+        for failing in [
+            r#"SELECT nope FROM "example.item""#,
+            "SELECT 'koapp_private' FROM json_each('[]')",
+        ] {
+            let failed = worker.run(1, statement(failing));
+            let read = worker.run(1, statement(ITEMS));
+            let write = worker.run(1, batch(&[ITEMS, "DELETE FROM \"example.item\""]));
+            let replies = worker.replies(3);
+            assert!(replies[&failed].is_err(), "{failing}");
+            assert!(
+                replies[&read].is_ok() && replies[&write].is_ok(),
+                "{failing}"
+            );
+        }
+        worker.close();
+    }
+
+    /// What the three functions of the connection give between the writes of a batch.
+    fn counted(table: &str) -> Vec<String> {
+        const COUNTERS: &str = "SELECT CAST(changes() AS TEXT) AS c, \
+            CAST(last_insert_rowid() AS TEXT) AS r, CAST(total_changes() AS TEXT) AS t";
+        let row = |n: u32| format!("INSERT INTO {table} VALUES ('{}')", id_of(n));
+        vec![
+            row(1),
+            COUNTERS.to_owned(),
+            row(2),
+            row(3),
+            format!("UPDATE {table} SET id = id WHERE id = 'none'"),
+            COUNTERS.to_owned(),
+            format!("SELECT id FROM {table}"),
+            format!("DELETE FROM {table} WHERE id <> '{}'", id_of(1)),
+            COUNTERS.to_owned(),
+        ]
+    }
+
+    #[test]
+    fn a_batch_counts_like_a_plain_connection_with_and_without_a_watch() {
+        let plain = rusqlite::Connection::open_in_memory().unwrap();
+        plain
+            .execute_batch("CREATE TABLE item (id TEXT PRIMARY KEY)")
+            .unwrap();
+        let mut expected = Vec::new();
+        for sql in counted("item") {
+            let mut prepared = plain.prepare(&sql).unwrap();
+            if prepared.column_count() == 3 {
+                let row = |row: &rusqlite::Row<'_>| {
+                    let number = |at| row.get::<_, String>(at).map(|n| n.parse::<i64>().unwrap());
+                    Ok([number(0)?, number(1)?, number(2)?])
+                };
+                expected.push(prepared.query_row([], row).unwrap());
+            } else {
+                let mut rows = prepared.raw_query();
+                while rows.next().unwrap().is_some() {}
+            }
+        }
+        for watched in [false, true] {
+            let mut worker = Worker::open();
+            if watched {
+                worker.watch(9);
+            }
+            let sql = counted(r#""example.item""#);
+            let sql: Vec<_> = sql.iter().map(String::as_str).collect();
+            let job = worker.run(1, batch(&sql));
+            let outcome = worker.result(job);
+            let Ok(Outcome::Batch { results }) = outcome else {
+                panic!("{outcome:?}")
+            };
+            let found: Vec<[i64; 3]> = results
+                .iter()
+                .filter(|result| result.columns.len() == 3)
+                .map(|result| {
+                    std::array::from_fn(|at| match &result.rows[0].0[at] {
+                        Cell::Text { value } => value.parse().unwrap(),
+                        cell => panic!("{cell:?}"),
+                    })
+                })
+                .collect();
+            // total_changes() counts from the start of the connection.
+            let difference = |all: &[[i64; 3]]| -> Vec<[i64; 3]> {
+                all.iter()
+                    .map(|[c, r, t]| [*c, *r, t.saturating_sub(all[0][2])])
+                    .collect()
+            };
+            assert_eq!(
+                difference(&found),
+                difference(&expected),
+                "watch: {watched}"
+            );
+            worker.close();
+        }
+    }
+
+    #[test]
+    fn counters_outside_their_scope_are_refused_wherever_the_job_runs() {
+        let mut worker = Worker::open();
+        for single in ["changes", "total_changes", "last_insert_rowid"] {
+            let job = worker.run(1, statement(&format!("SELECT {single}()")));
+            assert!(worker.result(job).is_err(), "{single}");
+        }
+        // Before a write, on a reader and then on the storage thread.
+        let write = format!(r#"INSERT INTO "example.item" VALUES ('{}')"#, id_of(1));
+        let job = worker.run(1, batch(&["SELECT changes()", &write]));
+        assert!(worker.result(job).is_err());
+        assert_eq!(worker.rows(), 0);
+        let job = worker.run(1, statement(&write));
+        assert!(worker.result(job).is_ok());
+        let job = worker.run(1, batch(&["SELECT last_insert_rowid()", &write]));
+        assert!(worker.result(job).is_err());
+        let job = worker.run(1, batch(&["SELECT total_changes()"]));
+        assert!(worker.result(job).is_ok());
+        worker.close();
+    }
+
+    #[test]
     fn writes_with_reads_beside_them_keep_the_wal_small() {
         let project = Project::new();
         let limits = checkpoint::Limits {
@@ -1589,24 +1723,73 @@ mod tests {
         worker.close();
     }
 
+    /// Runs `test` of this module alone in a new process of the test program.
+    fn alone(test: &str) {
+        let program = std::env::current_exe().unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let mut command = std::process::Command::new(program);
+        command
+            .args([&format!("{module}::{test}"), "--exact", "--nocapture"])
+            .env(ALONE, test);
+        let (done, output) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(command.output()));
+        let output = output
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+    }
+
+    const ALONE: &str = "KOAPP_TEST_ALONE";
+
+    fn descriptors() -> usize {
+        std::fs::read_dir("/dev/fd").unwrap().count()
+    }
+
     #[test]
-    fn no_read_thread_or_connection_is_left_after_close() {
-        let mut worker = Worker::open();
-        worker.learn("left");
-        let jobs: Vec<_> = (1..=8)
-            .map(|peer| worker.run(peer, counting("left", 10_000)))
-            .collect();
-        worker.replies(jobs.len());
-        let state = worker.project.state();
-        assert!(super::super::read::injected::holds_files(&state));
-        write(&worker.control, &worker::Request::Close {});
-        // A read connection that is still open would make the close of the database fail.
-        assert_eq!(
-            read::<worker::Reply>(&mut worker.control),
-            worker::Reply::Closed {}
-        );
-        worker.thread.take().unwrap().join().unwrap().unwrap();
-        assert!(!super::super::read::injected::holds_files(&state));
+    fn no_read_thread_connection_or_descriptor_is_left_after_close() {
+        const NAME: &str = "no_read_thread_connection_or_descriptor_is_left_after_close";
+        // Other tests of this process open and close descriptors at any time.
+        if std::env::var(ALONE).as_deref() != Ok(NAME) {
+            return alone(NAME);
+        }
+        let run = || {
+            let project = Project::new();
+            let state = project.state();
+            let before = descriptors();
+            let mut worker = Worker::start(project);
+            worker.learn("left");
+            let jobs: Vec<_> = (1..=8)
+                .map(|peer| worker.run(peer, counting("left", 10_000)))
+                .collect();
+            worker.replies(jobs.len());
+            assert!(super::super::read::injected::holds_files(&state));
+            assert!(descriptors() > before);
+            write(&worker.control, &worker::Request::Close {});
+            // A read connection that is still open would make the close of the database fail.
+            assert_eq!(
+                read::<worker::Reply>(&mut worker.control),
+                worker::Reply::Closed {}
+            );
+            worker.thread.take().unwrap().join().unwrap().unwrap();
+            assert!(!super::super::read::injected::holds_files(&state));
+            let Worker {
+                project,
+                control,
+                data,
+                ..
+            } = worker;
+            drop((control, data));
+            let after = descriptors();
+            drop(project);
+            (before, after)
+        };
+        // The first run opens what the process keeps.
+        run();
+        let (before, after) = run();
+        assert_eq!(after, before);
     }
 
     #[test]
