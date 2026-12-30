@@ -551,9 +551,10 @@ authentication. Check both the name and the permanent ID in the
 authentication reply. Send metadata only when the caller supplied it.
 An empty string and an absent field have different meanings.
 
-The caller must call `ready()` explicitly. A service list keeps one
-entry per connection and the UTC timestamp from the broker. The service
-signal reports the end of the connection. The signal that a caller
+The caller must call `ready()` explicitly. Both `ready()` and
+`listServices()` accept an optional `{ signal }`. A service list keeps
+one entry per connection and the UTC timestamp from the broker. The
+service signal reports the end of the connection. The signal that a caller
 supplies to an operation applies only to that operation. The host's
 scope covers the whole connection, including startup ("Dashboard
 service modules"). Register cleanup before opening a socket. Closing
@@ -561,18 +562,46 @@ a socket can cancel a caller's wait while credential publication is
 still in progress. Cleanup waits for both the socket and the pending
 credential work before the host can start a replacement.
 
-`webview/app/tools/socket.ts` permits one request at a time. It does
-not queue a second request. The handshake deadline includes the time
-to connect. Each request deadline includes the write and the complete
-reply. An idle authenticated connection has no deadline. The client
-checks the reply type and request ID. It does not show the broker's
-error text, which could contain private data.
+`webview/app/tools/socket.ts` keeps the handshake, enrollment and
+authentication in sequence. The handshake deadline includes the time
+to connect. After authentication, calls to `ready()` and
+`listServices()` can overlap on one connection. The client accepts
+at most 32 operations, including calls that wait for space to write.
+It reserves space for one cancellation per operation. A full client
+refuses another operation without closing the connection.
 
-Cancellation before dispatch leaves the connection usable. Once the
-client has sent a request, cancellation closes the connection. The
-protocol has no cancel message. A late reply must not become the reply
-to a different request. Unexpected input, invalid frames, end of stream
-and timeouts also end the connection. There is no automatic reconnect.
+The writer assigns increasing request IDs in transmission order.
+The reader matches each reply by ID and expected type. It can receive
+parts of a frame or several frames in one read. The request must have
+been sent before the first part of its reply. Replies can arrive out
+of order. An error for one operation does not reject another. For
+example, the broker refuses a second `ready()` but still processes a
+list on the same connection. The client does not show the broker's
+error text, which can contain private data.
+
+Cancellation before the first write sends nothing. After dispatch,
+the client sends a separate `cancel` request for the original ID. It
+keeps the operation's slot until it receives both the original reply
+and `cancel_ack`, in either order. The acknowledgement does not mean
+that the operation had no effect.
+
+For `listServices()`, cancellation rejects the call immediately. The
+client still checks the late reply and discards the rows. For
+`ready()`, the original reply decides the result. If the broker has
+made the service ready, the call succeeds even after cancellation.
+Only a `cancelled` reply confirms cancellation after dispatch. If the
+connection ends before the result is known, `ready()` rejects with
+an error whose `kind` is `unknown_outcome`. A missing acknowledgement
+cannot change a known result.
+
+The welcome has five seconds. Each operation has ten seconds,
+including the wait to write and the time to read its reply. A
+cancellation has its own deadline and does not extend the original
+one. Expiry before dispatch removes only that call. Before each
+write, the client checks the deadlines of all dispatched calls.
+Expiry after dispatch, a malformed frame or an unexpected reply ends
+that connection. An idle authenticated connection has no deadline. The
+client does not retry a request or reconnect.
 
 ## Local service credentials
 

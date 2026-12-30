@@ -1,3 +1,4 @@
+export const MAX_REQUEST_ID = 0xffff_ffff;
 export const PRE_AUTH_BYTES = 65_536;
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 export type FrameLimit = "pre_auth" | "established";
@@ -59,13 +60,14 @@ const pane = koId(/^pane_(0|[1-9][0-9]{0,19})$/);
 const uuid = pattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const capability = pattern(/^[0-9a-f]{64}$/);
 const id: Check<number> = (value): value is number => typeof value === "number"
-  && Number.isInteger(value) && value >= 1 && value <= 0xffff_ffff;
+  && Number.isInteger(value) && value >= 1 && value <= MAX_REQUEST_ID;
 const name: Check<string> = (value): value is string => typeof value === "string"
   && value.length <= 256 && /^[a-z][a-z0-9_]{0,47}(:[A-Za-z0-9._-]+)?$/.test(value);
 const title = text(0, 256);
 const description = text(0, 4096);
 const message = text(1, 1024);
-const kind = literal("invalid", "refused", "credential", "conflict", "busy", "unavailable", "internal");
+const kind = literal("invalid", "refused", "credential", "conflict", "busy", "unavailable", "internal",
+  "cancelled", "unknown_outcome");
 const service = record({ id: uuid, name });
 const credential = record({ service, secret: capability });
 export { instance as isInstance, session as isSession, uuid as isUuid, name as isServiceName, capability as isSecret, service as isService, credential as isCredential };
@@ -105,12 +107,14 @@ const checks = {
     record({ type: literal("auth"), id, credential }, { title, description }),
     record({ type: literal("ready"), id }),
     record({ type: literal("list_services"), id }),
+    record({ type: literal("cancel"), id, target: id }),
   ),
   reply: oneOf(
     record({ type: literal("enrolled"), id, service }),
     record({ type: literal("authenticated"), id, service }),
     record({ type: literal("ready"), id }),
     record({ type: literal("services"), id, rows: array(serviceRow) }),
+    record({ type: literal("cancel_ack"), id }),
     record({ type: literal("error"), id, kind, message }),
   ),
 };
