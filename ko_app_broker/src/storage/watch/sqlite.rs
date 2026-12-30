@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use rusqlite::Transaction;
 use uuid::Uuid;
 
@@ -27,18 +25,19 @@ impl Sample {
     }
 }
 
-pub(super) fn source_specs(definitions: BTreeMap<String, Definition>) -> Vec<SourceSpec> {
+pub(super) fn source_specs<'a>(
+    definitions: impl Iterator<Item = (&'a str, &'a Definition)>,
+) -> Vec<SourceSpec> {
     definitions
-        .into_iter()
         .filter_map(|(name, definition)| {
-            let schema = definition.schema;
+            let schema = &definition.schema;
             let primary_key = schema.properties.keys().position(|column| column == "id")?;
             let columns = schema
                 .properties
-                .into_iter()
+                .iter()
                 .map(|(name, field)| {
                     let (field, nullable) = match field {
-                        Field::Value(ty) => (ty, !schema.required.contains(&name)),
+                        Field::Value(ty) => (ty, !schema.required.contains(name)),
                         Field::Nullable { any_of } => {
                             let ty = match any_of {
                                 NullableField::ValueFirst(ty, _)
@@ -53,14 +52,14 @@ pub(super) fn source_specs(definitions: BTreeMap<String, Definition>) -> Vec<Sou
                         FieldType::String { .. } => Kind::Text,
                     };
                     ColumnSpec {
-                        name,
+                        name: name.clone(),
                         kind,
                         nullable,
                     }
                 })
                 .collect();
             Some(SourceSpec {
-                name,
+                name: name.to_owned(),
                 columns,
                 primary_key,
             })

@@ -15,6 +15,8 @@ use crate::storage::{Database, configure, function_error, tests::Project};
 
 use crate::storage::tests::sales;
 
+use crate::storage::sql;
+
 const WAIT: Duration = Duration::from_secs(8);
 const CUSTOMER: &[u8] = br#"{"name":"customer","schema":{"type":"object","additionalProperties":false,
     "properties":{"id":{"type":"string","format":"uuid"},"region":{"type":"string"},"name":{"type":"string"}},
@@ -208,21 +210,14 @@ impl Client {
 fn oracle(tx: &Transaction<'_>, query: &Statement, client: &Client) -> rusqlite::Result<()> {
     let result = sql::execute(tx, query, sql::Mode::Watch)?;
     assert_eq!(client.columns, result.columns);
-    let expected = result
-        .rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|value| Cell::try_from(value).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let actual = client
-        .items
-        .iter()
-        .map(|item| item.row.0.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(actual, expected, "{}", query.sql);
+    assert_eq!(client.items.len(), result.rows.len(), "{}", query.sql);
+    for (item, expected) in client.items.iter().zip(&result.rows) {
+        let expected = expected
+            .iter()
+            .map(|value| Cell::try_from(value).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(item.row.0, expected, "{}", query.sql);
+    }
     Ok(())
 }
 
@@ -482,15 +477,15 @@ fn failed_query_and_wrong_database_publish_nothing() {
     let (mut db, service, mut registry) = setup(&project);
     db.store
         .transaction(WAIT, |tx| {
-            assert!(matches!(
-                registry.watch(
-                    tx,
-                    peer(1),
-                    &service,
-                    statement("SELECT * FROM koapp_database", vec![])
-                ),
-                Err(WatchError::Rejected)
-            ));
+            for query in ["SELECT * FROM koapp_database", "SELECT FROM"] {
+                assert!(
+                    matches!(
+                        registry.watch(tx, peer(1), &service, statement(query, vec![])),
+                        Err(WatchError::Rejected)
+                    ),
+                    "{query}"
+                );
+            }
             assert!(!registry.has_watches());
             Ok(())
         })
@@ -520,6 +515,135 @@ fn failed_query_and_wrong_database_publish_nothing() {
     assert!(
         matches!(response, Next::Ready(Outcome::Reset { version, .. }) if version > client.version)
     );
+}
+
+#[test]
+fn interrupted_projection_preserves_subscription() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    let query = statement(r#"SELECT id FROM "sales.customer" ORDER BY id"#, vec![]);
+    let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+    db.store.transaction(WAIT, |tx| {
+        let context = QueryContext::new(tx)?;
+        let sources = sqlite::source_specs(context.definitions());
+        let error = context.with_projections(sources.iter().map(Some), sql::Projection::Scan, |statements| {
+            let stmt = statements.first_mut().unwrap().as_mut().unwrap();
+            tx.progress_handler(1, Some(|| true));
+            let result = stmt.raw_query().next().map(|_| ());
+            tx.progress_handler(0, None::<fn() -> bool>);
+            result
+        }).unwrap_err();
+        assert!(matches!(WatchError::from(error), WatchError::Interrupted));
+        registry.invalidate();
+        let next = registry.next(tx, peer(1), client.watch, Some(client.version)).unwrap();
+        assert!(matches!(next, Next::Ready(Outcome::Reset { version, .. }) if version > client.version));
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn self_join_probes_both_logical_slots() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    let query = statement(
+        r#"SELECT a.id AS lhs, b.id AS rhs FROM "sales.customer" AS a JOIN "sales.customer" AS b ON a.region=b.region ORDER BY a.id,b.id"#,
+        vec![],
+    );
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    publish(
+        &mut db,
+        &mut registry,
+        &[statement(
+            r#"UPDATE "sales.customer" SET region='North' WHERE id=?"#,
+            vec![scalar(&sales::trace::id(1))],
+        )],
+        true,
+    );
+    let next = pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    );
+    assert!(matches!(next, Next::Ready(Outcome::Patch { .. })));
+    client.apply(next);
+    assert_eq!(registry.stats().key_probes, 2);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}
+
+#[test]
+fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let definition = decode(br#"{"name":"flag","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"},"done":{"type":"boolean"}},"required":["id","done"]}}"#).unwrap();
+    db.store
+        .transaction(WAIT, |tx| sql::define(tx, &service, &definition))
+        .unwrap();
+    publish(
+        &mut db,
+        &mut registry,
+        &[statement(
+            r#"INSERT INTO "sales.flag" VALUES (1, '00000000-0000-4000-8000-000000000001')"#,
+            vec![],
+        )],
+        true,
+    );
+    let query = statement(
+        r#"SELECT done, 9223372036854775807 AS wide, -1.5 AS real, NULL AS absent FROM "sales.flag" ORDER BY id"#,
+        vec![],
+    );
+    let mut client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Sqlite
+    );
+    let expected = |done| {
+        decode::<ko_wire::protocol::tools::data::Row>(
+            format!(
+                r#"[
+            {{"type":"bool", "value":{done}}},
+            {{"type":"integer", "value":"9223372036854775807"}},
+            {{"type":"real", "value":"bff8000000000000"}},
+            {{"type":"null"}}
+        ]"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    assert_eq!(client.items.first().unwrap().row, expected(true));
+    publish(
+        &mut db,
+        &mut registry,
+        &[statement(r#"UPDATE "sales.flag" SET done=0"#, vec![])],
+        true,
+    );
+    let next = pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    );
+    assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
+    client.apply(next);
+    assert_eq!(client.items.first().unwrap().row, expected(false));
+    assert_eq!(registry.stats().sqlite_queries, 2);
 }
 
 #[test]

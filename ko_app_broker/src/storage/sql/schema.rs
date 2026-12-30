@@ -111,7 +111,7 @@ pub enum StringFormat {
 #[derive(Debug)]
 pub(super) struct Table {
     owner: Service,
-    definition: Definition,
+    pub(super) definition: Definition,
     schema: BTreeSet<Entry>,
 }
 
