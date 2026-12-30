@@ -1,6 +1,7 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 mod capture;
+mod codec;
 mod query;
 mod schema;
 
@@ -14,6 +15,29 @@ pub use schema::{
 };
 
 use rusqlite::{Transaction, config::DbConfig};
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Rejection {
+    Invalid,
+    Conflict,
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Invalid => "invalid SQL request",
+            Self::Conflict => "SQL request conflicts with stored data",
+        })
+    }
+}
+
+impl std::error::Error for Rejection {}
+
+impl From<Rejection> for rusqlite::Error {
+    fn from(error: Rejection) -> Self {
+        Self::UserFunctionError(Box::new(error))
+    }
+}
 use uuid::Uuid;
 
 use super::{function_error, read_id};
