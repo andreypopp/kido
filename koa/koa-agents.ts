@@ -20,6 +20,7 @@ import { messageDraft } from './extension/entries.ts';
 import { withInvocation, withParent, type Guards } from './koa-native.ts';
 import { allSessions, conversationOf, rootSessionFile, sessionFile, type SessionDirectories } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
+import { dashboardTools, type DashboardAgentTools } from './koa-dashboard-tools.ts';
 import { placeOf, placeText, readPlace, samePlace, writePlace, type Place } from './koa-place.ts';
 import { setWorkTopics, type Small } from './koa-topics.ts';
 import type { AgentView, TopicModels } from './koa-view.ts';
@@ -145,7 +146,7 @@ export type TreeOptions = {
   sessionDirectory: string | undefined; dirs: Dirs;
   namingDeadlineMs?: number;
   name: string | undefined; model: string | undefined; runtime: string | undefined;
-  browser: boolean; pathEditor: boolean; skills: { ko: string; app: string; extension: string };
+  browser: boolean; pathEditor: boolean; tools?: boolean; skills: { ko: string; app: string; extension: string };
   facts: HostFacts;
   reloaded: boolean;                                    // by /reload or /restart, not after a crash
   moveNotice?: { id: string; kind: MoveKind };
@@ -183,6 +184,7 @@ export const missingDirectory = (cwd: string, file: string | undefined): string 
 
 export function createTree(options: TreeOptions): Tree {
   const { kit, facts, dirs, sessionDirectory } = options, { library } = kit;
+  const brokerTools = options.tools && !options.browser ? dashboardTools(facts) : undefined;
   let invocation = options.invocation;
   const notices: Notice[] = [];
   const note = (text: string, level: Notice['level'] = 'warning'): void => { if (!notices.some(known => known.text === text)) notices.push({ text, level }); };
@@ -387,7 +389,7 @@ export function createTree(options: TreeOptions): Tree {
 
   const openAgent = async (agent: Member, store: Store, plan: Opening): Promise<Session> => {
     const { view } = agent, own = store.facts(), { cwd } = own;
-    let session: Session | undefined, cut: string[] = [];
+    let session: Session | undefined, tools: DashboardAgentTools | undefined, cut: string[] = [];
     try {
       Object.assign(agent, { id: own.id, cwd, file: own.file, routing: { type: 'host' }, ready: readiness() });
       if (!agent.parent) {
@@ -450,7 +452,8 @@ export function createTree(options: TreeOptions): Tree {
         routed = [{ name: 'koa.refusal', tools: refusing(cwd, message), hooks: [hook(ToolTask, { beforeTool: (call, api) => ROUTED_TOOLS.includes(call.name) && !existsSync(runDirOf(agent, String(api.taskId))) ? { block: message } : undefined })] }];
         view.hooks.notify(message, 'error');
       }
-      agent.part = agentExtension(agent.host);
+      if (agent.routing.type === 'host') tools = brokerTools?.(own.id);
+      agent.part = agentExtension(agent.host, tools);
       void readContext?.();
       agent.jobs = makeJobs(agent, async command => { if (agent.routing.type === 'refused') throw Error(agent.routing.message); return kit.shellRun(place, command); }, () => settings.getShellCommandPrefix(), activeTools(settings).includes('bash'));
       const here = placeOf(cwd, facts.runtime, plan.runtime);
@@ -493,8 +496,9 @@ export function createTree(options: TreeOptions): Tree {
       // The caller shows the failure of a root, with the rows that its store gave.
       const shown = !agent.parent && !agent.session;
       agent.session = undefined;
+      const closingTools = tools?.close();
       try { if (!shown) view.detach(); }
-      finally { if (session) await session.close('lost').catch(() => {}); else await store.storage.close(background).catch(() => {}); }
+      finally { await Promise.allSettled([closingTools, session ? session.close('lost') : store.storage.close(background)]); }
       throw error;
     }
   };
