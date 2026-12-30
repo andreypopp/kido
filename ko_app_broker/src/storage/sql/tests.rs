@@ -1199,9 +1199,6 @@ fn allows_builtin_functions_and_refuses_private_ones() {
             for call in [
                 "random()",
                 "randomblob(1)",
-                "changes()",
-                "total_changes()",
-                "last_insert_rowid()",
                 "CURRENT_DATE",
                 "CURRENT_TIMESTAMP",
                 "date('now')",
@@ -1211,6 +1208,13 @@ fn allows_builtin_functions_and_refuses_private_ones() {
                 let sql = format!("SELECT typeof({call})");
                 run(&sql, Mode::Execute)?;
                 run(&sql, Mode::Watch)?;
+            }
+            for name in ["changes", "total_changes", "last_insert_rowid"] {
+                for mode in [Mode::Execute, Mode::Watch] {
+                    let error = run(&format!("SELECT {name}()"), mode).unwrap_err();
+                    let text = format!("{name}() works only");
+                    assert!(error.to_string().contains(&text), "{error}");
+                }
             }
             for call in [
                 "load_extension('x')",
@@ -1227,6 +1231,46 @@ fn allows_builtin_functions_and_refuses_private_ones() {
         })
         .unwrap();
     db.close().unwrap();
+}
+
+#[test]
+fn an_interrupted_load_of_the_schema_is_no_failure_of_it() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            let schema = super::SchemaStore::default().transaction();
+            tx.progress_handler(1, Some(|| true))?;
+            let loaded = schema.load(tx);
+            tx.progress_handler(0, None::<fn() -> bool>)?;
+            assert_eq!(
+                loaded.unwrap_err().sqlite_error_code(),
+                Some(rusqlite::ErrorCode::OperationInterrupted)
+            );
+            assert!(!schema.failed());
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+// The check of the opened tables runs EXPLAIN on a reader.
+#[test]
+fn explain_of_a_write_on_a_query_only_connection_changes_nothing() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE t (x); PRAGMA query_only = ON")
+        .unwrap();
+    for sql in [
+        "EXPLAIN INSERT INTO t VALUES (1)",
+        "EXPLAIN DELETE FROM t",
+        "EXPLAIN UPDATE t SET x = 2",
+    ] {
+        let mut statement = db.prepare(sql).unwrap();
+        let mut rows = statement.raw_query();
+        while rows.next().unwrap().is_some() {}
+    }
+    let count = db.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0));
+    assert_eq!(count, Ok(0));
 }
 
 #[test]

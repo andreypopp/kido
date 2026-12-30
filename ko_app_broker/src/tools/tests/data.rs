@@ -339,20 +339,21 @@ fn data_mux_reserves_input_for_unwatch_and_cancel_under_spill_pressure() {
 }
 
 #[test]
-fn data_mux_separates_admission_expiry_and_does_not_retract_queued_watch() {
+fn data_mux_sets_no_time_limit_and_does_not_retract_queued_watch() {
     let mut h = Harness::new();
     let peer = h.direct();
     h.welcome(&peer);
     h.authenticate(&peer, &metadata("lambda", 1, "Lambda"));
     send(&peer, watch(2));
     let call = h.take_data(2);
-    h.tools
+    let taken = h
+        .tools
         .peers
-        .iter_mut()
+        .iter()
         .find(|peer| peer.data_key() == Some(call.peer))
-        .unwrap()
-        .expire_data_admission();
-    assert!(!h.current_data(call.ticket));
+        .unwrap();
+    assert_eq!(taken.next_deadline(), None);
+    assert!(h.current_data(call.ticket));
     assert!(h.complete_data(call.ticket, Ok(reset())));
     send(&peer, cancel(3, 2));
     h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 3)));

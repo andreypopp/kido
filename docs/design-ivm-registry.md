@@ -56,8 +56,10 @@ thus be one of these:
   other than the service and tool catalogs.
 - A read. The child checks before commit that it did not write.
 
-One thread runs all storage jobs. It gives the changes of a commit to
-the registry before it starts the next job. SQLite permits one writer
+One storage thread runs all writes, all commits and all SQL of the
+watches. It gives the changes of a commit to the registry before it
+starts the next job. Read threads run plain reads on `query_only`
+connections and do not touch the registry. SQLite permits one writer
 at a time and refuses a write from an old snapshot. The registry thus
 gets the changes in commit order, also when commits come from different
 connections.

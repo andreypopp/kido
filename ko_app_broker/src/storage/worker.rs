@@ -1,11 +1,16 @@
+use super::{cancel::Cancel, with_stop};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use ko_sys::event::{Events, Interest, Mode, Poll};
+use ko_sys::event::Wake;
 use ko_sys::fd::{self, Queue, Waited, Want};
 use ko_sys::pid::{Exit, Program};
 use ko_sys::retry::retry;
@@ -17,12 +22,14 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub mod data;
 mod exchange;
+mod schedule;
+pub(in crate::storage) mod threads;
 
 use exchange::Exchange;
 pub(crate) use exchange::{Dispatch, Progress};
 
 use super::Database;
-use super::catalog::{CatalogRejection, ServiceMetadata};
+use super::catalog::CatalogRejection;
 use super::transactions::Pool;
 use crate::admission::{Grant, Target, verify_session_lock};
 use crate::ipc::{append_record, record, until};
@@ -333,10 +340,7 @@ impl Link {
         let mut pending = Vec::new();
         let mut phase = Closing::Drain;
         loop {
-            let end = self
-                .catalog_deadline()
-                .map_or(deadline, |job| job.min(deadline));
-            remaining(end)?;
+            remaining(deadline)?;
             signals.take(&mut pending)?;
             pending.clear();
             let exit = self.child.peek_exit()?;
@@ -404,7 +408,7 @@ impl Link {
                 self.stream.as_fd(),
                 want,
                 Some(signals.fd()),
-                Some(remaining(end)?),
+                Some(remaining(deadline)?),
             )?;
         }
     }
@@ -513,7 +517,6 @@ pub fn run(
         Err(error) => return database.close().and(Err(error)),
     };
     let early_data = trailing(&data);
-    let mut data = data::Child::new(data, database.id(), pool.slots());
     let action = (|| {
         if early_data? {
             return Err(io::ErrorKind::UnexpectedEof.into());
@@ -527,117 +530,72 @@ pub fn run(
         )? {
             return Ok(false);
         }
-        let mut poll = Poll::new();
-        let control_watch = poll.watch(stream.as_fd(), Interest::Read);
-        let data_watch = poll.watch(data.as_fd(), data.interest());
-        let timer = poll.timer();
-        let mut events = Events::default();
-        let mut previous = None;
-        let mut input = Vec::new();
-        let mut output = Queue::default();
-        let mut deadline = None;
-        loop {
-            if let Some(end) = deadline {
-                remaining(end)?;
-            }
-            let request = if output.is_empty() {
-                match receive(&stream, &mut input)? {
-                    Input::Eof => return Ok(false),
-                    Input::Pending => {
-                        if deadline.is_none() && !input.is_empty() {
-                            deadline = Some(until(record_timeout)?);
-                        }
-                        None
-                    }
-                    Input::Record(request) => Some(request),
-                }
-            } else {
-                if trailing(&stream)? {
-                    return Ok(false);
-                }
-                flush(&stream, &mut output)?;
-                if output.is_empty() {
-                    deadline = None;
-                }
-                None
-            };
-            if let Some(request) = request {
-                let eof = trailing(&stream)?;
-                let (sequence, result) = match request {
-                    Request::Open { .. } => return Err(io::ErrorKind::InvalidData.into()),
-                    Request::Close {} => return Ok(true),
-                    Request::Enroll { sequence, .. } | Request::Auth { sequence, .. }
-                        if Some(sequence) <= previous =>
-                    {
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
-                    _ if eof => return Ok(false),
-                    Request::Enroll {
-                        sequence,
-                        name,
-                        secret,
-                        title,
-                        description,
-                    } => (
-                        sequence,
-                        database.enroll(&name, &secret, title.as_ref(), description.as_ref()),
-                    ),
-                    Request::Auth {
-                        sequence,
-                        credential,
-                        title,
-                        description,
-                    } => (
-                        sequence,
-                        database.authenticate(&credential, title.as_ref(), description.as_ref()),
-                    ),
-                };
-                previous = Some(sequence);
-                let response = match result.map_err(|error| {
-                    io::Error::new(error.kind(), "dashboard storage operation failed")
-                })? {
-                    Ok(ServiceMetadata {
-                        service,
-                        title,
-                        description,
-                    }) => Reply::Accepted {
-                        sequence,
-                        service,
-                        title,
-                        description,
-                    },
-                    Err(kind) => Reply::Rejected { sequence, kind },
-                };
-                output = record(&response)?;
-                deadline = Some(until(record_timeout)?);
-            }
-            data.turn(
-                &mut database,
-                Instant::now(),
-                record_timeout,
-                deadline.is_none(),
-            )?;
-            poll.interest(control_watch, Interest::of(true, !output.is_empty()));
-            poll.interest(data_watch, data.interest());
-            if let Some(end) = deadline
-                .into_iter()
-                .chain(data.deadline(deadline.is_none()))
-                .min()
-            {
-                poll.start(timer, end.saturating_duration_since(Instant::now()), None)?;
-            } else {
-                poll.stop(timer);
-            }
-            poll.turn(Mode::Wait, &mut events)?;
-        }
+        serve(&mut database, &mut pool, (&stream, &data), record_timeout)
     })();
-    let abort = data.close();
     let pool_close = pool.close();
     let close = database.close();
-    if abort.and(pool_close).and(close).and(action)? {
+    if pool_close.and(close).and(action)? {
         reply(&stream, &Reply::Closed {}, until(startup)?)?;
     }
     Ok(())
+}
+
+/// Runs SQL on this thread and the sockets on a link thread, until one of them ends. Returns
+/// `true` for a `Close` record.
+fn serve(
+    database: &mut Database,
+    pool: &mut Pool,
+    sockets: (&UnixStream, &UnixStream),
+    record_timeout: Duration,
+) -> io::Result<bool> {
+    let (to_storage, inbox) = mpsc::channel();
+    let (to_link, replies) = mpsc::channel();
+    let wake = Arc::new(Wake::new()?);
+    let unsent = Arc::new(AtomicUsize::new(0));
+    let stop = Cancel::new();
+    let gauge = Arc::default();
+    let stopped = stop.clone();
+    let relay = data::Relay::new(
+        sockets,
+        record_timeout,
+        to_storage,
+        replies,
+        (Arc::clone(&wake), Arc::clone(&unsent)),
+        stop.clone(),
+        (
+            data::Readers::new(
+                Arc::clone(&database.store.files),
+                database.store.schema.clone(),
+                database.id(),
+                Arc::clone(&wake),
+            ),
+            Arc::clone(&gauge),
+        ),
+    );
+    thread::scope(|scope| {
+        let link = thread::Builder::new()
+            .name("koapp-link".to_owned())
+            .spawn_scoped(scope, || relay.run())?;
+        let mut child = data::Child::new(
+            database.id(),
+            pool.slots(),
+            to_link,
+            Arc::clone(&wake),
+            unsent,
+            stop.clone(),
+            gauge,
+        );
+        let serve = || with_stop(stopped, || child.serve(database, &inbox));
+        let storage = catch_unwind(AssertUnwindSafe(serve))
+            .unwrap_or_else(|_| Err(io::Error::other("the storage thread panicked")));
+        // This also closes the replies of the child, so the link thread ends.
+        let abort = child.close();
+        wake.wake();
+        let link = link
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the link thread panicked")));
+        storage.and(abort).and(link)
+    })
 }
 
 #[cfg(test)]
@@ -790,6 +748,150 @@ mod tests {
             // SQLite can wait for a lock much longer than its timeout. The link has the deadline.
             wait_data(link, link.deadline().unwrap());
         }
+    }
+
+    const ENDLESS: &str =
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
+
+    fn statement(sql: &str) -> wire::data::Operation {
+        wire::data::Operation::Execute {
+            statement: wire::data::Statement {
+                sql: sql.to_owned(),
+                params: Vec::new(),
+            },
+        }
+    }
+
+    fn settle(link: &mut data::DataLink, end: Instant) -> data::Completion<wire::data::Outcome> {
+        loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            if let Some(completion) = link.take_completion() {
+                return completion;
+            }
+            wait_data(link, end);
+        }
+    }
+
+    #[test]
+    fn a_cancel_stops_a_running_query_and_the_next_job_succeeds() {
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let first = link.open_peer(service.clone()).unwrap();
+        let second = link.open_peer(service).unwrap();
+        let end = until(Duration::from_secs(5)).unwrap();
+        let endless = format!("{ENDLESS} /* cancel */");
+        let receipt = link.submit(first, statement(&endless), end).unwrap();
+        // The prepare record and the go record.
+        for _ in 0..3 {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+        }
+        data::probe::wait(&endless);
+        let start = Instant::now();
+        link.cancel(receipt).unwrap();
+        let completion = settle(&mut link, end);
+        assert_eq!(completion.receipt, receipt);
+        assert_eq!(completion.result.unwrap_err(), data::Failure::Cancelled);
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            start.elapsed()
+        );
+        let receipt = link.submit(second, statement("SELECT 1"), end).unwrap();
+        let completion = settle(&mut link, end);
+        assert_eq!(completion.receipt, receipt);
+        assert!(completion.result.is_ok());
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+    }
+
+    #[test]
+    fn a_job_longer_than_the_pong_time_does_not_fail_the_link() {
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        link.heartbeat(Duration::from_millis(50), Duration::from_millis(500));
+        let peer = link.open_peer(service).unwrap();
+        let end = until(Duration::from_secs(5)).unwrap();
+        let receipt = link.submit(peer, statement(ENDLESS), end).unwrap();
+        let start = Instant::now();
+        let mut cancelled = false;
+        let completion = loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            if let Some(completion) = link.take_completion() {
+                break completion;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            // Only a cancel ends the query. It comes after several pong times.
+            if !cancelled && start.elapsed() > Duration::from_millis(1500) {
+                link.cancel(receipt).unwrap();
+                cancelled = true;
+            }
+            let left = link
+                .deadline()
+                .unwrap()
+                .saturating_duration_since(Instant::now());
+            fd::wait(link.as_fd(), Want::Read, None, Some(left)).unwrap();
+        };
+        assert_eq!(completion.receipt, receipt);
+        assert_eq!(completion.result.unwrap_err(), data::Failure::Cancelled);
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+    }
+
+    #[test]
+    fn a_lease_lost_before_go_has_no_effect() {
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service).unwrap();
+        let define = wire::data::Operation::Define {
+            definition: item_definition(),
+        };
+        execute_data(&mut link, peer, define).unwrap();
+        let insert = statement(
+            r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001')"#,
+        );
+        let end = until(Duration::from_secs(2)).unwrap();
+        link.submit(peer, insert, end).unwrap();
+        let completion = loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Stale))
+                .unwrap();
+            if let Some(completion) = link.take_completion() {
+                break completion;
+            }
+            wait_data(&link, end);
+        };
+        assert_eq!(completion.result.unwrap_err(), data::Failure::Cancelled);
+        let rows = statement(r#"SELECT id FROM "example.item""#);
+        let wire::data::Outcome::Executed { result } = execute_data(&mut link, peer, rows).unwrap()
+        else {
+            panic!("expected rows")
+        };
+        assert!(result.rows.is_empty());
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
     }
 
     #[test]
@@ -1075,7 +1177,7 @@ mod tests {
                         link.take_completion().is_none(),
                         "rollback published a watch update"
                     );
-                    if link.capacity() {
+                    if link.parked(parked.unwrap()) {
                         break;
                     }
                     wait_data(&link, deadline);
@@ -1379,14 +1481,12 @@ mod tests {
                 end,
             )
             .unwrap();
-        while !link.capacity() {
+        while !link.parked(next) {
+            wait_data(&link, end);
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
                 .unwrap();
-            assert!(link.take_completion().is_none());
-            if !link.capacity() {
-                wait_data(&link, end);
-            }
         }
+        assert!(link.take_completion().is_none());
         let fail = r#"INSERT OR FAIL INTO "example.item" VALUES
             ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000001')"#;
         assert_eq!(

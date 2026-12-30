@@ -186,6 +186,184 @@ fn dated_todo_calendar_commit_and_rollback() {
     db.close().unwrap();
 }
 
+const COUNTERS: &str = "SELECT CAST(changes() AS TEXT), CAST(last_insert_rowid() AS TEXT), \
+    CAST(total_changes() AS TEXT)";
+
+#[test]
+fn counters_in_a_transaction_need_a_write_of_this_transaction() {
+    let project = Project::new();
+    let mut db = project.open();
+    let calendar = owner(&mut db, "calendar", CALENDAR);
+    let todo = owner(&mut db, "todo", TODO);
+    let mut pool = Pool::open(&mut db).unwrap();
+    let mut slots = pool.slots();
+    let insert = format!(r#"INSERT INTO "calendar.event" VALUES ('{ITEM}', '{DATE}')"#);
+    let nothing = r#"DELETE FROM "calendar.event" WHERE id = 'none'"#;
+    // Each case begins on the connection that the case before it used.
+    let cases: [(&[&str], bool); 4] = [
+        // An error aborts the transaction, so each refusal ends its case.
+        (&[nothing], true),
+        (&[], false),
+        (&[&insert], true),
+        (&["SELECT total_changes()"], false),
+    ];
+    for (n, (first, allowed)) in (1..).zip(cases) {
+        assert_eq!(slots.begin(&mut db, key(n), deadline()).unwrap(), Ok(()));
+        for sql in first {
+            let job = exec(&mut slots, &mut db, key(n), &calendar, sql, vec![]);
+            assert!(job.unwrap().is_ok(), "{sql}");
+        }
+        // The write of the caller counts for a tool that joins the transaction.
+        for sql in ["SELECT last_insert_rowid()", "SELECT changes()"] {
+            let job = exec(&mut slots, &mut db, key(n), &todo, sql, vec![]);
+            assert_eq!(job.unwrap().is_ok(), allowed, "case {n}: {sql}");
+            if !allowed {
+                break;
+            }
+        }
+        if allowed {
+            assert!(end(&mut slots, &mut db, key(n), false).unwrap().is_ok());
+        }
+    }
+}
+
+/// The values of `COUNTERS`, with total_changes() as a difference from the first.
+fn differences(rows: &[[i64; 3]]) -> Vec<[i64; 3]> {
+    rows.iter()
+        .map(|[c, r, t]| [*c, *r, t.saturating_sub(rows[0][2])])
+        .collect()
+}
+
+#[test]
+fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
+    let row = |table: &str, n: u32| {
+        format!(
+            "INSERT INTO {table} (id, startsAt) VALUES ('00000000-0000-4000-8000-{n:012}', '{DATE}')"
+        )
+    };
+    let statements = |table: &str| {
+        vec![
+            row(table, 1),
+            COUNTERS.to_owned(),
+            row(table, 2),
+            row(table, 3),
+            format!("UPDATE {table} SET startsAt = startsAt WHERE id = 'none'"),
+            COUNTERS.to_owned(),
+            format!("SELECT id FROM {table}"),
+            format!("DELETE FROM {table} WHERE id > '00000000-0000-4000-8000-000000000001'"),
+            COUNTERS.to_owned(),
+        ]
+    };
+    let number = |text: &str| text.parse::<i64>().unwrap();
+    let plain = rusqlite::Connection::open_in_memory().unwrap();
+    plain
+        .execute_batch("CREATE TABLE event (id TEXT PRIMARY KEY, startsAt TEXT); BEGIN")
+        .unwrap();
+    let mut expected = Vec::new();
+    for sql in statements("event") {
+        let mut prepared = plain.prepare(&sql).unwrap();
+        let mut rows = prepared.raw_query();
+        while let Some(row) = rows.next().unwrap() {
+            if sql == COUNTERS {
+                expected.push([0, 1, 2].map(|at| number(&row.get::<_, String>(at).unwrap())));
+            }
+        }
+    }
+    for watched in [false, true] {
+        let project = Project::new();
+        let mut db = project.open();
+        let calendar = owner(&mut db, "calendar", CALENDAR);
+        let mut registry = Registry::new(db.id());
+        if watched {
+            let events = sql::Statement {
+                sql: r#"SELECT id FROM "calendar.event""#.to_owned(),
+                params: Vec::new(),
+            };
+            let peer = crate::storage::watch::Peer::new(NonZeroU64::MIN);
+            let Ok(_) = db.store.checked_transaction(
+                rusqlite::TransactionBehavior::Deferred,
+                OPERATION,
+                |tx| {
+                    let compiled = sql::compiled(tx);
+                    Ok::<_, ()>(
+                        registry
+                            .watch(tx, &compiled, peer, &calendar, events)
+                            .unwrap(),
+                    )
+                },
+            ) else {
+                panic!("cannot watch")
+            };
+        }
+        let mut pool = Pool::open(&mut db).unwrap();
+        let mut slots = pool.slots();
+        assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
+        let mut found = Vec::new();
+        for sql in statements(r#""calendar.event""#) {
+            let counters = sql == COUNTERS;
+            let statement = data::Statement {
+                sql,
+                params: Vec::new(),
+            };
+            let query = slots
+                .execute(&mut db, &registry, key(1), &calendar, statement)
+                .unwrap()
+                .unwrap();
+            if counters {
+                found.push([0, 1, 2].map(|at| match &query.rows[0].0[at] {
+                    data::Cell::Text { value } => number(value),
+                    cell => panic!("{cell:?}"),
+                }));
+            }
+        }
+        assert_eq!(
+            differences(&found),
+            differences(&expected),
+            "watch: {watched}"
+        );
+    }
+}
+
+#[test]
+fn a_full_database_ends_the_transaction_and_keeps_the_connection() {
+    let project = Project::new();
+    let mut db = project.open();
+    let calendar = owner(&mut db, "calendar", CALENDAR);
+    let mut pool = Pool::open(&mut db).unwrap();
+    let mut slots = pool.slots();
+    let pages: i64 = db
+        .store
+        .connection
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    for slot in &slots.slots {
+        slot.connection
+            .pragma_update(None, "max_page_count", pages)
+            .unwrap();
+    }
+    assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
+    let rows = r#"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 500)
+        INSERT INTO "calendar.event" SELECT gen_random_uuid(), $1 FROM c"#;
+    let full = exec(
+        &mut slots,
+        &mut db,
+        key(1),
+        &calendar,
+        rows,
+        vec![text(DATE)],
+    );
+    assert_eq!(full.unwrap(), Err(Failure::Busy));
+    let gone = exec(&mut slots, &mut db, key(1), &calendar, "SELECT 1", vec![]);
+    assert_eq!(gone.unwrap(), Err(Failure::Refused));
+    assert_eq!(slots.begin(&mut db, key(2), deadline()).unwrap(), Ok(()));
+    let insert = r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#;
+    let params = vec![text(ITEM), text(DATE)];
+    exec(&mut slots, &mut db, key(2), &calendar, insert, params)
+        .unwrap()
+        .unwrap();
+    assert!(end(&mut slots, &mut db, key(2), true).unwrap().is_ok());
+}
+
 #[test]
 fn begin_does_not_pin_a_snapshot_and_contended_writer_releases_slot() {
     let project = Project::new();

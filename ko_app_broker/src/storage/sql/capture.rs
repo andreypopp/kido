@@ -184,7 +184,6 @@ impl Access {
     }
 }
 
-#[cfg(test)]
 pub(super) fn access(
     tx: &Transaction<'_>,
     tables: &BTreeMap<String, Table>,

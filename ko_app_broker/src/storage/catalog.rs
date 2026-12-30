@@ -213,6 +213,7 @@ impl Store {
         })
         .map_err(|failure| match failure {
             TxnFailure::BeginBusy => TxnFailure::BeginBusy,
+            TxnFailure::Cancelled => TxnFailure::Cancelled,
             TxnFailure::Rejected(Ok(error)) => TxnFailure::Rejected(error),
             TxnFailure::Rejected(Err(error)) => TxnFailure::Storage(sql_error(error)),
             TxnFailure::Commit(error) => TxnFailure::Commit(error),
@@ -230,6 +231,7 @@ impl Store {
             Ok(value) => Ok(value),
             Err(TxnFailure::BeginBusy) => Ok(Err(CatalogRejection::Busy)),
             Err(TxnFailure::Rejected(error) | TxnFailure::Commit(error)) => Err(sql_error(error)),
+            Err(TxnFailure::Cancelled) => Err(io::Error::other("catalog job was cancelled")),
             Err(TxnFailure::Storage(error)) => Err(error),
         }
     }

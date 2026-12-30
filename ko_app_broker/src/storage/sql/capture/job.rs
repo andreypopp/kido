@@ -186,6 +186,8 @@ pub(in crate::storage) struct PinnedCapture {
     pending: Option<Arc<Manifest>>,
     recording: Option<Recording>,
     wrote: bool,
+    /// A write statement ran, also one that changed no row, which `wrote` does not count.
+    write_ran: bool,
 }
 
 impl PinnedCapture {
@@ -201,6 +203,7 @@ impl PinnedCapture {
             pending,
             recording: None,
             wrote: false,
+            write_ran: false,
         })
     }
 
@@ -258,7 +261,7 @@ impl PinnedCapture {
             };
             // Counted after the trigger install: its DDL is not a write of the service.
             let changes = tx.total_changes();
-            let result = query.run(statement, Mode::Execute, &mut bytes)?;
+            let result = query.run_in_transaction(statement, &mut bytes, &mut self.write_ran)?;
             self.wrote |= tx.total_changes() > changes;
             if let Some(armed) = armed {
                 self.recording = Some(armed.suspend().map_err(QueryError::Storage)?);

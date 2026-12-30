@@ -1,5 +1,6 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -245,7 +246,7 @@ mod transaction;
 /// Unlike a close, this ends the connection while the spawn of another test holds a copy of the
 /// descriptor.
 fn disconnect(peer: UnixStream) {
-    peer.shutdown(std::net::Shutdown::Both).unwrap();
+    peer.shutdown(Shutdown::Both).unwrap();
 }
 
 fn id(value: u32) -> RequestId {

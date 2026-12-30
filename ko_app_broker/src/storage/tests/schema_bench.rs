@@ -178,6 +178,7 @@ impl Server {
             self.peer,
             &self.actor,
             op,
+            &crate::storage::cancel::Cancel::new(),
         )
         .unwrap()
     }
