@@ -153,8 +153,8 @@ export async function watchRun(o: RunInput, args: string[],
       },
     };
     if (state) {
-      const bundle: { modules: Parameters<typeof register>[0]; server: string } = await import(pathToFileURL(server).href);
-      register(bundle.modules, { type: "watch", server: bundle.server, watching }, pathToFileURL(html));
+      const bundle: { modules: Parameters<typeof register>[0]; server: string; pageTools: Parameters<typeof register>[3] } = await import(pathToFileURL(server).href);
+      register(bundle.modules, { type: "watch", server: bundle.server, watching }, pathToFileURL(html), bundle.pageTools);
     } else {
       const build = documentHash([script]);
       const document = appDocument('<!doctype html><html><head><meta charset="utf-8"><!-- style --></head><body><!-- script --></body></html>',

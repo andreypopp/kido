@@ -29,9 +29,10 @@ dashboard: dashboard-deps
 
 build:
 	rm -rf "$(OUT)/share/koapp" "$(OUT)/bin/koapp"
-	mkdir -p "$(OUT)/bin" "$(APP)/bin" "$(APP)/examples"
+	mkdir -p "$(OUT)/bin" "$(APP)/bin" "$(APP)/examples" "$(APP)/tools"
 	cp ../index.ts ../document.ts ../ko-api.d.ts ../package.json ../theme.css "$(OUT)/share/koapp"
 	cp $(filter-out %.test.ts app-fixture.ts capture-overlay.ts dashboard-host.ts,$(wildcard *.ts)) start.cjs README.md package.json package-lock.json "$(APP)"
+	cp $(filter-out %.test.ts,$(wildcard tools/*.ts)) "$(APP)/tools"
 	cp bin/koapp "$(APP)/bin"
 	cp -R examples/shelf "$(APP)/examples"
 	cd "$(APP)" && npm ci --silent --ignore-scripts --include=dev --os=$(OS) --cpu=$(CPU)

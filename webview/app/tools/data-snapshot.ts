@@ -10,7 +10,7 @@ function plain(prototype: object | null): boolean {
     && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(Object);
 }
 
-export function snapshotSchema(schema: Definition["schema"]): Definition["schema"] {
+export function snapshotSchema(schema: unknown): Definition["schema"] {
   let budget = 32 * 1024;
   function charge(bytes: number) {
     budget -= bytes;

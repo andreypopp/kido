@@ -10,8 +10,8 @@ use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
 use crate::harness::{
-    Dir, Headers, Server, Ws, ko, poll, poll_detailed, poll_for, quote, start, start_with, text_of,
-    which,
+    Dir, Headers, Server, Ws, ko, poll, poll_detailed, poll_for, quote, start, start_in,
+    start_with, text_of, which,
 };
 
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
@@ -1254,7 +1254,14 @@ fn hosted_dashboard_server() -> Server {
         ko().canonicalize().unwrap().parent().unwrap().display(),
         node.canonicalize().unwrap().parent().unwrap().display()
     );
-    start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[])
+    let dir = Dir::new("ko-hosted-");
+    let state = dir.canonicalize().unwrap();
+    start_in(
+        dir,
+        Path::new("/bin/sh"),
+        &[("PATH", &path), ("XDG_STATE_HOME", text_of(&state))],
+        &[],
+    )
 }
 
 #[derive(Debug)]
@@ -1461,6 +1468,163 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
     release("exercise-reloaded");
     wait("done");
 
+    dashboard.stop();
+}
+
+#[test]
+fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    let apps = project.join(".koapp/apps");
+    fs::create_dir_all(&services).unwrap();
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(
+        services.join("calendar.ts"),
+        include_str!("dashboard_fixtures/calendar.ts"),
+    )
+    .unwrap();
+    fs::write(
+        services.join("todo.ts"),
+        include_str!("dashboard_fixtures/todo.ts"),
+    )
+    .unwrap();
+    fs::write(
+        apps.join("notes.ts"),
+        r#"
+        import { client, execute } from 'ko:app/tools';
+        import type { TodoClient } from '../services/todo.ts';
+        const todo = client<TodoClient>('todo');
+        document.body.onclick = async () => {
+          await todo.add({ title: 'From the page' });
+          await execute('SELECT 1');
+        };
+    "#,
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("calendar and todo are ready", || {
+        let rows = dashboard.services();
+        ["calendar", "todo"].iter().all(|name| {
+            rows.iter()
+                .any(|row| row["name"] == *name && row["kind"] == "ready")
+        })
+    });
+    let mut opening = s.send_request(
+        "POST",
+        &format!("{}@rpc/dashboard/open", dashboard.base),
+        &dashboard.headers,
+        br#"["notes.ts"]"#,
+    );
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 204);
+    let child = s
+        .rows()
+        .into_iter()
+        .find(|row| row["parent"] == dashboard.owner)
+        .unwrap();
+    let pane = child["id"].as_str().unwrap();
+    s.wait_row(pane, "private app document", |row| {
+        row["surface"]["serving"] == true
+    });
+    let base = format!("/panes/{pane}/webview/");
+    let client_headers: Headers = dashboard
+        .headers
+        .iter()
+        .filter(|(name, _)| name != "X-App-Build" && name != "Content-Type")
+        .cloned()
+        .collect();
+    let document = || {
+        let (status, body) = s.exchange("GET", &base, &client_headers, b"");
+        assert_eq!(status, 200);
+        String::from_utf8(body).unwrap()
+    };
+    let field = |html: &str, name: &str| {
+        html.split_once(&format!("const {name} = \""))
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let html = document();
+    assert!(!html.contains("KO_PANE_TOKEN"));
+    let build = field(&html, "__APP_BUILD__");
+    let owner = field(&html, "__APP_TOOLS_OWNER__");
+    let other = field(&document(), "__APP_TOOLS_OWNER__");
+    assert_ne!(owner, other);
+    let rpc = |id: u32, owner: &str, build: &str, body: Value| {
+        let mut headers = client_headers.clone();
+        headers.extend([
+            ("X-App-Build".into(), build.to_owned()),
+            ("X-App-Tools-Id".into(), id.to_string()),
+            ("X-App-Tools-Owner".into(), owner.to_owned()),
+            ("Content-Type".into(), "application/json".into()),
+            ("Origin".into(), format!("ko://{pane}")),
+        ]);
+        let (status, body) = s.exchange(
+            "POST",
+            &format!("{base}@rpc/@tools"),
+            &headers,
+            body.to_string().as_bytes(),
+        );
+        (status, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    let call = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Page row\"}"}});
+    assert_eq!(rpc(1, &owner, "stale", call.clone()).0, 409);
+    let called = rpc(1, &owner, &build, call);
+    assert_eq!(called.1["type"], "called", "{called:?}");
+    let todo: Value = serde_json::from_str(called.1["result"].as_str().unwrap()).unwrap();
+    let rows = dashboard.services();
+    let page_services = rows
+        .iter()
+        .filter(|row| {
+            row["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("page:"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(page_services.len(), 1, "{rows:?}");
+    assert_eq!(page_services[0]["kind"], "connected");
+    assert_eq!(todo["createdBy"], page_services[0]["id"]);
+    let watch = rpc(2, &owner, &build, json!({"lane":"data","op":{"type":"watch","statement":{"sql":"SELECT done FROM \"todo.todo\"", "params":[]}}})).1;
+    assert_eq!(watch["type"], "reset");
+    assert_eq!(
+        watch["items"][0]["row"][0],
+        json!({"type":"bool","value":false})
+    );
+    let unwatch = json!({"lane":"data","op":{"type":"unwatch","watch":watch["watch"]}});
+    assert_eq!(
+        rpc(1, &other, &build, unwatch.clone()).1["error"],
+        "refused"
+    );
+    let begun = rpc(
+        3,
+        &owner,
+        &build,
+        json!({"lane":"transaction","op":{"type":"begin"}}),
+    )
+    .1;
+    assert_eq!(begun["type"], "begun");
+    let update = rpc(4, &owner, &build, json!({"lane":"data","tx":begun["tx"],"op":{"type":"execute","statement":{"sql":"UPDATE \"todo.todo\" SET done = TRUE", "params":[]}}})).1;
+    assert_eq!(update["type"], "executed");
+    assert_eq!(
+        rpc(
+            5,
+            &owner,
+            &build,
+            json!({"lane":"transaction","op":{"type":"commit","tx":begun["tx"]}})
+        )
+        .1["type"],
+        "committed"
+    );
+    let result = rpc(6, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT done FROM \"todo.todo\"", "params":[]}}})).1;
+    assert_eq!(
+        result["result"]["rows"][0][0],
+        json!({"type":"bool","value":true})
+    );
+    assert_eq!(rpc(7, &owner, &build, unwatch).1["type"], "unwatched");
+    s.delete(&format!("/panes/{pane}")).ok();
     dashboard.stop();
 }
 

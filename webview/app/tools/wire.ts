@@ -189,7 +189,13 @@ export function prepareOperationFrame(request: OperationBody) {
   const prefix = (id: number) => `{"id":${id},`;
   const encoded = encodeFrame("request", { id: MAX_REQUEST_ID, ...request }, "established");
   const payload = encoded.subarray(prefix(MAX_REQUEST_ID).length);
-  return { bytes: encoded.length, encode: (id: number) => Buffer.concat([encoder.encode(prefix(id)), payload]) };
+  return { bytes: encoded.length, encode(id: number) {
+    const head = encoder.encode(prefix(id));
+    const frame = new Uint8Array(head.length + payload.length);
+    frame.set(head);
+    frame.set(payload, head.length);
+    return frame;
+  } };
 }
 
 export function encodeFrame(...[direction, value, limit]: EncodeArgs): Uint8Array {

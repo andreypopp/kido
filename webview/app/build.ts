@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
@@ -12,6 +12,7 @@ import { documentHash, inlineDocument } from "../document.ts";
 import { controlD } from "./control-d.ts";
 import type { Diagnostic } from "./dev-diagnostics.ts";
 import { cacheDirectory, checkDir, missing, type BuildFlags } from "./slot.ts";
+import { pageToolsMarker } from "./tools/page-entry.ts";
 
 type Kind = { type: "call"; uploads: number[] } | { type: "stream" } | { type: "bytes" };
 type ServerExport = { name: string; kind: Kind; values: number; line: number };
@@ -93,6 +94,9 @@ export function appPlugin({ root, build, typescript, tsconfig, found, ast: astAp
     name: "kido-app",
     setup(builder) {
       const isServer = builder.initialOptions.platform === "node";
+      builder.onResolve({ filter: /^ko:app\/tools$/ }, () => isServer
+        ? { errors: [{ text: "ko:app/tools values are not available in a koapp server module" }] }
+        : { path: pageToolsClient });
       builder.onResolve({ filter: /^ko:app$|\/(app|server|lifecycle|types|voice)\.ts$/ }, ({ path, resolveDir, with: attributes }) => {
         if (attributes.type === "text") return;
         if (path === "ko:app") return { path: isServer ? app : client, external: isServer && runtime === "external" };
@@ -236,6 +240,9 @@ const client = join(runtime, "client.ts");
 const server = join(runtime, "server.ts");
 const lifecycle = join(runtime, "lifecycle.ts");
 const app = join(runtime, "app.ts");
+const pageToolsClient = join(runtime, "tools/page-client.ts");
+const pageToolsServer = join(runtime, "tools/page-server.ts");
+const pageToolsTypes = join(runtime, "tools/page-types.d.ts");
 const runtimeModules = new Set([app, server, lifecycle, types, join(runtime, "voice.ts")]);
 const quote = JSON.stringify;
 const defaultHtml = '<!doctype html><html><head><meta charset="utf-8"><!-- style --></head><body><div id="root"></div><!-- script --></body></html>';
@@ -257,13 +264,13 @@ function appConfig(root: string, api: Sync.API, track?: Set<string>) {
 }
 
 export const buildSources = [import.meta.filename, join(runtime, "control-d.ts"), join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
-  fileURLToPath(new URL("../document.ts", import.meta.url))];
+  fileURLToPath(new URL("../document.ts", import.meta.url)), join(runtime, "tools/page-entry.ts")];
 
 export type AppInput = Extract<BuildFlags, { pageOnly?: false }> & { root: string; entry: string; html?: string };
 export type PageOnlyInput = Extract<BuildFlags, { pageOnly: true }> & { root: string; entry: string; html?: never };
 type SourceOptions = { runtime: "source"; dir: string; inputs: Set<string> };
 export type AppOptions = (AppInput & ({ runtime: "bundled" } | { runtime: "external"; dir: string } | SourceOptions)) | (PageOnlyInput & SourceOptions);
-type AppGraph = { modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
+type AppGraph = { pageTools: boolean; modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
 type AppBuild = AppGraph & { script: string; style: string; code: string; serverMap: string; dir: string };
 
 async function updateFile(path: string, text: string) {
@@ -296,7 +303,7 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     const config = appConfig(root, api, tracked);
     const { declarations, compilerOptions, extends: base } = config;
     await writeFile(tsconfig, quote({ extends: base, compilerOptions: { ...compilerOptions,
-      lib: ["ES2024", "DOM", "DOM.Iterable"], types: [], paths: { ...compilerOptions.paths, "ko:app": [app] } },
+      lib: ["ES2024", "DOM", "DOM.Iterable"], types: [], paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/tools": [pageToolsTypes] } },
       files: [entry, ...declarations], include: [], exclude: [] }));
     const common = { absWorkingDir: root, tsconfig, bundle: true, format: "esm", write: false, metafile: true, logLevel: "silent" } as const;
     const modules: ServerModule[] = [];
@@ -304,6 +311,12 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     const browser = await bundle({ ...common, entryPoints: [entry], platform: "browser", target: "safari26", outdir: output,
       define: { "process.env.NODE_ENV": '"production"' },
       plugins: [...plugins, appPlugin({ root, typescript, tsconfig, ast, api, pageOnly: o.pageOnly, found: module => modules.push(module), track: tracked, text })] });
+    const missingTool = browser.warnings.find(warning => warning.id === "import-is-undefined"
+      && warning.text.endsWith(quote(relative(root, pageToolsClient))));
+    if (missingTool) throw new Error(missingTool.text);
+    const pageTools = Object.values(browser.metafile!.outputs).some(({ inputs }) => Object.entries(inputs)
+      .some(([path, input]) => resolve(root, path) === pageToolsClient && input.bytesInOutput > 0));
+    const serviceName = pageTools ? `page:${createHash("sha256").update(realpathSync(entry)).digest("hex")}` : undefined;
     modules.sort((a, b) => a.path.localeCompare(b.path));
     const imports = o.runtime === "external" ? [] : [`import { register } from ${quote(server)};`, `import { start } from ${quote(lifecycle)};`];
     const registry = modules.map(({ id, path, exports }, i) => {
@@ -316,8 +329,10 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     });
     const modulesObject = `{ ${registry.join(", ")} }`;
     const install = o.runtime === "source" ? 'type: "source"' : 'type: "bundle", name: __APP_NAME__';
-    const contents = [...imports, o.runtime === "external" ? `export const modules = ${modulesObject}; export const server = __APP_SERVER__;`
-      : `register(${modulesObject}, { ${install}, server: __APP_SERVER__ }, new URL("./index.html", import.meta.url));\nawait start();`].join("\n");
+    if (serviceName) imports.push(`import { pageTools as tools } from ${quote(pageToolsServer)};`);
+    const factory = serviceName ? `(env, signal) => tools(env, ${quote(serviceName)}, signal)` : "undefined";
+    const contents = [...imports, o.runtime === "external" ? `export const modules = ${modulesObject}; export const server = __APP_SERVER__; export const pageTools = ${factory};`
+      : `register(${modulesObject}, { ${install}, server: __APP_SERVER__ }, new URL("./index.html", import.meta.url), ${factory});\nawait start();`].join("\n");
     const node = await bundle({ ...common, stdin: { contents, resolveDir: root }, platform: "node", target: "node24",
       external: o.runtime === "bundled" ? o.external : [],
       sourcemap: "linked", sourcesContent: o.runtime === "external",
@@ -340,7 +355,7 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     }
     const serverInputs: AppGraph["serverInputs"] = inputs(node).map(path => ({ path, kind: sources.has(path) ? "app" : "runtime" }));
     if (serverInputs.some(({ path }) => path === entry)) throw new Error(`Server graph imports the browser entry: ${entry}`);
-    return { modules, browserInputs: inputs(browser), serverInputs, config, text: [...text].sort(), dir, script: browser.outputFiles.find(file => file.path.endsWith(".js"))!.text,
+    return { pageTools, modules, browserInputs: inputs(browser), serverInputs, config, text: [...text].sort(), dir, script: browser.outputFiles.find(file => file.path.endsWith(".js"))!.text,
       style: browser.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? "",
       code: node.outputFiles.find(file => file.path.endsWith(".js"))!.text,
       serverMap: node.outputFiles.find(file => file.path.endsWith(".js.map"))!.text };
@@ -361,7 +376,7 @@ export function appDocument(source: string, style: string, script: string, build
     style, `const __APP_BUILD__ = ${quote(build)};\n${script}`);
 }
 
-export async function assemble(o: AppOptions, { script, style, code, serverMap, dir }: AppBuild) {
+export async function assemble(o: AppOptions, { script, style, code, serverMap, dir, pageTools }: AppBuild) {
   const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultHtml;
   const path = schemaPath(o.root);
   const schema = await readFile(path, "utf8").catch(missing);
@@ -377,7 +392,7 @@ export async function assemble(o: AppOptions, { script, style, code, serverMap, 
   const build = documentHash(parts);
   const server = documentHash([code]);
   const preamble = `const __APP_SERVER__ = ${quote(server)};\n`;
-  return { build, server, document: appDocument(source, style, declaration + script, build), code, serverMap, preamble,
+  return { build, server, document: appDocument(source, style, (pageTools ? pageToolsMarker + "\n" : "") + declaration + script, build), code, serverMap, preamble,
     mapRoot: o.runtime !== "external" ? { root: o.root, dir } : undefined };
 }
 
@@ -505,12 +520,12 @@ export async function checkApp(o: AppOptions, { modules, browserInputs, serverIn
   const common = { extends: base, include: [], exclude: [] };
   const sharedOptions = { ...compilerOptions, skipLibCheck: true, noCheck: false, noErrorTruncation: true };
   const node = { ...common, compilerOptions: { ...sharedOptions, lib: ["ES2024"], types: ["node"],
-    paths: { ...compilerOptions.paths, "ko:app": [app] }, noEmit: false,
+    paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/tools": [pageToolsTypes] }, noEmit: false,
     typeRoots: [existsSync(join(appTypes, "node")) ? appTypes : join(runtime, "node_modules/@types")], composite: true, declaration: true, emitDeclarationOnly: true,
     rootDir: resolve("/"), outDir: join(dir, "types"), tsBuildInfoFile: join(dir, "server.tsbuildinfo") },
     files: [...serverRoots, generated, textTypes, ...declarations] };
   const browser = { ...common, compilerOptions: { ...sharedOptions, lib: ["ES2024", "DOM", "DOM.Iterable"], types: [],
-    paths: { ...compilerOptions.paths, "ko:app": [client] }, noEmit: true, incremental: true, tsBuildInfoFile: join(dir, "browser.tsbuildinfo") },
+    paths: { ...compilerOptions.paths, "ko:app": [client], "ko:app/tools": [pageToolsTypes] }, noEmit: true, incremental: true, tsBuildInfoFile: join(dir, "browser.tsbuildinfo") },
     files: [...new Set(browserInputs.filter(path => !serverRoots.has(path) && source(path))
       .concat(client, join(runtime, "css.d.ts"), textTypes, declarations))] };
   const rules = quote(join(runtime, "json.d.ts"));

@@ -863,6 +863,58 @@ The lifetime signal or `close()` ends the scope, including a connection
 that is still opening. No new `get()` can succeed. Await `close()` to
 wait for the socket and any credential writes to finish.
 
+## Page tools
+
+A value import from `ko:app/tools` in the browser graph selects the
+page client. This works for an ordinary app and for a dashboard app
+with only a page. It does not let the latter import a `"use server"`
+module. A type import alone does not select the client. A build without
+this feature does not need a broker or a pane identity.
+
+The page can query and change service data, watch a query, use a
+transaction and call tools. It cannot enroll a service, publish tools,
+call `ready()` or define a table. The service author uses the same
+module name in a different context ("Dashboard service modules"). A
+page can import a service's client type without running its code.
+The browser type checker follows these imports into the service source.
+Its declarations therefore include the service authoring API. These
+extra declarations exist only for the check. The browser build refuses
+value imports of service authoring functions, including access through
+a module namespace.
+
+The build gives the server a service name: `page:` followed by the
+SHA-256 digest of the canonical entry path in hexadecimal. An edit does
+not change this name. The page cannot supply a different name, socket,
+pane or state directory. Each tree gets its own lazy pane tools client,
+even when another tree serves the same app. An attached tree uses its
+own attach facts, not the environment of the shared host. A browser
+target has no access to the client, even when its launcher is in a pane.
+
+The page sends `POST /@rpc/@tools` through the page proxy. The
+request must have the proxy's pane ID and local host, the current
+build ID, a document token and a request ID. The server refuses
+foreign origins. Only the native document gets a token. Each GET of
+the document gets a new one. A new build invalidates the tokens of the
+previous build. A watch or transaction of one document cannot be used
+from another one. Node keeps the pane token, service credentials and
+broker handles. It maps each page handle to the connection that opened
+it. A later connection cannot take over that handle.
+
+The body is JSON, at most 1 MiB. The server permits only data reads
+and writes, watch operations, transaction control, tool lookup and tool
+calls. A cancellation uses the same document and request IDs. For a
+write or a tool call, the page waits for the original result. It does
+not replay a failed request or reload the page into a different grant.
+Loss of a reply is not proof of rollback.
+
+A document can have three watches and four ordinary requests in flight.
+A separate request can close a watch or finish a transaction. The page
+limits the transaction callback to 20 seconds. The server rolls back an
+abandoned transaction after 25 seconds and closes a watch after 90
+seconds without a pull. Build replacement ends the previous build's
+operations and releases its handles before the new build uses the
+connection.
+
 ## Dashboard service modules
 
 `webview/app/dashboard-services/host.ts` runs in a service process,
@@ -2269,8 +2321,8 @@ precision for numbers outside its integer range.
 `make -C webview/app install PREFIX=DIR` installs `bin/koapp` and
 `share/koapp/`; the formula ships the same tree (release.md, "koapp").
 `share/koapp/` has the relative layout of `webview/`: `app/` with its
-sources, its guide, its example and its packages, and beside it the
-files of the SDK that `ko:app` reaches (`index.ts`, `document.ts`,
+sources (including `app/tools/`), guide, example and packages. Beside
+it are the files of the SDK that `ko:app` reaches (`index.ts`, `document.ts`,
 `ko-api.d.ts`) and `theme.css`, which the example imports.
 `webview/ui` is not in it, because only koa and kodiff use it.
 

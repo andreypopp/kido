@@ -24,7 +24,8 @@ export type DataResult = { type: "defined" } | { type: "executed"; result: Query
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
-const bytes = (value: string) => Buffer.byteLength(value);
+const encoder = new TextEncoder();
+const bytes = (value: string) => encoder.encode(value).byteLength;
 const compact = (value: object) => bytes(JSON.stringify(value));
 const DATA_BYTES = 16 * MIB - 64 * KIB;
 const RESULT_BYTES = 8 * MIB;

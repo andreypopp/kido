@@ -31,6 +31,56 @@ test("koapp distinguishes usage errors, help and build errors", async () => {
   assert.match((await cli(["--version"])).stdout, /^koapp \d+\.\d+\.\d+\n$/);
 });
 
+test("page tools builds only the consumer API and checks types from real service sources", { timeout: 15_000 }, async t => {
+  const dir = await scratch(t);
+  const page = join(dir, "page.ts");
+  const serviceFixtures = fileURLToPath(new URL("../../ko_e2e/tests/e2e/dashboard_fixtures/", import.meta.url));
+  await Promise.all(["todo.ts", "calendar.ts"].map(file => cp(join(serviceFixtures, file), join(dir, file))));
+  const input = { root: dir, entry: page, runtime: "source", dir: join(dir, "slot"), pageOnly: true, inputs: new Set<string>() } as const;
+  const source = `import { client, execute } from 'ko:app/tools';
+import type { TodoClient } from './todo.ts';
+const todo = client<TodoClient>('todo');
+document.onclick = () => { void todo.add({ title: 'test' }); void execute('SELECT 1'); };
+`;
+  await writeFile(page, source);
+  const graph = await buildApp(input);
+  assert.equal(graph.pageTools, true);
+  assert.deepEqual(graph.modules, []);
+  const identity = (code: string) => /page:[a-f0-9]{64}/.exec(code)?.[0];
+  const name = identity(graph.code);
+  assert.ok(name);
+  assert.doesNotMatch(graph.script, /KO_PANE_TOKEN|enrollAndConnect|Add a todo item/);
+  assert.deepEqual(await checkApp(input, graph), []);
+  await writeFile(page, source.replace("title: 'test'", "title: 42"));
+  const rebuilt = await buildApp(input);
+  assert.equal(identity(rebuilt.code), name);
+  const wrong = await checkApp(input, rebuilt);
+  assert.ok(wrong.some(item => item.location.includes("page.ts") && item.message.includes("not assignable to type 'string'")), JSON.stringify(wrong));
+
+  await writeFile(page, `import type { TodoClient } from './todo.ts'; import type { Options } from 'ko:app/tools';
+export type Inputs = [TodoClient, Options]; document.body.textContent = 'type only';`);
+  const typesOnly = await buildApp(input);
+  assert.equal(typesOnly.pageTools, false);
+  assert.equal(identity(typesOnly.code), undefined);
+  assert.ok(typesOnly.serverInputs.every(({ path }) => !path.includes("/tools/")));
+  const ordinary = join(dir, "ordinary.ts");
+  await writeFile(ordinary, `${source}\nimport { read } from './rpc.ts';\nvoid read();`);
+  await writeFile(join(dir, "rpc.ts"), `"use server"; export async function read() { return 1; }`);
+  const ordinaryOptions: AppOptions = { ...input, entry: ordinary, pageOnly: false, plugins: [], external: [] };
+  const both = await buildApp(ordinaryOptions);
+  assert.notEqual(identity(both.code), name);
+  assert.ok(identity(both.code));
+  assert.deepEqual(both.modules.map(module => module.id), ["rpc"]);
+  assert.deepEqual(await checkApp(ordinaryOptions, both), []);
+  for (const text of [
+    `import { tool } from 'ko:app/tools'; document.title = String(tool);`,
+    `import * as tools from 'ko:app/tools'; document.title = String(tools.tool);`,
+  ]) {
+    await writeFile(page, text);
+    await assert.rejects(buildApp(input), /tool.*(export|undefined)|(?:export|undefined).*tool/i);
+  }
+});
+
 test("check and build accept an app behind a symlinked directory", async t => {
   const dir = await scratch(t), app = join(dir, "app"), link = join(dir, "link");
   await mkdir(app);

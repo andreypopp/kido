@@ -14,6 +14,7 @@ import { findOnPath } from "./path.ts";
 import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
 import { RpcError, voicePaths, type Upload } from "./types.ts";
 import type { Voice } from "./voice.ts";
+import type { pageTools } from "./tools/page-server.ts";
 
 const MAX_TARGET = 8192;
 const MAX_BODY = 1024 * 1024;
@@ -77,22 +78,28 @@ function parameters(list: unknown, url: URL, values: number, signal: AbortSignal
 
 export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void; voices: Set<ServerResponse>; stopScope?: "build" };
 
-function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, tree?: RpcTree) {
+type PageTools = NonNullable<ReturnType<typeof pageTools>>;
+type PageToolsFactory = (env: Readonly<NodeJS.ProcessEnv>, signal: AbortSignal) => PageTools | undefined;
+
+function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, tree?: RpcTree,
+  tools?: ReturnType<PageTools["build"]>) {
   const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
   return {
     handle(request: IncomingMessage, response: ServerResponse): boolean {
       const target = request.url;
       if (!target?.startsWith("/@rpc/")) return false;
-      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal, tree).catch((error: unknown) => {
+      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal, tree, tools).catch((error: unknown) => {
         if (response.destroyed) return;
         if (response.headersSent) response.destroy();
         else json(response, 500, errorBody(error));
       });
       return true;
     },
+    document: tools?.document,
     retire() {
       lifetime.abort(new Error("App build changed"));
       for (const upload of uploads.values()) upload.abort(lifetime.signal.reason);
+      return tools?.retire();
     },
   };
 }
@@ -101,7 +108,8 @@ export function dispatcher(modules: Record<string, Module>, build: string, idleM
   return routing(modules, build, idleMs, tree).handle;
 }
 
-async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree) {
+async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree,
+  tools?: ReturnType<PageTools["build"]>) {
   const url = new URL(target, "http://localhost");
   if (url.pathname === "/@rpc/@dev") {
     if (!development || request.method !== "GET") { response.writeHead(404).end(); return; }
@@ -128,6 +136,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
     if (!response.destroyed) response.writeHead(503).end();
     return;
   }
+  if (tools && url.pathname === tools.path) return tools.request(request, response);
   const uploadPath = /^\/@rpc\/@upload\/([^/]+)\/([^/]+)$/.exec(url.pathname);
   if (uploadPath) return runUploadRequest(request, response, uploadPath[1]!, uploadPath[2]!, url, build, uploads);
   if (url.pathname === voicePaths.context || url.pathname === voicePaths.request) return runVoice(request, response, target, url, tree);
@@ -526,7 +535,7 @@ export type RestartMode = "fresh" | "prepared";
 type Watching = { command(mode: RestartMode): string[]; stop(): Promise<void>; remove(): void };
 type Install = { type: "bundle"; server: string; name: string } | { type: "source"; server: string }
   | { type: "watch"; server: string; watching: Watching } | { type: "placeholder"; build: string; watching: Watching };
-let app: { modules: Record<string, Module>; install: Install; document: URL } | undefined;
+let app: { modules: Record<string, Module>; install: Install; document: URL; tools?: PageToolsFactory } | undefined;
 let voice: Voice | undefined;
 
 export function registerVoice(registered: Voice) {
@@ -534,11 +543,14 @@ export function registerVoice(registered: Voice) {
   voice = registered;
 }
 
-export function register(modules: Record<string, Module>, install: Install, document: URL) {
-  app = { modules, install, document };
+export function register(modules: Record<string, Module>, install: Install, document: URL, tools?: PageToolsFactory) {
+  app = { modules, install, document, tools };
 }
 
 export const appName = () => app?.install.type === "bundle" ? app.install.name : undefined;
+export function toolEnvironment({ KO_SOCKET, KO_PANE, KO_PANE_TOKEN, HOME, XDG_STATE_HOME, PATH }: NodeJS.ProcessEnv) {
+  return app?.tools ? { KO_SOCKET, KO_PANE, KO_PANE_TOKEN, HOME, XDG_STATE_HOME, PATH } : undefined;
+}
 
 export function saveGeneration(id: string, env: NodeJS.ProcessEnv, cwd: string) {
   if (app?.install.type !== "bundle") throw new Error("App is not a built bundle");
@@ -583,7 +595,7 @@ export async function stopWatching() {
 
 let page: { build: string; document: string } | undefined;
 let loadingPage: Promise<NonNullable<typeof page>> | undefined;
-const routes = new Set<{ route: ReturnType<typeof routing>; tree: RpcTree }>();
+const routes = new Set<{ route: ReturnType<typeof routing>; tree: RpcTree; tools?: PageTools }>();
 let development: { streams: Set<ServerResponse>; diagnostic: string } | undefined;
 const reload = "event: reload\ndata:\n\n";
 const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnostic)}`;
@@ -591,8 +603,8 @@ const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnos
 function replacePage(state: NonNullable<typeof page>, modules: Record<string, Module>, build: string, document: string): boolean {
   if (state.build === build) return false;
   for (const entry of routes) {
-    entry.route.retire();
-    entry.route = routing(modules, build, undefined, entry.tree);
+    const retired = entry.route.retire();
+    entry.route = routing(modules, build, undefined, entry.tree, entry.tools?.build(build, retired));
   }
   Object.assign(state, { build, document });
   return true;
@@ -653,7 +665,13 @@ type RpcAdmission = ReturnType<typeof rpcAdmission>;
 export function rpcAdmission() {
   let state: "pending" | "ready" | "stopped" = "pending";
   const pending = new Set<() => void>();
+  let lifetime: AbortController | undefined;
   return {
+    get signal() {
+      lifetime ??= new AbortController();
+      if (state === "stopped") lifetime.abort();
+      return lifetime.signal;
+    },
     wait(response: ServerResponse) {
       if (state !== "pending") return state === "ready";
       return new Promise<boolean>(resolve => {
@@ -673,6 +691,7 @@ export function rpcAdmission() {
     },
     stop() {
       state = "stopped";
+      lifetime?.abort();
       for (const wake of pending) wake();
     },
   };
@@ -694,34 +713,45 @@ export async function loadPage() {
 
 export type AppView = Webview & { readonly asked: Promise<void> };
 
-export async function serve({ target, port, tree, env, cwd }: {
-  target: "pane" | "browser" | Remote; port?: number; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string;
+export async function serve({ target, port, tree, env, cwd, toolsEnv }: {
+  target: "pane" | "browser" | Remote; port?: number; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string; toolsEnv?: NodeJS.ProcessEnv;
 }): Promise<AppView> {
   if (!app) throw new Error("App is not registered");
-  const { modules, install, document: path } = app;
-  const state = await loadPage();
-  const entry = { route: routing(modules, state.build, undefined, tree), tree };
+  const { modules, install, document: path, tools: setup } = app;
+  const tools = target === "browser" ? undefined : setup?.(toolsEnv ?? env, tree.admission.signal);
+  const state = await loadPage().catch(async error => { await tools?.close(); throw error; });
+  const entry = { route: routing(modules, state.build, undefined, tree, tools?.build(state.build)), tree, tools };
   routes.add(entry);
-  const retire = () => { if (routes.delete(entry)) entry.route.retire(); };
+  const retire = async () => {
+    if (!routes.delete(entry)) return;
+    const retired = entry.route.retire();
+    if (!tools) return;
+    const deadline = Promise.withResolvers<void>();
+    const timer = setTimeout(deadline.resolve, 5000);
+    try { await Promise.race([deadline.promise, Promise.allSettled([retired, tools.close()])]); }
+    finally { clearTimeout(timer); }
+  };
   const asked = Promise.withResolvers<void>();
   const server = createServer((request, response) => {
     const path = request.url?.split("?", 1)[0];
     if (request.method === "GET" && path === "/") asked.resolve();
     if (entry.route.handle(request, response)) return;
     if (request.method === "GET" && path === "/") {
-      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(state.document);
+      const issue = entry.route.document;
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", ...(issue && { "Cache-Control": "no-store" }) })
+        .end(issue ? issue(request, state.document) : state.document);
     } else response.writeHead(404).end();
   });
   try {
-    const view = await webview(server, { target, port, env, cwd });
+    const view = await webview(server, { target, port, env, cwd, ko: tools?.ko });
     if (!view) throw new Error(findOnPath("ko", env.PATH)
       ? "ko webview serve found no pane identity: KO_PANE, KO_PANE_TOKEN and KO_SOCKET must be those of this pane"
       : "ko was not found on PATH");
     const close = view.close;
-    view.close = leave => {
-      retire();
+    view.close = async leave => {
+      const stopped = retire();
       for (const response of tree.voices) response.destroy();
-      return close(leave);
+      await Promise.all([close(leave), stopped]);
     };
     if (install.type === "source") keepUsed(fileURLToPath(new URL("./", path)));
     if (view.surface?.type === "terminal") {
@@ -732,5 +762,5 @@ export async function serve({ target, port, tree, env, cwd }: {
       }
     }
     return Object.assign(view, { asked: asked.promise });
-  } catch (error) { retire(); throw error; }
+  } catch (error) { await retire(); throw error; }
 }

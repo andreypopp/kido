@@ -89,7 +89,7 @@ gives each side its own half:
 `ko:app` is not an npm package. Only `koapp` resolves the name, so
 an app installs nothing to use it.
 
-`examples/shelf/` is a complete app that uses every form of the API.
+`examples/shelf/` is a complete app that uses the `ko:app` API.
 
 ## A walkthrough
 
@@ -204,6 +204,42 @@ hello --owner Ada
 ```
 
 The last line needs `~/.local/bin` on `PATH`.
+
+## Call dashboard services from a page
+
+Use `ko:app/tools` in a host pane with a dashboard in the same session.
+This works in an ordinary app and in a single-file dashboard app. No
+server module or npm package is necessary. A browser start, including
+`--ko-browser`, cannot use this connection.
+
+For example, if the `todo` service exports its `TodoClient` type and a
+`list` tool, a page can use that type without loading the service:
+
+```ts
+// .koapp/apps/today.ts
+import { client } from "ko:app/tools";
+import type { TodoClient } from "../services/todo.ts";
+
+const todos = client<TodoClient>("todo");
+const rows = await todos.list();
+document.querySelector("#root")!.textContent = rows.map(row => row.title).join(", ");
+```
+
+- Use `search`, `describe` and `call` for tools whose names you get at
+  run time. `client<T>` uses the same calls with your declared types.
+- Use `execute` or `executeBatch` to read or change data. Pass SQL
+  parameters separately from the statement. A result has `rows` and
+  `rowCount`.
+- Use `watch` to read snapshots of a query with `for await`. Close the
+  watch when you no longer need it.
+- Use `transact(async tx => { ... })` to commit SQL and tool calls
+  together. Use `tx.execute`, `tx.call` or `tx.client` in the callback.
+  Await each operation before you return. Throw to roll back. Do not
+  keep `tx` or a client made from it after the callback returns.
+
+The first operation opens a connection. The page cannot publish tools
+or define tables. If a call loses its reply, do not assume that it had
+no effect. The runtime does not repeat it.
 
 ## Server functions
 

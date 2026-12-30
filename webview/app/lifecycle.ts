@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { findCommand, parse, UsageError, usesBrowser, type Args, type ArgSpec, type Command } from "./args.ts";
 import { checkHost, host, remote, type Link, type Problem } from "./host.ts";
-import { appName, checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, type AppView, type RestartMode, type RpcTree } from "./server.ts";
+import { appName, checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, toolEnvironment, type AppView, type RestartMode, type RpcTree } from "./server.ts";
 
 export { UsageError, type Args, type ArgSpec, type Problem };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
@@ -347,9 +347,10 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       return;
     }
     if (presentation === "app") tree.argv = parsed.argv;
+    const toolsEnv = toolEnvironment(env);
     const prepared = inits.map(({ spec, run }) => ({ run, taken: take(spec, env) }));
     tree.view = serve({ target: binding.type === "attached" ? remote(binding.link) : binding.browser || !env.KO_PANE ? "browser" : "pane",
-      port, tree, env, cwd });
+      port, tree, env, cwd, toolsEnv });
     const view = await tree.view;
     if (binding.type === "own") {
       view.on("end", () => stop("shutdown"));

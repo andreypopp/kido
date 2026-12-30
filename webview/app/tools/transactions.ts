@@ -1,4 +1,4 @@
-import type { DataClient } from "./data-client.ts";
+import type { DataClient } from "./data-access.ts";
 import type { Operations, Options } from "./definitions.ts";
 import { interruptible } from "./interruptible.ts";
 import type { InvocationId } from "./invoke-wire.ts";

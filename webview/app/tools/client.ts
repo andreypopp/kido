@@ -1,12 +1,15 @@
 import { addAbortListener } from "node:events";
 import { isAbsolute } from "node:path";
 import { credential } from "./credentials.ts";
-import { dataClient, dataExecute, type DataClient } from "./data-client.ts";
+import { dataClient, dataExecute } from "./data-client.ts";
 import { arr, bool, int, lit, nullable, num, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient, invokeCalls } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
 import { transactionClient } from "./transactions.ts";
-import { isServiceName, type Reply, type Service as Identity, type ServiceRow } from "./wire.ts";
+import { isServiceName, type Reply, type Service as Identity } from "./wire.ts";
+import type { Service } from "./service-types.ts";
+
+export type { ConnectedService, Service } from "./service-types.ts";
 
 type Binding = {
   socket: string;
@@ -19,16 +22,6 @@ type Binding = {
 type Scope = { signal: AbortSignal; onDispose(fn: () => Promise<void>): void };
 type Options = { signal?: AbortSignal };
 type ConnectOptions = Options & { title?: string; description?: string };
-export type ConnectedService = Omit<ServiceRow, "connected_at"> & { connectedAt: string };
-export type Service = DataClient & ReturnType<typeof invocationClient>["service"] & {
-  transact: ReturnType<typeof transactionClient>["transact"];
-  readonly identity: Readonly<Identity>;
-  readonly signal: AbortSignal;
-  ready(options?: Options): Promise<void>;
-  listServices(options?: Options): Promise<ConnectedService[]>;
-  close(): Promise<void>;
-};
-
 export async function connectService(link: ToolsSocket, { stateHome, database, name, title, description }: {
   stateHome: string; database: string; name: string; title?: string; description?: string;
 }, track: (acquisition: Promise<unknown>) => void): Promise<Service> {
@@ -52,8 +45,11 @@ export async function connectService(link: ToolsSocket, { stateHome, database, n
   return authenticatedService(link, service);
 }
 
-export function authenticatedService(link: Pick<ToolsSocket,
-  "signal" | "closed" | "close" | "bindEvents" | "data" | "invoke" | "transaction"> & {
+export type ServicePort = Pick<ToolsSocket, "signal" | "close" | "data" | "invoke" | "transaction">;
+const ports = new WeakMap<Service, ServicePort>();
+export const servicePort = (service: Service) => ports.get(service)!;
+
+export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "closed" | "bindEvents"> & {
     request(op: { type: "ready" | "list_services" }, signal?: AbortSignal): Promise<Reply>;
   }, service: Identity): Service {
   link.signal.throwIfAborted();
@@ -76,7 +72,7 @@ export function authenticatedService(link: Pick<ToolsSocket,
   }
   link.signal.throwIfAborted();
   link.bindEvents(invokes.receive);
-  return {
+  const authenticated: Service = {
     identity: Object.freeze(service),
     signal: link.signal,
     ...dataClient({ signal: link.signal, request: data }),
@@ -96,6 +92,8 @@ export function authenticatedService(link: Pick<ToolsSocket,
     },
     close: () => link.close(),
   };
+  ports.set(authenticated, link);
+  return authenticated;
 }
 
 export function hostTools(binding: Readonly<Binding>, scope: Scope) {
