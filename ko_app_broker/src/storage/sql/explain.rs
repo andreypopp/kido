@@ -1,7 +1,11 @@
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use std::collections::BTreeMap;
+
 use rusqlite::hooks::AuthAction;
 use rusqlite::{Error, ErrorCode, ffi};
+
+use super::{check, schema};
 
 /// The limit of the wire type `Message`.
 const BYTES: usize = 1_024;
@@ -56,11 +60,29 @@ pub(in crate::storage) fn numbered(error: Error, number: usize) -> Error {
     }
 }
 
+/// `error` with the text of [`check::refusal`] if it is a `CHECK` which refused a row id.
+/// Call it before anything else runs on the thread of the statement.
+pub(super) fn refused_id(error: Error, tables: &BTreeMap<String, schema::Table>) -> Error {
+    match error {
+        Error::SqliteFailure(code, Some(message))
+            if code.extended_code == ffi::SQLITE_CONSTRAINT_CHECK =>
+        {
+            let text = constraint(&message).and_then(|name| check::refusal(tables, name));
+            Error::SqliteFailure(code, Some(text.unwrap_or(message)))
+        }
+        error => error,
+    }
+}
+
+/// The name of the constraint of a failed `CHECK`.
+fn constraint(message: &str) -> Option<&str> {
+    message.strip_prefix("CHECK constraint failed: ")
+}
+
 /// The text of a `CHECK`. SQLite gives the name of the constraint, `service.table.field`.
-/// A table name contains a dot. A check of the row id gets its own text here.
-fn check(message: &str) -> Option<String> {
-    let name = message.strip_prefix("CHECK constraint failed: ")?;
-    let (table, field) = name.rsplit_once('.')?;
+/// A table name contains a dot.
+fn check_text(message: &str) -> Option<String> {
+    let (table, field) = constraint(message)?.rsplit_once('.')?;
     table
         .contains('.')
         .then(|| format!("CHECK constraint failed: field \"{field}\" of table \"{table}\""))
@@ -90,7 +112,7 @@ fn statement(error: &Error, sql: &str, denied: Option<&str>) -> String {
             message.to_owned()
         }
         _ if denied.is_some() => denied.unwrap_or_default().to_owned(),
-        Error::SqliteFailure(_, Some(message)) => check(message).unwrap_or(message.clone()),
+        Error::SqliteFailure(_, Some(message)) => check_text(message).unwrap_or(message.clone()),
         Error::SqliteFailure(code, None) => ffi::code_to_str(code.extended_code).to_owned(),
         // `MultipleStatement`: the only other error which `explained` passes.
         _ => "only one statement is allowed; use executeBatch for several".to_owned(),

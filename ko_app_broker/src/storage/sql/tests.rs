@@ -2665,7 +2665,7 @@ fn open_refuses_a_table_with_a_uuid_id_and_leaves_the_files() {
 
 #[test]
 fn a_refused_row_id_has_a_text_without_the_value() {
-    use super::check::{clear_refusal, refusal};
+    use super::check::refusal;
 
     let project = Project::new();
     let mut db = project.open();
@@ -2680,13 +2680,11 @@ fn a_refused_row_id_has_a_text_without_the_value() {
             define(tx, &service, &rows_of("Todo_item", &row_id_field("todo_item"), ""))?;
             let schema = compiled(tx);
             let run = |sql: &str, value: &str| {
-                clear_refusal();
                 execute(tx, &statement(sql, vec![Scalar::Text(value.to_owned())]), Mode::Execute)
             };
             let fail = |sql: &str, value: &str| {
                 let error = run(sql, value).unwrap_err().to_string();
-                let constraint = error.strip_prefix("CHECK constraint failed: ").unwrap();
-                refusal(&schema.schema.tables, constraint)
+                (!error.starts_with("CHECK constraint failed: ")).then_some(error)
             };
             let event = r#"INSERT INTO "sales.todo" (title, eventId) VALUES ('a', $1)"#;
             let text = |got: &str| {

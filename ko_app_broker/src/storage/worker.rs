@@ -835,15 +835,14 @@ mod tests {
         stream.set_nonblocking(true).unwrap();
         let mut link = data::DataLink::new(stream).unwrap();
         let peer = link.open_peer(service.clone()).unwrap();
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"},"label":{"type":"string","minLength":2}},"required":["id","label"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"},"label":{"type":"string","minLength":2}},"required":["id","label"]}}"#).unwrap();
         execute_data(
             &mut link,
             peer,
             wire::data::Operation::Define { definition },
         )
         .unwrap();
-        let row =
-            r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001', 'aa')"#;
+        let row = r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001', 'aa')"#;
         execute_data(&mut link, peer, statement(row)).unwrap();
         let named = format!("SELECT 1 AS {}", "n".repeat(257));
         let columns = format!("SELECT {}", vec!["1"; 129].join(", "));
@@ -858,9 +857,9 @@ mod tests {
             "SELEC 1",
             "SELECT ?, ?",
             "SELECT 1; SELECT 2",
-            r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001', 'bb')"#,
-            r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000002', NULL)"#,
-            r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000002', 'b')"#,
+            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001', 'bb')"#,
+            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002', NULL)"#,
+            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002', 'b')"#,
             "SELECT RAISE(ABORT, 'no')",
             "SELECT load_extension('x')",
             "PRAGMA user_version",
@@ -878,6 +877,7 @@ mod tests {
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 10001) SELECT x FROM c",
             "-- nothing",
             r#"SELECT * FROM "example.item" NATURAL JOIN sqlite_schema"#,
+            r#"INSERT INTO "example.item" VALUES ('event_00000000000000000001', 'aa')"#,
             long.as_str(),
         ];
         let actor = service;
@@ -1043,6 +1043,10 @@ mod tests {
             ),
             (Invalid, "the SQL text has no statement"),
             (Refused, "table \"sqlite_schema\" is not available to apps"),
+            (
+                Conflict,
+                "example.item.id: expected an id of \"item\" (item_ and 20 characters), got one with the prefix \"event\"",
+            ),
         ];
         for ((sql, expected), got) in sql.iter().zip(expected).zip(&seen) {
             assert_eq!((got.0, got.1.as_str()), expected, "{sql}");
@@ -1068,6 +1072,35 @@ mod tests {
             );
             assert_eq!(got, (Invalid, Some(text.to_owned())), "{sql}");
         }
+        // A row which OR IGNORE skipped leaves its text to no later statement.
+        let skipped =
+            r#"INSERT OR IGNORE INTO "example.item" VALUES ('event_00000000000000000001', 'aa')"#;
+        let failed = r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002', 'b')"#;
+        let own = "CHECK constraint failed: field \"label\" of table \"example.item\"";
+        let batch = wire::data::Operation::ExecuteBatch {
+            statements: vec![text_of(skipped), text_of(failed)],
+        };
+        assert_eq!(
+            said(&mut link, peer, batch),
+            (Conflict, Some(format!("statement 2: {own}")))
+        );
+        let key = seq(key + 1);
+        execute_tx(
+            &mut link,
+            key,
+            data::TxOp::Begin { read_only: false },
+            data::Dispatch::Live,
+        )
+        .unwrap();
+        let execute = |sql| data::TxOp::Execute {
+            actor: actor.clone(),
+            statement: text_of(sql),
+        };
+        execute_tx(&mut link, key, execute(skipped), data::Dispatch::Live).unwrap();
+        assert_eq!(
+            said_tx(&mut link, key, execute(failed)),
+            (Conflict, Some(own.to_owned()))
+        );
         let statement = text_of(r#"DELETE FROM "example.item""#);
         let got = said(&mut link, peer, wire::data::Operation::Watch { statement });
         assert_eq!(got, (Refused, Some("a watch can only read".to_owned())));

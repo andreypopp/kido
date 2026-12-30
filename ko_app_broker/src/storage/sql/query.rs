@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::{catalog::bounded_text, function_error};
 use super::{
-    capture, explain,
+    capture, check, explain,
     schema::without_annotations,
     store::{Compiled, Schema},
 };
@@ -1376,9 +1376,11 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             Arc::clone(&refused),
         )
         .map_err(QueryError::Storage)?;
+        check::clear_refusal();
         let result = run_statement(self.tx, statement, mode, bytes, prepared, || {
             self.opened(&statement.sql, Some(&statement.params))
-        });
+        })
+        .map_err(|error| explain::refused_id(error, &self.policy.schema.tables));
         drop(guard);
         let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
         sources.extend(joined);

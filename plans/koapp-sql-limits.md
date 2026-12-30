@@ -447,12 +447,10 @@ aarch64-unknown-linux-musl'`.
    - 1d: done. The queue for the write lock, `expired`, `readOnly`, no
      time limits in the client, and the SDK. See `docs/design-node-app.md`
      and `docs/design-ivm-data.md`.
-   - 1e, after step 2 (order of ko: only step 2 makes tables of 1,000,000
-     rows incremental): the text of SQL errors on the wire. `define` already names each
-     `CHECK` `service.table.field`. The name gives the field, not the rule
-     that failed. A table name contains a dot, so split from the right.
-     For a refused row id, broker-storage-mgr supplies one call that
-     returns the finished text.
+   - 1e: done. The text of SQL errors, with the position, the field of a
+     failed `CHECK` and the refused row id. `define` still has a fixed text;
+     broker-storage-mgr adds its texts with the indexes. See
+     `docs/design-node-app.md`.
 2. Exact start, seeds in portions, watch counts. ivm-sql-mgr builds the
    registry side, broker-core-mgr the old values and the recorded columns.
    Replace `storage/worker/data/known.rs` by the cache of ivm-workloads-mgr
@@ -464,6 +462,12 @@ aarch64-unknown-linux-musl'`.
    limits. Set the SQLite limits. Digest for SQLite watches: hash column
    names, types, lengths and values. A second member needs a new query.
 4. Requests, calls, tools and connections. SDK queue.
+   - 4a, before step 2 because it does not need the registry: no count of
+     statements in a batch, the SDK queue, and no limit of open
+     transactions in the SDK. The SDK sends 32 data requests at a time.
+     Raise this to 1,024 only with the credits of step 3: before them, an
+     app that does not read for a short time can overflow the output buffer
+     of the broker, which then closes the connection.
    Give each service a share of the request memory of the link (`HELD`):
    eight endless reads with batches of 8 MiB now stop the requests of all
    apps. Since 1d the holder of the write lock is not stopped, only the
