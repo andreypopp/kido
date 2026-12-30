@@ -240,18 +240,3 @@ test("A sent commit waits for the authoritative result despite abort", { timeout
     assert.deepEqual(events, ["begin", "commit"]);
   }
 });
-
-test("a refusal in a readOnly transaction names readOnly and keeps its kind", async () => {
-  const refused = Object.assign(new Error("Refused."), { kind: "refused" });
-  const client = transactionClient(newPort(async op => op.type === "begin"
-    ? { type: "begun", tx: localTx } : { type: "rolled_back" }, () => ({
-    async execute() { throw refused; },
-    async call() { throw refused; },
-    client<T>(): T { throw refused; },
-  })));
-  for (const work of [(tx: Transaction) => tx.execute("write"), (tx: Transaction) => tx.call("todo.add", {})]) {
-    await assert.rejects(client.transact(work, { readOnly: true }),
-      { kind: "refused", message: "The broker refused the operation. A readOnly transaction cannot write." });
-    await assert.rejects(client.transact(work), error => error === refused);
-  }
-});

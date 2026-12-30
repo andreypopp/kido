@@ -68,7 +68,8 @@ impl Harness {
         let Stream::Live(lease) = &self.observer else {
             panic!("expected lease")
         };
-        self.tools.complete_data(ticket, outcome, lease).unwrap()
+        let reply = outcome.map_err(|kind| (kind, None));
+        self.tools.complete_data(ticket, reply, lease).unwrap()
     }
 
     fn current_data(&mut self, ticket: Ticket) -> bool {

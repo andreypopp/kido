@@ -455,6 +455,11 @@ aarch64-unknown-linux-musl'`.
      returns the finished text.
 2. Exact start, seeds in portions, watch counts. ivm-sql-mgr builds the
    registry side, broker-core-mgr the old values and the recorded columns.
+   Replace `storage/worker/data/known.rs` by the cache of ivm-workloads-mgr
+   in `storage/sql/verdicts.rs`, when it is on `koapp-ivm`: add `readonly` to
+   an entry, and a lookup by the exact text that accepts each capture
+   state. Use it only to choose the thread: the run still prepares under the
+   authorizer. An entry can go away at any time.
 3. Parts, windows and temporary files. Remove the row, cell and value
    limits. Set the SQLite limits. Digest for SQLite watches: hash column
    names, types, lengths and values. A second member needs a new query.
@@ -466,6 +471,9 @@ aarch64-unknown-linux-musl'`.
    Do not apply the limit of all connections (`SHARED_ACTIVE` in
    `ko_app_broker/src/tools.rs`) to the end of a transaction: the client
    cannot see it, and the broker closes the connection.
+   When the limit of 32 statements in a batch goes away, increase `NUMBER`
+   in `ko_app_broker/src/storage/sql/explain.rs`: a longer number would cut
+   the position from a long error text.
 5. Page stream and page queue.
    Also `/@rpc/`: a server function sends no response head until it
    returns, and Kido.app waits at most 40 s for it. So a function that

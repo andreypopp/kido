@@ -2,6 +2,7 @@
 
 //! The jobs that run on a read connection.
 
+use ko_wire::protocol::tools::Message;
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU64;
@@ -320,12 +321,17 @@ fn classify(
     }
 }
 
+fn ended(reply: io::Result<Output>) -> Read {
+    match reply {
+        Ok(output) => Read::Failed(output),
+        Err(error) => Read::Fatal(error),
+    }
+}
+
 fn failed(sequence: NonZeroU64, rejection: Rejection) -> Read {
     match rejection {
-        Rejection::Job(kind) => match super::child::error(sequence, kind) {
-            Ok(output) => Read::Failed(output),
-            Err(error) => Read::Fatal(error),
-        },
+        Rejection::Job(kind) => ended(super::child::error(sequence, kind)),
+        Rejection::Statement(kind, text) => ended(job::refusal(sequence, (kind, Some(text)))),
         Rejection::Fatal(error) => Read::Fatal(error),
     }
 }
@@ -441,7 +447,12 @@ fn query_held(
         Err(rusqlite::Error::InvalidQuery)
     });
     let rows = match rows {
-        Err(_) if wrote => return Err(Rejection::Job(Failure::Refused)),
+        Err(_) if wrote => {
+            let text = "This transaction is readOnly and cannot write.";
+            let text =
+                Message::try_from(text.to_owned()).map_err(|_| Rejection::Fatal(invalid()))?;
+            return Err(Rejection::Statement(Failure::Refused, text));
+        }
         rows => rows.map_err(job::query_error)?,
     };
     let outcome = job::executed(rows)?;
@@ -564,10 +575,7 @@ fn writes<T>(error: sql::QueryError) -> Result<Option<T>, Rejection> {
 
 /// A reply for a job that no reader ran.
 pub(in crate::storage::worker) fn refused(sequence: NonZeroU64) -> io::Result<Output> {
-    Output::record(&Reply::Error {
-        sequence,
-        kind: Failure::Busy,
-    })
+    job::refusal(sequence, (Failure::Busy, None))
 }
 
 #[cfg(test)]

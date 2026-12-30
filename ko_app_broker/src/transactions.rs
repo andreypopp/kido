@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU64,
 };
 
-use ko_wire::protocol::tools::{ErrorKind, invoke::InvocationId, transaction::Handle};
+use ko_wire::protocol::tools::{ErrorKind, Message, invoke::InvocationId, transaction::Handle};
 
 /// It ends endless recursion.
 const MAX_CHILDREN: usize = 256;
@@ -169,6 +169,8 @@ struct Active<P, T> {
     phase: Phase<T>,
     /// The first reason which closed the transaction without its owner.
     closed: Option<ErrorKind>,
+    /// The text of the statement of the owner which closed the transaction.
+    text: Option<Message>,
     /// The end of the owner, which waits until storage confirms the close.
     end: Option<(Operation, T)>,
     /// The owner has the handle.
@@ -364,6 +366,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             poisoned: false,
             phase: Phase::Ready,
             closed: None,
+            text: None,
             end: None,
             begun: false,
             orphan: false,
@@ -447,6 +450,14 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             .values()
             .find(|tx| tx.root.matches(peer, handle))
             .and_then(|tx| tx.closed)
+    }
+
+    /// The text of the own statement which closed the transaction of this owner.
+    pub(super) fn text(&self, peer: P, handle: &Handle) -> Option<&Message> {
+        self.roots
+            .values()
+            .find(|tx| tx.root.matches(peer, handle))
+            .and_then(|tx| tx.text.as_ref())
     }
 
     /// The kind which the failed call in this frame replies with: its transaction closed, so
@@ -611,6 +622,17 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
             self.roots.remove(&job.root);
         }
         Ok(effects)
+    }
+
+    /// Keeps the text of a rejected statement, before its acknowledge. A statement of a nested
+    /// tool leaves none: its text is not for the owner.
+    pub(super) fn keep_text(&mut self, job: Job, text: Message) {
+        if let Some(tx) = self.roots.get_mut(&job.root)
+            && tx.closed.is_none()
+            && tx.children.is_empty()
+        {
+            tx.text = Some(text);
+        }
     }
 
     pub(super) fn acknowledge(&mut self, job: Job, ack: Ack) -> Result<Vec<Effect<T>>, Error> {

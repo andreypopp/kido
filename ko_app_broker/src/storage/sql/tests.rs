@@ -651,7 +651,9 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
                     "{sql}"
                 );
                 assert!(
-                    error.to_string().contains(&format!("sales.rule.{column}")),
+                    error
+                        .to_string()
+                        .contains(&format!("field \"{column}\" of table \"sales.rule\"")),
                     "{error}"
                 );
             }
@@ -1228,7 +1230,7 @@ fn allows_builtin_functions_and_refuses_private_ones() {
                 "fts5(1)",
             ] {
                 let error = run(&format!("SELECT {call}"), Mode::Execute).unwrap_err();
-                assert!(error.to_string().contains("not authorized"), "{call}: {error}");
+                assert!(error.to_string().contains("is not available"), "{call}: {error}");
             }
             Ok(())
         })
@@ -2288,7 +2290,7 @@ fn a_literal_after_an_operator_is_not_a_name() {
                         let result = execute(tx, &statement(&sql, vec![]), mode);
                         let error = result.err().map(|error| error.to_string());
                         assert!(
-                            error.is_some_and(|error| error.contains("not authorized")),
+                            error.is_some_and(|error| error.contains("is not available to apps")),
                             "{sql}"
                         );
                     }

@@ -1100,3 +1100,13 @@ fn only_a_socket_without_a_listener_is_abandoned() {
     remove(short).unwrap();
     assert!(!path.exists());
 }
+
+/// `expiredMessage` of the SDK has the same text.
+#[test]
+fn an_expired_transaction_has_the_text_of_the_sdk() {
+    assert_eq!(
+        message(ErrorKind::Expired).unwrap().as_ref(),
+        "The transaction ended because it was idle. Nothing was saved. \
+         Do slow work before transact(), and use tx.execute inside it."
+    );
+}

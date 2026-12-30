@@ -626,8 +626,13 @@ start before the client writes `ready()`, even if the frame ends after
 that write. A handler can start work before the promise for `ready()`
 resumes. A second `ready()` fails
 locally and does not prevent a list on the same connection.
-The client does not show the broker's
-error text, which can contain private data.
+An error from the broker has the
+broker's `message` and its `kind`. The message of a statement error has
+the text of SQLite or of the broker's check, and it can be only about
+the app's own statement. A storage fault has a fixed text, and so does
+the caller of a nested tool. The page gets the same message. A function
+that the authorizer refuses gives `refused`. A rejected watch gives the
+same kind as `execute`: `invalid` or `refused`.
 
 Cancellation before the first write sends nothing. After dispatch,
 the client sends a separate `cancel` request for the original ID. It

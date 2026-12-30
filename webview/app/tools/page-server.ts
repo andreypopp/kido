@@ -7,7 +7,7 @@ import type { PageTools, PageToolsRoute } from "../server.ts";
 import { servicePort, type ServicePort } from "./client.ts";
 import { paneClient } from "./pane-client.ts";
 import { pageToolsMarker, pageToolsPath } from "./page-entry.ts";
-import { isPageErrorKind, pageBodyLimit, pageCallLimit, pageError, pageOperation, pageWatchLimit, type PageOperation, type PageOutcome } from "./page-wire.ts";
+import { isPageErrorKind, isPageMessage, pageBodyLimit, pageCallLimit, pageError, pageOperation, pageWatchLimit, type PageOperation, type PageOutcome } from "./page-wire.ts";
 
 type Handle = { owner: string; port: ServicePort; raw: string; timer?: ReturnType<typeof setTimeout>; pulling?: boolean; running: number; disconnected?: () => void };
 // Only for a page which went away. It does not run while a request of the handle does.
@@ -268,7 +268,11 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
       } catch (error) {
         const kind = error instanceof Error && "kind" in error ? error.kind : undefined;
         const aborted = operationSignal?.aborted || scope.aborted;
-        reply(response, 200, { error: isPageErrorKind(kind) ? kind : aborted ? "cancelled" : "unavailable" });
+        if (!isPageErrorKind(kind)) return reply(response, 200, { error: aborted ? "cancelled" : "unavailable" });
+        // Only a text of the broker: the client has the text of the kind itself.
+        const message = error instanceof Error && isPageMessage(error.message) && error.message !== pageError(kind).message
+          ? error.message : undefined;
+        reply(response, 200, { error: kind, message });
       } finally {
         clearTimeout(late);
         response.off("close", abort);

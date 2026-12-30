@@ -1,52 +1,132 @@
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use rusqlite::hooks::AuthAction;
-use rusqlite::{Error, ffi};
+use rusqlite::{Error, ErrorCode, ffi};
 
 /// The limit of the wire type `Message`.
 const BYTES: usize = 1_024;
 const TOKEN_CHARS: usize = 64;
 
+/// `error` with the text for the app as its message, and with a code which keeps its kind.
+/// An error which is not of the statement stays as it is: its text can contain a path.
+pub(in crate::storage) fn explained(error: Error, sql: &str, denied: Option<&str>) -> Error {
+    use ErrorCode::*;
+    let (code, denied) = match &error {
+        Error::SqliteFailure(code, _) | Error::SqlInputError { error: code, .. } => {
+            match code.code {
+                // A refusal of the authorizer. A fault after it keeps its own code.
+                AuthorizationForStatementDenied | Unknown if denied.is_some() => {
+                    (ffi::SQLITE_AUTH, denied)
+                }
+                ConstraintViolation
+                | Unknown
+                | TypeMismatch
+                | TooBig
+                | AuthorizationForStatementDenied => (code.extended_code, None),
+                _ => return error,
+            }
+        }
+        // A `UserFunctionError` stays: it has a text of its own, and a reader of the error
+        // knows stored data which is not valid by its variant.
+        Error::MultipleStatement => (ffi::SQLITE_ERROR, None),
+        _ => return error,
+    };
+    let text = statement(&error, sql, denied);
+    Error::SqliteFailure(ffi::Error::new(code), Some(text))
+}
+
+/// `function_error` for a text which has values of the statement.
+pub(in crate::storage) fn refused(text: String) -> Error {
+    let source = std::io::Error::new(std::io::ErrorKind::InvalidData, clip(&text, BYTES));
+    Error::UserFunctionError(Box::new(source))
+}
+
+/// The text of an error of a statement of a batch. `number` starts at 1.
+pub(in crate::storage) fn numbered(error: Error, number: usize) -> Error {
+    match error {
+        Error::SqliteFailure(code, Some(text)) => Error::SqliteFailure(
+            code,
+            Some(clip(&format!("statement {number}: {text}"), BYTES)),
+        ),
+        Error::UserFunctionError(error) => Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_ERROR),
+            Some(clip(&format!("statement {number}: {error}"), BYTES)),
+        ),
+        error => error,
+    }
+}
+
+/// The text of a `CHECK`. SQLite gives the name of the constraint, `service.table.field`.
+/// A table name contains a dot. A check of the row id gets its own text here.
+fn check(message: &str) -> Option<String> {
+    let name = message.strip_prefix("CHECK constraint failed: ")?;
+    let (table, field) = name.rsplit_once('.')?;
+    table
+        .contains('.')
+        .then(|| format!("CHECK constraint failed: field \"{field}\" of table \"{table}\""))
+}
+
 /// The text of an error of `sql` for the app that wrote it.
-pub(in crate::storage) fn statement(error: &Error, sql: &str, denied: Option<&str>) -> String {
+fn statement(error: &Error, sql: &str, denied: Option<&str>) -> String {
     let mut position = String::new();
     let message = match error {
-        Error::SqlInputError { msg, offset, .. } => {
+        Error::SqlInputError {
+            msg,
+            sql: tail,
+            offset,
+            ..
+        } => {
             let message = denied.unwrap_or(msg);
+            // The offset is in the statement which SQLite prepared, a tail of `sql`.
+            let before = if sql.ends_with(tail.as_str()) {
+                sql.len().saturating_sub(tail.len())
+            } else {
+                0
+            };
             position = usize::try_from(*offset)
                 .ok()
-                .and_then(|offset| locate(sql, offset, message))
+                .and_then(|offset| locate(sql, offset.checked_add(before)?, message))
                 .unwrap_or_default();
             message.to_owned()
         }
         _ if denied.is_some() => denied.unwrap_or_default().to_owned(),
-        Error::SqliteFailure(_, Some(message)) => message.clone(),
+        Error::SqliteFailure(_, Some(message)) => check(message).unwrap_or(message.clone()),
         Error::SqliteFailure(code, None) => ffi::code_to_str(code.extended_code).to_owned(),
-        Error::InvalidParameterCount(given, expected) => {
-            format!("the statement has {expected} parameters, but {given} values were given")
-        }
-        Error::MultipleStatement => {
-            "only one statement is allowed; use executeBatch for several".to_owned()
-        }
-        Error::UserFunctionError(error) => error.to_string(),
-        Error::NulError(_) | Error::Utf8Error(..) => error.to_string(),
-        _ => storage(),
+        // `MultipleStatement`: the only other error which `explained` passes.
+        _ => "only one statement is allowed; use executeBatch for several".to_owned(),
     };
-    let mut text = clip(&message, BYTES.saturating_sub(position.len()));
+    // A batch adds its number in front, and the position must stay.
+    let room = BYTES.saturating_sub(NUMBER).saturating_sub(position.len());
+    let mut text = clip(&message, room);
     text.push_str(&position);
     text
+}
+
+/// The bytes of the longest number of a statement, `statement 32: `.
+const NUMBER: usize = 14;
+
+/// The text for a table which an app cannot use.
+pub(in crate::storage) fn unavailable(table: &str) -> String {
+    clip(
+        &format!("table \"{table}\" is not available to apps"),
+        BYTES,
+    )
 }
 
 pub(in crate::storage) fn denial(action: &AuthAction<'_>) -> String {
     use AuthAction::*;
     let text = match *action {
+        // SQLite writes its schema table first for each DDL statement.
+        Insert { table_name } | Delete { table_name } | Update { table_name, .. }
+            if table_name.starts_with("sqlite_") =>
+        {
+            "DDL is not allowed; use define()".to_owned()
+        }
         Function { function_name } => format!("function {function_name} is not available"),
         Read { table_name, .. }
         | Insert { table_name }
         | Delete { table_name }
-        | Update { table_name, .. } => {
-            format!("table \"{table_name}\" does not exist or is private to koapp")
-        }
+        | Update { table_name, .. } => unavailable(table_name),
         Pragma { .. } => "PRAGMA is not allowed".to_owned(),
         Attach { .. } | Detach { .. } => "ATTACH is not allowed".to_owned(),
         Transaction { .. } | Savepoint { .. } => {
@@ -79,11 +159,6 @@ pub(in crate::storage) fn denial(action: &AuthAction<'_>) -> String {
         _ => "this SQL operation is not allowed".to_owned(),
     };
     clip(&text, BYTES)
-}
-
-/// An error that is not from the statement. Its own text can contain a path.
-pub(in crate::storage) fn storage() -> String {
-    "the database of the app failed".to_owned()
 }
 
 fn locate(sql: &str, offset: usize, message: &str) -> Option<String> {
@@ -208,7 +283,10 @@ mod tests {
                 "('b', NULL, 1)",
                 "NOT NULL constraint failed: sales.item.name",
             ),
-            ("('b', 'B', 0)", "CHECK constraint failed: sales.item.price"),
+            (
+                "('b', 'B', 0)",
+                r#"CHECK constraint failed: field "price" of table "sales.item""#,
+            ),
             (
                 "('b', 'B', 'x')",
                 "cannot store TEXT value in INTEGER column sales.item.price",
@@ -220,21 +298,54 @@ mod tests {
     }
 
     #[test]
-    fn errors_of_the_interface() {
+    fn a_storage_fault_keeps_no_text_for_the_app() {
+        for code in [ffi::SQLITE_IOERR, ffi::SQLITE_CORRUPT, ffi::SQLITE_FULL] {
+            let fault = || {
+                let text = "disk I/O error at /private/path".to_owned();
+                Error::SqliteFailure(ffi::Error::new(code), Some(text))
+            };
+            // The error stays as it is, so the storage process sees a fault and gives no text.
+            assert_eq!(explained(fault(), "SELECT 1", None), fault());
+        }
+    }
+
+    #[test]
+    fn the_position_is_in_the_whole_text_for_a_later_statement() {
         let db = database();
-        let error = db.execute("SELECT ?1, ?2", [1]).unwrap_err();
+        let sql = "SELECT 1;\nSELECT nope";
+        use rusqlite::fallible_iterator::FallibleIterator;
+        let mut batch = rusqlite::Batch::new(&db, sql);
+        batch.next().unwrap();
+        let error = batch.next().map(drop).unwrap_err();
+        let text = explained(error, sql, None).to_string();
         assert_eq!(
-            statement(&error, "", None),
-            "the statement has 2 parameters, but 1 values were given"
+            text,
+            "no such column: nope (line 2, column 8, near \"nope\")"
         );
-        assert_eq!(
-            statement(&Error::MultipleStatement, "", None),
-            "only one statement is allowed; use executeBatch for several"
-        );
-        assert_eq!(
-            statement(&Error::InvalidPath("/secret".into()), "", None),
-            storage()
-        );
+    }
+
+    #[test]
+    fn a_fault_keeps_its_code_after_a_refusal() {
+        for code in [ffi::SQLITE_NOMEM, ffi::SQLITE_IOERR] {
+            let fault = || Error::SqliteFailure(ffi::Error::new(code), None);
+            assert_eq!(explained(fault(), "SELECT 1", Some("refused")), fault());
+        }
+    }
+
+    #[test]
+    fn a_long_text_keeps_its_position_in_a_batch() {
+        let db = database();
+        let sql = format!("SELECT `{}` FROM \"sales.item\"", "é".repeat(2_000));
+        let error = db.prepare(&sql).map(drop).unwrap_err();
+        let text = numbered(explained(error, &sql, None), 32).to_string();
+        assert!(text.len() <= BYTES, "{}", text.len());
+        assert!(text.ends_with("éé\")"), "{text}");
+    }
+
+    #[test]
+    fn a_text_with_values_has_no_control_character() {
+        let text = refused("name \"a\u{1}\"".to_owned()).to_string();
+        assert_eq!(text, "name \"a \"");
     }
 
     #[test]
@@ -264,7 +375,7 @@ mod tests {
             ),
             (
                 "SELECT price FROM \"sales.item\"",
-                "table \"sales.item\" does not exist or is private to koapp",
+                "table \"sales.item\" is not available to apps",
             ),
             ("PRAGMA user_version", "PRAGMA is not allowed"),
             ("CREATE TABLE t (n)", "DDL is not allowed; use define()"),
@@ -283,7 +394,7 @@ mod tests {
         let error = db.prepare(&sql).unwrap_err();
         let text = statement(&error, &sql, None);
         assert!(
-            text.len() <= BYTES && text.len() > BYTES - 4,
+            text.len() <= BYTES && text.len() > BYTES - NUMBER - 4,
             "{}",
             text.len()
         );

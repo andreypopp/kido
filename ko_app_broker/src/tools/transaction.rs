@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, io};
 
 use ko_wire::protocol::tools::{
-    ErrorKind, Reply, RequestId, Service, data,
+    ErrorKind, Message, Reply, RequestId, Service, data,
     transaction::{Handle, Operation, Outcome},
 };
 
@@ -30,7 +30,7 @@ pub(crate) enum TransactionResult {
     Committed,
     RolledBack,
     /// The worker refused the job and confirmed there is no live transaction slot.
-    Rejected(ErrorKind),
+    Rejected(ErrorKind, Option<Message>),
     Unconfirmed,
 }
 
@@ -50,6 +50,8 @@ struct Pending {
     ticket: Ticket,
     peer: PeerKey,
     id: RequestId,
+    /// The text of the own statement which closed the transaction before this request.
+    text: Option<Message>,
 }
 
 #[derive(Debug)]
@@ -215,10 +217,12 @@ impl Tools {
             (JobOp::Execute(_), TransactionResult::Executed(_)) => Ack::Executed,
             (JobOp::Commit, TransactionResult::Committed) => Ack::Committed,
             (JobOp::Rollback, TransactionResult::RolledBack) => Ack::RolledBack,
-            (JobOp::Begin, TransactionResult::Rejected(_)) => Ack::BeginRefused,
-            (JobOp::Execute(_), TransactionResult::Rejected(kind)) => Ack::ExecuteRejected(*kind),
-            (JobOp::Commit, TransactionResult::Rejected(_)) => Ack::EndRejected,
-            (JobOp::Rollback, TransactionResult::Rejected(_))
+            (JobOp::Begin, TransactionResult::Rejected(..)) => Ack::BeginRefused,
+            (JobOp::Execute(_), TransactionResult::Rejected(kind, _)) => {
+                Ack::ExecuteRejected(*kind)
+            }
+            (JobOp::Commit, TransactionResult::Rejected(..)) => Ack::EndRejected,
+            (JobOp::Rollback, TransactionResult::Rejected(..))
             | (_, TransactionResult::Unconfirmed) => Ack::Unconfirmed,
             _ => return Err(invalid_ack(Error::UnexpectedAck)),
         };
@@ -228,6 +232,11 @@ impl Tools {
             .iter()
             .find(|pending| pending.job == Some(job))
             .map(|pending| (pending.ticket, result));
+        if let (JobOp::Execute(_), Some((_, TransactionResult::Rejected(_, Some(text))))) =
+            (job.operation(), &result)
+        {
+            self.tx.engine.keep_text(job, text.clone());
+        }
         let effects = self.tx.engine.acknowledge(job, ack).map_err(invalid_ack)?;
         let settled = self.apply_transaction_effects(None, effects, result);
         self.prune(|peer| peer.key.is_none() || peer.mux());
@@ -246,6 +255,13 @@ impl Tools {
         };
         let ticket = self.ticket()?;
         let alone = |job: Result<Job, Error>| job.map(|job| (Some(job), Vec::new()));
+        // The text of the own statement which closed the transaction, if the request is for it.
+        let text = match &op {
+            Request::Control(Operation::Commit { tx }) | Request::Execute { tx, .. } => {
+                self.tx.engine.text(key, tx).cloned()
+            }
+            _ => None,
+        };
         let (staged, execute) = match op {
             Request::Control(Operation::Begin {
                 invocation,
@@ -277,12 +293,12 @@ impl Tools {
             Ok(staged) => staged,
             Err(error) => {
                 let kind = error_kind(error);
+                let message = match (error, text) {
+                    (Error::Closed(_), Some(text)) => text,
+                    _ => message(kind)?,
+                };
                 peer.data_reply(
-                    &Reply::Error {
-                        id,
-                        kind,
-                        message: message(kind)?,
-                    },
+                    &Reply::Error { id, kind, message },
                     self.output_budget(peer),
                 )?;
                 return Ok(None);
@@ -293,6 +309,7 @@ impl Tools {
             ticket,
             peer: key,
             id,
+            text,
         });
         self.apply_transaction_effects(Some(peer), effects, None)?;
         let Some(job) = job else { return Ok(None) };
@@ -347,7 +364,12 @@ impl Tools {
             .iter()
             .position(|pending| pending.ticket == ticket)
             .ok_or_else(|| invalid_ack(Error::UnexpectedAck))?;
-        let Pending { id, peer: key, .. } = self.tx.pending.swap_remove(index);
+        let Pending {
+            id,
+            peer: key,
+            text,
+            ..
+        } = self.tx.pending.swap_remove(index);
         let reply = match outcome {
             Ok(TxReply::Begun(tx)) => Reply::Transaction {
                 id,
@@ -371,12 +393,16 @@ impl Tools {
                 }
             }
             Err(error) => {
-                let kind = match (error, result) {
-                    (Error::Storage, Some(TransactionResult::Rejected(kind))) => kind,
+                let (kind, text) = match (error, result) {
+                    (Error::Storage, Some(TransactionResult::Rejected(kind, text))) => (kind, text),
                     (Error::Storage, _) => return Err(invalid_ack(Error::UnexpectedAck)),
-                    _ => error_kind(error),
+                    (Error::Closed(_), _) => (error_kind(error), text),
+                    _ => (error_kind(error), None),
                 };
-                let message = message(kind)?;
+                let message = match text {
+                    Some(text) => text,
+                    None => message(kind)?,
+                };
                 Reply::Error { id, kind, message }
             }
         };

@@ -4,7 +4,7 @@ import { isDataResult } from "./data-wire.ts";
 import { invokeCalls, invokeDiscovery, type InvokePort } from "./invoke-calls.ts";
 import { isInvokeOutcome } from "./invoke-wire.ts";
 import { pageToolsPath } from "./page-entry.ts";
-import { authoritative, isPageErrorKind, pageBodyLimit, pageCallLimit, pageError, pageWatchLimit, type PageOperation, type PageOutcome } from "./page-wire.ts";
+import { authoritative, isPageErrorKind, isPageMessage, pageBodyLimit, pageCallLimit, pageError, pageWatchLimit, type PageOperation, type PageOutcome } from "./page-wire.ts";
 import { isTxOutcome } from "./transaction-wire.ts";
 import { transactionClient, type TransactionContext } from "./transactions.ts";
 
@@ -65,7 +65,9 @@ async function post(operation: PageOperation, caller?: AbortSignal): Promise<Pag
       if (error instanceof Error && "kind" in error) throw error;
       throw pageError(decisive ? "unknown_outcome" : "unavailable");
     }
-    if (reply && typeof reply === "object" && "error" in reply && isPageErrorKind(reply.error)) throw pageError(reply.error);
+    if (reply && typeof reply === "object" && "error" in reply && isPageErrorKind(reply.error)) {
+      throw pageError(reply.error, "message" in reply && isPageMessage(reply.message) ? reply.message : undefined);
+    }
     if ((operation.lane === "data" && isDataResult(reply)) || (operation.lane === "invoke" && isInvokeOutcome(reply))
       || (operation.lane === "transaction" && isTxOutcome(reply))) return reply;
     throw pageError(decisive ? "unknown_outcome" : "unavailable");

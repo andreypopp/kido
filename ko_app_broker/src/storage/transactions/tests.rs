@@ -1291,3 +1291,14 @@ mod live {
         }
     }
 }
+
+#[test]
+fn a_cancelled_statement_keeps_no_text() {
+    let text = || Some(Message::try_from("no such column: n".to_owned()).unwrap());
+    let mut message = text();
+    let result = cancelled_if::<()>(true, Err(Failure::Invalid), &mut message);
+    assert_eq!((result, message), (Err(Failure::Cancelled), None));
+    let mut message = text();
+    let result = cancelled_if::<()>(false, Err(Failure::Invalid), &mut message);
+    assert_eq!((result, message), (Err(Failure::Invalid), text()));
+}
