@@ -1010,3 +1010,55 @@ fn reference_queries_cover_the_four_sales_shapes() {
     }).unwrap();
     db.close().unwrap();
 }
+
+#[test]
+fn reports_the_columns_that_a_query_reads() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    let cases: [(&str, &[&str]); 9] = [
+        (
+            r#"SELECT AMOUNT, label FROM "sales.item""#,
+            &["amount", "label"],
+        ),
+        (r#"SELECT id FROM "sales.item" WHERE done"#, &["done", "id"]),
+        (
+            r#"SELECT id FROM "sales.item" ORDER BY dueat"#,
+            &["dueAt", "id"],
+        ),
+        (
+            r#"SELECT a.id, b.amount FROM "sales.item" a JOIN "sales.item" b ON a.label = b.label"#,
+            &["amount", "id", "label"],
+        ),
+        (r#"SELECT count(*) FROM "sales.item""#, &[]),
+        (
+            r#"WITH i AS (SELECT id FROM "sales.item") SELECT count(*) FROM i"#,
+            &["id"],
+        ),
+        (
+            r#"SELECT amount FROM (SELECT amount, label FROM "sales.item")"#,
+            &["amount", "label"],
+        ),
+        (
+            r#"SELECT (SELECT max(amount) FROM "sales.item") AS top"#,
+            &["amount"],
+        ),
+        (r#"SELECT rowid FROM "sales.item""#, &["ROWID"]),
+    ];
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            for (sql, columns) in cases {
+                let reads = QueryContext::new(tx)?
+                    .reads(&statement(sql, vec![]))
+                    .map_err(QueryError::into_sql)?;
+                let columns = columns.iter().map(|c| (*c).to_owned()).collect();
+                assert_eq!(
+                    reads,
+                    BTreeMap::from([("sales.item".to_owned(), columns)]),
+                    "{sql}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}

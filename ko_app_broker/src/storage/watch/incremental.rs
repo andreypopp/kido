@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, btree_set};
+use std::collections::{BTreeMap, BTreeSet, btree_set};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -12,13 +12,30 @@ use crate::ivm_plan::{
 
 use super::super::{
     function_error,
-    sql::{Projection, QueryContext, QueryResult, Scalar, Statement},
+    sql::{Projection, QueryContext, QueryError, QueryResult, Scalar, Statement},
 };
 use super::{
     WatchStats,
     dirty::{DirtyKeys, Image},
     sqlite::source_specs,
 };
+
+/// The plan reads the same tables as SQLite, and each column that SQLite reported.
+pub(super) fn covers(plan: &[SourceSpec], reported: &BTreeMap<String, BTreeSet<String>>) -> bool {
+    let tables = plan
+        .iter()
+        .map(|source| &source.name)
+        .collect::<BTreeSet<_>>();
+    tables.into_iter().eq(reported.keys())
+        && reported.iter().all(|(table, columns)| {
+            columns.iter().all(|column| {
+                plan.iter()
+                    .filter(|source| source.name == *table)
+                    .flat_map(|source| &source.columns)
+                    .any(|planned| planned.name.eq_ignore_ascii_case(column))
+            })
+        })
+}
 
 #[derive(Debug)]
 pub(super) struct Incremental {
@@ -71,11 +88,11 @@ impl Incremental {
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| function_error("invalid compiled watch sources"))?;
-        let names = sources
-            .iter()
-            .map(|source| &source.name)
-            .collect::<BTreeSet<_>>();
-        if executable.columns() != oracle.columns || !names.into_iter().eq(&oracle.sources) {
+        if executable.columns() != oracle.columns {
+            return Ok(None);
+        }
+        let reads = context.reads(statement).map_err(QueryError::into_sql)?;
+        if !covers(&sources, &reads) {
             return Ok(None);
         }
         let Some(live) = read_changes(

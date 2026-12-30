@@ -1895,3 +1895,37 @@ fn expanded_primary_keys_force_a_bounded_reset() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_plan_that_misses_a_reported_column_is_not_accepted() {
+    use crate::ivm_plan::{ColumnSpec, Kind, SourceSpec};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let source = |columns: &[&str]| SourceSpec {
+        name: "sales.item".into(),
+        columns: columns
+            .iter()
+            .map(|&name| ColumnSpec {
+                name: name.into(),
+                kind: Kind::Text,
+                nullable: false,
+            })
+            .collect(),
+        primary_key: 0,
+    };
+    let reported = |table: &str, columns: &[&str]| {
+        let columns = columns
+            .iter()
+            .map(|&c| c.to_owned())
+            .collect::<BTreeSet<_>>();
+        BTreeMap::from([(table.to_owned(), columns)])
+    };
+    let slots = [source(&["id", "Amount"]), source(&["id", "done"])];
+    let covers = super::incremental::covers;
+    assert!(covers(&slots, &reported("sales.item", &["amount", "done"])));
+    assert!(covers(&slots, &reported("sales.item", &[])));
+    assert!(!covers(&slots[..1], &reported("sales.item", &["done"])));
+    assert!(!covers(&slots, &reported("sales.item", &["ROWID"])));
+    assert!(!covers(&slots, &reported("sales.order", &[])));
+    assert!(!covers(&[], &reported("sales.item", &[])));
+}

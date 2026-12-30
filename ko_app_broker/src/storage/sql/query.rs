@@ -58,6 +58,16 @@ pub struct QueryResult {
     pub sources: BTreeSet<String>,
 }
 
+/// Each table that SQLite read, with the columns that it reported.
+type Reads = BTreeMap<String, BTreeSet<String>>;
+
+fn recorded(reads: Arc<Mutex<Reads>>) -> Result<Reads, QueryError> {
+    Arc::try_unwrap(reads)
+        .map_err(|_| QueryError::Storage(function_error("SQL authorizer still active")))?
+        .into_inner()
+        .map_err(|_| QueryError::Storage(function_error("invalid SQL authorizer state")))
+}
+
 #[derive(Debug)]
 struct Policy {
     tables: BTreeMap<String, super::schema::Table>,
@@ -157,7 +167,7 @@ fn authorize(
     db: &Connection,
     mode: Mode,
     policy: Arc<Policy>,
-    sources: Arc<Mutex<BTreeSet<String>>>,
+    sources: Arc<Mutex<Reads>>,
 ) -> Authorized<'_> {
     db.authorizer(Some(move |ctx: AuthContext<'_>| {
         use AuthAction::*;
@@ -197,7 +207,10 @@ fn authorize(
                     let name = table_name.to_ascii_lowercase();
                     if (main || empty_read) && policy.tables.contains_key(&name) {
                         sources.lock().is_ok_and(|mut sources| {
-                            sources.insert(name);
+                            let columns = sources.entry(name).or_default();
+                            if !column_name.is_empty() && !columns.contains(column_name) {
+                                columns.insert(column_name.to_owned());
+                            }
                             true
                         })
                     } else if empty_read {
@@ -418,7 +431,7 @@ pub(in crate::storage) enum QueryError {
 }
 
 impl QueryError {
-    pub(super) fn into_sql(self) -> rusqlite::Error {
+    pub(in crate::storage) fn into_sql(self) -> rusqlite::Error {
         match self {
             Self::Statement(error) | Self::Storage(error) => error,
         }
@@ -484,6 +497,23 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         self.run(statement, Mode::Watch, &mut bytes)
     }
 
+    /// What a watch query reads. It prepares the statement and does not run it.
+    pub(in crate::storage) fn reads(&self, statement: &Statement) -> Result<Reads, QueryError> {
+        input(statement).map_err(QueryError::Statement)?;
+        preflight(&statement.sql, &self.policy.capture).map_err(QueryError::Statement)?;
+        let reads = Arc::default();
+        let guard = authorize(
+            self.tx,
+            Mode::Watch,
+            self.policy.clone(),
+            Arc::clone(&reads),
+        );
+        let prepared = self.tx.prepare(&statement.sql).map(drop);
+        drop(guard);
+        prepared.map_err(QueryError::Statement)?;
+        recorded(reads)
+    }
+
     pub(super) fn run(
         &self,
         statement: &Statement,
@@ -491,14 +521,11 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         bytes: &mut usize,
     ) -> Result<QueryResult, QueryError> {
         preflight(&statement.sql, &self.policy.capture).map_err(QueryError::Statement)?;
-        let sources = Arc::new(Mutex::new(BTreeSet::new()));
-        let guard = authorize(self.tx, mode, self.policy.clone(), sources.clone());
+        let sources = Arc::default();
+        let guard = authorize(self.tx, mode, self.policy.clone(), Arc::clone(&sources));
         let result = run_statement(self.tx, statement, mode, bytes);
         drop(guard);
-        let sources = Arc::try_unwrap(sources)
-            .map_err(|_| QueryError::Storage(function_error("SQL authorizer still active")))?
-            .into_inner()
-            .map_err(|_| QueryError::Storage(function_error("invalid SQL authorizer state")))?;
+        let sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
         let mut result = result.map_err(QueryError::Statement)?;
         for source in &sources {
             charge(
