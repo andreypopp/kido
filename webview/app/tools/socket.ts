@@ -208,7 +208,7 @@ export class ToolsSocket {
   constructor(path: SocketPath) {
     try { this.#socket = createConnection({ path }); }
     catch { throw new Error("Cannot open the service broker connection."); }
-    const disconnected = () => this.#fail(new Error("Service broker disconnected."));
+    const disconnected = (cause?: Error) => this.#fail(new Error("Service broker disconnected.", { cause }));
     const receive = (chunk: Buffer) => this.#receive(chunk);
     const drain = () => {
       this.#blocked = false;

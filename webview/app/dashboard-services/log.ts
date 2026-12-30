@@ -1,5 +1,5 @@
 import { Console } from "node:console";
-import { closeSync, constants, openSync, writeFileSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, openSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, open, rename } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Writable } from "node:stream";

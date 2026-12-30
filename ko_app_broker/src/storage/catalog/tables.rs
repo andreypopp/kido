@@ -32,17 +32,13 @@ fn read(row: &Row<'_>) -> rusqlite::Result<TableDescription> {
     let json = bounded_text(row, 3, FrameLimit::Established.bytes())?;
     let definition: Definition = protocol::decode(json.as_bytes())
         .map_err(|_| function_error("invalid table definition"))?;
-    if name.as_ref().split_once('.')
-        != Some((
-            owner.name.as_ref(),
-            definition.name.to_ascii_lowercase().as_str(),
-        ))
-    {
+    let declared = format!("{}.{}", owner.name.as_ref(), definition.name);
+    if !name.as_ref().eq_ignore_ascii_case(&declared) {
         return Err(function_error("invalid table owner"));
     }
-    // Shown as the service declared it. SQL takes both spellings.
-    let name = TableName::try_from(format!("{}.{}", owner.name.as_ref(), definition.name))
-        .map_err(function_error)?;
+    // Shown as the service declared it, since a source can be lower case. A source with the
+    // declared spelling can be given as it is. SQL takes both spellings.
+    let name = TableName::try_from(declared).map_err(function_error)?;
     Ok(TableDescription {
         name,
         owner,
@@ -135,7 +131,7 @@ pub(in crate::storage) fn list(
     deadline: Instant,
 ) -> rusqlite::Result<Result<TableSummaries, Failure>> {
     let query = query.as_ref().to_lowercase();
-    let mut statement = tx.prepare(&format!("{READ} ORDER BY source"))?;
+    let mut statement = tx.prepare(&format!("{READ} ORDER BY source COLLATE NOCASE"))?;
     let mut rows = statement.query([])?;
     let mut tables = Vec::new();
     let mut bytes = 0usize;
@@ -165,8 +161,8 @@ pub(in crate::storage) fn describe(
 ) -> rusqlite::Result<Result<TableDescription, Failure>> {
     Ok(tx
         .query_row(
-            &format!("{READ} WHERE source = ?1"),
-            [name.as_ref().to_ascii_lowercase()],
+            &format!("{READ} WHERE source = ?1 COLLATE NOCASE"),
+            [name.as_ref()],
             read,
         )
         .optional()?
@@ -198,12 +194,22 @@ mod tests {
     }
 
     fn define(db: &mut Database, service: &Service, name: &str, title: &str) {
+        define_indexed(db, service, name, title, "[]");
+    }
+
+    fn define_indexed(
+        db: &mut Database,
+        service: &Service,
+        name: &str,
+        title: &str,
+        indexes: &str,
+    ) {
         let table = name.to_ascii_lowercase();
         let json = format!(
             r#"{{"name":"{name}","schema":{{"title":"{title}","type":"object","properties":{{
                 "id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}},
                 "due":{{"anyOf":[{{"type":"string","format":"date-time","description":"Payment Deadline"}},{{"type":"null"}}]}},
-                "paid":{{"type":"boolean"}}}},"required":["id"],"additionalProperties":false}}}}"#
+                "paid":{{"type":"boolean"}}}},"required":["id"],"additionalProperties":false}},"indexes":{indexes}}}"#
         );
         let definition = protocol::decode(json.as_bytes()).unwrap();
         db.store
@@ -227,6 +233,18 @@ mod tests {
             .unwrap()
     }
 
+    /// The title and the indexes which `describe` gives.
+    fn described(db: &mut Database) -> (Option<String>, String) {
+        let name = TableName::try_from("sales.Order".to_owned()).unwrap();
+        db.store
+            .transaction(Duration::from_secs(8), |tx| {
+                let table = describe(tx, &name)?.unwrap();
+                let indexes = protocol::json(&table.definition.indexes);
+                Ok((table.definition.schema.title, indexes))
+            })
+            .unwrap()
+    }
+
     #[test]
     fn list_and_describe_defined_tables() {
         let project = Project::new();
@@ -244,6 +262,24 @@ mod tests {
         assert!(names(&mut db, "absent").is_empty());
         define(&mut db, &sales, "Order", "Sales orders");
         assert_eq!(names(&mut db, "sales orders"), ["sales.Order"]);
+
+        let index =
+            r#"[{"unique":false,"on":[{"field":"paid","desc":false}],"where":"due IS NULL"}]"#;
+        define_indexed(&mut db, &sales, "Order", "Sales orders", index);
+        assert_eq!(
+            described(&mut db),
+            (Some("Sales orders".to_owned()), index.to_owned())
+        );
+        define_indexed(&mut db, &sales, "Order", "Orders", index);
+        assert_eq!(
+            described(&mut db),
+            (Some("Orders".to_owned()), index.to_owned())
+        );
+        define(&mut db, &sales, "Order", "Sales orders");
+        assert_eq!(
+            described(&mut db),
+            (Some("Sales orders".to_owned()), "[]".to_owned())
+        );
 
         db.store
             .transaction(Duration::from_secs(8), |tx| {

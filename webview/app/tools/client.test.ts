@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { serviceHost } from "../dashboard-services/host.ts";
 import { authorize } from "../dashboard-trust.ts";
-import { hostTools, servicePort } from "./client.ts";
+import { hostTools } from "./client.ts";
 import type { DataResult, Definition } from "./data-wire.ts";
 import { id, newId, obj, str, tool } from "./definitions.ts";
 import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerFrame, type ServerHello } from "./wire.ts";
@@ -390,6 +390,33 @@ test("aborted lists settle locally but hold their place until their reply and ac
   assert.equal(service.signal.aborted, false);
 });
 
+test("an abort of a sent tables() rejects early and keeps the connection", async t => {
+  const f = await fixture(t);
+  const listed = Promise.withResolvers<number>();
+  const cancelled = Promise.withResolvers<Extract<Request, { type: "cancel" }>>();
+  let lists = 0;
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type === "cancel") cancelled.resolve(frame);
+    else if (frame.type === "data" && frame.op.type === "tables") {
+      if (lists++) peer.send({ type: "data", id: frame.id, outcome: { type: "tables", tables: [] } });
+      else listed.resolve(frame.id);
+    } else return false;
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const caller = new AbortController();
+  const rejected = assert.rejects(service.tables("", { signal: caller.signal }), /operation cancelled/);
+  const id = await listed.promise;
+  caller.abort();
+  await rejected;
+  const cancel = await cancelled.promise;
+  assert.equal(cancel.target, id);
+  f.peers[0].send({ type: "cancel_ack", id: cancel.id });
+  f.peers[0].send({ type: "data", id, outcome: { type: "tables", tables: [] } });
+  assert.deepEqual(await service.tables(), []);
+  assert.equal(service.signal.aborted, false);
+});
+
 test("writer backpressure preserves FIFO and an unsent abort consumes no ID", async t => {
   const f = await fixture(t);
   const listing = Promise.withResolvers<number>();
@@ -742,7 +769,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
   assert.equal(result.rowCount, 1);
   assert.equal(result.rows[0]?.value, 42);
   assert.deepEqual(await service.executeBatch([{ sql: "DELETE FROM notes" }, { sql: "DELETE FROM notes" }]), [
-    { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 },
+    { columns: [], rows: [], rowCount: 0 }, { columns: [], rows: [], rowCount: 0 },
   ]);
   assert.deepEqual(b.frames[0].slice(4).map(frame => frame.type === "data" && frame.op.type), ["define", "execute", "execute_batch"]);
 });
@@ -1887,9 +1914,8 @@ test("discovery and a called tool pass a window full of writes which wait for th
     entered.resolve();
     await queued.promise;
     assert.deepEqual(await service.search("x"), []);
-    const read = servicePort(service);
-    assert.deepEqual(await read.data({ type: "tables", query: "" }), { type: "tables", tables: [] });
-    assert.deepEqual(await read.data({ type: "describe_table", name: "example.item" }), { type: "table", table });
+    assert.deepEqual(await service.tables(), []);
+    assert.deepEqual(await service.describeTable("example.item"), { name: table.name, owner: identity, schema: table.definition.schema, indexes: [] });
     // The call follows the queued statements of its handle.
     const parent = Array.from({ length: 8 }, () => tx.execute("parent"));
     assert.equal(await tx.call("example.echo", {}), "ok");

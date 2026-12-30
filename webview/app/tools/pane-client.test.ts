@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { paneClient } from "./pane-client.ts";
+import { NoBrokerError } from "./pane.ts";
 import { decodeFrame, encodeFrame, type ClientHello, type Request } from "./wire.ts";
 
 const instance = "a".repeat(32);
@@ -109,6 +110,12 @@ else process.exit(2);
     peers, stateHome, scope, place, controller, options,
     welcome(overrides: Partial<typeof welcomePins> = {}) { welcomePins = { database, session, ...overrides }; },
     onStat(hook?: typeof beforeStat) { beforeStat = hook; },
+    async leaveStaleSocket() {
+      // close() removes the path which it listened on, so move the socket away and back.
+      await fs.rename(path, `${path}.stale`);
+      await new Promise<void>(resolve => broker.close(() => resolve()));
+      await fs.rename(`${path}.stale`, path);
+    },
     onHello(hook?: typeof helloHook) { helloHook = hook; },
     onRequest(hook?: typeof requestHook) { requestHook = hook; },
   };
@@ -286,6 +293,14 @@ test("lost enrollment and mutation replies do not replay requests", async t => {
   assert.deepEqual(f.peers.map(peer => peer.frames.map(frame => frame.type)), [
     ["hello", "enroll"], ["hello", "enroll", "auth", "data"], ["hello", "auth"],
   ]);
+});
+
+test("a stale socket means that no broker runs, and a later get tries again", bounded, async t => {
+  const f = await fixture(t);
+  const client = f.scope();
+  await f.leaveStaleSocket();
+  await assert.rejects(client.get(), NoBrokerError);
+  await assert.rejects(client.get(), NoBrokerError);
 });
 
 test("rejects invalid explicit state paths and service names before discovery", () => {

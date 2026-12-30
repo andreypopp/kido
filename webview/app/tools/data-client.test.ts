@@ -1,3 +1,4 @@
+import { UnsafeIntegerError } from "./data-values.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dataAccess } from "./data-access.ts";
@@ -38,8 +39,10 @@ test("maps SQL scalars without rounding and validates batch correspondence", asy
     { type: "integer", value: "1" }, { type: "real", value: "3fe0000000000000" },
     { type: "real", value: "8000000000000000" },
   ] } }]);
-  assert.deepEqual(result, { rows: [{ ["__proto__"]: -0, big: 1e20 }], rowCount: 1 });
-  for (const number of [NaN, Infinity, -Infinity]) await assert.rejects(service.execute("select", [number]), RangeError);
+  assert.deepEqual(result, { columns: ["__proto__", "big"], rows: [{ ["__proto__"]: -0, big: 1e20 }], rowCount: 1 });
+  // Not an UnsafeIntegerError, which says that the statement ran.
+  for (const number of [NaN, Infinity, -Infinity]) await assert.rejects(service.execute("select", [number]),
+    error => error instanceof RangeError && !(error instanceof UnsafeIntegerError));
   assert.equal(calls.length, 1);
   await service.execute("select", [2 ** 53, 1e300]);
   assert.deepEqual(calls[1], { type: "execute", statement: { sql: "select", params: [

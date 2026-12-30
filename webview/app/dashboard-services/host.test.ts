@@ -552,6 +552,8 @@ test("tables, tools and start() of a definition run in order, and each error nam
         events.push([name, table, JSON.parse(JSON.stringify(options))]);
       },
       register: async (tools: object) => { events.push([...Object.keys(tools)]); },
+      tables: async () => { events.push("tables"); return []; },
+      describeTable: async (table: string) => { events.push(table); return { name: table, owner: { id: "", name }, schema: { type: "object", properties: {}, required: [], additionalProperties: false } }; },
       ready: async () => { events.push("ready"); },
     }),
   });
@@ -560,11 +562,11 @@ test("tables, tools and start() of a definition run in order, and each error nam
     export default service('a', {
       tables: { One: { type: 'object' }, Two: { schema: { type: 'object' }, unique: [['x']] } },
       tools: { run },
-      start(self) { record(Object.keys(self)); },
+      async start(self) { record(Object.keys(self)); await self.tables(); await self.describeTable('a.One'); },
     });`);
   await host.started();
-  assert.deepEqual(events, [["a", "One", {}], ["a", "Two", { unique: [["x"]] }], ["run"], "ready"]);
-  assert.deepEqual(members.sort(), ["call", "client", "describe", "execute", "executeBatch", "identity", "listServices", "search", "transact", "watch"]);
+  assert.deepEqual(events, [["a", "One", {}], ["a", "Two", { unique: [["x"]] }], ["run"], "tables", "a.One", "ready"]);
+  assert.deepEqual(members.sort(), ["call", "client", "describe", "describeTable", "execute", "executeBatch", "identity", "listServices", "search", "tables", "transact", "watch"]);
   events.length = 0;
   for (const [name, body] of [
     ["b", "tables: { Bad: { type: 'object' } }"],

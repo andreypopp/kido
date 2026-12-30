@@ -20,9 +20,12 @@ export function encodeScalar(value: SqlScalar): Cell {
   }
 }
 
+/** Only a reply of the broker has one: the statement ran. */
+export class UnsafeIntegerError extends RangeError {}
+
 export function safeInteger(value: string): number {
   const number = Number(value);
-  if (!Number.isSafeInteger(number)) throw new RangeError("SQL integer is outside the safe number range.");
+  if (!Number.isSafeInteger(number)) throw new UnsafeIntegerError("SQL integer is outside the safe number range.");
   return number;
 }
 

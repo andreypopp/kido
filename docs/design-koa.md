@@ -678,6 +678,26 @@ for the connection. A server whose tools are given directly to the
 model starts at the open, because the model must have them in its
 first request.
 
+**The dashboard tools** (`koa/koa-dashboard-tools.ts`). An agent has the tools
+for the services and the data of `koapp dashboard` when it runs in a host
+pane of ko and an executable `koapp` is on its `PATH`. koa checks this once,
+when the agent opens, so that the list of tools and the prompt cache stay
+the same. A browser session and an agent that works in a runtime do not
+have them.
+
+- **No connection before the first use.** Each agent then has its own, as
+  the service `koa:<session-id>`. koa never starts a dashboard. Without one,
+  each tool says so, and the next use tries again.
+- **A tool that can write runs once.** `service_call` and `data_query` do not
+  run again after a restart, because their outcome can be unknown. The
+  searches and descriptions do.
+- **`data_query` has the rights of `execute`** in a service, writes included.
+  The broker decides what a statement may do, and koa does not examine the
+  SQL.
+- **The output of `data_search` and `data_query`** has at most 50 KB, and a
+  query at most 2,000 rows. koa leaves out complete tables or rows and says
+  how many.
+
 ### Binding and readiness
 
 The HTTP server and the view exist before the session opens. The root

@@ -4,8 +4,9 @@ import { isJsonValue } from '@earendil-works/chord/json';
 import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
 import type { ToolRegistration } from '@earendil-works/pi-durable';
 import { nul, union } from '@earendil-works/pi-schema';
-import type { SqlResult } from '../webview/app/tools/data-client.ts';
+import type { SqlResult, TableSummary } from '../webview/app/tools/data-access.ts';
 import type { ToolName } from '../webview/app/tools/definitions.ts';
+import { UnsafeIntegerError } from '../webview/app/tools/data-values.ts';
 import { isToolName } from '../webview/app/tools/invoke-wire.ts';
 import { paneClient } from '../webview/app/tools/pane-client.ts';
 import { NoBrokerError } from '../webview/app/tools/pane.ts';
@@ -16,6 +17,7 @@ import { which } from './koa-child.ts';
 export const SERVICE = 'service';
 export const NO_DASHBOARD = 'No dashboard runs in this ko session. Start "koapp dashboard" in this session.';
 export const MAX_QUERY_ROWS = 2000;
+export const UNSAFE_RESULT = 'The statement ran, and a write is saved: do not run it again. The result has an integer outside the safe range; use CAST(... AS TEXT) for that column.';
 
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 const result = (value: unknown) => output(JSON.stringify(value));
@@ -25,22 +27,33 @@ function checkToolName(value: string): asserts value is ToolName {
   if (!isToolName(value)) throw new Error('Invalid service tool name.');
 }
 
-// SqlResult has no column list: the names come from the first row.
-const columnsOf = ({ rows }: SqlResult): string[] => Object.keys(rows[0] ?? {});
-
-export function queryText(query: SqlResult): string {
-  const { rows, rowCount } = query, columns = columnsOf(query), shown: string[] = [];
-  let bytes = 0;
-  for (const row of rows) {
-    if (shown.length === MAX_QUERY_ROWS) break;
-    const text = JSON.stringify(columns.map(column => row[column]));
+// Whole items only, within DEFAULT_MAX_BYTES of their JSON.
+function fitting<T>(items: readonly T[], encode: (item: T) => string, max = Infinity, used = 0): string[] {
+  const shown: string[] = [];
+  let bytes = used;
+  for (const item of items) {
+    if (shown.length === max) break;
+    const text = encode(item);
     bytes += Buffer.byteLength(text) + 1;
     if (bytes > DEFAULT_MAX_BYTES) break;
     shown.push(text);
   }
-  const json = `{"columns":${JSON.stringify(columns)},"rows":[${shown.join(',')}],"rowCount":${rowCount}}`;
-  const left = rows.length - shown.length;
-  return left ? `${json}\n${shown.length} of ${rows.length} rows shown, ${left} left out. For a read, use LIMIT or select fewer columns. Do not run a write again to see them.` : json;
+  return shown;
+}
+
+const noted = (json: string, shown: number, total: number, things: string, advice: string) =>
+  shown === total ? json : `${json}\n${shown} of ${total} ${things} shown, ${total - shown} left out. ${advice}`;
+
+export function queryText({ columns, rows, rowCount }: SqlResult): string {
+  const names = JSON.stringify(columns);
+  const shown = fitting(rows, row => JSON.stringify(columns.map(column => row[column])), MAX_QUERY_ROWS, Buffer.byteLength(names));
+  const json = `{"columns":${names},"rows":[${shown.join(',')}],"rowCount":${rowCount}}`;
+  return noted(json, shown.length, rows.length, 'rows', 'For a read, use LIMIT or select fewer columns. Do not run a write again to see them.');
+}
+
+export function tablesText(tables: readonly TableSummary[]): string {
+  const shown = fitting(tables, table => JSON.stringify(table));
+  return noted(`[${shown.join(',')}]`, shown.length, tables.length, 'tables', 'Use a narrower query.');
 }
 
 export type DashboardAgentTools = { close(): Promise<void>; tools: ToolRegistration[] };
@@ -102,12 +115,36 @@ export function dashboardTools({ ko, env, cwd, pane, runtime, insideKo }: HostFa
           },
         }),
         defineTool({
+          name: 'data_search',
+          description: 'Find tables of the dashboard\'s services by table or field name, title or description. An empty query lists all.',
+          parameters: obj({ query: opt(str({ description: 'Text to find.' })) }),
+          replay: 'safe',
+          async execute({ query }, _api, { abortSignal }) {
+            return output(tablesText(await (await dashboard(abortSignal)).tables(query ?? '', { signal: abortSignal })));
+          },
+        }),
+        defineTool({
+          name: 'data_describe',
+          description: 'Get the fields of a table with their JSON Schema, descriptions and indexes. Do this before data_query.',
+          parameters: obj({ table: str({ description: 'The table name, for example sales.Order.' }) }),
+          replay: 'safe',
+          async execute({ table }, _api, { abortSignal }) {
+            return result(await (await dashboard(abortSignal)).describeTable(table, { signal: abortSignal }));
+          },
+        }),
+        defineTool({
           name: 'data_query',
-          description: 'Run one SQL statement on the dashboard\'s data; it can change data, but prefer a service tool for a change if there is one. Do not repeat a write with an unknown outcome.',
+          description: 'Run one SQL statement on the dashboard\'s data. It can write, but prefer a service tool for that. Use $1, $2 for params and FROM "service.Table". Do not repeat a write with an unknown outcome.',
           parameters: obj({ sql: str(), params: opt(arr(union([nul(), bool(), num(), str()]))) }),
           replay: 'unsafe',
           async execute({ sql, params }, _api, { abortSignal }) {
-            return output(queryText(await (await dashboard(abortSignal)).execute(sql, params, { signal: abortSignal })));
+            const client = await dashboard(abortSignal);
+            try {
+              return output(queryText(await client.execute(sql, params, { signal: abortSignal })));
+            } catch (error) {
+              if (error instanceof UnsafeIntegerError) throw new Error(UNSAFE_RESULT, { cause: error });
+              throw error;
+            }
           },
         }),
       ],

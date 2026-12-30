@@ -579,7 +579,9 @@ impl Peer {
                 Ok(invoked(invoke::Outcome::Described { contract }))
             }
             Ok(ToolResult::Tables { tables }) => Ok(data(data::Outcome::Tables { tables })),
-            Ok(ToolResult::Table { table }) => Ok(data(data::Outcome::Table { table })),
+            Ok(ToolResult::Table { table }) => Ok(data(data::Outcome::Table {
+                table: Box::new(table),
+            })),
             Err(refused) => Err(refused),
         };
         let reply = match outcome {

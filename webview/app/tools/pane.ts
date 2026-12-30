@@ -12,7 +12,7 @@ type Schemas = components["schemas"];
 type Hello = Extract<ClientHello, { type: "hello" }>;
 type Welcome = Extract<ServerHello, { type: "welcome" }>;
 
-/** The broker socket or its directory does not exist. */
+/** No broker listens: the socket or its directory does not exist, or the socket refuses. */
 export class NoBrokerError extends Error {
   constructor() { super("No service broker runs in this session."); }
 }
