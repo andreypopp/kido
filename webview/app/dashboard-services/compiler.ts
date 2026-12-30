@@ -7,7 +7,7 @@ import { build, type BuildFailure, type BuildOptions, type OnResolveArgs } from 
 import { servicePath, type Approved } from "../dashboard-trust.ts";
 import { serviceDefinition } from "../tools/service.ts";
 
-const toolsModule = "ko:app/tools";
+const toolsModule = "ko:app/data";
 const requireBuiltin = createRequire(import.meta.url);
 const options = {
   bundle: true, write: false, platform: "node", target: "node24", format: "cjs",
@@ -117,6 +117,7 @@ export class ServiceInputs {
         plugin.onResolve({ filter: /.*/ }, async args => {
           signal.throwIfAborted();
           if (args.pluginData === bypass) return;
+          if (args.path === "ko:app/tools") return { errors: [{ text: '"ko:app/tools" is now "ko:app/data".' }] };
           if (args.path === toolsModule || isBuiltin(args.path)) return { path: args.path, external: true };
           const path = args.path.startsWith("file:") ? fileURLToPath(args.path) : args.path;
           const request = { ...args, path };
@@ -161,12 +162,13 @@ export class ServiceInputs {
   }
 }
 
-export function evaluate(script: Script, path: string, tools: object) {
+export function evaluate(script: Script, path: string, tools: object, console: object) {
   const module: { exports: { default?: unknown } } = { exports: {} };
   const globals = {
     module, exports: module.exports, __filename: path, __dirname: dirname(path),
     require(name: string) {
       if (name === toolsModule) return tools;
+      if (name === "console" || name === "node:console") return console;
       if (isBuiltin(name)) return requireBuiltin(name);
       throw new Error("Cannot load an unbundled service import.");
     },

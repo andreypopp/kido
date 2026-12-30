@@ -1,6 +1,6 @@
 import { rejects, strictEqual } from 'node:assert';
 import { inspect } from 'node:util';
-import { obj, service, str, tool, type RunningService } from 'ko:app/tools';
+import { obj, service, str, tool, type RunningService } from 'ko:app/data';
 import type provider from './provider.ts';
 import { gate, mark } from '../j-gates.ts';
 

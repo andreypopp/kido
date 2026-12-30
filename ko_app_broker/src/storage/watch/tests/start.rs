@@ -304,6 +304,56 @@ fn a_definition_and_invalidate_end_every_run() {
 }
 
 #[test]
+fn an_index_change_discards_the_read_of_an_older_schema() {
+    // The broker invalidates after its define. A registry call with the new schema also does.
+    for invalidate in [true, false] {
+        let mut f = Fixture::new();
+        let (watch, opened) = f.open(1, NAMES);
+        let first = read(opened);
+        f.registry.acknowledged(first.run);
+        let rows = f.query(&first);
+        f.insert(0);
+        let mut customer: sql::Definition = decode(CUSTOMER).unwrap();
+        customer.indexes = vec![Index {
+            unique: false,
+            on: vec![IndexColumn {
+                field: "name".to_owned(),
+                desc: false,
+            }],
+            condition: None,
+        }];
+        let service = f.service.clone();
+        let version = f.compiled().version;
+        f.db.store
+            .checked_primary_transaction(
+                rusqlite::TransactionBehavior::Immediate,
+                WAIT,
+                |tx, capture| {
+                    capture.uninstall(tx)?;
+                    sql::define(tx, &service, &customer)
+                },
+            )
+            .ok()
+            .unwrap();
+        assert_ne!(f.compiled().version, version);
+        let second = if invalidate {
+            f.registry.invalidate();
+            None
+        } else {
+            Some(read(f.refresh(1, watch)))
+        };
+        assert_eq!(
+            f.registry.answered(first.run, rows).unwrap(),
+            Progress::Gone
+        );
+        assert_eq!(f.registry.take_ended(), [first.run]);
+        let second = second.unwrap_or_else(|| read(f.refresh(1, watch)));
+        f.run(&second);
+        assert_eq!(f.rows(1, watch), (1, 1));
+    }
+}
+
+#[test]
 fn the_two_kinds_of_calls_do_not_share_a_registry() {
     let mut f = Fixture::new();
     f.open(1, NAMES);

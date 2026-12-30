@@ -26,7 +26,7 @@ pub(super) struct Schema {
     pub(super) non_ctes: BTreeSet<String>,
     /// The table of each b-tree of `main`, by root page. The program check trusts it,
     /// so a wrong entry is a security fault.
-    pub(super) roots: BTreeMap<i64, String>,
+    pub(super) roots: BTreeMap<i64, Arc<str>>,
     /// What the program check found, which dies with this schema.
     pub(super) verdicts: Verdicts,
 }
@@ -74,10 +74,12 @@ impl Versions {
         }
     }
 
-    fn insert(&mut self, compiled: Arc<Compiled>) -> Arc<Compiled> {
+    /// Also returns the entry that it does not keep, for the caller to drop without the lock.
+    fn insert(&mut self, compiled: Arc<Compiled>) -> (Arc<Compiled>, Option<Arc<Compiled>>) {
         if let Some(stored) = self.get(compiled.version) {
-            return stored;
+            return (stored, Some(compiled));
         }
+        let mut replaced = None;
         match &self.newest {
             Some(newest) if newest.version > compiled.version => {
                 self.older
@@ -87,11 +89,12 @@ impl Versions {
                 if let Some(previous) = self.newest.replace(compiled.clone()) {
                     self.older
                         .insert(previous.version, Arc::downgrade(&previous));
+                    replaced = Some(previous);
                 }
             }
         }
         self.older.retain(|_, weak| weak.strong_count() > 0);
-        compiled
+        (compiled, replaced)
     }
 }
 
@@ -141,6 +144,7 @@ pub(in crate::storage) struct SchemaTx {
 }
 
 impl SchemaTx {
+    /// Work that continues in a later transaction, such as a seed, must load again there.
     pub(in crate::storage) fn load(&self, tx: &Transaction<'_>) -> rusqlite::Result<Arc<Compiled>> {
         let result = self.compiled(tx);
         // An interrupt is from a cancel or a time limit, not from the schema.
@@ -170,6 +174,12 @@ impl SchemaTx {
             .prepare_cached("PRAGMA main.schema_version")?
             .query_one([], |row| row.get(0))
             .map(SchemaVersion)?;
+        // SQLite compares the schema cookie only when a statement runs (`OP_Transaction`), not in
+        // `PRAGMA schema_version` and not at prepare. Without this, the check of a program could
+        // read one from before a change of the indexes, and `run_statement`, which reads the
+        // column names before the first step, would give a wrong result after a change of columns.
+        tx.prepare_cached("SELECT 1 FROM main.sqlite_schema WHERE 0")?
+            .exists([])?;
         if self.ddl.get() {
             return Compiled::read(tx, version);
         }
@@ -181,6 +191,8 @@ impl SchemaTx {
         if !self.no_ddl && tx.transaction_state(Some("main"))? == TransactionState::Write {
             return Ok(compiled);
         }
-        Ok(self.store.lock()?.insert(compiled))
+        let (stored, replaced) = self.store.lock()?.insert(compiled);
+        drop(replaced);
+        Ok(stored)
     }
 }

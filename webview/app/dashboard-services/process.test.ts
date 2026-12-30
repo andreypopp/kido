@@ -147,7 +147,7 @@ function fixture(t: TestContext) {
   return { scratch, root, services, init, child, broker, set: (name: string, source: string) => writeFileSync(join(services, name), source) };
 }
 
-const connected = `import { service } from 'ko:app/tools';
+const connected = `import { service } from 'ko:app/data';
 import { writeFileSync } from 'node:fs';
 export default service('example', { title: 'Example', description: '', start(self, signal) {
   signal.addEventListener('abort', () => writeFileSync('disconnected', 'yes'));
@@ -270,9 +270,9 @@ test("started and heartbeat precede completion; EOF aborts a pending SDK call", 
 
 test("a throwing close exits nonzero and still closes its sibling", { timeout: 7000 }, async t => {
   const f = fixture(t);
-  f.set("bad.ts", `import { service } from 'ko:app/tools';
+  f.set("bad.ts", `import { service } from 'ko:app/data';
     export default service('bad', { start: () => () => { throw new Error('PRIVATE'); } });`);
-  f.set("sibling.ts", `import { service } from 'ko:app/tools';
+  f.set("sibling.ts", `import { service } from 'ko:app/data';
     import { writeFileSync } from 'node:fs';
     export default service('sibling', { start: () => () => writeFileSync('closed', 'yes') });`);
   const broker = await f.broker({ services: 2 });
@@ -287,7 +287,7 @@ test("a throwing close exits nonzero and still closes its sibling", { timeout: 7
 test("EOF starts sibling cleanup while a scan retires a hung service", { timeout: 7000 }, async t => {
   const f = fixture(t);
   const hung = (marker: string) => `import { writeFileSync } from 'node:fs';
-    import { service } from 'ko:app/tools';
+    import { service } from 'ko:app/data';
     export default service('${marker}', { start: () => () => { writeFileSync('${marker}', 'yes'); return new Promise(() => {}); } });`;
   f.set("hung.ts", hung("retiring"));
   f.set("sibling.ts", hung("closing"));
@@ -338,7 +338,7 @@ test("broker refusal and entry escape report safely without loading the target",
 test("an uncaught error of a tool handler names its service and stops the host", { timeout: 7000 }, async t => {
   const f = fixture(t);
   await f.broker({ call: "boom" });
-  f.set("main.ts", `import { service, tool, obj } from 'ko:app/tools';
+  f.set("main.ts", `import { service, tool, obj } from 'ko:app/data';
 export default service('example', { title: 'Example', description: '', tools: { boom: tool({
   description: '', input: obj({}), output: obj({}),
   run() { setTimeout(() => { throw new Error('boom ${grant}'); }, 0); return new Promise(() => {}); },
@@ -352,6 +352,8 @@ export default service('example', { title: 'Example', description: '', tools: { 
   });
   assert.match(stack!, /\.koapp\/services\/main\.ts:4:\d+/);
   assert.equal((await c.exited).code, 1);
+  const log = readFileSync(join(f.root, ".koapp/logs/services.log"), "utf8");
+  assert.match(log, /Z error main\.ts example  Uncaught error, all services stopped: boom \[redacted\]\n {4}/);
 });
 
 test("external identity loss revokes the launch, even at the same target path", { timeout: 7000 }, async t => {
@@ -359,7 +361,7 @@ test("external identity loss revokes the launch, even at the same target path", 
   const external = join(f.scratch, "external");
   renameSync(f.services, external);
   symlinkSync(external, f.services);
-  f.set("main.ts", "import { service } from 'ko:app/tools'; export default service('main');");
+  f.set("main.ts", "import { service } from 'ko:app/data'; export default service('main');");
   const init = { ...f.init, project: { ...f.init.project, external: directory(external) } };
   const c = f.child();
   c.control.write(line(init));

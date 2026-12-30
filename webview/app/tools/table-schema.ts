@@ -210,3 +210,63 @@ export function tableSchema(schema: unknown): TableSchema {
     required: names, additionalProperties: false,
   };
 }
+
+export type Index = { unique: boolean; on: { field: string; desc: boolean }[]; where?: string };
+/** A list of field names, each with an optional " asc" or " desc", or a partial index. */
+export type IndexEntry = readonly string[] | { on: readonly string[]; where: string };
+export type IndexLists = { indexes?: readonly IndexEntry[]; unique?: readonly IndexEntry[] };
+
+// The order of Rust strings, which `<` does not give beyond U+FFFF.
+function compareText(a: string, b: string): number {
+  const left = Array.from(a), right = Array.from(b);
+  const at = left.findIndex((point, i) => point !== right[i]);
+  if (at < 0 || at >= right.length) return left.length - right.length;
+  return left[at]!.codePointAt(0)! - right[at]!.codePointAt(0)!;
+}
+/** The canonical order of a definition's indexes, the same as the broker's. */
+export function compareIndex(a: Index, b: Index): number {
+  if (a.unique !== b.unique) return a.unique ? 1 : -1;
+  for (const [at, column] of a.on.entries()) {
+    const other = b.on[at];
+    if (!other) return 1;
+    const order = compareText(column.field, other.field) || Number(column.desc) - Number(other.desc);
+    if (order) return order;
+  }
+  if (a.on.length !== b.on.length) return -1;
+  if (a.where === undefined || b.where === undefined) return Number(a.where !== undefined) - Number(b.where !== undefined);
+  return compareText(a.where, b.where);
+}
+
+export function tableIndexes(lists: IndexLists, table: TableSchema): Index[] {
+  const all = (["indexes", "unique"] as const).flatMap(list => {
+    const entries: unknown = lists[list] ?? [];
+    if (!Array.isArray(entries)) throw new TypeError(`Option "${list}" must be a list of indexes.`);
+    return entries.map((entry: unknown, at): Index => {
+      const fail = (problem: string): never => { throw new TypeError(`Index ${list}[${at}]: ${problem}.`); };
+      const partial = typeof entry === "object" && entry !== null && !Array.isArray(entry)
+        ? entry as Record<string, unknown> : undefined;
+      if (partial && Object.keys(partial).some(key => key !== "on" && key !== "where")) fail('only "on" and "where" are allowed');
+      const names: unknown = partial ? partial.on : entry;
+      if (!Array.isArray(names) || names.length === 0) fail("must name at least one field");
+      const seen = new Set<string>();
+      const on = (names as unknown[]).map(name => {
+        const match = typeof name === "string" ? /^(\S+?)(?: (asc|desc))?$/.exec(name) : null;
+        const field = match?.[1];
+        if (field === undefined || !Object.hasOwn(table.properties, field)) return fail(`${JSON.stringify(name)} is not a field of the table`);
+        if (seen.has(field)) fail(`field "${field}" is repeated`);
+        seen.add(field);
+        return { field, desc: match![2] === "desc" };
+      });
+      const index: Index = { unique: list === "unique", on };
+      if (partial) {
+        const where = typeof partial.where === "string" ? partial.where.trim() : "";
+        if (!where || where.includes("\0") || !where.isWellFormed()) fail('"where" must be an SQL condition');
+        index.where = where;
+      }
+      return index;
+    });
+  }).toSorted(compareIndex);
+  const repeated = all.find((index, at) => at > 0 && compareIndex(all[at - 1]!, index) === 0);
+  if (repeated) throw new TypeError(`Index on ${repeated.on.map(c => c.field).join(", ")} is listed twice.`);
+  return all;
+}

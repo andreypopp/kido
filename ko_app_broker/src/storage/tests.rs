@@ -297,7 +297,7 @@ fn rejects_unrelated_sqlite_corruption_and_bad_metadata() {
     let before = fs::read(&path).unwrap();
     assert_eq!(
         Database::open(&project.target()).unwrap_err().to_string(),
-        "unknown database format"
+        INCOMPATIBLE
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     fs::remove_file(&path).unwrap();
@@ -648,7 +648,7 @@ fn connection_settings_and_scalar_functions() {
         16 * 1024 * 1024
     );
     let (uuid, timestamp, nullable): (String, String, i64) = c.query_row(
-        "SELECT kodb_uuid(gen_random_uuid()), kodb_timestamp('2025-01-02T03:04:05.123456789+02:30'), kodb_uuid(NULL) IS NULL AND kodb_timestamp(NULL) IS NULL",
+        "SELECT to_uuid(gen_random_uuid()), to_timestamp('2025-01-02T03:04:05.123456789+02:30'), to_uuid(NULL) IS NULL AND to_timestamp(NULL) IS NULL",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     ).unwrap();
     assert_eq!(
@@ -658,9 +658,9 @@ fn connection_settings_and_scalar_functions() {
     assert_eq!(timestamp, "2025-01-02T00:34:05.123456Z");
     assert_eq!(nullable, 1);
     for (name, value) in [
-        ("kodb_uuid", "invalid"),
-        ("kodb_timestamp", "0001-01-01T00:00:00+01:00"),
-        ("kodb_timestamp", "2025-01-01t00:00:00z"),
+        ("to_uuid", "invalid"),
+        ("to_timestamp", "0001-01-01T00:00:00+01:00"),
+        ("to_timestamp", "2025-01-01t00:00:00z"),
     ] {
         assert!(
             c.query_row(&format!("SELECT {name}(?1)"), [value], |row| row
@@ -669,14 +669,14 @@ fn connection_settings_and_scalar_functions() {
         );
     }
     let flags: Vec<(String, bool, bool)> = c.prepare(
-        "SELECT name, flags & 2097152 != 0, flags & 2048 != 0 FROM pragma_function_list WHERE name IN ('gen_random_uuid', 'kodb_timestamp', 'kodb_uuid') ORDER BY name",
+        "SELECT name, flags & 2097152 != 0, flags & 2048 != 0 FROM pragma_function_list WHERE name IN ('gen_random_uuid', 'to_timestamp', 'to_uuid') ORDER BY name",
     ).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     assert_eq!(
         flags,
         [
             ("gen_random_uuid".into(), true, false),
-            ("kodb_timestamp".into(), true, true),
-            ("kodb_uuid".into(), true, true)
+            ("to_timestamp".into(), true, true),
+            ("to_uuid".into(), true, true)
         ]
     );
     db.close().unwrap();

@@ -211,7 +211,7 @@ A service is a file in `.koapp/services` with one default export:
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/tools";
+import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/data";
 
 const todo = obj({ id: id("Todo"), title: str({ minLength: 1 }), done: bool() });
 type Todo = Static<typeof todo>;
@@ -246,7 +246,12 @@ export default service("todo", {
   the service cannot start again until you start the dashboard again.
 - Catch the errors of work that goes on. An uncaught one stops all
   services of the dashboard.
-- The Services view shows each error with its stack.
+- The Services view shows each error with its stack, and the output of
+  `console` with its time and level. The same text is in
+  `.koapp/logs/services.log`. Output of `process.stdout.write` and of
+  child processes goes nowhere.
+- The dashboard creates `.koapp/.gitignore` for the database and the logs
+  if there is none. Commit `.koapp/services` and `.koapp/apps`.
 - Another service calls these tools with
   `tx.client<typeof todo>("todo")`, after
   `import type todo from "./todo.ts"`. If two services use each other's
@@ -254,7 +259,7 @@ export default service("todo", {
 
 ## Call dashboard services from a page
 
-Use `ko:app/tools` in a host pane with a dashboard in the same session.
+Use `ko:app/data` in a host pane with a dashboard in the same session.
 This works in an ordinary app and in a single-file dashboard app. No
 server module or npm package is necessary. A browser start, including
 `--ko-browser`, cannot use this connection.
@@ -264,7 +269,7 @@ the types of that service. `import type` does not load the service:
 
 ```ts
 // .koapp/apps/today.ts
-import { client } from "ko:app/tools";
+import { client } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
 const todos = client<typeof todo>("todo");

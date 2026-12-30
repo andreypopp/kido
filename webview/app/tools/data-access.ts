@@ -1,4 +1,5 @@
 import type { Schema } from "@earendil-works/pi-schema";
+import type { IndexLists } from "./table-schema.ts";
 import type { JsonObject } from "./definitions.ts";
 import { dataWatch } from "./data-watch.ts";
 import { decodeRow, encodeScalar, safeInteger, type SqlRow, type SqlScalar } from "./data-values.ts";
@@ -21,7 +22,7 @@ export interface SqlWatch<R = SqlRow> extends AsyncIterable<readonly R[]> {
 }
 type Options = { signal?: AbortSignal };
 export type DataClient = {
-  define(name: string, schema: Definition["schema"] | Schema<JsonObject>, options?: Options): Promise<void>;
+  define(name: string, schema: Definition["schema"] | Schema<JsonObject>, options?: Options & IndexLists): Promise<void>;
   execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options): Promise<SqlResult<R>>;
   executeBatch(statements: readonly SqlStatement[], options?: Options): Promise<readonly SqlResult[]>;
   watch<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options): SqlWatch<R>;

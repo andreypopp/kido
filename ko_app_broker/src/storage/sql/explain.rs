@@ -8,7 +8,7 @@ use rusqlite::{Error, ErrorCode, ffi};
 use super::{check, schema};
 
 /// The limit of the wire type `Message`.
-const BYTES: usize = 1_024;
+pub(super) const BYTES: usize = 1_024;
 const TOKEN_CHARS: usize = 64;
 
 /// `error` with the text for the app as its message, and with a code which keeps its kind.
@@ -235,7 +235,7 @@ fn token(rest: &str) -> String {
     token.chars().take(TOKEN_CHARS).collect()
 }
 
-fn clip(text: &str, bytes: usize) -> String {
+pub(super) fn clip(text: &str, bytes: usize) -> String {
     let mut clipped = String::new();
     for c in text.chars() {
         let c = if c.is_control() { ' ' } else { c };

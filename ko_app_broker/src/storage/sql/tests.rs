@@ -22,6 +22,7 @@ use crate::storage::{
     tests::Project,
     watch::{Peer, Registry},
 };
+use ko_wire::protocol::tools::data::{Index, IndexColumn};
 
 type Rows = BTreeMap<String, Option<Vec<Scalar>>>;
 
@@ -703,7 +704,8 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
                 define(tx, &service, &bound.unwrap())
                     .unwrap_err()
                     .to_string(),
-                "SQL request conflicts with stored data"
+                "table \"sales.rule\" exists: field \"size\" has another type or constraint; \
+                 a change of columns is not supported yet"
             );
             Ok(())
         })
@@ -1953,7 +1955,7 @@ fn a_rolled_back_define_leaves_no_root_page() {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(compiled.schema.roots[&root], source);
+            assert_eq!(&*compiled.schema.roots[&root], source);
             let context = QueryContext::reading(&tx, &compiled).unwrap();
             let query = statement(&format!(r#"SELECT id FROM "{source}""#), vec![]);
             assert_eq!(
@@ -3089,8 +3091,500 @@ fn open_refuses_a_table_with_a_uuid_id_and_leaves_the_files() {
     let before = files();
     let error = Database::open(&project.target()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
-    assert_eq!(error.to_string(), "invalid database data");
+    assert_eq!(error.to_string(), crate::storage::INCOMPATIBLE);
     assert_eq!(files(), before);
+}
+
+fn index(unique: bool, on: &[(&str, bool)], condition: Option<&str>) -> Index {
+    Index {
+        unique,
+        on: on
+            .iter()
+            .map(|&(field, desc)| IndexColumn {
+                field: field.to_owned(),
+                desc,
+            })
+            .collect(),
+        condition: condition.map(str::to_owned),
+    }
+}
+
+fn indexed(mut definition: Definition, mut indexes: Vec<Index>) -> Definition {
+    indexes.sort();
+    definition.indexes = indexes;
+    definition
+}
+
+fn try_define(db: &mut Database, service: &Service, definition: &Definition) -> Result<(), String> {
+    let mut outcome = None;
+    let _ = db.store.transaction(Duration::from_secs(8), |tx| {
+        let defined = define(tx, service, definition);
+        // The kind, and behind it the text for the app.
+        outcome = Some(defined.as_ref().map(drop).map_err(|error| match error {
+            rusqlite::Error::UserFunctionError(source) => {
+                match source.downcast_ref::<super::Refused>() {
+                    Some(refused) => format!("{}: {}", refused.kind, refused.text),
+                    None => error.to_string(),
+                }
+            }
+            error => error.to_string(),
+        }));
+        defined
+    });
+    outcome.unwrap()
+}
+
+/// The stored DDL of the secondary indexes.
+fn index_ddl(db: &mut Database) -> Vec<String> {
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            tx.prepare(
+                "SELECT sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL
+                 AND instr(name, '.') != 0 ORDER BY sql",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+        .unwrap()
+}
+
+fn run(db: &mut Database, sql: &str) {
+    db.store
+        .transaction(Duration::from_secs(8), |tx| exec(tx, sql))
+        .unwrap();
+}
+
+#[test]
+fn the_index_list_is_the_complete_set_of_a_table() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    let ascending = index(false, &[("title", false)], None);
+    let first = indexed(
+        plain.clone(),
+        vec![
+            ascending.clone(),
+            index(true, &[("title", true), ("id", false)], Some("title != ''")),
+        ],
+    );
+    try_define(&mut db, &service, &first).unwrap();
+    let ddl = index_ddl(&mut db);
+    assert_eq!(ddl.len(), 2, "{ddl:?}");
+    assert!(
+        ddl[1].ends_with(r#"("title" DESC, "id") WHERE title != ''"#),
+        "{ddl:?}"
+    );
+    run(
+        &mut db,
+        r#"INSERT INTO "sales.todo" (title) VALUES ('a'), ('a')"#,
+    );
+    try_define(&mut db, &service, &first).unwrap();
+
+    let unique = index(true, &[("title", false)], None);
+    let conflict = "SQL request conflicts with stored data";
+    let duplicates = indexed(plain.clone(), vec![unique.clone()]);
+    assert_eq!(
+        try_define(&mut db, &service, &duplicates).unwrap_err(),
+        format!("{conflict}: unique index on title: two rows have the same values")
+    );
+    assert_eq!(index_ddl(&mut db), ddl, "a refused change drops nothing");
+
+    let mut other_columns = indexed(plain.clone(), vec![ascending.clone()]);
+    other_columns.schema.required.retain(|name| name == "id");
+    assert_eq!(
+        try_define(&mut db, &service, &other_columns).unwrap_err(),
+        format!(
+            "{conflict}: table \"sales.todo\" exists: field \"title\" differs in whether it is \
+             required; a change of columns is not supported yet"
+        )
+    );
+
+    let mut annotated = indexed(plain.clone(), vec![ascending]);
+    annotated.schema.description = Some("d".into());
+    try_define(&mut db, &service, &annotated).unwrap();
+    assert_eq!(index_ddl(&mut db).len(), 1);
+
+    db.close().unwrap();
+    let mut db = project.open();
+    try_define(&mut db, &service, &annotated).unwrap();
+    try_define(&mut db, &service, &plain).unwrap();
+    assert_eq!(index_ddl(&mut db), Vec::<String>::new());
+    try_define(&mut db, &service, &duplicates).unwrap_err();
+    run(&mut db, r#"DELETE FROM "sales.todo""#);
+    try_define(&mut db, &service, &duplicates).unwrap();
+
+    // A new table with indexes, and a list in another order than the canonical one.
+    let mut reversed = indexed(
+        rows_of("note", &row_id_field("note"), ""),
+        vec![unique.clone(), index(false, &[("title", false)], None)],
+    );
+    try_define(&mut db, &service, &reversed).unwrap();
+    assert_eq!(index_ddl(&mut db).len(), 3);
+    reversed.indexes.reverse();
+    try_define(&mut db, &service, &reversed).unwrap_err();
+}
+
+#[test]
+fn the_condition_of_an_index_can_only_be_a_condition() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    run(&mut db, r#"INSERT INTO "sales.todo" (title) VALUES ('a')"#);
+    let with = |condition: &str| {
+        indexed(
+            plain.clone(),
+            vec![index(false, &[("title", false)], Some(condition))],
+        )
+    };
+    let deep = format!("title = {}1", "1+".repeat(5_000));
+    let nested = format!("title = {}1{}", "(".repeat(5_000), ")".repeat(5_000));
+    for condition in [
+        r#"1) ; DROP TABLE "sales.todo""#,
+        r#"1; DROP TABLE "sales.todo""#,
+        "1;",
+        "title = 'open",
+        "(1",
+        "1)",
+        r#"title = "no such column""#,
+        "title = (SELECT 1)",
+        "title IN (SELECT id FROM koapp_services)",
+        "title IN koapp_services",
+        "koapp_services.name = title",
+        "title = ?1",
+        "title = :name",
+        "random() > 0",
+        "title > new_id('a')",
+        "title > gen_random_uuid()",
+        "title > datetime('now')",
+        "title > CURRENT_TIMESTAMP",
+        "koapp_utf8(title)",
+        "to_uuid(title) IS NULL",
+        "to_timestamp(title) IS NULL",
+        "title != sqlite_version()",
+        "title != sqlite_source_id()",
+        "sqlite_compileoption_used(title)",
+        "title != sqlite_compileoption_get(0)",
+        "title != fts5_source_id()",
+        "changes() > 0",
+        "total_changes() > 0",
+        "last_insert_rowid() > 0",
+        "koapp_valid('{\"type\":\"string\"}', title)",
+        "load_extension(title)",
+        "no_such_function(title)",
+        "count(*) > 0",
+        "max(title) OVER () > 0",
+        "rowid > 0",
+        "title = 'a' COLLATE no_such_collation",
+        deep.as_str(),
+        nested.as_str(),
+    ] {
+        let refused = try_define(&mut db, &service, &with(condition)).unwrap_err();
+        assert!(
+            refused.starts_with("invalid SQL request: index on title: "),
+            "{condition}: {refused}"
+        );
+        assert_eq!(index_ddl(&mut db), Vec::<String>::new(), "{condition}");
+    }
+    let long = format!("title != '{}'", "x".repeat(20_000));
+    for condition in [
+        "title != '' AND length(title) < 10",
+        "title LIKE 'a%' OR title IS NULL",
+        "title /* inside */ = 'x;--'",
+        long.as_str(),
+        // Nothing follows a comment, so the stored text is the whole text.
+        "1 -- a comment",
+        "1 /* open",
+    ] {
+        try_define(&mut db, &service, &with(condition)).expect(condition);
+        db.close().unwrap();
+        db = project.open();
+        try_define(&mut db, &service, &with(condition)).expect(condition);
+    }
+}
+
+#[test]
+fn open_refuses_a_foreign_index_and_names_the_files_to_delete() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    db.close().unwrap();
+    let other = rusqlite::Connection::open(project.state().join("db")).unwrap();
+    // Without new_id, only an index can be made by another connection.
+    other
+        .execute(r#"CREATE INDEX extra ON "sales.todo" (title)"#, [])
+        .unwrap();
+    other.close().unwrap();
+    let error = Database::open(&project.target()).unwrap_err();
+    assert_eq!(error.to_string(), crate::storage::INCOMPATIBLE);
+}
+
+#[test]
+fn a_transaction_from_before_an_index_change_reads_on_and_cannot_write() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    run(&mut db, r#"INSERT INTO "sales.todo" (title) VALUES ('a')"#);
+    let other = second(&mut db);
+    let old = read(&other);
+    let count = r#"SELECT count(*) FROM "sales.todo""#;
+    let rows = |tx: &Transaction<'_>| tx.query_one(count, [], |row| row.get::<_, i64>(0));
+    assert_eq!(rows(&old).unwrap(), 1);
+    let indexes = vec![index(true, &[("title", false)], None)];
+    try_define(&mut db, &service, &indexed(plain, indexes)).unwrap();
+    run(&mut db, r#"INSERT INTO "sales.todo" (title) VALUES ('b')"#);
+    assert_eq!(rows(&old).unwrap(), 1);
+    let error = old.execute(r#"DELETE FROM "sales.todo""#, []).unwrap_err();
+    assert_eq!(
+        error.sqlite_error().map(|error| error.extended_code),
+        Some(rusqlite::ffi::SQLITE_BUSY_SNAPSHOT)
+    );
+}
+
+#[test]
+fn a_definition_that_is_no_json_is_damage_and_other_json_is_another_version() {
+    for (definition, text) in [
+        ("{", "invalid database data"),
+        (r#"{"name":"todo","later":1}"#, crate::storage::INCOMPATIBLE),
+    ] {
+        let project = Project::new();
+        let mut db = project.open();
+        let service = owner(&mut db, "sales");
+        try_define(
+            &mut db,
+            &service,
+            &rows_of("todo", &row_id_field("todo"), ""),
+        )
+        .unwrap();
+        db.close().unwrap();
+        let other = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        other
+            .execute("UPDATE koapp_definitions SET definition = ?1", [definition])
+            .unwrap();
+        other.close().unwrap();
+        let error = Database::open(&project.target()).unwrap_err();
+        assert_eq!(error.to_string(), text, "{definition}");
+    }
+}
+
+/// 256 tables with 650 indexes each, more than a definition has room for. Only the rows of
+/// the schema are written: SQLite takes too long to create so many indexes.
+#[test]
+fn the_names_of_the_largest_number_of_indexes_fit_the_budget() {
+    let project = Project::new();
+    let mut db = project.open();
+    let other = second(&mut db);
+    other.pragma_update(None, "writable_schema", true).unwrap();
+    let tx = write(&other);
+    tx.execute(
+        "WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i < 256 * 650 - 1)
+         INSERT INTO sqlite_schema SELECT 'index', printf('sales.t%d:%016x', i / 650, i),
+         printf('sales.%.55c%03d', 't', i / 650), i + 1000, NULL FROM c",
+        [],
+    )
+    .unwrap();
+    let schema = super::query::schema(&tx, BTreeMap::new()).unwrap();
+    assert!(schema.roots.len() > 256 * 650);
+}
+
+/// The texts for an app, one of each refusal.
+#[test]
+fn each_refusal_of_a_define_says_what_is_wrong() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    run(
+        &mut db,
+        r#"INSERT INTO "sales.todo" (title) VALUES ('secret'), ('secret')"#,
+    );
+    let mut said = |definition: &Definition| try_define(&mut db, &service, definition).unwrap_err();
+    let invalid = "invalid SQL request";
+    let conflict = "SQL request conflicts with stored data";
+    let other = |fields: &str| rows_of("note", &row_id_field("note"), fields);
+    let on_title = |unique, condition| {
+        indexed(
+            plain.clone(),
+            vec![index(unique, &[("title", false)], condition)],
+        )
+    };
+    let mut large = plain.clone();
+    large.schema.description = Some("d".repeat(33_000));
+    let mut changed = plain.clone();
+    changed.schema.properties.remove("title");
+    changed.schema.required.retain(|name| name != "title");
+    for (definition, kind, text) in [
+        (
+            rows_of("Note", &row_id_field("todo"), ""),
+            invalid,
+            r#"field "id": must be the required row id of the table: id: id("Note")"#,
+        ),
+        (
+            other(r#","a":{"type":"string","pattern":"x+"}"#),
+            invalid,
+            r#"field "a": keyword "pattern" is not supported, only "\S" and the row id pattern of a table"#,
+        ),
+        (
+            other(r#","a-b":{"type":"string"}"#),
+            invalid,
+            r#"field name "a-b" must be a letter or _, then letters, digits and _, at most 63"#,
+        ),
+        (
+            large,
+            invalid,
+            "the definition is too large, the limit is 32 KiB",
+        ),
+        (
+            changed,
+            conflict,
+            r#"table "sales.todo" exists: field "title" is missing; a change of columns is not supported yet"#,
+        ),
+        (
+            indexed(plain.clone(), vec![index(false, &[("nope", false)], None)]),
+            invalid,
+            r#"index on nope: "nope" is not a field of the table"#,
+        ),
+        (
+            on_title(false, Some("nope > 1")),
+            invalid,
+            r#"index on title: no such column: nope, in where "nope > 1""#,
+        ),
+        (
+            on_title(false, Some("title > random()")),
+            invalid,
+            r#"index on title: function random is not available, in where "title > random()""#,
+        ),
+        (
+            on_title(false, Some("title IN (SELECT name FROM koapp_services)")),
+            invalid,
+            r#"index on title: subqueries prohibited in partial index WHERE clauses, in where "title IN (SELECT name FROM koapp_services)""#,
+        ),
+        (
+            on_title(true, None),
+            conflict,
+            "unique index on title: two rows have the same values",
+        ),
+        (
+            on_title(false, Some("length(zeroblob(20000000)) > 1")),
+            invalid,
+            r#"index on title: string or blob too big, in where "length(zeroblob(20000000)) > 1""#,
+        ),
+    ] {
+        assert_eq!(said(&definition), format!("{kind}: {text}"));
+    }
+    // 255 copies without a compile of the schema for each, which `define` would do.
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            for n in 1..256 {
+                let values = [
+                    format!("sales.t{n}"),
+                    format!("new_id('t{n}')"),
+                    format!("^t{n}_"),
+                    format!("\"t{n}\""),
+                ];
+                let ddl: String = tx.query_one(
+                    "SELECT replace(replace(replace(sql, 'sales.todo', ?1),
+                     'new_id(''todo'')', ?2), '^todo_', ?3)
+                     FROM sqlite_schema WHERE name = 'sales.todo'",
+                    [&values[0], &values[1], &values[2]],
+                    |row| row.get(0),
+                )?;
+                tx.execute(&ddl, [])?;
+                tx.execute(
+                    "INSERT INTO koapp_definitions SELECT ?1, service_name, service_id,
+                     replace(replace(definition, '\"todo\"', ?3), '^todo_', ?2)
+                     FROM koapp_definitions WHERE source = 'sales.todo'",
+                    [&values[0], &values[2], &values[3]],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        try_define(&mut db, &service, &other("")).unwrap_err(),
+        format!("{invalid}: too many tables, the limit is 256")
+    );
+}
+
+#[test]
+fn an_index_change_empties_the_verdicts() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let plain = rows_of("todo", &row_id_field("todo"), "");
+    try_define(&mut db, &service, &plain).unwrap();
+    let other = second(&mut db);
+    let pool = crate::storage::transactions::Pool::open(&mut db).unwrap();
+    let store = db.store.schema.clone();
+    let sql = r#"SELECT title FROM "sales.todo" ORDER BY title"#;
+    let todo = sources(&["sales.todo"]);
+    let with_index = indexed(plain.clone(), vec![index(false, &[("title", false)], None)]);
+    for definition in [&plain, &with_index, &plain] {
+        try_define(&mut db, &service, definition).unwrap();
+        latest(&store, &read(&db.store.connection));
+        let check =
+            |connection: &rusqlite::Connection| counted(&store, &read(connection), sql, vec![]);
+        // A change gives a new schema, so the first run checks the program again.
+        assert_eq!(check(&db.store.connection), (todo.clone(), 0, 1));
+        for connection in [&db.store.connection, &other, pool.connection()] {
+            assert_eq!(check(connection), (todo.clone(), 1, 0));
+        }
+    }
+    pool.close().unwrap();
+}
+
+/// The connection has the schema of before, and the root page of its index is now of another
+/// table. Its check of a program must not read it so.
+#[test]
+fn a_stale_connection_records_the_tables_of_the_new_indexes() {
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let todo = rows_of("todo", &row_id_field("todo"), "");
+    let note = rows_of("note", &row_id_field("note"), "");
+    let by_title = |definition: &Definition| {
+        indexed(
+            definition.clone(),
+            vec![index(false, &[("title", false)], None)],
+        )
+    };
+    try_define(&mut db, &service, &note).unwrap();
+    try_define(&mut db, &service, &by_title(&todo)).unwrap();
+    let stale = second(&mut db);
+    let store = db.store.schema.clone();
+    let sql = r#"SELECT title FROM "sales.todo" ORDER BY title"#;
+    let only_todo = sources(&["sales.todo"]);
+    latest(&store, &read(&db.store.connection));
+    for connection in [&db.store.connection, &stale] {
+        assert_eq!(counted(&store, &read(connection), sql, vec![]).0, only_todo);
+    }
+    let root = |db: &Database, table: &str| -> i64 {
+        db.store
+            .connection
+            .query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE tbl_name = ?1 AND sql LIKE 'CREATE INDEX%'",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let freed = root(&db, "sales.todo");
+    try_define(&mut db, &service, &todo).unwrap();
+    try_define(&mut db, &service, &by_title(&note)).unwrap();
+    assert_eq!(root(&db, "sales.note"), freed);
+    // The store has the new schema, so the stale connection does not read it itself.
+    latest(&store, &read(&db.store.connection));
+    for (connection, hits) in [(&stale, 0), (&db.store.connection, 1), (&stale, 1)] {
+        let (found, hit, miss) = counted(&store, &read(connection), sql, vec![]);
+        assert_eq!((found, hit, miss), (only_todo.clone(), hits, 1 - hits));
+    }
 }
 
 #[test]

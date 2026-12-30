@@ -537,7 +537,7 @@ opens the database and protect them until it closes it.
 
 ## The hosted tools client
 
-`webview/app/tools/client.ts` supplies `ko:app/tools` to one generation
+`webview/app/tools/client.ts` supplies `ko:app/data` to one generation
 of a service module, and a connect function to its host. The binding is
 private to the host. A module cannot select an endpoint and cannot
 connect by itself: it exports a definition, and the host opens one
@@ -581,7 +581,7 @@ tool call. It does not expose the handle value to service code. See
 [Transaction callbacks](design-ivm-data.md#transaction-callbacks).
 
 The same authenticated connection carries tool calls in both directions.
-Import `service`, `tool` and the schema builders from `ko:app/tools`. The
+Import `service`, `tool` and the schema builders from `ko:app/data`. The
 host registers the `tools` of the definition in one batch before it
 reports readiness. Use `search()`, `describe(name)`, `call(name, args)`
 or `client<typeof todo>("todo")` to use another service's tools, where
@@ -873,7 +873,7 @@ wait for the socket and any credential writes to finish.
 
 ## Page tools
 
-A value import from `ko:app/tools` in the browser graph selects the
+A value import from `ko:app/data` in the browser graph selects the
 page client. This works for an ordinary app and for a dashboard app
 with only a page. It does not let the latter import a `"use server"`
 module. A type import alone does not select the client. A build without
@@ -942,7 +942,7 @@ the same file start only one service.
 make one CommonJS bundle per entry. Each start gets a new Node VM
 context. This separates globals and module state, not privileges. The
 services share the process, thread and Node built-ins. The host supplies
-`ko:app/tools` for that start only. It must release the connections of
+`ko:app/data` for that start only. It must release the connections of
 that start even if the service fails before it can return them. The SDK
 must register cleanup with the scope before it starts an asynchronous
 connection. Cleanup must cover a pending connection as well as an open
@@ -1052,6 +1052,41 @@ An uncaught error of a service ends the whole host. The host sends one
 that service through `AsyncLocalStorage`, because the value can have no
 stack. The write has half a second and cannot delay the end further.
 Only the broker can report live connections and readiness.
+
+### The log of the services
+
+Each service has its own `console`, also for its packages and for
+`node:console`. Its output goes to `.koapp/logs/services.log`, together
+with entries of the host: start, ready, stop, a lost connection and each
+error with its stack. The file is the only store, so it still has the
+reason after an uncaught error ended the host. `process.stdout.write` and
+the output of child processes do not go there. They go nowhere.
+
+`webview/app/dashboard-services/log.ts` is the only writer. An entry is
+one line with the time, the level, the file name of the service, its name
+and the text. Further lines of the text start with four spaces, so a text
+cannot look like another entry. The text has no control characters and
+no secrets of the host, and at most 16 KiB. At 5 MiB the file becomes
+`services.log.1`, and the one before it goes away. A service never waits
+for the disk. If more than 1 MiB waits, the host drops entries and writes
+their number.
+
+The project directory can belong to someone else's repository. Each write
+and each read checks that `.koapp/logs` is a directory and the same one
+after the open. It does not follow a link at the name of the file, and it
+accepts only a regular file of this user with one name. If a check fails,
+the services run without the log, and the Services view shows the reason.
+
+The page host reads the last 200 entries of the selected service from the
+file, at most 256 KiB from its end, once a second while the row is
+selected. The supervisor and the broker do not take part. One very
+talkative service can push the entries of the others out of this range.
+
+At its start the service host also writes `.koapp/.gitignore` for the
+database and the logs, only if that file does not exist. The approval of
+a project does not depend on the log or on this file.
+
+### Scans, heartbeats and the end
 
 The host schedules each scan after the last one finishes. It sends
 `alive` once a second independently of the scans. A blocked write
@@ -2302,8 +2337,9 @@ has the name `service.table.field`, so that the SQLite error names the
 column.
 
 The DDL does not contain annotations. A repeated `define` that differs
-only in `title` or `description` updates the stored definition. Any
-other difference is a conflict. An identical `define` compares in a read
+only in `title`, `description` or the index list updates the stored
+definition. A difference in the columns is a conflict, also with another
+index list. An identical `define` compares in a read
 transaction and writes nothing, so it does not wait for the write lock
 and it does not invalidate the watches.
 
@@ -2398,12 +2434,72 @@ without an id makes a new row with a new id. With `OR REPLACE`, an
 explicit NULL id also gets a new id, in `INSERT` and in `UPDATE`,
 because SQLite replaces the NULL with the default.
 
+### Indexes
+
+The third argument of `define` gives the secondary indexes of a table:
+
+```ts
+await service.define("Order", order, {
+  indexes: [["customerId", "dueAt desc"], { on: ["dueAt"], where: "done = 0" }],
+  unique: [["number"], { on: ["number"], where: "deletedAt IS NULL" }],
+});
+```
+
+An entry is a list of field names, each with an optional ` asc` or
+` desc`, or `{ on, where }` for a partial index. The two lists are the
+complete set: `define` creates what is missing and drops all other
+secondary indexes, so a `define` without lists drops them all. The SDK
+refuses an unknown field, a repeated field in an entry and a repeated
+entry. The definition holds the indexes in one canonical order, so
+another order of the lists changes nothing. The name of an index is
+`service.table:` and 16 hex digits of the SHA-256 of its entry, and
+open compares its DDL as it compares the table DDL.
+
+A `where` is SQL of the app. It is the last part of one `CREATE INDEX`,
+which runs under an authorizer that allows only this index, the fields
+of its table and the scalar SQL functions of SQLite itself. It refuses
+the `koapp_*`, `fts5_*` and `sqlite_*` functions, `to_timestamp`,
+`to_uuid`, the date functions and each function whose value depends on
+more than its arguments. A condition that fails on a row, such as one
+that makes a value that is too large, makes `define` invalid. SQLite
+refuses subqueries, parameters
+and other tables. The broker also refuses a text that the stored DDL
+does not keep, such as one with a final `;`. A refused text is invalid,
+and a unique index over duplicate rows is a conflict. In both cases
+nothing changes.
+
+A change of the lists is one transaction that holds the write lock, so
+all writes and watch steps of all apps wait for it. On a table of
+1,000,000 rows (release build, a loaded Mac), an index on two fields
+took 2.0 s, a unique index on one text 1.0 s and a partial index over a
+tenth of the rows 55 ms; a drop took at most 45 ms. A change invalidates
+the watches, which then send a new result. Two running versions of an
+app with different lists change the indexes at each start.
+
+An index helps a query that selects few rows by its first fields, that
+sorts by them, or that reads only its fields. SQLite has no statistics
+here, so it can take a poor index for a join: prefer few indexes that
+match the queries. A `date-time` field sorts by its text, which is the
+time order only when all values have the same offset and form.
+
+A refused `define` gives the app a text with its kind, such as
+`index on title: no such column: nope, in where "nope > 1"`. The text can
+have names and conditions of the app, and no values of rows: for an error
+of a row while an index is built, it has only the name of the SQLite
+error code.
+
 ### What open checks
 
 Open checks the database identity, the format (`user_version`), the
 catalog, and the table definitions against `sqlite_schema`. It runs
 `PRAGMA integrity_check` on the four `koapp_*` tables and their indexes
-only. SQLite recovers the WAL. The cost of the checks grows with the number of
+only. Another `user_version`, a stored definition that is JSON but does
+not compile, or table or index DDL that differs from the definitions gives
+the error that another version of koapp made the database, with the files
+to move or delete. SQLite errors of a damaged file and a definition that
+is not JSON give the text for damaged data. Damage that leaves valid JSON
+or changes the text of a table or index can still look like another
+version. SQLite recovers the WAL. The cost of the checks grows with the number of
 tables, services and tools, not with the number of rows, so open has no
 deadline of its own. SQLite reads the whole WAL to recover it. The
 start deadline of the supervisor (10 s for the complete start) still
