@@ -18,7 +18,7 @@ for (const { label, matches, operation, result } of vectors.matches) {
   test(label, () => {
     assert.ok(isDataOperation(operation));
     assert.ok(isDataResult(result));
-    assert.equal(matchesData(operation.type, result), matches);
+    assert.equal(matchesData(operation, result), matches);
   });
 }
 

@@ -120,7 +120,7 @@ impl Tools {
     pub(crate) fn complete_tool(
         &mut self,
         ticket: Ticket,
-        result: Result<ToolResult, ErrorKind>,
+        result: Result<ToolResult, (ErrorKind, Option<Message>)>,
         lease: &Lease,
     ) -> io::Result<()> {
         self.sweep(lease);

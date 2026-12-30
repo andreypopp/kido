@@ -854,6 +854,22 @@ impl Tools {
                     op: transaction::Request::Control(op),
                     bytes,
                 },
+                Request::Data {
+                    op: ko_wire::protocol::tools::data::Operation::Tables { query },
+                    ..
+                } => LiveOp::Data {
+                    op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::Tables { query })),
+                    bytes,
+                },
+                Request::Data {
+                    op: ko_wire::protocol::tools::data::Operation::DescribeTable { name },
+                    ..
+                } => LiveOp::Data {
+                    op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::DescribeTable {
+                        name,
+                    })),
+                    bytes,
+                },
                 Request::Data { op, .. } => LiveOp::Data {
                     op: Box::new(DataOp::Data(op)),
                     bytes,

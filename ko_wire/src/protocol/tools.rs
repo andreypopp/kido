@@ -237,6 +237,7 @@ capability!(HostGrant);
 capability!(EnrollmentSecret);
 
 pub mod invoke;
+pub mod tables;
 pub mod transaction;
 
 fn service_name(s: &str) -> bool {

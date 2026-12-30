@@ -53,7 +53,7 @@ type TransactionRequest = Framed<TransactionContext>;
 type Operation = { type: SimpleOperation } | DataRequest | InvokeRequest | TransactionRequest;
 type InvokeContext = { type: "invoke"; op: "describe"; name: string }
   | { type: "invoke"; op: Exclude<InvokeOperation["type"], "describe">; tx?: TxHandle };
-type DataContext = { type: "define" | "watch" } | { type: "execute"; tx?: TxHandle }
+type DataContext = { type: "define" | "watch" | "tables" } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
   | { type: "execute_batch"; count: number } | { type: "next" | "unwatch"; watch: string };
 type Context = { type: SimpleOperation } | { type: "data"; op: DataContext } | InvokeContext | TransactionContext;
 type Root = { ending: boolean };
@@ -96,6 +96,7 @@ type Slot = "urgent" | "direct" | "unwatch" | "tx" | "window" | "discovery";
 function slot(operation: Context): Slot {
   switch (operation.type) {
     case "data": return operation.op.type === "unwatch" ? "unwatch" : operation.op.type === "next" ? "direct"
+      : operation.op.type === "tables" || operation.op.type === "describe_table" ? "discovery"
       : operation.op.type === "execute" && operation.op.tx !== undefined ? "tx" : "window";
     case "invoke": switch (operation.op) {
       case "return": return "urgent";
@@ -156,7 +157,7 @@ function cancellation(operation: Context): "early" | "authoritative" | "drain" {
     case "transaction": return "authoritative";
     case "invoke": return operation.op === "search" || operation.op === "describe" ? "early"
       : operation.op === "return" ? "drain" : "authoritative";
-    case "data": return operation.op.type === "next" ? "early"
+    case "data": return operation.op.type === "next" || operation.op.type === "tables" || operation.op.type === "describe_table" ? "early"
       : operation.op.type === "watch" || operation.op.type === "unwatch" ? "drain" : "authoritative";
   }
 }
@@ -611,7 +612,7 @@ export class ToolsSocket {
   }
 
   #receiveData(op: DataContext, outcome: DataResult) {
-    if (!matchesData(op.type, outcome)) throw new Error();
+    if (!matchesData(op, outcome)) throw new Error();
     if (op.type === "execute_batch" && outcome.type === "batch" && outcome.results.length !== op.count) {
       throw new Error();
     }
@@ -664,7 +665,8 @@ export class ToolsSocket {
       this.#admit(op.type === "watch");
       const context: DataContext = op.type === "execute_batch" ? { type: op.type, count: op.statements.length }
         : op.type === "next" ? { type: op.type, watch: op.watch }
-          : op.type === "execute" ? { type: op.type, tx } : { type: op.type };
+          : op.type === "execute" ? { type: op.type, tx }
+            : op.type === "describe_table" ? { type: op.type, name: op.name } : { type: op.type };
       const scope = tx === undefined ? {} : { tx };
       const frame = prepareOperationFrame({ type: "data", op, ...scope });
       return this.#submit({ type: "data", op: context, frame }, signal);

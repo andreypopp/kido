@@ -1428,6 +1428,86 @@ mod tests {
     }
 
     #[test]
+    fn a_read_of_tables_waits_for_no_write_lock_and_needs_no_connected_owner() {
+        use data::{Failure, ToolOp, ToolResult};
+
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected service")
+        };
+        send(
+            &mut client,
+            &Request::Enroll {
+                sequence: seq(2),
+                name: wire::ServiceName::try_from("other".to_owned()).unwrap(),
+                secret: wire::EnrollmentSecret::try_from("2".repeat(64)).unwrap(),
+                title: None,
+                description: None,
+            },
+        );
+        let Reply::Accepted { service: other, .. } = receive_reply(&mut client) else {
+            panic!("expected service")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let owner = link.open_peer(service).unwrap();
+        let define = wire::data::Operation::Define {
+            definition: item_definition(),
+        };
+        execute_data(&mut link, owner, define).unwrap();
+        link.retire_peer(owner).unwrap();
+        let caller = link.open_peer(other).unwrap();
+
+        let blocker = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let list = ToolOp::Tables {
+            query: String::new().try_into().unwrap(),
+        };
+        let ToolResult::Tables { tables } = execute_tool(&mut link, caller, list).unwrap() else {
+            panic!("expected tables")
+        };
+        assert_eq!(
+            tables
+                .as_ref()
+                .iter()
+                .map(|table| table.name.as_ref().as_str())
+                .collect::<Vec<_>>(),
+            ["example.Item"]
+        );
+        let describe = |name: &str| ToolOp::DescribeTable {
+            name: name.to_owned().try_into().unwrap(),
+        };
+        let ToolResult::Table { table } =
+            execute_tool(&mut link, caller, describe("example.ITEM")).unwrap()
+        else {
+            panic!("expected a table")
+        };
+        assert_eq!(table.definition, item_definition());
+        let end = until(Duration::from_secs(3)).unwrap();
+        link.submit_tool(caller, describe("example.absent"))
+            .unwrap();
+        let completion = loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            if let Some(completion) = link.take_tool_completion() {
+                break completion;
+            }
+            wait_data(&link, end);
+        };
+        assert_eq!(completion.result.unwrap_err(), Failure::Unavailable);
+        assert_eq!(
+            completion.message.unwrap().as_ref(),
+            r#"Table "example.absent" does not exist."#
+        );
+        blocker.execute_batch("ROLLBACK").unwrap();
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+    }
+
+    #[test]
     fn transaction_projects_dated_todo_to_calendar_only_on_commit() {
         use data::{Dispatch, Failure, TxOp, TxResult};
         use wire::data::{Cell, Operation, Outcome, Row, Statement};

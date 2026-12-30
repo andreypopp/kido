@@ -219,11 +219,11 @@ impl Data {
                         return Err(io::ErrorKind::InvalidData.into());
                     };
                     if let Some(lease) = lease {
-                        tools.complete_tool(
-                            ticket,
-                            completion.result.map_err(error_kind),
-                            lease,
-                        )?;
+                        let text = completion.message;
+                        let result = completion
+                            .result
+                            .map_err(|failure| (error_kind(failure), text));
+                        tools.complete_tool(ticket, result, lease)?;
                     }
                     changed = true;
                     continue;
@@ -489,7 +489,7 @@ impl Data {
         if let DataOp::Tool(ToolOp::Register { tools: definitions }) = &call.op
             && let Err(kind) = tools.reserve_tool(call.peer, call.ticket, definitions)?
         {
-            tools.complete_tool(call.ticket, Err(kind), lease)?;
+            tools.complete_tool(call.ticket, Err((kind, None)), lease)?;
             return Ok(true);
         }
         let peer = if let Some(peer) = self.peers.get(&call.peer) {
@@ -510,7 +510,7 @@ impl Data {
                             )?;
                         }
                         DataOp::Tool(_) => {
-                            tools.complete_tool(call.ticket, Err(ErrorKind::Busy), lease)?
+                            tools.complete_tool(call.ticket, Err((ErrorKind::Busy, None)), lease)?
                         }
                     }
                     return Ok(true);

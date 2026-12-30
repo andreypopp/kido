@@ -1,3 +1,4 @@
+use ko_wire::protocol::tools::Message;
 use ko_wire::protocol::tools::data::{Cell, Item, Operation, Outcome, Query, Row, Statement};
 
 use super::*;
@@ -78,6 +79,88 @@ impl Harness {
         };
         self.tools.data_current(ticket, lease)
     }
+}
+
+#[test]
+fn data_mux_answers_a_read_of_tables_with_data_and_refuses_a_transaction() {
+    use crate::storage::data::{ToolOp, ToolResult};
+
+    let mut h = Harness::new();
+    let metadata = metadata("lambda", 1, "Lambda");
+    let mut peer = h.direct();
+    h.welcome(&peer);
+    h.authenticate(&peer, &metadata);
+    let tables = |value| Request::Data {
+        tx: None,
+        id: id(value),
+        op: Operation::Tables {
+            query: String::new().try_into().unwrap(),
+        },
+    };
+
+    send(&peer, tables(2));
+    let call = h.take_data(2);
+    assert!(matches!(call.op, DataOp::Tool(ToolOp::Tables { .. })));
+    let none = ko_wire::protocol::tools::tables::TableSummaries::try_from(Vec::new()).unwrap();
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    let result = Ok(ToolResult::Tables {
+        tables: none.clone(),
+    });
+    h.tools.complete_tool(call.ticket, result, lease).unwrap();
+    assert_eq!(
+        h.reply(&peer),
+        Reply::Data {
+            id: id(2),
+            outcome: Outcome::Tables { tables: none },
+        }
+    );
+
+    let describe = Operation::DescribeTable {
+        name: "lambda.Absent".to_owned().try_into().unwrap(),
+    };
+    send(
+        &peer,
+        Request::Data {
+            tx: None,
+            id: id(3),
+            op: describe,
+        },
+    );
+    let call = h.take_data(3);
+    assert!(matches!(
+        call.op,
+        DataOp::Tool(ToolOp::DescribeTable { .. })
+    ));
+    let text = Message::try_from("a text of storage".to_owned()).unwrap();
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    let result = Err((ErrorKind::Unavailable, Some(text.clone())));
+    h.tools.complete_tool(call.ticket, result, lease).unwrap();
+    assert_eq!(
+        h.reply(&peer),
+        Reply::Error {
+            id: id(3),
+            kind: ErrorKind::Unavailable,
+            message: text,
+        }
+    );
+
+    let frames = [tables(4), cancel(5, 4)]
+        .map(|request| request.encode(FrameLimit::Established).unwrap())
+        .concat();
+    peer.write_all(&frames).unwrap();
+    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 5)));
+    let mut reader = BufReader::new(&peer);
+    assert_eq!(mux_reply(&mut reader), error(4, ErrorKind::Cancelled));
+    assert_eq!(mux_reply(&mut reader), Reply::CancelAck { id: id(5) });
+    peer.write_all(
+        b"{\"type\":\"data\",\"id\":6,\"tx\":\"00000000000000000000000000000001\",\"op\":{\"type\":\"tables\",\"query\":\"\"}}\n",
+    )
+    .unwrap();
+    h.until(|tools| tools.peers.is_empty());
 }
 
 #[test]
