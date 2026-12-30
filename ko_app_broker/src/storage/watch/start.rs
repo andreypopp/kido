@@ -16,8 +16,8 @@ use super::super::{
     sql::{Compiled, Projection, QueryContext, QueryResult, Scalar, Statement},
 };
 use super::{
-    Caller, Fallback, MAX_PEER_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS, Peer, Registry, State, View,
-    WatchError, incremental, same_result, same_values, statement_bytes, unsupported,
+    Caller, Fallback, Peer, Registry, State, View, WatchError, incremental, same_result,
+    same_values, statement_bytes, unsupported,
 };
 
 /// One read of one view. A number is never used again.
@@ -256,19 +256,7 @@ impl Registry {
         statement: Statement,
     ) -> Result<(Watch, Opened), WatchError> {
         self.caller(Caller::Readers)?;
-        if self
-            .peers
-            .get(&peer)
-            .is_some_and(|subs| subs.len() >= MAX_PEER_SUBSCRIPTIONS)
-            || self
-                .peers
-                .values()
-                .map(std::collections::BTreeMap::len)
-                .sum::<usize>()
-                >= MAX_SUBSCRIPTIONS
-        {
-            return Err(WatchError::Limit);
-        }
+        self.admit(peer)?;
         let token = match self.last_token {
             None => NonZeroU64::MIN,
             Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,
@@ -290,9 +278,11 @@ impl Registry {
                 state_bytes: 0,
                 statement,
                 version: NonZeroU64::MIN,
+                keys: 0,
                 answered: false,
                 members: 0,
                 state: State::Recover,
+                kept: None,
             };
             if view.retained_bytes() > self.room() {
                 return Err(WatchError::Limit);
@@ -412,6 +402,7 @@ impl Registry {
         self.stats.sqlite_queries = self.stats.sqlite_queries.saturating_add(1);
         match next {
             Ok((version, (state, bytes))) => {
+                view.keep_keys();
                 view.version = version;
                 view.answered = true;
                 view.state = state;
@@ -459,6 +450,11 @@ impl Registry {
             });
             self.account();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn keys(&self, peer: Peer, watch: Watch) -> Result<u64, WatchError> {
+        Ok(self.view(self.view_id(peer, watch)?)?.keys)
     }
 
     /// The runs that the registry ended.

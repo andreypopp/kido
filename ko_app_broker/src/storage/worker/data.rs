@@ -5,13 +5,13 @@ use ko_wire::protocol::tools::{
     Message, Service, ToolName,
     data::{Operation, Outcome, Query, Statement},
     invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
+    tables::{TableDescription, TableName, TableSummaries},
 };
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 mod child;
 mod frame;
 pub(in crate::storage) mod job;
-mod known;
 mod link;
 pub(in crate::storage) mod read;
 mod relay;
@@ -20,6 +20,8 @@ pub(super) use child::Child;
 pub use link::{Completion, DataLink, Dispatch, PeerHandle, Receipt};
 pub(super) use read::Readers;
 pub(super) use relay::Relay;
+
+pub(crate) const TABLES_TOO_LARGE: &str = "The list of tables is too large. Use a narrower query.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +108,8 @@ pub(crate) enum ToolOp {
     Register { tools: Definitions },
     Search { query: ToolQuery },
     Describe { name: ToolName },
+    Tables { query: ToolQuery },
+    DescribeTable { name: TableName },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,6 +118,8 @@ pub(crate) enum ToolResult {
     Registered {},
     Found { tools: Summaries },
     Described { contract: Contract },
+    Tables { tables: TableSummaries },
+    Table { table: TableDescription },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -224,7 +230,6 @@ mod tests {
 pub(in crate::storage) mod probe {
     use std::collections::BTreeMap;
     use std::sync::{Condvar, Mutex, PoisonError};
-    use std::time::Duration;
 
     static STARTED: (Mutex<BTreeMap<String, usize>>, Condvar) =
         (Mutex::new(BTreeMap::new()), Condvar::new());
@@ -245,7 +250,7 @@ pub(in crate::storage) mod probe {
         let started = STARTED.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut started, timeout) = STARTED
             .1
-            .wait_timeout_while(started, Duration::from_secs(5), |started| {
+            .wait_timeout_while(started, crate::ipc::GUARD, |started| {
                 started.get(sql).is_none_or(|count| *count < starts)
             })
             .unwrap_or_else(PoisonError::into_inner);

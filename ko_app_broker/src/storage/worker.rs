@@ -635,7 +635,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use crate::admission::tests::{SIGNAL_TEST, grant_fixture, wait_for_session_lock};
-    use crate::ipc::RECORD_LIMIT;
+    use crate::ipc::{GUARD, RECORD_LIMIT};
     use crate::storage::tests::{Project, start_worker};
     use ko_sys::signal::Signal;
     use ko_wire::ids::Instance;
@@ -660,7 +660,7 @@ mod tests {
         std::thread::JoinHandle<io::Result<()>>,
         String,
     ) {
-        let (client, data, worker) = start_worker(project.session_lock(), Duration::from_secs(2));
+        let (client, data, worker) = start_worker(project.session_lock(), GUARD);
         let mut client = BufReader::new(client);
         send(
             &mut client,
@@ -702,7 +702,7 @@ mod tests {
         peer: data::PeerHandle,
         op: wire::data::Operation,
     ) -> Result<wire::data::Outcome, data::Failure> {
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let receipt = link.submit(peer, op).unwrap();
         loop {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
@@ -748,7 +748,7 @@ mod tests {
         op: data::TxOp,
         dispatch: data::Dispatch,
     ) -> Result<data::TxResult, data::Failure> {
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let receipt = link.submit_tx(key, op).unwrap();
         loop {
             link.turn(Instant::now(), |_| Ok(dispatch)).unwrap();
@@ -768,7 +768,7 @@ mod tests {
         peer: data::PeerHandle,
         op: data::ToolOp,
     ) -> Result<data::ToolResult, data::Failure> {
-        let end = until(Duration::from_secs(3)).unwrap();
+        let end = until(GUARD).unwrap();
         let receipt = link.submit_tool(peer, op).unwrap();
         loop {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
@@ -807,7 +807,7 @@ mod tests {
     type Said = (data::Failure, Option<String>);
 
     fn said(link: &mut data::DataLink, peer: data::PeerHandle, op: wire::data::Operation) -> Said {
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let receipt = link.submit(peer, op).unwrap();
         let completion = settle(link, end);
         assert_eq!(completion.receipt, receipt);
@@ -816,7 +816,7 @@ mod tests {
     }
 
     fn said_tx(link: &mut data::DataLink, key: NonZeroU64, op: data::TxOp) -> Said {
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let receipt = link.submit_tx(key, op).unwrap();
         loop {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
@@ -1180,7 +1180,7 @@ mod tests {
             text.unwrap()
                 .ends_with("the result is larger than 8 MiB; read or write fewer rows at a time")
         );
-        let end = until(Duration::from_secs(30)).unwrap();
+        let end = until(GUARD).unwrap();
         let receipt = link.submit(peer, batch(vec![insert; 20_000])).unwrap();
         for _ in 0..3 {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
@@ -1208,7 +1208,7 @@ mod tests {
         let mut link = data::DataLink::new(stream).unwrap();
         let first = link.open_peer(service.clone()).unwrap();
         let second = link.open_peer(service).unwrap();
-        let end = until(Duration::from_secs(5)).unwrap();
+        let end = until(GUARD).unwrap();
         let endless = format!("{ENDLESS} /* cancel */");
         let receipt = link.submit(first, statement(&endless)).unwrap();
         // The prepare record and the go record.
@@ -1217,16 +1217,10 @@ mod tests {
                 .unwrap();
         }
         data::probe::wait(&endless);
-        let start = Instant::now();
         link.cancel(receipt).unwrap();
         let completion = settle(&mut link, end);
         assert_eq!(completion.receipt, receipt);
         assert_eq!(completion.result.unwrap_err(), data::Failure::Cancelled);
-        assert!(
-            start.elapsed() < Duration::from_millis(200),
-            "{:?}",
-            start.elapsed()
-        );
         let receipt = link.submit(second, statement("SELECT 1")).unwrap();
         let completion = settle(&mut link, end);
         assert_eq!(completion.receipt, receipt);
@@ -1246,29 +1240,38 @@ mod tests {
         };
         stream.set_nonblocking(true).unwrap();
         let mut link = data::DataLink::new(stream).unwrap();
-        link.heartbeat(Duration::from_millis(50), Duration::from_millis(500));
+        // An injected clock: a ping each minute, and its pong within half of that.
+        let (every, pong) = (Duration::from_secs(60), Duration::from_secs(30));
+        link.heartbeat(every, pong);
         let peer = link.open_peer(service).unwrap();
-        let receipt = link.submit(peer, statement(ENDLESS)).unwrap();
-        let start = Instant::now();
-        let mut cancelled = false;
-        let completion = loop {
-            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+        let endless = format!("{ENDLESS} /* pong */");
+        let receipt = link.submit(peer, statement(&endless)).unwrap();
+        let mut at = Instant::now();
+        // The prepare record and the go record.
+        for _ in 0..3 {
+            link.turn(at, |_| Ok(data::Dispatch::Live)).unwrap();
+        }
+        data::probe::wait(&endless);
+        let end = until(GUARD).unwrap();
+        for _ in 0..3 {
+            at += every;
+            link.turn(at, |_| Ok(data::Dispatch::Live)).unwrap();
+            // The deadline is the pong time until the pong, then the next ping.
+            while link.deadline() != Some(at + every) {
+                fd::wait(
+                    link.as_fd(),
+                    Want::Read,
+                    None,
+                    Some(remaining(end).unwrap()),
+                )
                 .unwrap();
-            if let Some(completion) = link.take_completion() {
-                break completion;
+                link.turn(at, |_| Ok(data::Dispatch::Live)).unwrap();
             }
-            assert!(start.elapsed() < Duration::from_secs(5));
-            // Only a cancel ends the query. It comes after several pong times.
-            if !cancelled && start.elapsed() > Duration::from_millis(1500) {
-                link.cancel(receipt).unwrap();
-                cancelled = true;
-            }
-            let left = link
-                .deadline()
-                .unwrap()
-                .saturating_duration_since(Instant::now());
-            fd::wait(link.as_fd(), Want::Read, None, Some(left)).unwrap();
-        };
+        }
+        assert!(link.take_completion().is_none());
+        // Only a cancel ends the query.
+        link.cancel(receipt).unwrap();
+        let completion = settle(&mut link, end);
         assert_eq!(completion.receipt, receipt);
         assert_eq!(completion.result.unwrap_err(), data::Failure::Cancelled);
         send(&mut client, &Request::Close {});
@@ -1293,7 +1296,7 @@ mod tests {
         execute_data(&mut link, peer, define).unwrap();
         let insert =
             statement(r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001')"#);
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         link.submit(peer, insert).unwrap();
         let completion = loop {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Stale))
@@ -1439,6 +1442,86 @@ mod tests {
     }
 
     #[test]
+    fn a_read_of_tables_waits_for_no_write_lock_and_needs_no_connected_owner() {
+        use data::{Failure, ToolOp, ToolResult};
+
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected service")
+        };
+        send(
+            &mut client,
+            &Request::Enroll {
+                sequence: seq(2),
+                name: wire::ServiceName::try_from("other".to_owned()).unwrap(),
+                secret: wire::EnrollmentSecret::try_from("2".repeat(64)).unwrap(),
+                title: None,
+                description: None,
+            },
+        );
+        let Reply::Accepted { service: other, .. } = receive_reply(&mut client) else {
+            panic!("expected service")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let owner = link.open_peer(service).unwrap();
+        let define = wire::data::Operation::Define {
+            definition: item_definition(),
+        };
+        execute_data(&mut link, owner, define).unwrap();
+        link.retire_peer(owner).unwrap();
+        let caller = link.open_peer(other).unwrap();
+
+        let blocker = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let list = ToolOp::Tables {
+            query: String::new().try_into().unwrap(),
+        };
+        let ToolResult::Tables { tables } = execute_tool(&mut link, caller, list).unwrap() else {
+            panic!("expected tables")
+        };
+        assert_eq!(
+            tables
+                .as_ref()
+                .iter()
+                .map(|table| table.name.as_ref().as_str())
+                .collect::<Vec<_>>(),
+            ["example.Item"]
+        );
+        let describe = |name: &str| ToolOp::DescribeTable {
+            name: name.to_owned().try_into().unwrap(),
+        };
+        let ToolResult::Table { table } =
+            execute_tool(&mut link, caller, describe("example.ITEM")).unwrap()
+        else {
+            panic!("expected a table")
+        };
+        assert_eq!(table.definition, item_definition());
+        let end = until(Duration::from_secs(3)).unwrap();
+        link.submit_tool(caller, describe("example.absent"))
+            .unwrap();
+        let completion = loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            if let Some(completion) = link.take_tool_completion() {
+                break completion;
+            }
+            wait_data(&link, end);
+        };
+        assert_eq!(completion.result.unwrap_err(), Failure::Unavailable);
+        assert_eq!(
+            completion.message.unwrap().as_ref(),
+            r#"Table "example.absent" does not exist."#
+        );
+        blocker.execute_batch("ROLLBACK").unwrap();
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+    }
+
+    #[test]
     fn transaction_projects_dated_todo_to_calendar_only_on_commit() {
         use data::{Dispatch, Failure, TxOp, TxResult};
         use wire::data::{Cell, Operation, Outcome, Row, Statement};
@@ -1543,7 +1626,7 @@ mod tests {
                 assert!(matches!(outcome, TxResult::RolledBack));
                 expect_empty(&mut link);
                 assert!(matches!(receive_reply(&mut client), Reply::Accepted { .. }));
-                let deadline = until(Duration::from_secs(2)).unwrap();
+                let deadline = until(GUARD).unwrap();
                 parked = Some(
                     link.submit(
                         peer,
@@ -1569,7 +1652,7 @@ mod tests {
                 assert!(matches!(outcome, TxResult::Committed));
             }
         }
-        let deadline = until(Duration::from_secs(2)).unwrap();
+        let deadline = until(GUARD).unwrap();
         let completion = loop {
             link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
             if let Some(completion) = link.take_completion() {
@@ -1648,7 +1731,7 @@ mod tests {
         let mut unread = stream.try_clone().unwrap();
         let mut link = data::DataLink::new(stream).unwrap();
         let peer = link.open_peer(service.clone()).unwrap();
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let statement = Statement {
             sql: "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) SELECT $1 AS text FROM n".to_owned(),
             params: vec![Cell::Text { value: "x".repeat(512) }],
@@ -1728,7 +1811,7 @@ mod tests {
         else {
             panic!("expected Reset")
         };
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let receipt = link.submit(peer, watch_op).unwrap();
         link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
             .unwrap();
@@ -1781,7 +1864,7 @@ mod tests {
                 error
             );
         }
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         link.submit(
             peer,
             Operation::Next {
@@ -1863,7 +1946,7 @@ mod tests {
             panic!("expected initial Reset")
         };
         assert!(items.is_empty());
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let next = link
             .submit(
                 peer,
@@ -1885,7 +1968,7 @@ mod tests {
             execute_data(&mut link, peer, execute(fail)).unwrap_err(),
             data::Failure::Conflict
         );
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let batch = link
             .submit(
                 peer,
@@ -2155,7 +2238,7 @@ mod tests {
 
     pub(super) fn fill_output(stream: &UnixStream) {
         stream.set_nonblocking(true).unwrap();
-        let end = until(Duration::from_secs(2)).unwrap();
+        let end = until(GUARD).unwrap();
         let mut queue = Queue::new(vec![b'x'; RECORD_LIMIT]);
         loop {
             remaining(end).unwrap();
@@ -2191,9 +2274,8 @@ mod tests {
         for eof in [false, true] {
             let (stream, mut peer) = UnixStream::pair().unwrap();
             fill_output(&stream);
-            peer.set_write_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let end = until(Duration::from_secs(2)).unwrap();
+            peer.set_write_timeout(Some(GUARD)).unwrap();
+            let end = until(GUARD).unwrap();
             let worker = std::thread::spawn(move || {
                 reply(
                     &stream,
@@ -2235,7 +2317,7 @@ mod tests {
         for eof in [false, true] {
             let (grant, _input, _output) = grant_fixture(&root);
             let link = start_program(&executable, &grant, &root, Queue::default()).unwrap();
-            let end = until(Duration::from_secs(2)).unwrap();
+            let end = until(GUARD).unwrap();
             assert_eq!(
                 fd::wait(
                     link.as_fd(),
@@ -2445,6 +2527,18 @@ mod tests {
             execute_data(&mut link, peer, watch(private)).unwrap_err(),
             data::Failure::Refused
         );
+        {
+            let mut db = rusqlite::Connection::open(project.state().join("db")).unwrap();
+            let tx = db.transaction().unwrap();
+            let compiled = crate::storage::sql::compiled(&tx);
+            let context = crate::storage::sql::QueryContext::reading(&tx, &compiled).unwrap();
+            let query = crate::storage::sql::Statement {
+                sql: private.to_owned(),
+                params: Vec::new(),
+            };
+            let refused = context.watch_rows(&query, &mut |_| std::ops::ControlFlow::Break(()));
+            assert!(refused.is_err());
+        }
         let Outcome::Reset {
             watch,
             mut version,

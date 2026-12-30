@@ -18,9 +18,9 @@ pub(in crate::storage) struct SchemaVersion(i64);
 pub(super) struct Schema {
     /// The definitions have no title and no description.
     pub(super) tables: BTreeMap<TableName, schema::Table>,
-    /// Each table and view of `main` and `temp` and each virtual table module, except the JSON table functions and the `pragma_` modules. A security check
-    /// depends on this set being complete:
-    /// the authorizer takes an empty read of another name for a read of a CTE.
+    /// Each table and view of `main` and `temp` and each virtual table module, except the
+    /// JSON table functions and the `pragma_` modules. A security check depends on this set
+    /// being complete: the authorizer takes an empty read of another name for a read of a CTE.
     /// SQLite registers those at their first use on a connection, so each reader decides
     /// on them by name before it looks here. The set is then the same on each connection.
     pub(super) non_ctes: BTreeSet<TableName>,
@@ -123,6 +123,12 @@ impl SchemaStore {
             no_ddl: true,
             ..self.transaction()
         }
+    }
+
+    /// Whether the text only read when it last ran with the newest schema.
+    pub(in crate::storage) fn readonly(&self, sql: &str) -> Option<bool> {
+        let newest = self.lock().ok()?.newest.clone()?;
+        newest.schema.verdicts.readonly(sql)
     }
 
     fn get(&self, version: SchemaVersion) -> rusqlite::Result<Option<Arc<Compiled>>> {

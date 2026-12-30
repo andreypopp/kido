@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rename, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { service, type RunningService } from "ko:app/tools";
+import { service, type RunningService } from "ko:app/data";
 import type calendar from "./calendar.ts";
 import type todo from "./todo.ts";
 

@@ -1,21 +1,27 @@
 import { compareIndex, compiles, FORMATS, type Field, type FieldType, type Index, type TableSchema } from "./table-schema.ts";
+import { isService } from "./invoke-wire.ts";
+import { isTableName, isTableSummaries, type TableSummary } from "./table-wire.ts";
+import type { Service } from "./wire.ts";
 
 export type Cell = { type: "null" } | { type: "bool"; value: boolean }
   | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string };
 export type Definition = { name: string; schema: TableSchema; indexes?: Index[] };
 export type Statement = { sql: string; params: Cell[] };
 export type Query = { columns: string[]; rows: Cell[][]; row_count: string };
+export type TableDescription = { name: string; owner: Service; definition: Definition };
 type Item = { key: string; row: Cell[] };
 type Put = Item & { after?: string };
 export type DataOperation = { type: "define"; definition: Definition }
   | { type: "execute"; statement: Statement } | { type: "watch"; statement: Statement }
   | { type: "execute_batch"; statements: Statement[] }
-  | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string };
+  | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string }
+  | { type: "tables"; query: string } | { type: "describe_table"; name: string };
 export type DataResult = { type: "defined" } | { type: "executed"; result: Query }
   | { type: "batch"; results: Query[] }
   | { type: "reset"; watch: string; version: string; columns: string[]; items: Item[] }
   | { type: "patch"; watch: string; from: string; to: string; remove: string[]; put: Put[] }
-  | { type: "idle"; watch: string; version: string } | { type: "unwatched"; watch: string };
+  | { type: "idle"; watch: string; version: string } | { type: "unwatched"; watch: string }
+  | { type: "tables"; tables: TableSummary[] } | { type: "table"; table: TableDescription };
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -27,9 +33,9 @@ const RESULT_BYTES = 8 * MIB;
 const BATCH_INPUT_BYTES = 8 * MIB;
 const MAX_COLUMNS = 128;
 const MAX_ROWS = 10000;
+const QUERY_BYTES = 4096;
 const MAX_CELLS = 250000;
 export const MAX_PARAMS = 256;
-export const MAX_WATCHES = 16;
 const text = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
 const id = (value: unknown): value is string => text(value) && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(value);
 const decimal = (value: unknown): value is string => text(value) && /^(?:0|[1-9][0-9]{0,19})$/u.test(value);
@@ -118,6 +124,11 @@ function definition(value: unknown): value is Definition {
     && schema.required.every(name => Object.hasOwn(properties, name)) && compact(value) <= 32 * KIB;
 }
 
+export function isTableDescription(value: unknown): value is TableDescription {
+  return record(value) && shape(value, ["name", "owner", "definition"]) && isTableName(value.name)
+    && isService(value.owner) && definition(value.definition);
+}
+
 function statementCharge(value: unknown): number | undefined {
   if (!record(value) || !shape(value, ["sql", "params"]) || !text(value.sql)) return;
   const sql = bytes(value.sql);
@@ -186,6 +197,8 @@ function operationShape(value: unknown): value is DataOperation {
     case "next": return shape(value, ["type", "watch"], ["after"]) && isDataToken(value.watch)
       && (!Object.hasOwn(value, "after") || isDataToken(value.after));
     case "unwatch": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
+    case "tables": return shape(value, ["type", "query"]) && text(value.query) && bytes(value.query) <= QUERY_BYTES;
+    case "describe_table": return shape(value, ["type", "name"]) && isTableName(value.name);
     default: return false;
   }
 }
@@ -224,6 +237,8 @@ function resultShape(value: unknown): value is DataResult {
     }
     case "idle": return shape(value, ["type", "watch", "version"]) && isDataToken(value.watch) && isDataToken(value.version);
     case "unwatched": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
+    case "tables": return shape(value, ["type", "tables"]) && isTableSummaries(value.tables);
+    case "table": return shape(value, ["type", "table"]) && isTableDescription(value.table);
     default: return false;
   }
 }
@@ -236,13 +251,18 @@ export function isDataResult(value: unknown): value is DataResult {
   return resultShape(value) && compact(value) <= DATA_BYTES;
 }
 
-export function matchesData(operationType: DataOperation["type"], result: DataResult): boolean {
-  switch (operationType) {
+type Sent = { type: Exclude<DataOperation["type"], "describe_table"> } | { type: "describe_table"; name: string };
+
+export function matchesData(operation: Sent, result: DataResult): boolean {
+  switch (operation.type) {
     case "define": return result.type === "defined";
     case "execute": return result.type === "executed";
     case "execute_batch": return result.type === "batch";
     case "watch": return result.type === "reset";
     case "next": return result.type === "reset" || result.type === "patch" || result.type === "idle";
     case "unwatch": return result.type === "unwatched";
+    case "tables": return result.type === "tables";
+    // Table names are ASCII.
+    case "describe_table": return result.type === "table" && result.table.name.toLowerCase() === operation.name.toLowerCase();
   }
 }

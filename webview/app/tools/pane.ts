@@ -12,6 +12,11 @@ type Schemas = components["schemas"];
 type Hello = Extract<ClientHello, { type: "hello" }>;
 type Welcome = Extract<ServerHello, { type: "welcome" }>;
 
+/** No broker listens: the socket or its directory does not exist, or the socket refuses. */
+export class NoBrokerError extends Error {
+  constructor() { super("No service broker runs in this session."); }
+}
+
 function absolute(path: string) {
   return typeof path === "string" && isAbsolute(path) && path.isWellFormed() && !path.includes("\0");
 }
@@ -195,7 +200,10 @@ export function paneDiscovery(facts: Readonly<PaneFacts>) {
         if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0) throw new Error();
         const node = await fs.lstat(socket);
         if (!node.isSocket() || node.uid !== uid) throw new Error();
-      } catch { throw new Error("Service broker socket is not available in a private directory."); }
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") throw new NoBrokerError();
+        throw new Error("Service broker socket is not available in a private directory.");
+      }
       checkActive();
       checkSignal(signal);
       const hello = Object.freeze<Hello>({

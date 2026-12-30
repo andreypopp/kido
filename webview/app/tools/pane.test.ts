@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { paneDiscovery } from "./pane.ts";
+import { NoBrokerError, paneDiscovery } from "./pane.ts";
 
 const instance = "a".repeat(32);
 const otherInstance = "b".repeat(32);
@@ -190,6 +190,8 @@ test("requires a private owned directory and an owned socket without following s
     assert.equal(stat.mock.callCount() - before, "kind" in patch || "dirUid" in patch || "mode" in patch ? 1 : 2);
     Object.assign(node, original);
   }
+  stat.mock.mockImplementationOnce(async () => { throw Object.assign(new Error(token), { code: "ENOENT" }); });
+  await assert.rejects(scope.discover(), NoBrokerError);
   assert.equal((await scope.discover()).hello.token, token);
 });
 

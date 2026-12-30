@@ -46,6 +46,7 @@ export function isToolName(value: unknown): value is string {
   return dot > 0 && dot <= 256 && serviceName(value.slice(0, dot)) && isLocalName(value.slice(dot + 1));
 }
 
+export { caller as isService };
 const invokeId = pattern(/^[0-9a-f]{32}(?![\s\S])/);
 export type InvocationId = Checked<typeof invokeId>;
 const caller = record({

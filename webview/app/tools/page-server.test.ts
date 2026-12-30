@@ -94,6 +94,16 @@ test("private tools route checks transport, build, document, method and publishi
   assert.equal(f.connections(), 0);
 });
 
+test("a page may list and describe the tables", { timeout: 5000 }, async t => {
+  const data = t.mock.fn<ServicePort["data"]>(async op => op.type === "tables" ? { type: "tables", tables: [] }
+    : { type: "table", table: { name: "sales.Order", owner: { id: "00000000-0000-4000-8000-000000000002", name: "sales" },
+      definition: { name: "Order", schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false } } } });
+  const f = await fixture(t, port({ data }));
+  const owner = await f.owner();
+  assert.equal((await f.post(owner, { lane: "data", op: { type: "tables", query: "" } })).body.type, "tables");
+  assert.equal((await f.post(owner, { lane: "data", op: { type: "describe_table", name: "sales.order" } })).body.type, "table");
+});
+
 test("watch and transaction handles bind their document and original port", { timeout: 5000 }, async t => {
   const data = t.mock.fn<ServicePort["data"]>(async op => op.type === "watch"
     ? { type: "reset", version: "1", watch: "997", columns: [], items: [] }

@@ -1,6 +1,7 @@
 use std::io::Read;
 
 use super::*;
+use crate::ipc::GUARD;
 
 #[test]
 fn live_splitter_keeps_the_partial_deadline_and_enforces_the_input_budget() {
@@ -91,7 +92,7 @@ fn a_blocked_writer_keeps_one_bounded_reply_and_resumes_at_its_offset() {
     assert_eq!(peer.next_deadline(), stalled);
 
     let mut received = Vec::new();
-    let deadline = Instant::now().checked_add(Duration::from_secs(2)).unwrap();
+    let deadline = Instant::now().checked_add(GUARD).unwrap();
     while received.len() < input.len() + ack.len() {
         assert!(Instant::now() < deadline);
         let error = reader.read_to_end(&mut received).unwrap_err();

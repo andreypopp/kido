@@ -86,6 +86,8 @@ function stubLine(id: string, e: ServerExport, names: { call: string; stream: st
   return `export const ${e.name} = ${names[e.kind.type]}(${args});`;
 }
 
+const renamed = '"ko:app/tools" is now "ko:app/data".';
+
 export function appPlugin({ root, build, typescript, tsconfig, found, ast: astApi, api: owner, runtime, track, text, pageOnly, external = [] }: {
   root: string; build?: string; typescript: typeof Sync; tsconfig: string; found?: (module: ServerModule) => void;
   pageOnly?: boolean; ast?: typeof Ast; api?: Sync.API; runtime?: AppOptions["runtime"]; track?: Set<string>; text?: Set<string>; external?: string[];
@@ -94,8 +96,9 @@ export function appPlugin({ root, build, typescript, tsconfig, found, ast: astAp
     name: "kido-app",
     setup(builder) {
       const isServer = builder.initialOptions.platform === "node";
-      builder.onResolve({ filter: /^ko:app\/tools$/ }, () => isServer
-        ? { errors: [{ text: "ko:app/tools values are not available in a koapp server module" }] }
+      builder.onResolve({ filter: /^ko:app\/tools$/ }, () => ({ errors: [{ text: renamed }] }));
+      builder.onResolve({ filter: /^ko:app\/data$/ }, () => isServer
+        ? { errors: [{ text: "ko:app/data values are not available in a koapp server module" }] }
         : { path: pageToolsClient });
       builder.onResolve({ filter: /^ko:app$|\/(app|server|lifecycle|types|voice)\.ts$/ }, ({ path, resolveDir, with: attributes }) => {
         if (attributes.type === "text") return;
@@ -303,7 +306,7 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     const config = appConfig(root, api, tracked);
     const { declarations, compilerOptions, extends: base } = config;
     await writeFile(tsconfig, quote({ extends: base, compilerOptions: { ...compilerOptions,
-      lib: ["ES2024", "DOM", "DOM.Iterable"], types: [], paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/tools": [pageToolsTypes] } },
+      lib: ["ES2024", "DOM", "DOM.Iterable"], types: [], paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/data": [pageToolsTypes] } },
       files: [entry, ...declarations], include: [], exclude: [] }));
     const common = { absWorkingDir: root, tsconfig, bundle: true, format: "esm", write: false, metafile: true, logLevel: "silent" } as const;
     const modules: ServerModule[] = [];
@@ -504,7 +507,13 @@ export async function appSchema(o: AppOptions, { modules, serverInputs }: AppGra
   return withProject(o.root, serverProject(o), project => schemaDocument(project, o.root, modules, sources, name));
 }
 
-export async function checkApp(o: AppOptions, { modules, browserInputs, serverInputs, config, text }: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {
+export async function checkApp(o: AppOptions, graph: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {
+  // A type import of the old name is in no build graph.
+  return (await typeCheck(o, graph, signal)).map(found =>
+    found.message.startsWith("Cannot find module 'ko:app/tools'") ? { ...found, message: renamed } : found);
+}
+
+async function typeCheck(o: AppOptions, { modules, browserInputs, serverInputs, config, text }: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {
   signal?.throwIfAborted();
   const serverConfig = serverProject(o);
   const dir = dirname(serverConfig);
@@ -520,12 +529,12 @@ export async function checkApp(o: AppOptions, { modules, browserInputs, serverIn
   const common = { extends: base, include: [], exclude: [] };
   const sharedOptions = { ...compilerOptions, skipLibCheck: true, noCheck: false, noErrorTruncation: true };
   const node = { ...common, compilerOptions: { ...sharedOptions, lib: ["ES2024"], types: ["node"],
-    paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/tools": [pageToolsTypes] }, noEmit: false,
+    paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/data": [pageToolsTypes] }, noEmit: false,
     typeRoots: [existsSync(join(appTypes, "node")) ? appTypes : join(runtime, "node_modules/@types")], composite: true, declaration: true, emitDeclarationOnly: true,
     rootDir: resolve("/"), outDir: join(dir, "types"), tsBuildInfoFile: join(dir, "server.tsbuildinfo") },
     files: [...serverRoots, generated, textTypes, ...declarations] };
   const browser = { ...common, compilerOptions: { ...sharedOptions, lib: ["ES2024", "DOM", "DOM.Iterable"], types: [],
-    paths: { ...compilerOptions.paths, "ko:app": [client], "ko:app/tools": [pageToolsTypes] }, noEmit: true, incremental: true, tsBuildInfoFile: join(dir, "browser.tsbuildinfo") },
+    paths: { ...compilerOptions.paths, "ko:app": [client], "ko:app/data": [pageToolsTypes] }, noEmit: true, incremental: true, tsBuildInfoFile: join(dir, "browser.tsbuildinfo") },
     files: [...new Set(browserInputs.filter(path => !serverRoots.has(path) && source(path))
       .concat(client, join(runtime, "css.d.ts"), textTypes, declarations))] };
   const rules = quote(join(runtime, "json.d.ts"));

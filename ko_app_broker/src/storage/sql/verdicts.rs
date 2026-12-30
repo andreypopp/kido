@@ -1,5 +1,9 @@
 //! What the opened-table guard found for a statement text, so that it reads the
-//! program of the text once. One store belongs to one compiled schema.
+//! program of the text once, and whether SQLite says that the text only reads. One
+//! store belongs to one compiled schema.
+//!
+//! The link thread asks for the second fact only to choose where a job starts: a
+//! reader cannot write, so a stale answer costs time and nothing else.
 //!
 //! The key is the text. The guard reads the program, which depends on the schema,
 //! on the text and on the objects in `temp`. A capture with tables in `temp` does
@@ -38,6 +42,12 @@ thread_local! {
 
 pub(super) type Tables = Arc<BTreeSet<TableName>>;
 
+#[derive(Debug, Clone)]
+struct Verdict {
+    tables: Tables,
+    readonly: bool,
+}
+
 fn cost(sql: &str, tables: &BTreeSet<TableName>) -> usize {
     tables
         .iter()
@@ -48,20 +58,20 @@ fn cost(sql: &str, tables: &BTreeSet<TableName>) -> usize {
 
 #[derive(Debug, Default)]
 struct Part {
-    entries: HashMap<Arc<str>, Tables>,
+    entries: HashMap<Arc<str>, Verdict>,
     bytes: usize,
 }
 
 impl Part {
-    fn add(&mut self, text: Arc<str>, tables: Tables) {
-        self.bytes = self.bytes.saturating_add(cost(&text, &tables));
-        self.entries.insert(text, tables);
+    fn add(&mut self, text: Arc<str>, verdict: Verdict) {
+        self.bytes = self.bytes.saturating_add(cost(&text, &verdict.tables));
+        self.entries.insert(text, verdict);
     }
 
-    fn take(&mut self, sql: &str) -> Option<(Arc<str>, Tables)> {
-        let (text, tables) = self.entries.remove_entry(sql)?;
-        self.bytes = self.bytes.saturating_sub(cost(&text, &tables));
-        Some((text, tables))
+    fn take(&mut self, sql: &str) -> Option<(Arc<str>, Verdict)> {
+        let (text, verdict) = self.entries.remove_entry(sql)?;
+        self.bytes = self.bytes.saturating_sub(cost(&text, &verdict.tables));
+        Some((text, verdict))
     }
 }
 
@@ -95,22 +105,30 @@ impl Verdicts {
     }
 
     pub(super) fn get(&self, sql: &str) -> Option<Tables> {
+        self.verdict(sql).map(|verdict| verdict.tables)
+    }
+
+    pub(super) fn readonly(&self, sql: &str) -> Option<bool> {
+        self.verdict(sql).map(|verdict| verdict.readonly)
+    }
+
+    fn verdict(&self, sql: &str) -> Option<Verdict> {
         let mut parts = self.parts.lock().ok()?;
-        if let Some(tables) = parts.used.entries.get(sql) {
-            return Some(Arc::clone(tables));
+        if let Some(verdict) = parts.used.entries.get(sql) {
+            return Some(verdict.clone());
         }
-        let (text, tables) = parts.old.take(sql).or_else(|| parts.new.take(sql))?;
-        parts.used.add(text, Arc::clone(&tables));
+        let (text, verdict) = parts.old.take(sql).or_else(|| parts.new.take(sql))?;
+        parts.used.add(text, verdict.clone());
         let dropped = (parts.used.bytes > (self.limit / 16).saturating_mul(7)).then(|| {
             let used = std::mem::take(&mut parts.used);
             std::mem::replace(&mut parts.old, used)
         });
         drop(parts);
         drop(dropped);
-        Some(tables)
+        Some(verdict)
     }
 
-    pub(super) fn insert(&self, sql: &str, tables: &Tables) {
+    pub(super) fn insert(&self, sql: &str, tables: &Tables, readonly: bool) {
         if cost(sql, tables) > self.limit / 8 {
             return;
         }
@@ -124,7 +142,8 @@ impl Verdicts {
         {
             return;
         }
-        new.add(Arc::from(sql), Arc::clone(tables));
+        let tables = Arc::clone(tables);
+        new.add(Arc::from(sql), Verdict { tables, readonly });
         let dropped = (new.bytes > self.limit / 8).then(|| std::mem::take(new));
         drop(parts);
         drop(dropped);
@@ -152,11 +171,11 @@ mod tests {
     #[test]
     fn single_texts_keep_a_used_entry() {
         let verdicts = Verdicts::with_limit(LIMIT);
-        verdicts.insert("kept", &tables());
+        verdicts.insert("kept", &tables(), true);
         assert_eq!(verdicts.get("kept"), Some(tables()));
         for n in 0..1000 {
             let once = format!("once {n}");
-            verdicts.insert(&once, &tables());
+            verdicts.insert(&once, &tables(), true);
             assert!(within(&verdicts, cost(&once, &tables())));
         }
         assert_eq!(verdicts.get("kept"), Some(tables()));
@@ -168,7 +187,7 @@ mod tests {
         let verdicts = Verdicts::with_limit(LIMIT);
         let text = |n| format!("{n:01000}");
         for n in 0..200 {
-            verdicts.insert(&text(n), &tables());
+            verdicts.insert(&text(n), &tables(), true);
             assert!(verdicts.get(&text(n)).is_some());
             assert!(verdicts.get(&text(0)).is_some());
             assert!(within(&verdicts, cost(&text(n), &tables())));
@@ -181,9 +200,9 @@ mod tests {
         let verdicts = Verdicts::with_limit(LIMIT);
         let fits = "a".repeat(LIMIT / 8 - cost("", &tables()));
         let large = format!("{fits}a");
-        verdicts.insert(&large, &tables());
+        verdicts.insert(&large, &tables(), true);
         assert_eq!(verdicts.get(&large), None);
-        verdicts.insert(&fits, &tables());
+        verdicts.insert(&fits, &tables(), true);
         assert_eq!(verdicts.get(&fits), Some(tables()));
     }
 }

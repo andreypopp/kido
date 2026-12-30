@@ -137,6 +137,8 @@ impl Fixture {
             }
             None => Registry::new(db.id()),
         };
+        // A loaded machine must not end a plan.
+        registry.time_limit(None);
         let pool = Pool::open(&mut db).unwrap();
         registry.observe_commits();
         Self {
@@ -644,6 +646,7 @@ fn a_large_recording_takes_no_room_from_the_views() {
     let mut fixture = Fixture::watched(None);
     let allowance = Allowance::with_reserve(CAP, 1 << 14);
     fixture.registry = Registry::with_allowance(fixture.db.id(), allowance.clone());
+    fixture.registry.time_limit(None);
     fixture.views.clear();
     fixture.watch(A);
     fixture.commit(false, &[fill(A, 1, 10), fill(B, 1, 50)]);

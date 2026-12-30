@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 use ko_sys::event::{Interest, Token};
 use ko_wire::ids::PaneId;
 use ko_wire::protocol::tools::{
-    ClientHello, ErrorKind, FrameLimit, Reply, Request, RequestId, ServerHello, Service,
-    ServiceRowFields, data::Operation, invoke, transaction,
+    ClientHello, ErrorKind, FrameLimit, Message, Reply, Request, RequestId, ServerHello, Service,
+    ServiceRowFields, data, data::Operation, invoke, transaction,
 };
 
 use super::{Call, DataCall, PeerKey, Proof, Ticket, data::DataOp, message};
 use crate::invocations::RegistrationBatch;
 use crate::lease::{Lease, Membership};
+use crate::storage::data::TABLES_TOO_LARGE;
 use crate::storage::data::ToolResult;
 
 pub(super) const PRE_AUTH_BYTES: usize = FrameLimit::PreAuth.bytes();
@@ -548,7 +549,7 @@ impl Peer {
     pub(super) fn complete_tool(
         &mut self,
         ticket: Ticket,
-        result: Result<ToolResult, ErrorKind>,
+        result: Result<ToolResult, (ErrorKind, Option<Message>)>,
         room: usize,
     ) -> io::Result<Option<RegistrationBatch<PeerKey>>> {
         let job = self.take_completed(ticket)?;
@@ -556,27 +557,42 @@ impl Peer {
             return Err(io::ErrorKind::InvalidData.into());
         };
         let mut batch = None;
+        let listed = matches!(result, Ok(ToolResult::Tables { .. }));
+        let invoked = |outcome| Reply::Invoke {
+            id: job.id.clone(),
+            outcome,
+        };
+        let data = |outcome| Reply::Data {
+            id: job.id.clone(),
+            outcome,
+        };
         let outcome = match result {
             Ok(ToolResult::Registered {}) if job.cancel != Cancel::None => {
-                Err(ErrorKind::Cancelled)
+                Err((ErrorKind::Cancelled, None))
             }
             Ok(ToolResult::Registered {}) => {
                 batch = Some(reservation.ok_or(io::ErrorKind::InvalidData)?);
-                Ok(invoke::Outcome::Registered {})
+                Ok(invoked(invoke::Outcome::Registered {}))
             }
-            Ok(ToolResult::Found { tools }) => Ok(invoke::Outcome::Found { tools }),
-            Ok(ToolResult::Described { contract }) => Ok(invoke::Outcome::Described { contract }),
-            Err(kind) => Err(kind),
+            Ok(ToolResult::Found { tools }) => Ok(invoked(invoke::Outcome::Found { tools })),
+            Ok(ToolResult::Described { contract }) => {
+                Ok(invoked(invoke::Outcome::Described { contract }))
+            }
+            Ok(ToolResult::Tables { tables }) => Ok(data(data::Outcome::Tables { tables })),
+            Ok(ToolResult::Table { table }) => Ok(data(data::Outcome::Table {
+                table: Box::new(table),
+            })),
+            Err(refused) => Err(refused),
         };
         let reply = match outcome {
-            Ok(outcome) => Reply::Invoke {
-                id: job.id.clone(),
-                outcome,
-            },
-            Err(kind) => Reply::Error {
+            Ok(reply) => reply,
+            Err((kind, text)) => Reply::Error {
                 id: job.id.clone(),
                 kind,
-                message: message(kind)?,
+                message: match text {
+                    Some(text) => text,
+                    None => message(kind)?,
+                },
             },
         };
         match self.data_reply(&reply, room) {
@@ -586,7 +602,12 @@ impl Peer {
                     &Reply::Error {
                         id: job.id,
                         kind,
-                        message: message(kind)?,
+                        message: if listed {
+                            Message::try_from(TABLES_TOO_LARGE.to_owned())
+                                .map_err(io::Error::other)?
+                        } else {
+                            message(kind)?
+                        },
                     },
                     room,
                 )?;

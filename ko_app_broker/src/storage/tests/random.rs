@@ -12,7 +12,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
     panic::{AssertUnwindSafe, catch_unwind},
-    time::Duration,
 };
 
 use ko_wire::protocol::{
@@ -22,6 +21,7 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::Project;
+use crate::ipc::GUARD;
 use crate::storage::{
     Database,
     sql::{self, Statement},
@@ -37,12 +37,11 @@ mod sums;
 
 use reduce::{reduce, report};
 
-use compare::{Client, Held, oracle, remember, rows_match};
+use compare::{Client, Held, History, Shown, identities, oracle, remember, rows_match};
 use count::{Observer, Tally};
 use data::{Commit, IDS, MANY_IDS, Model, Rng};
 use query::{Expected, FIELDS, Query, Reason, TABLES, Ty, generate::generate as query_of};
 
-const WAIT: Duration = Duration::from_secs(8);
 const LEADER: u64 = 1;
 const LAGGER: u64 = 2;
 const OTHER: u64 = 3;
@@ -155,7 +154,7 @@ fn open_other(
     let schema = db.store.schema.clone();
     let (outcome, full) = db
         .store
-        .transaction(WAIT, |tx| {
+        .transaction(GUARD, |tx| {
             let peer = Peer::new(NonZeroU64::new(OTHER).unwrap());
             let compiled = schema.transaction().load(tx)?;
             let outcome = registry.watch(tx, &compiled, peer, service, query.statement());
@@ -182,7 +181,7 @@ fn pull_other(
     let schema = db.store.schema.clone();
     let (next, full) = db
         .store
-        .transaction(WAIT, |tx| {
+        .transaction(GUARD, |tx| {
             let peer = Peer::new(NonZeroU64::new(OTHER).unwrap());
             let compiled = schema.transaction().load(tx)?;
             let next = registry.next(tx, &compiled, peer, client.watch, Some(client.version));
@@ -249,7 +248,7 @@ fn setup(project: &Project, statements: &[Statement]) -> Result<(Database, Servi
         .collect();
     let service = services[0].clone();
     db.store
-        .transaction(WAIT, |tx| {
+        .transaction(GUARD, |tx| {
             for owner in &services {
                 sql::define(tx, owner, &decode(definition().as_bytes()).unwrap())?;
             }
@@ -295,6 +294,8 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
     let project = Project::new();
     let (mut db, service) = setup(&project, &case.setup)?;
     let mut registry = Registry::new(db.id());
+    // A slow host must not fail a case.
+    registry.time_limit(None);
     let schema = db.store.schema.clone();
     let statement = query.statement();
     let expected = query.expected();
@@ -307,10 +308,13 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
     let mut observer = tally.is_some().then(|| Observer::new(query));
     let mut clients = Vec::new();
     let mut held: Held = Vec::new();
+    // Of the leader, for a plan.
+    let mut shown = Shown::default();
+    let mut history = History::default();
     for who in [LEADER, LAGGER] {
         let (opened_watch, full, tables) = db
             .store
-            .transaction(WAIT, |tx| {
+            .transaction(GUARD, |tx| {
                 let compiled = schema.transaction().load(tx)?;
                 let watch = registry.watch(tx, &compiled, peer(who), &service, statement.clone());
                 let full = oracle(tx, query);
@@ -350,10 +354,18 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         }
         if who == LEADER {
             held = remember(&client, &full, query);
+            if want == WatchPlan::Incremental {
+                let all = db
+                    .store
+                    .transaction(GUARD, |tx| Ok(identities(tx, query)))
+                    .map_err(invalid)??;
+                shown = Shown::new(&client, all, query);
+                history.record(&shown);
+            }
             if let Some(observer) = &mut observer {
                 let snapshot = db
                     .store
-                    .transaction(WAIT, |tx| observer.snapshot(tx))
+                    .transaction(GUARD, |tx| observer.snapshot(tx))
                     .map_err(invalid)?;
                 observer.open(query, &full, snapshot);
             }
@@ -404,10 +416,11 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         {
             return Ok(end);
         }
+        let before = registry.stats();
         let lags = at % 3 == 2 || at + 1 == case.commits.len();
         let (leader_next, lagger_next, full) = db
             .store
-            .transaction(WAIT, |tx| {
+            .transaction(GUARD, |tx| {
                 let compiled = schema.transaction().load(tx)?;
                 let mut next = |who, client: &Client| {
                     let (watch, after) = (client.watch, Some(client.version));
@@ -454,36 +467,37 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         if let (Some(observer), Some(tally)) = (&mut observer, tally.as_deref_mut()) {
             let snapshot = db
                 .store
-                .transaction(WAIT, |tx| observer.snapshot(tx))
+                .transaction(GUARD, |tx| observer.snapshot(tx))
                 .map_err(invalid)?;
             observer.commit(tally, query, commit, &full, snapshot);
         }
-        if query.total() {
-            // The plan of SQLite compares rows, and the sink also their identity.
-            let same = if want == WatchPlan::Incremental {
-                held.iter().map(|h| &h.0).eq(now.iter().map(|n| &n.0))
+        if want == WatchPlan::Incremental {
+            let all = db
+                .store
+                .transaction(GUARD, |tx| Ok(identities(tx, query)))
+                .map_err(invalid)??;
+            let after = Shown::new(&leader, all, query);
+            // The counters are of all watches, so they speak only for one.
+            let seeded = other.is_none()
+                && (stats.reseeds, stats.changed_reseeds, stats.work_reseeds)
+                    != (before.reseeds, before.changed_reseeds, before.work_reseeds);
+            let check = if seeded {
+                history.seeded(&after)
             } else {
-                held.iter().map(|h| &h.0.1).eq(now.iter().map(|n| &n.0.1))
+                history.follows(&shown, &after, unchanged)
             };
-            if same && !unchanged {
-                return Err(here(failure(
-                    Kind::Version,
-                    "a new version for an unchanged result",
-                )));
-            }
-            if want == WatchPlan::Incremental {
-                for (row, key) in &now {
-                    let old = held.iter().find(|(old, _)| old == row);
-                    if let Some((_, old)) = old
-                        && old != key
-                    {
-                        return Err(here(failure(
-                            Kind::Keys,
-                            format!("{row:?} had key {old:?} and has {key:?}"),
-                        )));
-                    }
-                }
-            }
+            check.map_err(|(kind, detail)| here(failure(kind, detail)))?;
+            history.record(&after);
+            shown = after;
+        } else if query.total()
+            && held.iter().map(|h| &h.0.1).eq(now.iter().map(|n| &n.0.1))
+            && !unchanged
+        {
+            // The plan of SQLite compares rows.
+            return Err(here(failure(
+                Kind::Version,
+                "a new version for an unchanged result",
+            )));
         }
         held = now;
     }

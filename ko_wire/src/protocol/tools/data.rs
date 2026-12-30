@@ -9,7 +9,12 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{MAX_FRAME_BYTES, present};
+use super::{
+    MAX_FRAME_BYTES,
+    invoke::Query as TableQuery,
+    present,
+    tables::{TableDescription, TableName, TableSummaries},
+};
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
@@ -782,6 +787,8 @@ data_enum!(Operation, "Operation" {
         after: Option<Version>,
     },
     Unwatch { watch: Watch },
+    Tables { query: TableQuery },
+    DescribeTable { name: TableName },
 });
 
 impl Operation {
@@ -792,7 +799,10 @@ impl Operation {
             Self::ExecuteBatch { statements } => {
                 batch_fits(statements, BATCH_INPUT_BYTES, Statement::charge)
             }
-            Self::Next { .. } | Self::Unwatch { .. } => true,
+            Self::Next { .. }
+            | Self::Unwatch { .. }
+            | Self::Tables { .. }
+            | Self::DescribeTable { .. } => true,
         }
     }
 
@@ -807,6 +817,11 @@ impl Operation {
                 Outcome::Reset { .. } | Outcome::Patch { .. } | Outcome::Idle { .. }
             ),
             Self::Unwatch { .. } => matches!(outcome, Outcome::Unwatched { .. }),
+            Self::Tables { .. } => matches!(outcome, Outcome::Tables { .. }),
+            Self::DescribeTable { name } => matches!(
+                outcome,
+                Outcome::Table { table } if name.as_ref().eq_ignore_ascii_case(table.name.as_ref())
+            ),
         }
     }
 }
@@ -836,12 +851,18 @@ data_enum!(Outcome, "Outcome" {
     },
     Idle { watch: Watch, version: Version },
     Unwatched { watch: Watch },
+    Tables { tables: TableSummaries },
+    Table { table: Box<TableDescription> },
 });
 
 impl Outcome {
     fn valid(&self) -> bool {
         match self {
-            Self::Defined {} | Self::Idle { .. } | Self::Unwatched { .. } => true,
+            Self::Defined {}
+            | Self::Idle { .. }
+            | Self::Unwatched { .. }
+            | Self::Tables { .. }
+            | Self::Table { .. } => true,
             Self::Executed { result } => result.charge().is_some(),
             Self::Batch { results } => batch_fits(results, RESULT_BYTES, Query::charge),
             Self::Reset { columns, items, .. } => {

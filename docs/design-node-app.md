@@ -537,7 +537,7 @@ opens the database and protect them until it closes it.
 
 ## The hosted tools client
 
-`webview/app/tools/client.ts` supplies `ko:app/tools` to one generation
+`webview/app/tools/client.ts` supplies `ko:app/data` to one generation
 of a service module, and a connect function to its host. The binding is
 private to the host. A module cannot select an endpoint and cannot
 connect by itself: it exports a definition, and the host opens one
@@ -581,7 +581,7 @@ tool call. It does not expose the handle value to service code. See
 [Transaction callbacks](design-ivm-data.md#transaction-callbacks).
 
 The same authenticated connection carries tool calls in both directions.
-Import `service`, `tool` and the schema builders from `ko:app/tools`. The
+Import `service`, `tool` and the schema builders from `ko:app/data`. The
 host registers the `tools` of the definition in one batch before it
 reports readiness. Use `search()`, `describe(name)`, `call(name, args)`
 or `client<typeof todo>("todo")` to use another service's tools, where
@@ -592,6 +592,9 @@ description include tools whose providers are offline. A call needs a
 ready provider. A handler can use these methods on its context to call
 another service. The new call uses the handler's service identity.
 See “Service tool definitions and calls” below.
+
+Use `service.tables(query)` and `service.describeTable(name)` to find the
+tables of all services ([The table catalog](design-ivm-data.md#the-table-catalog)).
 
 `webview/app/tools/socket.ts` keeps the handshake, enrollment and
 authentication in sequence. The handshake deadline includes the time
@@ -608,8 +611,8 @@ wait for different things:
   the order of the calls. A larger window needs flow control for the
   results: a client that does not read for a short time could otherwise
   overflow the broker's output.
-- **`listServices`, `search` and `describe`** have a window of their own. A
-  transaction callback can use them while the writes in the common window
+- **`listServices`, `search`, `describe`, `tables` and `describeTable`** have
+  a window of their own. A transaction callback can use them while the writes in the common window
   wait for that same transaction.
 - **Statements and tool calls of a transaction, and its commit,** wait
   only for the earlier requests of the same handle. One is open at a time,
@@ -657,8 +660,8 @@ keeps the operation's slot until it receives both the original reply
 and `cancel_ack`, in either order. The acknowledgement does not mean
 that the operation had no effect.
 
-For `listServices()` and a pending `next` on an existing watch,
-cancellation rejects the request immediately. The client still checks
+For `listServices()`, `search`, `describe`, `tables`, `describeTable` and a
+pending `next` on an existing watch, cancellation rejects the request immediately. The client still checks
 the late reply. For `ready()`, tool calls, `define`, `execute` and `executeBatch`,
 the original reply decides the result. A successful write stays
 successful after cancellation. If the connection ends before the
@@ -839,7 +842,9 @@ fails, the caller closes the connection.
 The first accepted welcome fixes the database. Later
 attempts name that database in the handshake. Each attempt can accept
 one welcome. Concurrent attempts must agree. A database mismatch
-rejects only that attempt. A failed operation does not trigger a retry
+rejects only that attempt. A missing socket, or a stale one that refuses
+the connection, gives `NoBrokerError`: no dashboard runs in the session.
+A failed operation does not trigger a retry
 or permit another binding. The broker still checks the pane token and
 live membership ("Local tools transport").
 
@@ -873,7 +878,7 @@ wait for the socket and any credential writes to finish.
 
 ## Page tools
 
-A value import from `ko:app/tools` in the browser graph selects the
+A value import from `ko:app/data` in the browser graph selects the
 page client. This works for an ordinary app and for a dashboard app
 with only a page. It does not let the latter import a `"use server"`
 module. A type import alone does not select the client. A build without
@@ -942,7 +947,7 @@ the same file start only one service.
 make one CommonJS bundle per entry. Each start gets a new Node VM
 context. This separates globals and module state, not privileges. The
 services share the process, thread and Node built-ins. The host supplies
-`ko:app/tools` for that start only. It must release the connections of
+`ko:app/data` for that start only. It must release the connections of
 that start even if the service fails before it can return them. The SDK
 must register cleanup with the scope before it starts an asynchronous
 connection. Cleanup must cover a pending connection as well as an open
@@ -2464,10 +2469,11 @@ open compares its DDL as it compares the table DDL.
 A `where` is SQL of the app. It is the last part of one `CREATE INDEX`,
 which runs under an authorizer that allows only this index, the fields
 of its table and the scalar SQL functions of SQLite itself. It refuses
-the `koapp_*`, `kodb_*`, `fts5_*` and `sqlite_*` functions, the date
-functions and each function whose value depends on more than its
-arguments. A condition that fails on a row, such as one that makes a
-value that is too large, makes `define` invalid. SQLite refuses subqueries, parameters
+the `koapp_*`, `fts5_*` and `sqlite_*` functions, `to_timestamp`,
+`to_uuid`, the date functions and each function whose value depends on
+more than its arguments. A condition that fails on a row, such as one
+that makes a value that is too large, makes `define` invalid. SQLite
+refuses subqueries, parameters
 and other tables. The broker also refuses a text that the stored DDL
 does not keep, such as one with a final `;`. A refused text is invalid,
 and a unique index over duplicate rows is a conflict. In both cases

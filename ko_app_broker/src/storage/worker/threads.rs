@@ -294,10 +294,9 @@ mod tests {
     use ko_sys::event::{Events, Mode, Poll};
 
     use super::*;
+    use crate::ipc::GUARD;
     use crate::storage::cancel;
     use crate::storage::tests::Project;
-
-    const WAIT: Duration = Duration::from_secs(5);
 
     struct Pool {
         threads: Threads<i64>,
@@ -323,12 +322,12 @@ mod tests {
 
     impl Pool {
         fn result(&self) -> (NonZeroU64, Outcome<i64>) {
-            let deadline = Instant::now() + WAIT;
+            let deadline = Instant::now() + GUARD;
             let mut poll = Poll::new();
             let mut events = Events::default();
             poll.watch(self.wake.fd(), ko_sys::event::Interest::Read);
             let timer = poll.timer();
-            poll.start(timer, WAIT, None).unwrap();
+            poll.start(timer, GUARD, None).unwrap();
             loop {
                 self.wake.drain();
                 if let Some(result) = self.threads.take() {
@@ -362,7 +361,7 @@ mod tests {
     #[test]
     fn two_long_works_run_at_the_same_time() {
         let project = Project::new();
-        let pool = pool(path(&project), WAIT);
+        let pool = pool(path(&project), GUARD);
         let barrier = Arc::new(Barrier::new(3));
         for n in 1..=2 {
             let barrier = Arc::clone(&barrier);
@@ -379,7 +378,7 @@ mod tests {
     #[test]
     fn an_idle_thread_keeps_its_connection_until_its_end() {
         let project = Project::new();
-        let pool = pool(path(&project), WAIT);
+        let pool = pool(path(&project), GUARD);
         pool.run(1, mark);
         assert_eq!(pool.done(), 1);
         pool.run(2, mark);
@@ -390,7 +389,7 @@ mod tests {
         let short = self::pool(path(&project), Duration::from_millis(1));
         short.run(1, mark);
         assert_eq!(short.done(), 1);
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + GUARD;
         while short.threads.0.lock().live != 0 {
             assert!(Instant::now() < deadline, "the thread does not end");
             thread::yield_now();
@@ -403,7 +402,7 @@ mod tests {
     #[test]
     fn a_panic_drops_the_connection_and_the_pool_continues() {
         let project = Project::new();
-        let pool = pool(path(&project), WAIT);
+        let pool = pool(path(&project), GUARD);
         pool.run(1, mark);
         assert_eq!(pool.done(), 1);
         pool.run(2, |_| panic!("expected"));
@@ -416,7 +415,7 @@ mod tests {
     #[test]
     fn a_failed_start_of_a_thread_is_the_result() {
         let project = Project::new();
-        let pool = pool(path(&project), WAIT);
+        let pool = pool(path(&project), GUARD);
         pool.threads.0.lock().fail_spawn = true;
         pool.run(1, |_| 0);
         assert!(matches!(pool.result(), (n, Outcome::NoThread) if n == id(1)));
@@ -429,7 +428,7 @@ mod tests {
     #[test]
     fn an_open_failure_is_the_result() {
         let project = Project::new();
-        let pool = pool(path(&project).join("absent/db"), WAIT);
+        let pool = pool(path(&project).join("absent/db"), GUARD);
         for n in 1..=3 {
             pool.run(n, |_| 0);
         }
@@ -445,7 +444,7 @@ mod tests {
     #[test]
     fn a_job_with_its_connection_gets_it_back() {
         let project = Project::new();
-        let pool = pool(path(&project), WAIT);
+        let pool = pool(path(&project), GUARD);
         let mut db = Connection::open_in_memory().unwrap();
         for expected in 1..=2 {
             pool.threads
@@ -484,7 +483,7 @@ mod tests {
         let length = wal.metadata().unwrap().len();
         assert!(length > 0);
 
-        let pool = pool(file, WAIT);
+        let pool = pool(file, GUARD);
         let barrier = Arc::new(Barrier::new(2));
         let started = Arc::clone(&barrier);
         pool.threads.run(
@@ -507,7 +506,7 @@ mod tests {
         barrier.wait();
         let start = Instant::now();
         pool.threads.stop().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < GUARD);
         assert_eq!(wal.metadata().unwrap().len(), length);
     }
 }

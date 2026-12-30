@@ -211,7 +211,7 @@ A service is a file in `.koapp/services` with one default export:
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/tools";
+import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/data";
 
 const todo = obj({ id: id("Todo"), title: str({ minLength: 1 }), done: bool() });
 type Todo = Static<typeof todo>;
@@ -260,7 +260,7 @@ export default service("todo", {
 
 ## Call dashboard services from a page
 
-Use `ko:app/tools` in a host pane with a dashboard in the same session.
+Use `ko:app/data` in a host pane with a dashboard in the same session.
 This works in an ordinary app and in a single-file dashboard app. No
 server module or npm package is necessary. A browser start, including
 `--ko-browser`, cannot use this connection.
@@ -270,7 +270,7 @@ the types of that service. `import type` does not load the service:
 
 ```ts
 // .koapp/apps/today.ts
-import { client } from "ko:app/tools";
+import { client } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
 const todos = client<typeof todo>("todo");
@@ -281,8 +281,10 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
 - Use `search`, `describe` and `call` for tools whose names you get at
   run time. `client` uses the same calls with the types of the service.
 - Use `execute` or `executeBatch` to read or change data. Pass SQL
-  parameters separately from the statement. A result has `rows` and
-  `rowCount`.
+  parameters separately from the statement. A result has `columns`, `rows`
+  and `rowCount`.
+- Use `tables(query)` to find the tables of all services by name, title or
+  description, and `describeTable(name)` for the schema of one table.
 - Use `watch` to read snapshots of a query with `for await`. Close the
   watch when you no longer need it.
 - Use `transact(async tx => { ... })` to commit SQL and tool calls

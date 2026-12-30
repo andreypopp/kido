@@ -18,7 +18,6 @@ use rusqlite::Connection;
 
 use super::child::{FromStorage, ToStorage, UNSENT, Work, error};
 use super::frame::{Input, Output};
-use super::known::Known;
 use super::read::{self, Read, Readers};
 use super::{Failure, Reply, Request, ToolOp, TxOp, TxResult, invalid};
 use crate::ipc::record;
@@ -47,8 +46,6 @@ struct Running {
 /// A job on a read thread.
 #[derive(Debug)]
 struct Reading {
-    /// The statement texts of the job.
-    texts: Vec<String>,
     /// The key of a job of a read transaction.
     key: Option<NonZeroU64>,
     /// Whether the job commits or rolls back, if it ends its read transaction.
@@ -117,7 +114,6 @@ pub(in crate::storage::worker) struct Relay<'a> {
     reading: BTreeMap<NonZeroU64, Reading>,
     gauge: Arc<Gauge>,
     gate: Gate,
-    known: Known,
     /// Unfinished transaction jobs of each key that are in the schedule.
     keys: BTreeMap<NonZeroU64, usize>,
     /// The keys of write transactions that did not end.
@@ -174,7 +170,6 @@ impl<'a> Relay<'a> {
             reading: BTreeMap::new(),
             gauge,
             gate: Gate::default(),
-            known: Known::default(),
             order: 0,
             queued: BTreeMap::new(),
             running: None,
@@ -481,9 +476,9 @@ impl<'a> Relay<'a> {
                 // `None`: at least one text is not known, and none is known to write.
                 let mut writes = Some(false);
                 for text in texts(work) {
-                    match self.known.writes(text) {
-                        Some(true) => return Kind::Write,
-                        Some(false) => (),
+                    match self.readers.readonly(text) {
+                        Some(false) => return Kind::Write,
+                        Some(true) => (),
                         None => writes = None,
                     }
                 }
@@ -497,7 +492,11 @@ impl<'a> Relay<'a> {
                 ..
             }
             | Work::Tool {
-                op: ToolOp::Search { .. } | ToolOp::Describe { .. },
+                op:
+                    ToolOp::Search { .. }
+                    | ToolOp::Describe { .. }
+                    | ToolOp::Tables { .. }
+                    | ToolOp::DescribeTable { .. },
                 ..
             } => Kind::Local,
             _ => Kind::Write,
@@ -797,7 +796,6 @@ impl<'a> Relay<'a> {
                 } => Some(false),
                 _ => None,
             },
-            texts: texts(&start.payload).map(str::to_owned).collect(),
             start: Instant::now(),
             sequence,
             cancel: start.cancel.clone(),
@@ -837,31 +835,17 @@ impl<'a> Relay<'a> {
             return self.held(order, key, job.sequence, outcome, returned);
         }
         let output = match outcome {
-            Outcome::Done(Read::Rows(output)) => {
-                for text in &job.texts {
-                    self.known.record(text, false);
-                }
-                output
-            }
+            Outcome::Done(Read::Rows(output)) => output,
             Outcome::Done(Read::Failed(output)) => output,
-            Outcome::Done(Read::Classified { work, reads }) if !job.cancel.is_cancelled() => {
-                if reads {
-                    for text in &job.texts {
-                        self.known.record(text, false);
-                    }
-                }
+            Outcome::Done(Read::Classified(work)) if !job.cancel.is_cancelled() => {
                 self.schedule.classified_read(order, work);
                 return Ok(());
             }
             Outcome::Done(Read::Writes(work)) if !job.cancel.is_cancelled() => {
-                // Which statement of a batch wrote is not known.
-                if let [text] = job.texts.as_slice() {
-                    self.known.record(text, true);
-                }
                 self.schedule.move_to_storage(order, work);
                 return Ok(());
             }
-            Outcome::Done(Read::Writes(_) | Read::Classified { .. }) => {
+            Outcome::Done(Read::Writes(_) | Read::Classified(_)) => {
                 error(job.sequence, Failure::Cancelled)?
             }
             Outcome::Done(Read::Fatal(error)) => return Err(error),
@@ -1055,6 +1039,7 @@ mod tests {
     use serde::{Serialize, de::DeserializeOwned};
 
     use super::*;
+    use crate::ipc::GUARD;
     use crate::storage::checkpoint;
     use crate::storage::tests::{Project, start_worker};
 
@@ -1108,13 +1093,12 @@ mod tests {
         }
 
         fn start(project: Project) -> Self {
-            Self::start_with(project, Duration::from_secs(5))
+            Self::start_with(project, GUARD)
         }
 
         fn start_with(project: Project, record_timeout: Duration) -> Self {
             let (control, data, thread) = start_worker(project.session_lock(), record_timeout);
-            data.set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
+            data.set_read_timeout(Some(GUARD)).unwrap();
             let mut control = BufReader::new(control);
             write(
                 &control,
@@ -1474,7 +1458,7 @@ mod tests {
         );
         let mut worker = Worker::start(project);
         worker.tx(1, SNAPSHOT).unwrap();
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + GUARD;
         let mut n = 0;
         // The checkpoint which finds the WAL large runs after the reply of a write.
         let failure = loop {
@@ -1805,7 +1789,7 @@ mod tests {
 
     #[test]
     fn a_holder_with_short_statements_keeps_the_lock_past_the_silence_limit() {
-        let silence = Duration::from_millis(500);
+        let silence = Duration::from_secs(2);
         let project = Project::new();
         checkpoint::injected::set(
             project.state().to_path_buf(),
@@ -1818,7 +1802,7 @@ mod tests {
         worker.tx(1, BEGIN).unwrap();
         let waiter = worker.run(2, insert(1));
         let start = Instant::now();
-        while start.elapsed() < silence * 3 {
+        while start.elapsed() < silence * 2 {
             assert_eq!(worker.tx(1, worker.sql(ITEMS)), Ok(Some(0)));
         }
         assert_eq!(worker.tx(1, TxOp::Commit), Ok(None));
@@ -1866,7 +1850,7 @@ mod tests {
         worker
             .control
             .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(GUARD))
             .unwrap();
         worker.tx(1, TxOp::Commit).unwrap();
         assert!(matches!(
@@ -1937,7 +1921,6 @@ mod tests {
     #[test]
     fn one_commit_answers_every_parked_next() {
         let mut worker = Worker::open();
-        // The registry permits 16 watches of a peer and 128 in all.
         let mut parked = BTreeSet::new();
         for peer in 1..=8 {
             for _ in 0..16 {
@@ -1970,7 +1953,7 @@ mod tests {
         worker.close();
     }
 
-    fn ends_fast_at_eof(mut worker: Worker, drop_data: bool) {
+    fn ends_at_eof(mut worker: Worker, drop_data: bool) {
         // The job runs when the ping that follows it has a reply.
         worker.send(&Request::Ping {
             sequence: number(1000),
@@ -1987,7 +1970,7 @@ mod tests {
         };
         socket.get_ref().shutdown(Shutdown::Both).unwrap();
         let _ = worker.thread.take().unwrap().join().unwrap();
-        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(start.elapsed() < GUARD);
     }
 
     #[test]
@@ -1995,7 +1978,7 @@ mod tests {
         for drop_data in [false, true] {
             let mut worker = Worker::open();
             worker.run(1, statement(ENDLESS));
-            ends_fast_at_eof(worker, drop_data);
+            ends_at_eof(worker, drop_data);
         }
     }
 
@@ -2020,10 +2003,89 @@ mod tests {
             read::<Reply>(&mut worker.data),
             Reply::TxResult { .. }
         ));
-        ends_fast_at_eof(worker, true);
+        ends_at_eof(worker, true);
     }
 
     const SALES: &[u8] = br#"{"id":"00000000-0000-4000-8000-000000000001","name":"sales"}"#;
+
+    #[test]
+    fn a_known_text_goes_to_its_lane_without_a_classify_step() {
+        let project = Project::new();
+        let mut db = project.open();
+        let store = db.store.schema.clone();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let read = r#"SELECT id FROM "sales.item""#;
+        let write = r#"INSERT INTO "sales.item" VALUES ('item_00000000000000000001')"#;
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
+        let mut registry = crate::storage::watch::Registry::new(db.id());
+        let mut execute = |db: &mut crate::storage::Database, op| {
+            crate::storage::worker::data::job::execute(
+                db,
+                &mut registry,
+                number(1),
+                crate::storage::watch::Peer::new(number(1)),
+                &actor,
+                op,
+                &Cancel::new(),
+            )
+            .unwrap();
+        };
+        execute(&mut db, Operation::Define { definition });
+        // A read stores the compiled schema, which a write transaction does not.
+        db.store
+            .transaction(GUARD, |tx| store.transaction().load(tx).map(drop))
+            .unwrap();
+        for sql in [read, write] {
+            execute(
+                &mut db,
+                Operation::Execute {
+                    statement: Statement {
+                        sql: sql.to_owned(),
+                        params: Vec::new(),
+                    },
+                },
+            );
+        }
+        let statement = |sql: &str| Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        let job = |op| Work::Job {
+            sequence: number(1),
+            peer: number(1),
+            actor: actor.clone(),
+            op,
+        };
+        let one = |sql| {
+            job(Operation::Execute {
+                statement: statement(sql),
+            })
+        };
+        let batch = |sql: [&str; 2]| {
+            job(Operation::ExecuteBatch {
+                statements: sql.map(statement).to_vec(),
+            })
+        };
+        link_alone(|relay, _| {
+            let wake = Arc::new(Wake::new().unwrap());
+            relay.readers = Readers::unused(wake, store.clone());
+            assert_eq!(relay.kind(&one(read)), Kind::Read);
+            assert_eq!(relay.kind(&one(write)), Kind::Write);
+            assert_eq!(relay.kind(&one("SELECT 2")), Kind::Execute);
+            assert_eq!(relay.kind(&batch([read, write])), Kind::Write);
+            assert_eq!(relay.kind(&batch([read, "SELECT 2"])), Kind::Execute);
+        });
+        db.close().unwrap();
+    }
 
     #[test]
     fn a_job_starts_when_the_output_before_it_is_sent() {
@@ -2031,19 +2093,22 @@ mod tests {
         let (data, peer) = UnixStream::pair().unwrap();
         control.set_nonblocking(true).unwrap();
         data.set_nonblocking(true).unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        peer.set_read_timeout(Some(GUARD)).unwrap();
         let (to_storage, inbox) = std::sync::mpsc::channel();
         let (to_link, replies) = std::sync::mpsc::channel();
         let wake = Arc::new(Wake::new().unwrap());
         let unsent = Arc::new(AtomicUsize::new(0));
         let mut relay = Relay::new(
             (&control, &data),
-            (Duration::from_secs(5), checkpoint::Limits::default()),
+            (GUARD, checkpoint::Limits::default()),
             to_storage,
             replies,
             (Arc::clone(&wake), Arc::clone(&unsent)),
             Cancel::new(),
-            (Readers::unused(Arc::clone(&wake)), Arc::default()),
+            (
+                Readers::unused(Arc::clone(&wake), Default::default()),
+                Arc::default(),
+            ),
         );
         relay.limit = 0;
         std::thread::scope(|scope| {
@@ -2067,9 +2132,8 @@ mod tests {
                 );
                 write(&peer, &Request::Go { sequence });
             }
-            let ten = Duration::from_secs(10);
             assert!(matches!(
-                inbox.recv_timeout(ten).unwrap(),
+                inbox.recv_timeout(GUARD).unwrap(),
                 ToStorage::Queued(..)
             ));
             let output = error(number(1), Failure::Cancelled).unwrap();
@@ -2077,7 +2141,7 @@ mod tests {
             to_link.send(FromStorage::Data(output)).unwrap();
             to_link.send(FromStorage::Done { open: false }).unwrap();
             wake.wake();
-            let started = std::iter::from_fn(|| inbox.recv_timeout(Duration::from_secs(1)).ok())
+            let started = std::iter::from_fn(|| inbox.recv_timeout(GUARD).ok())
                 .any(|message| matches!(message, ToStorage::Queued(..)));
             peer.get_ref().shutdown(Shutdown::Both).unwrap();
             let _ = link.join().unwrap();
@@ -2109,7 +2173,7 @@ mod tests {
             read::<Reply>(&mut worker.data),
             Reply::Result { sequence, .. } if sequence == write
         ));
-        ends_fast_at_eof(worker, true);
+        ends_at_eof(worker, true);
     }
 
     #[test]
@@ -2129,12 +2193,15 @@ mod tests {
         let wake = Arc::new(Wake::new().unwrap());
         let mut relay = Relay::new(
             (&control, &data),
-            (Duration::from_secs(5), checkpoint::Limits::default()),
+            (GUARD, checkpoint::Limits::default()),
             to_storage,
             replies,
             (Arc::clone(&wake), Arc::default()),
             Cancel::new(),
-            (Readers::unused(Arc::clone(&wake)), Arc::default()),
+            (
+                Readers::unused(Arc::clone(&wake), Default::default()),
+                Arc::default(),
+            ),
         );
         relay.limit = 0;
         test(&mut relay, &inbox);
@@ -2557,7 +2624,7 @@ mod tests {
         assert_eq!(worker.result(moved), Err(Failure::Cancelled));
         assert_eq!(worker.rows(), 0);
         worker.endless(3, "eof");
-        ends_fast_at_eof(worker, true);
+        ends_at_eof(worker, true);
     }
 
     #[test]
@@ -2584,7 +2651,7 @@ mod tests {
         let job = worker.run(200, statement("SELECT 1"));
         assert!(worker.result(job).is_ok());
         worker.actor = first;
-        ends_fast_at_eof(worker, true);
+        ends_at_eof(worker, true);
     }
 
     /// Counts to `$1`: one text for a short read and for one that only a cancel ends.

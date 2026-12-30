@@ -11,10 +11,11 @@ use super::prepared::Follower;
 use super::sales::{Rows, WORKLOADS};
 use super::scale::{Sample, queries, seed};
 use super::{
-    BUDGET, Consumer, Database, End, Peer, Pool, Project, Registry, Service, Stamp, Time,
-    WatchPlan, authorized_rows, bind, checked, decode, function_error, json, open, pull, sql,
-    timed, transact, typed_rows,
+    Consumer, Database, End, Peer, Pool, Project, Registry, Service, Stamp, Time, WatchPlan,
+    authorized_rows, bind, checked, decode, function_error, json, open, pull, sql, timed, transact,
+    typed_rows,
 };
+use crate::ipc::GUARD;
 use sql::{CapturePhase, CaptureStrategy};
 
 use super::{Key, Outcome, data};
@@ -429,7 +430,7 @@ fn report(output: &mut io::StdoutLock<'_>, label: &str, samples: &[Measurement])
 fn define_extra(db: &mut Database, actor: &Service, ids: std::ops::Range<usize>) {
     let database = db.id;
     db.store
-        .checked_capture_transaction(BUDGET, |tx, capture| {
+        .checked_capture_transaction(GUARD, |tx, capture| {
             if sql::check_transaction(tx)? != database {
                 return Err(function_error("database identity changed"));
             }

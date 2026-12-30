@@ -8,7 +8,8 @@ use std::cmp::Ordering;
 use super::multi_group::{Aggregate, Totals};
 use super::sort::SortKey;
 use super::{
-    Aggregation, Aggregator, Atom, Consumer, Field, Live, Operator, Predicate, Row, Test, Value,
+    Aggregation, Aggregator, Atom, Consumer, Failure, Field, Live, Operator, Predicate, Row, Test,
+    Value, text_len,
 };
 
 pub(crate) const REAL_TOLERANCE: f64 = 1e-12;
@@ -104,16 +105,16 @@ fn mentions(
 }
 
 impl Live {
-    /// `None` if no sum of reals decides a row or its place, or if there are
-    /// more candidates than a result can have.
-    pub(crate) fn candidates(&self) -> Option<Candidates> {
-        let Aggregation {
+    /// `None` if no sum of reals decides a row or its place. The candidates
+    /// can use `room` bytes of memory.
+    pub(crate) fn candidates(&self, mut room: usize) -> Result<Option<Candidates>, Failure> {
+        let Some(Aggregation {
             aggregator,
             having,
             outputs,
             sort,
             ..
-        } = self
+        }) = self
             .plan
             .nodes
             .iter()
@@ -124,9 +125,16 @@ impl Live {
                     ..
                 } => Some(aggregation.as_ref()),
                 _ => None,
-            })?;
+            })
+        else {
+            return Ok(None);
+        };
         let Aggregator::Multi { metrics, state } = aggregator else {
-            return None;
+            return Ok(None);
+        };
+        // Hidden terms do not decide what SQLite can have.
+        let Some(sort) = sort.get(..self.plan.ties) else {
+            return Ok(None);
         };
         let approximate = |field| {
             matches!(field, Field::Metric(at)
@@ -136,7 +144,7 @@ impl Live {
         if !approximate_terms.contains(&true)
             && !having.iter().any(|term| mentions(term, &approximate))
         {
-            return None;
+            return Ok(None);
         }
         let mut rows = Vec::new();
         for (key, totals) in state.emitted() {
@@ -157,27 +165,35 @@ impl Live {
                     })
                 }
             };
-            let truth = having.iter().try_fold(Truth::Yes, |result, term| {
+            let Some(truth) = having.iter().try_fold(Truth::Yes, |result, term| {
                 let term = evaluate(term, &|atom| {
                     let value = read(atom.column)?;
                     Some(judge(&atom.test, &value, approximate(atom.column)))
                 })?;
                 Some(result.min(term))
-            })?;
+            }) else {
+                return Ok(None);
+            };
             if truth == Truth::No {
                 continue;
             }
-            if rows.len() >= self.plan.limits.result_rows {
-                return None;
-            }
-            let row = outputs
+            let Some(row) = outputs
                 .iter()
                 .map(|&field| read(field))
-                .collect::<Option<Row>>()?;
-            let sort = SortKey::new(sort, |field| {
+                .collect::<Option<Row>>()
+            else {
+                return Ok(None);
+            };
+            let Ok(sort) = SortKey::new(sort, |field| {
                 read(field).ok_or(crate::ivm::Error::InvalidGroupKey)
-            })
-            .ok()?;
+            }) else {
+                return Ok(None);
+            };
+            let bytes = row.iter().fold(256_usize, |bytes, value| {
+                bytes.saturating_add(64).saturating_add(text_len(value))
+            });
+            let bytes = bytes.saturating_add(sort.retained_bytes().map_err(|_| Failure::Memory)?);
+            room = room.checked_sub(bytes).ok_or(Failure::Memory)?;
             rows.push(Candidate {
                 row,
                 optional: truth == Truth::Undecided,
@@ -190,11 +206,11 @@ impl Live {
             .prefix
             .as_ref()
             .map_or((0, None), |prefix| (prefix.offset, Some(prefix.limit)));
-        Some(Candidates {
+        Ok(Some(Candidates {
             rows,
             window,
             approximate_terms,
-        })
+        }))
     }
 }
 
@@ -212,6 +228,10 @@ mod tests {
 
     // Groups of one value each, as (tag, x, n).
     fn candidates(sql: &str, rows: &[(&str, Option<f64>, i64)]) -> Option<Candidates> {
+        seeded(sql, rows).candidates(usize::MAX).unwrap()
+    }
+
+    fn seeded(sql: &str, rows: &[(&str, Option<f64>, i64)]) -> Live {
         let column = |name: &str, kind, nullable| ColumnSpec {
             name: name.into(),
             kind,
@@ -243,7 +263,7 @@ mod tests {
                 current: Some(required.iter().map(|&at| row[at].clone()).collect()),
             })
         });
-        plan.seed(changes).unwrap().candidates()
+        plan.seed(changes).unwrap()
     }
 
     fn tags(sql: &str, rows: &[(&str, Option<f64>, i64)]) -> Vec<(String, bool)> {
@@ -311,6 +331,24 @@ mod tests {
             ),
             [("near".to_owned(), true)]
         );
+    }
+
+    #[test]
+    fn candidates_have_no_count_limit_and_use_memory() {
+        let tags: Vec<_> = (0..10_001).map(|at| at.to_string()).collect();
+        let rows: Vec<_> = tags
+            .iter()
+            .map(|tag| (tag.as_str(), Some(1.0), 1))
+            .collect();
+        let plan = |room| {
+            seeded(
+                "SELECT tag FROM t GROUP BY tag ORDER BY sum(x) LIMIT 5",
+                &rows,
+            )
+            .candidates(room)
+        };
+        assert_eq!(plan(usize::MAX).unwrap().unwrap().rows.len(), 10_001);
+        assert!(matches!(plan(1 << 20), Err(Failure::Memory)));
     }
 
     #[test]

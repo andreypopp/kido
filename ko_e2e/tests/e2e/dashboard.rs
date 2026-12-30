@@ -319,7 +319,7 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     let broken = services.join("broken.ts");
     let close = project.join("tasks-closed");
     let source = r#"
-        import { service } from 'ko:app/tools';
+        import { service } from 'ko:app/data';
         import { existsSync, writeFileSync } from 'node:fs';
         import { env } from 'node:process';
         import { setTimeout as delay } from 'node:timers/promises';
@@ -391,7 +391,7 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     assert!(!project.join("failure-leaked").exists());
     fs::write(
         &broken,
-        "import { service } from 'ko:app/tools'; export default service('fixed');",
+        "import { service } from 'ko:app/data'; export default service('fixed');",
     )
     .unwrap();
     poll("fixed module clears the load failure", || {
@@ -838,7 +838,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     fs::write(
         services.join("hosted.ts"),
         r#"
-        import { service } from 'ko:app/tools';
+        import { service } from 'ko:app/data';
         export default service('hosted');
     "#,
     )
@@ -862,7 +862,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
         import {{ writeFileSync }} from 'node:fs';
         import {{ createConnection }} from 'node:net';
         import {{ once }} from 'node:events';
-        import {{ service }} from 'ko:app/tools';
+        import {{ service }} from 'ko:app/data';
         export default service('stall', {{ async start() {{
           const socket = createConnection({});
           await once(socket, 'connect');
@@ -1303,7 +1303,11 @@ struct HostedDashboard<'a> {
 
 impl<'a> HostedDashboard<'a> {
     fn start(server: &'a Server, project: &Path) -> Self {
-        let made = dashboard_pane(server, project, None, dashboard_args());
+        Self::start_in_session(server, project, None)
+    }
+
+    fn start_in_session(server: &'a Server, project: &Path, session: Option<&Value>) -> Self {
+        let made = dashboard_pane(server, project, session, dashboard_args());
         let owner = made["pane"].as_str().unwrap();
         let lock = session_lock(&instance(server), &made["session"]);
         let mut client = server.ws("/client");
@@ -1370,6 +1374,51 @@ impl<'a> HostedDashboard<'a> {
     }
 }
 
+const KOA_WAIT: (Duration, Duration) = (Duration::from_secs(60), Duration::from_millis(100));
+
+#[test]
+fn dashboard_data_is_there_for_koa_in_the_same_session() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("sales.ts"),
+        include_str!("dashboard_fixtures/sales.ts"),
+    )
+    .unwrap();
+    let koa = Path::new(env!("CARGO_MANIFEST_DIR")).join("../koa");
+    let script = r#"node --experimental-import-text testdata/dashboard-pane.ts; printf 'KOA-DONE=%s\n' "$?"; exec cat"#;
+    let made = crate::panes::post(
+        &s,
+        None,
+        "/panes",
+        &json!({"cwd": koa, "command":{"type":"argv", "argv":["/bin/sh", "-c", script]}}),
+    );
+    let pane = made["pane"].as_str().unwrap();
+    let screen = |wanted: &str| {
+        poll_for(wanted, KOA_WAIT, || {
+            let screen = s.screen(pane);
+            assert!(
+                !screen.contains("KOA-DONE=") || screen.contains("KOA-DONE=0"),
+                "{screen}"
+            );
+            screen.contains(wanted)
+        });
+    };
+    screen("KOA-WAITS");
+    let dashboard = HostedDashboard::start_in_session(&s, &project, Some(&made["session"]));
+    poll_for("the sales service", KOA_WAIT, || {
+        dashboard
+            .services()
+            .iter()
+            .any(|row| row["kind"] == "ready" && row["title"] == "Sales")
+    });
+    s.text(pane, "go\n");
+    screen("KOA-DONE=0");
+    dashboard.stop();
+}
+
 #[test]
 fn dashboard_storage_cleans_up_after_a_killed_broker() {
     let s = hosted_dashboard_server();
@@ -1380,7 +1429,7 @@ fn dashboard_storage_cleans_up_after_a_killed_broker() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { id, obj, service, str } from "ko:app/tools";
+        import { id, obj, service, str } from "ko:app/data";
         export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, async start(self) {
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           await self.execute(insert, ["committed"]);
@@ -1432,7 +1481,7 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
     fs::write(
         services.join("clerk.ts"),
         r#"
-        import { obj, service, str, tool } from "ko:app/tools";
+        import { obj, service, str, tool } from "ko:app/data";
         export default service("clerk", { tools: { bad: tool({ description: "Fail in SQL.", input: obj({}), output: str(),
           run: (_args, ctx) => ctx.transact(async tx => { await tx.execute("SELECT * FROM missing"); return "no"; }) }) } });
     "#,
@@ -1444,7 +1493,7 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
         import assert from "node:assert/strict";
         import { writeFileSync } from "node:fs";
         import { setTimeout as delay } from "node:timers/promises";
-        import { id, obj, service, str, type RunningService } from "ko:app/tools";
+        import { id, obj, service, str, type RunningService } from "ko:app/data";
         async function run(self: RunningService) {
           while ((await self.listServices()).filter(row => row.ready).length < 2) await delay(10);
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
@@ -1502,7 +1551,7 @@ fn dashboard_concurrent_requests_wait_in_the_service() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { id, obj, service, str, type RunningService } from "ko:app/tools";
+        import { id, obj, service, str, type RunningService } from "ko:app/data";
         function work(ledger: RunningService) {
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           const count = `SELECT count(*) AS n FROM "ledger.entry"`;
@@ -1554,7 +1603,7 @@ fn dashboard_service_host_does_not_outlive_a_killed_broker() {
                 r#"
                 import {{ spawn }} from "node:child_process";
                 import {{ renameSync, writeFileSync }} from "node:fs";
-                import {{ service }} from "ko:app/tools";
+                import {{ service }} from "ko:app/data";
                 export default service("parent", {{ start() {{
                   const child = spawn("/usr/bin/perl", ["-e",
                     'pipe(my $read, my $write) or die; alarm 20; sysread($read, my $byte, 1)'], {{ stdio: "ignore" }});
@@ -1729,7 +1778,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     fs::write(
         apps.join("notes.ts"),
         r#"
-        import { client, execute } from 'ko:app/tools';
+        import { client, execute } from 'ko:app/data';
         import type service from '../services/todo.ts';
         const todo = client<typeof service>('todo');
         document.body.onclick = async () => {
@@ -1891,7 +1940,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
 }
 
 #[test]
-fn dashboard_hosted_nested_transactions_match_kodb() {
+fn dashboard_hosted_nested_transactions() {
     let s = hosted_dashboard_server();
     let project = s.scratch.join("project");
     let services = project.join(".koapp/services");
@@ -2049,7 +2098,7 @@ fn dashboard_services_view_reads_the_output_of_a_service() {
     fs::write(
         services.join("printer.ts"),
         r#"
-        import { service } from "ko:app/tools";
+        import { service } from "ko:app/data";
         export default service("printing", { start() {
           console.log("one\ntwo");
           console.error("broken");
