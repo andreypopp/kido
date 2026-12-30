@@ -30,6 +30,7 @@ mod bench;
 mod capture_bench;
 pub(in crate::storage) mod consumer;
 mod prepared;
+mod refresh_bench;
 mod scale;
 
 const BUDGET: Duration = Duration::from_secs(8);
