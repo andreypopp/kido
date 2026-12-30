@@ -14,7 +14,7 @@ use ko_sys::pid::{Exit, Program};
 use ko_sys::signal::Signal;
 use ko_sys::sock;
 use ko_sys::spawn::{self, Env};
-use ko_wire::ids::{PaneId, SessionId};
+use ko_wire::ids::{Instance, PaneId, SessionId};
 use ko_wire::protocol::{
     self, Close, CloseConfirm, Command, CreatePane, Cwd, NewWindow, Placement, SessionRef, Variable,
 };
@@ -23,7 +23,10 @@ use serde::{Deserialize, Serialize};
 use crate::admission::{self, Grant, Programs, Target};
 use crate::ipc::{RECORD_LIMIT, append_record, record, until};
 use crate::lease::Lease;
-use crate::storage::worker::{self, Link, Stopped};
+use crate::storage::worker::{self, Dispatch, Link, Progress, Stopped};
+use crate::tools::{Ticket, Tools};
+
+mod proof;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -125,31 +128,134 @@ struct Supervisor<'a> {
     timeout: Duration,
     cleanup: Duration,
     events: Events,
+    resume: bool,
     storage: Option<(Link, Token)>,
+    tools: Option<Tools>,
+    proofs: Vec<(Ticket, proof::Pending)>,
+    proved: Vec<(Ticket, Option<Instance>)>,
 }
 
 impl Supervisor<'_> {
-    fn wait(&mut self, deadline: Option<Instant>) -> io::Result<()> {
-        let poll = self.grant.poll();
-        let Some(deadline) = deadline else {
-            return poll.turn(Mode::Wait, &mut self.events);
-        };
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+    fn wait(&mut self, deadline: Option<Instant>, children: &[&Program]) -> io::Result<()> {
+        let now = Instant::now();
+        if deadline.is_some_and(|end| now >= end) {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let timer = poll.timer();
-        let result = poll
-            .start(timer, left, None)
-            .and_then(|()| poll.turn(Mode::Wait, &mut self.events));
-        poll.free(timer);
-        result
+        for child in children {
+            if child.peek_exit()?.is_some() {
+                return Ok(());
+            }
+        }
+        let mut wake = self
+            .resume
+            .then_some(now)
+            .into_iter()
+            .chain(deadline)
+            .chain(self.proofs.iter().map(|(_, proof)| proof.deadline()))
+            .chain(
+                self.storage
+                    .as_ref()
+                    .and_then(|(link, _)| link.catalog_deadline()),
+            )
+            .min();
+        for (_, proof) in &self.proofs {
+            if proof.exited_since_turn()? {
+                wake = Some(now);
+                break;
+            }
+        }
+        let poll = self.grant.poll();
+        if let Some(wake) = wake {
+            let timer = poll.timer();
+            let result = poll
+                .start(timer, wake.saturating_duration_since(Instant::now()), None)
+                .and_then(|()| poll.turn(Mode::Wait, &mut self.events));
+            poll.free(timer);
+            result?;
+        } else {
+            poll.turn(Mode::Wait, &mut self.events)?;
+        }
+        self.resume = self.pump()?;
+        Ok(())
+    }
+
+    fn pump(&mut self) -> io::Result<bool> {
+        let Some(tools) = &mut self.tools else {
+            return Ok(false);
+        };
+        tools.turn(&mut self.grant, &self.events)?;
+        let mut index = 0;
+        while let Some((ticket, proof)) = self.proofs.get_mut(index) {
+            let obsolete = self
+                .grant
+                .refresh()?
+                .is_some_and(|lease| !tools.current(*ticket, lease));
+            if let Some(result) = proof.advance(&mut self.grant, self.cleanup, obsolete)? {
+                let (ticket, proof) = self.proofs.swap_remove(index);
+                proof.finish(&mut self.grant, self.cleanup)?;
+                self.proved.push((ticket, result));
+            } else {
+                index = index.saturating_add(1);
+            }
+        }
+        while let Some(lease) = self.grant.refresh()? {
+            if let Some((ticket, result)) = self.proved.pop() {
+                tools.complete_proof(ticket, result, lease)?;
+                continue;
+            }
+            let Some(proof) = tools.take_proof(lease) else {
+                break;
+            };
+            let ticket = proof.ticket;
+            if !tools.current(ticket, lease) {
+                tools.cancel(ticket);
+            } else {
+                match proof::Pending::start(&mut self.grant, self.ko, proof) {
+                    Ok(proof) => self.proofs.push((ticket, proof)),
+                    Err(_) => self.proved.push((ticket, None)),
+                }
+            }
+        }
+        let progress = if let Some((link, watch)) = &mut self.storage {
+            let progress = catalog(&mut self.grant, tools, link).map_err(io::Error::other)?;
+            self.grant
+                .poll()
+                .interest(*watch, Interest::of(true, progress == Progress::Write));
+            progress
+        } else {
+            Progress::Idle
+        };
+        tools.turn(&mut self.grant, &Events::default())?;
+        if let Some((link, _)) = &self.storage {
+            link.child_alive()?;
+        }
+        Ok(progress == Progress::Cancelled)
+    }
+
+    fn stop_tools(&mut self) -> io::Result<()> {
+        let result = self
+            .tools
+            .take()
+            .map_or(Ok(()), |tools| tools.stop(&mut self.grant));
+        self.proved.clear();
+        result.and(proof::stop(
+            std::mem::take(&mut self.proofs)
+                .into_iter()
+                .map(|(_, proof)| proof)
+                .collect(),
+            &mut self.grant,
+            self.cleanup,
+        ))
     }
 
     fn refresh(&mut self) -> io::Result<Option<&Lease>> {
         let lease = self.grant.refresh()?;
-        if let Some((storage, _)) = &self.storage {
-            storage.quiet()?;
+        if let Some((storage, _)) = &mut self.storage {
+            if self.tools.is_some() {
+                storage.child_alive()?;
+            } else {
+                storage.receive_catalog()?;
+            }
         }
         Ok(lease)
     }
@@ -181,7 +287,7 @@ impl Supervisor<'_> {
                 if ready {
                     return Ok(());
                 }
-                self.wait(Some(deadline))?;
+                self.wait(Some(deadline), &[])?;
             }
         })();
         self.storage = Some((link, watch));
@@ -223,7 +329,7 @@ impl Supervisor<'_> {
             self.grant
                 .poll()
                 .interest(peer.watch, Interest::of(true, ready));
-            self.wait(Some(deadline))?;
+            self.wait(Some(deadline), &[peer.child])?;
         }
     }
 
@@ -253,7 +359,7 @@ impl Supervisor<'_> {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error),
             }
-            self.wait(deadline)?;
+            self.wait(deadline, &[peer.child])?;
         }
     }
 
@@ -370,7 +476,7 @@ impl Supervisor<'_> {
             self.ko,
             &["api", "-X", "POST", "--input", "-", "/panes"],
             &[(reader.as_fd(), 0), (writer.as_fd(), 1)],
-            Env::Only(self.grant.env()),
+            Env::Only(&self.grant.env()),
             None,
         ) {
             Ok(child) => child,
@@ -436,7 +542,8 @@ impl Supervisor<'_> {
                         Err(_) => return Ok(None),
                     }
                 }
-                if let Some(exit) = child.peek_exit()? {
+                let exit = child.peek_exit()?;
+                if let Some(exit) = exit {
                     if exit != Exit::Exited(0) {
                         return Ok(None);
                     }
@@ -446,7 +553,13 @@ impl Supervisor<'_> {
                             .filter(|placement| placement.session == session));
                     }
                 }
-                match self.wait(Some(deadline)) {
+                let children = [&child, peer.child];
+                let children = if exit.is_none() {
+                    &children[..]
+                } else {
+                    &children[1..]
+                };
+                match self.wait(Some(deadline), children) {
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                         return Ok(None);
                     }
@@ -499,8 +612,8 @@ impl Supervisor<'_> {
                     }
                     pending.clear();
                     if storage
-                        && let Some((link, _)) = &self.storage
-                        && let Err(error) = link.quiet()
+                        && let Some((link, _)) = &mut self.storage
+                        && let Err(error) = link.receive_catalog()
                     {
                         storage = false;
                         failure.get_or_insert(error);
@@ -521,7 +634,10 @@ impl Supervisor<'_> {
                     break;
                 }
                 let wait = if active.is_some() {
-                    self.wait(Some(deadline))
+                    self.wait(
+                        Some(deadline),
+                        &[&child, active.map_or(&child, |peer| peer.child)],
+                    )
                 } else {
                     let watch = self.storage.as_ref().filter(|_| storage);
                     fd::wait(
@@ -566,12 +682,14 @@ impl Supervisor<'_> {
             deadline,
         );
         self.grant.poll().unwatch(watch);
+        let tools = self.stop_tools();
         let status = self.teardown(child, None, self.cleanup);
         if let Err(error) = result
             && !error.get_ref().is_some_and(|cause| cause.is::<HostEof>())
         {
             return Err(error);
         }
+        tools?;
         let status = status?;
         if status != Exit::Exited(0) {
             return Err(io::Error::other("dashboard host failed"));
@@ -585,7 +703,7 @@ impl Supervisor<'_> {
                 break (lease.owner(), lease.session());
             }
             peer.quiet()?;
-            self.wait(Some(deadline))?;
+            self.wait(Some(deadline), &[peer.child])?;
         };
         let init = record(&Reply::Init {
             project: Project::Approved {
@@ -609,6 +727,37 @@ impl Supervisor<'_> {
         }
         Ok(())
     }
+}
+
+fn catalog(grant: &mut Grant, tools: &mut Tools, link: &mut Link) -> io::Result<Progress> {
+    link.receive_catalog()?;
+    let Some(lease) = grant.refresh()? else {
+        return Ok(Progress::Paused);
+    };
+    if let Some((ticket, outcome)) = link.take_catalog() {
+        tools.complete_catalog(ticket, outcome, lease)?;
+    }
+    if link.catalog_idle()
+        && let Some(call) = tools.take_catalog(lease)
+    {
+        let ticket = call.ticket;
+        if let Err(error) = link.begin_catalog(call) {
+            tools.cancel(ticket);
+            return Err(error);
+        }
+    }
+    link.send_catalog(|ticket| {
+        grant.verify()?;
+        let Some(lease) = grant.refresh()? else {
+            return Ok(Dispatch::Pending);
+        };
+        if tools.current(ticket, lease) {
+            Ok(Dispatch::Live)
+        } else {
+            tools.cancel(ticket);
+            Ok(Dispatch::Stale)
+        }
+    })
 }
 
 pub fn run(
@@ -661,13 +810,22 @@ pub fn run(
         timeout,
         cleanup: grace,
         events: Events::default(),
+        resume: false,
         storage: None,
+        tools: None,
+        proofs: Vec::new(),
+        proved: Vec::new(),
     };
-    host_env.extend_from_slice(supervisor.grant.env());
+    host_env.extend(supervisor.grant.env());
     let result = (|| {
         let deadline = until(timeout)?;
         let storage = worker::start(&supervisor.grant)?;
         supervisor.open_storage(storage, deadline)?;
+        let database = supervisor
+            .storage
+            .as_ref()
+            .and_then(|(link, _)| link.database())
+            .ok_or(io::ErrorKind::InvalidData)?;
         let (stream, private) = UnixStream::pair()?;
         stream.set_nonblocking(true)?;
         loop {
@@ -675,9 +833,12 @@ pub fn run(
                 if Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                break;
+                supervisor.tools = Tools::start(&mut supervisor.grant, database.clone())?;
+                if supervisor.tools.is_some() {
+                    break;
+                }
             }
-            supervisor.wait(Some(deadline))?;
+            supervisor.wait(Some(deadline), &[])?;
         }
         let child = spawn::grouped(
             &supervisor.node,
@@ -693,9 +854,10 @@ pub fn run(
         drop(private);
         supervisor.supervise(stream, child, deadline)
     })();
+    let tools = supervisor.stop_tools();
     let storage = supervisor.stop_storage();
     let grant = supervisor.grant.stop();
-    result.and(storage).and(grant)
+    result.and(tools).and(storage).and(grant)
 }
 
 #[cfg(test)]
@@ -704,9 +866,144 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-    use crate::admission::tests::{SIGNAL_TEST, grant_fixture};
+    use crate::admission::tests::{SIGNAL_TEST, grant_fixture, tools_fixture};
     use ko_sys::pid::Waited;
     use ko_wire::ids::Instance;
+
+    #[test]
+    fn observer_wake_and_stale_catalog_do_not_strand_queued_work() {
+        use crate::lease::tests::LAYOUT;
+        use ko_wire::protocol::tools::{DatabaseId, HostGrant};
+        use std::io::{BufRead, BufReader, Write};
+
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let (mut grant, _observer_keep, mut observer, lock) = tools_fixture(&root);
+        let database = "55555555-5555-4555-8555-555555555555";
+        let mut tools = Tools::start(
+            &mut grant,
+            DatabaseId::try_from(database.to_owned()).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        let host = "1".repeat(64);
+        tools.set_host(Some(HostGrant::try_from(host.clone()).unwrap()));
+        let timeout = Duration::from_secs(2);
+        let mut supervisor = Supervisor {
+            grant,
+            ko: Path::new("/bin/sh"),
+            node: PathBuf::from("/bin/sh"),
+            host_dir: &root,
+            timeout,
+            cleanup: Duration::from_millis(100),
+            events: Events::default(),
+            resume: false,
+            storage: None,
+            tools: Some(tools),
+            proofs: Vec::new(),
+            proved: Vec::new(),
+        };
+        observer.write_all(b"{").unwrap();
+        assert!(supervisor.refresh().unwrap().is_none());
+        writeln!(observer, "{}", &LAYOUT[1..]).unwrap();
+        supervisor.wait(Some(until(timeout).unwrap()), &[]).unwrap();
+        assert!(
+            !supervisor.events.ready().is_empty(),
+            "the observer must wake the poll"
+        );
+        assert!(supervisor.refresh().unwrap().is_some());
+
+        observer.write_all(b"{").unwrap();
+        supervisor.wait(Some(until(timeout).unwrap()), &[]).unwrap();
+        assert!(supervisor.refresh().unwrap().is_none());
+        writeln!(observer, "{}", &LAYOUT[1..]).unwrap();
+        assert!(supervisor.refresh().unwrap().is_some());
+
+        let mut connect = || {
+            let mut socket = UnixStream::connect(lock.with_extension("sock")).unwrap();
+            socket.set_nonblocking(true).unwrap();
+            writeln!(
+                socket,
+                "{{\"type\":\"host_hello\",\"version\":1,\"grant\":\"{host}\"}}"
+            )
+            .unwrap();
+            let deadline = until(timeout).unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = Vec::new();
+            loop {
+                supervisor.wait(Some(deadline), &[]).unwrap();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(n) if n > 0 => {
+                        assert!(line.ends_with(b"\n"));
+                        assert!(line.starts_with(br#"{"type":"welcome""#));
+                        return reader.into_inner();
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                    other => panic!("welcome: {other:?}"),
+                }
+            }
+        };
+        let mut first = connect();
+        let mut next = connect();
+        let secret = "2".repeat(64);
+        for (peer, name) in [(&mut first, "first"), (&mut next, "next")] {
+            writeln!(
+                peer,
+                "{{\"type\":\"enroll\",\"id\":1,\"name\":\"{name}\",\"secret\":\"{secret}\"}}"
+            )
+            .unwrap();
+            supervisor.wait(Some(until(timeout).unwrap()), &[]).unwrap();
+        }
+        let call = supervisor
+            .tools
+            .as_mut()
+            .unwrap()
+            .take_catalog(supervisor.grant.refresh().unwrap().unwrap())
+            .unwrap();
+        let (stream, mut worker) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        worker.set_nonblocking(true).unwrap();
+        let (input, _worker_keep) = io::pipe().unwrap();
+        let child = spawn::grouped(
+            Path::new("/bin/sh"),
+            &["-c", "read line"],
+            &[(input.as_fd(), 0)],
+            Env::Only(&[]),
+            None,
+        )
+        .unwrap();
+        let mut link = Link::opening(stream, child, Queue::new(Vec::new()));
+        writeln!(worker, "{{\"type\":\"ready\",\"database\":\"{database}\"}}").unwrap();
+        assert!(link.advance(true).unwrap());
+        link.begin_catalog(call).unwrap();
+        let watch = supervisor.grant.poll().watch(link.as_fd(), Interest::Read);
+        supervisor.storage = Some((link, watch));
+        first.shutdown(Shutdown::Both).unwrap();
+        supervisor.wait(Some(until(timeout).unwrap()), &[]).unwrap();
+        assert!(
+            supervisor.resume,
+            "cancel must schedule the next catalog call"
+        );
+        supervisor.wait(Some(until(timeout).unwrap()), &[]).unwrap();
+        let mut reader = BufReader::new(worker);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        assert!(request.contains(r#""name":"next""#));
+        assert!(request.contains(r#""sequence":2"#));
+        supervisor.stop_tools().unwrap();
+        assert_eq!(
+            supervisor.stop_storage().unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(reader.read_line(&mut String::new()).unwrap(), 0);
+        supervisor.grant.stop().unwrap();
+        fs::remove_file(lock).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn storage_reply_order_deadlines_and_idle_loss() {
@@ -803,6 +1100,10 @@ mod tests {
                 cleanup: timeout,
                 events: Events::default(),
                 storage: None,
+                tools: None,
+                proofs: Vec::new(),
+                proved: Vec::new(),
+                resume: false,
             };
             if stale {
                 observer.write_all(b"{").unwrap();
@@ -861,6 +1162,10 @@ mod tests {
                 cleanup: timeout,
                 events: Events::default(),
                 storage: None,
+                tools: None,
+                proofs: Vec::new(),
+                proved: Vec::new(),
+                resume: false,
             };
             let (release, trigger) = io::pipe().unwrap();
             let (storage, private) = UnixStream::pair().unwrap();
@@ -943,6 +1248,10 @@ mod tests {
                 cleanup: timeout,
                 events: Events::default(),
                 storage: None,
+                tools: None,
+                proofs: Vec::new(),
+                proved: Vec::new(),
+                resume: false,
             };
             let (storage, private) = UnixStream::pair().unwrap();
             storage.set_nonblocking(true).unwrap();
@@ -1174,6 +1483,10 @@ case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_
                 cleanup: Duration::from_secs(5),
                 events: Events::default(),
                 storage: None,
+                tools: None,
+                proofs: Vec::new(),
+                proved: Vec::new(),
+                resume: false,
             };
             assert_eq!(
                 supervisor

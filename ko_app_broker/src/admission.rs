@@ -171,6 +171,7 @@ struct Observer {
     signals: Signals,
     poll: Poll,
     resume: Timer,
+    deferred: bool,
 }
 
 impl Drop for Observer {
@@ -193,20 +194,21 @@ impl Observer {
             signals,
             poll,
             resume,
+            deferred: false,
         }
     }
 
     fn finish(
         mut self,
         result: io::Result<Option<(Approval, File)>>,
-        env: Vec<Vec<u8>>,
+        identity: Identity,
     ) -> io::Result<Option<Grant>> {
         match result {
             Ok(Some((approval, held))) => Ok(Some(Grant {
                 approval,
                 observer: self,
                 _lock: held,
-                env,
+                identity,
             })),
             other => {
                 self.child.stop(&self.signals)?;
@@ -267,7 +269,7 @@ pub struct Grant {
     approval: Approval,
     observer: Observer,
     _lock: File,
-    env: Vec<Vec<u8>>,
+    identity: Identity,
 }
 
 impl std::fmt::Debug for Grant {
@@ -301,8 +303,12 @@ impl Grant {
         self._lock.as_fd()
     }
 
-    pub(crate) fn env(&self) -> &[Vec<u8>] {
-        &self.env
+    pub(crate) fn env(&self) -> [Vec<u8>; 3] {
+        self.identity.env(self.identity.pane, &self.identity.token)
+    }
+
+    pub(crate) fn proof_env(&self, pane: PaneId, token: &PaneToken) -> [Vec<u8>; 3] {
+        self.identity.env(pane, token)
     }
 
     pub(crate) fn signals(&self) -> &Signals {
@@ -314,7 +320,14 @@ impl Grant {
     }
 
     pub fn refresh(&mut self) -> io::Result<Option<&Lease>> {
-        match self.observer.check(true) {
+        let observer = &mut self.observer;
+        let ready = observer.check(true).and_then(|ready| {
+            if std::mem::replace(&mut observer.deferred, !ready) && ready {
+                observer.poll.start(observer.resume, Duration::ZERO, None)?;
+            }
+            Ok(ready)
+        });
+        match ready {
             Err(error) => {
                 self.observer.stream = Stream::Lost;
                 Err(error)
@@ -362,19 +375,44 @@ pub(crate) fn verify_session_lock(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+struct Identity {
+    socket: PathBuf,
+    pane: PaneId,
+    token: PaneToken,
+}
+
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Identity").finish_non_exhaustive()
+    }
+}
+
+impl Identity {
+    fn env(&self, pane: PaneId, token: &PaneToken) -> [Vec<u8>; 3] {
+        [
+            [
+                b"KO_SOCKET=".as_slice(),
+                self.socket.as_os_str().as_encoded_bytes(),
+            ]
+            .concat(),
+            format!("KO_PANE={pane}").into_bytes(),
+            format!("KO_PANE_TOKEN={token}").into_bytes(),
+        ]
+    }
+}
+
 fn identity(
     socket: Option<String>,
     pane: Option<String>,
     token: Option<String>,
-) -> io::Result<(PaneId, Vec<Vec<u8>>)> {
+) -> io::Result<Identity> {
     let invalid = io::ErrorKind::InvalidInput;
-    let socket = socket.ok_or(invalid)?;
-    let path = Path::new(&socket);
-    if !path.is_absolute()
-        || ko_wire::local::socket_path(path.parent().ok_or(invalid)?)
+    let socket = PathBuf::from(socket.ok_or(invalid)?);
+    if !socket.is_absolute()
+        || ko_wire::local::socket_path(socket.parent().ok_or(invalid)?)
             .map_err(|_| invalid)?
             .as_os_str()
-            != path.as_os_str()
+            != socket.as_os_str()
     {
         return Err(invalid.into());
     }
@@ -383,14 +421,11 @@ fn identity(
         .parse::<PaneId>()
         .map_err(|_| invalid)?;
     let token = PaneToken::try_from(token.ok_or(invalid)?).map_err(|_| invalid)?;
-    Ok((
+    Ok(Identity {
+        socket,
         pane,
-        vec![
-            format!("KO_SOCKET={socket}").into_bytes(),
-            format!("KO_PANE={pane}").into_bytes(),
-            format!("KO_PANE_TOKEN={token}").into_bytes(),
-        ],
-    ))
+        token,
+    })
 }
 
 fn require_foreground(input: bool, output: bool) -> io::Result<()> {
@@ -420,7 +455,7 @@ pub fn admit(
     let gate = programs.gate.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     let cwd = File::open(".")?;
     let root = fs::canonicalize(".")?;
-    let (owner, env) = identity(
+    let identity = identity(
         std::env::var("KO_SOCKET").ok(),
         std::env::var("KO_PANE").ok(),
         std::env::var("KO_PANE_TOKEN").ok(),
@@ -439,12 +474,12 @@ pub fn admit(
         programs.ko,
         &["api", "--stream", "/client"],
         &[(input.as_fd(), 0), (output.as_fd(), 1)],
-        Env::Only(&env),
+        Env::Only(&identity.env(identity.pane, &identity.token)),
         None,
     )?));
     drop(input);
     drop(output);
-    let mut observer = Observer::new(child, read, signals, owner);
+    let mut observer = Observer::new(child, read, signals, identity.pane);
     let admission = (|| {
         let request = ClientRequest::Hello(Hello {
             program: ClientProgram::Ko,
@@ -506,7 +541,7 @@ pub fn admit(
         }
         Ok(approval.map(|approval| (approval, held)))
     })();
-    observer.finish(admission, env)
+    observer.finish(admission, identity)
 }
 
 #[derive(Debug)]
@@ -717,9 +752,9 @@ pub(crate) mod tests {
             }
         }
         let [socket, pane, token] = valid.map(|s| s.map(str::to_owned));
-        let (pane, env) = identity(socket, pane, token).unwrap();
-        assert_eq!(pane, PaneId::new(1));
-        assert_eq!(env.len(), 3);
+        let identity = identity(socket, pane, token).unwrap();
+        assert_eq!(identity.pane, PaneId::new(1));
+        assert_eq!(identity.socket, Path::new("/tmp/test/socket"));
     }
 
     #[test]
@@ -750,6 +785,35 @@ pub(crate) mod tests {
 
     pub(crate) fn grant_fixture(root: &Path) -> (Grant, PipeWriter, PipeWriter) {
         let (observer, keep, output) = fixture();
+        let session = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(root.join("session.lock"))
+            .unwrap();
+        session.try_lock().unwrap();
+        (fixture_grant(root, observer, session), keep, output)
+    }
+
+    pub(crate) fn tools_fixture(root: &Path) -> (Grant, PipeWriter, PipeWriter, PathBuf) {
+        let instance = Instance::mint().unwrap();
+        let welcome = WELCOME.replace(
+            "\"instance\":\"0123456789abcdef0123456789abcdef\"",
+            &format!("\"instance\":\"{instance}\""),
+        );
+        let (observer, keep, output) = fixture_with_welcome(&welcome);
+        let Stream::Live(lease) = &observer.stream else {
+            unreachable!()
+        };
+        let dir = PathBuf::from(format!("/tmp/koapp-{}", ko_sys::sock::uid()));
+        let path = dir.join(format!("{}-{}.lock", lease.instance(), lease.session()));
+        let session = lock(&dir, lease).unwrap();
+        (fixture_grant(root, observer, session), keep, output, path)
+    }
+
+    fn fixture_grant(root: &Path, observer: Observer, session: File) -> Grant {
         let directory = File::open(root).unwrap();
         let meta = directory.metadata().unwrap();
         let approval = Approval {
@@ -763,29 +827,52 @@ pub(crate) mod tests {
             },
             external: None,
         };
-        let (_, env) = identity(
+        observer
+            .finish(Ok(Some((approval, session))), test_identity())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn test_identity() -> Identity {
+        identity(
             Some("/tmp/fake-ko/socket".into()),
             Some("pane_1".into()),
             Some("0123456789abcdef0123456789abcdef".into()),
         )
-        .unwrap();
-        let session = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(root.join("session.lock"))
-            .unwrap();
-        session.try_lock().unwrap();
-        let grant = observer
-            .finish(Ok(Some((approval, session))), env)
-            .unwrap()
-            .unwrap();
-        (grant, keep, output)
+        .unwrap()
+    }
+
+    #[test]
+    fn pane_proof_keeps_the_granted_socket_and_replaces_the_identity() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root =
+            std::env::temp_dir().join(format!("ko-proof-{}", ko_sys::entropy::hex(8).unwrap()));
+        fs::create_dir(&root).unwrap();
+        let (grant, _keep, _output) = grant_fixture(&root);
+        let token = PaneToken::try_from("fedcba9876543210fedcba9876543210".to_owned()).unwrap();
+        let env = grant.proof_env(PaneId::new(9), &token);
+        assert_eq!(
+            env,
+            [
+                b"KO_SOCKET=/tmp/fake-ko/socket".to_vec(),
+                b"KO_PANE=pane_9".to_vec(),
+                format!("KO_PANE_TOKEN={token}").into_bytes()
+            ]
+        );
+        assert_eq!(grant.env()[1], b"KO_PANE=pane_1");
+        assert_eq!(
+            grant.env()[2],
+            b"KO_PANE_TOKEN=0123456789abcdef0123456789abcdef"
+        );
+        grant.stop().unwrap();
+        fs::remove_dir_all(&root).unwrap();
     }
 
     fn fixture() -> (Observer, PipeWriter, PipeWriter) {
+        fixture_with_welcome(WELCOME)
+    }
+
+    fn fixture_with_welcome(welcome: &str) -> (Observer, PipeWriter, PipeWriter) {
         let signals = Signals::install(&[Signal::Child]).unwrap();
         let (input, keep) = io::pipe().unwrap();
         let (read, mut output) = io::pipe().unwrap();
@@ -801,7 +888,7 @@ pub(crate) mod tests {
         ));
         fd::set_nonblocking(read.as_fd()).unwrap();
         let mut observer = Observer::new(child, read, signals, PaneId::new(1));
-        write!(output, "{WELCOME}").unwrap();
+        write!(output, "{welcome}").unwrap();
         assert!(!observer.check(false).unwrap());
         writeln!(output, "\n{LAYOUT}").unwrap();
         assert!(observer.check(false).unwrap());
@@ -840,7 +927,7 @@ pub(crate) mod tests {
         assert_eq!(pid.try_wait().unwrap(), Waited::NoChild);
         let grant = observer.finish(
             outcome.map(|approval| approval.map(|a| (a, held))),
-            Vec::new(),
+            test_identity(),
         );
         if !matches!(grant, Ok(Some(_))) {
             assert_eq!(observer_pid.try_wait().unwrap(), Waited::NoChild);

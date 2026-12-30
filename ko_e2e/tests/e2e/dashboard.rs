@@ -1,7 +1,10 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
@@ -448,6 +451,274 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
             .iter()
             .any(|row| row["id"] == retained || row["parent"] == next_owner)
     );
+}
+
+#[test]
+fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
+    let node = which("node").expect("dashboard needs Node 24 or later");
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        ko().parent().unwrap().display(),
+        node.canonicalize().unwrap().parent().unwrap().display()
+    );
+    let s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
+    let instance = instance(&s);
+    let project = s.scratch.join("project");
+    let apps = project.join(".koapp/apps");
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(
+        apps.join("notes.ts"),
+        "document.body.textContent = 'notes';",
+    )
+    .unwrap();
+    let wrapper = s.scratch.join("ko");
+    let blocked = s.scratch.join("post-blocked");
+    let release = crate::runtime::fifo(&s.scratch, "release-post");
+    fs::write(&wrapper, format!(
+        "#!/bin/sh\nif [ \"$#\" -eq 6 ] && [ \"$*\" = 'api -X POST --input - /panes' ]; then\n  : > {}\n  IFS= read -r release < {} || exit 1\n  [ \"$release\" = go ] || exit 1\nfi\nexec {} \"$@\"\n",
+        quote(text_of(&blocked)), quote(text_of(&release)), quote(text_of(&ko().canonicalize().unwrap()))
+    )).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let made = dashboard_pane(
+        &s,
+        &project,
+        None,
+        vec![
+            checkout.join("build/koapp/bin/koapp-broker"),
+            wrapper,
+            node.canonicalize().unwrap(),
+            gate().canonicalize().unwrap(),
+            checkout.join("webview/app/dashboard-host.ts"),
+        ],
+    );
+    let owner = made["pane"].as_str().unwrap();
+    let session = &made["session"];
+    let lock = session_lock(&instance, session);
+    let socket = lock.with_extension("sock");
+    let mut client = s.ws("/client");
+    client.send(&json!({
+        "type":"hello","program":"ko","device":"dashboard-tools","remote":false,"webview":"inspect",
+        "focused":false,"sizing":{"type":"disabled"}
+    }));
+    let welcome = client.welcome();
+    let headers = s.client_headers(welcome["client"].as_str().unwrap());
+    let enter = || {
+        s.screen_has(owner, "[o] Once");
+        assert!(!socket.exists());
+        s.text(owner, "o\n");
+        s.wait_row(owner, "dashboard serve stream", |row| {
+            row["surface"]["webview"]["serving"] == true
+        });
+        assert!(socket.exists());
+    };
+    let peer = |label: &str| {
+        let file = s.scratch.join(label);
+        let script = format!(
+            r#"umask 077; printf '%s' "$KO_PANE_TOKEN" > {}; printf 'PEER-READY\n'; exec cat"#,
+            quote(text_of(&file))
+        );
+        let made = crate::panes::post(
+            &s,
+            None,
+            "/panes",
+            &json!({"session":session,"command":{"type":"argv","argv":["/bin/sh","-c",script]}}),
+        );
+        s.screen_has(made["pane"].as_str().unwrap(), "PEER-READY");
+        let token = fs::read_to_string(&file).unwrap();
+        fs::remove_file(file).unwrap();
+        (made, token)
+    };
+    let (a_pane, a_token) = peer("peer-a");
+    let (b_pane, b_token) = peer("peer-b");
+    enter();
+    let connect = || {
+        let stream = UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        BufReader::new(stream)
+    };
+    let call = |peer: &mut BufReader<UnixStream>, request: Value| -> Value {
+        let kind = request["type"].as_str().unwrap();
+        writeln!(peer.get_mut(), "{request}")
+            .unwrap_or_else(|error| panic!("send {kind}: {error}"));
+        let mut line = String::new();
+        assert_ne!(peer.read_line(&mut line).unwrap(), 0, "read {kind}");
+        serde_json::from_str(&line).unwrap()
+    };
+    let hello = |pane: &Value, token: &str| json!({"type":"hello","version":1,"instance": instance,"session":session,"pane":pane["pane"],"token":token});
+    let mut a = connect();
+    let first = call(&mut a, hello(&a_pane, &a_token));
+    assert_eq!(first["type"], "welcome");
+    let database = &first["database"];
+    let mut pinned = hello(&b_pane, &b_token);
+    pinned["database"] = database.clone();
+    let mut b = connect();
+    let second = call(&mut b, pinned.clone());
+    assert_eq!(second["database"], *database);
+    assert_ne!(first["connection"], second["connection"]);
+    for (field, value, kind) in [
+        ("pane", json!(owner), "credential"),
+        ("token", json!("0".repeat(32)), "credential"),
+        ("session", json!("session_18446744073709551615"), "refused"),
+        (
+            "database",
+            json!("01234567-89ab-4cde-8fab-0123456789ab"),
+            "refused",
+        ),
+    ] {
+        let mut wrong = pinned.clone();
+        wrong[field] = value;
+        let reply = call(&mut connect(), wrong);
+        assert_eq!(reply["type"], "refused");
+        assert_eq!(reply["kind"], kind);
+    }
+    let denied = call(
+        &mut connect(),
+        json!({"type":"host_hello","version":1,"grant":"0".repeat(64)}),
+    );
+    assert_eq!(denied["kind"], "credential");
+    let secret = "1".repeat(64);
+    let enrolled = call(
+        &mut a,
+        json!({"type":"enroll","id":1,"name":"notes","secret":secret,"description":"Details"}),
+    );
+    assert_eq!(enrolled["type"], "enrolled");
+    let service = &enrolled["service"];
+    let mut other = connect();
+    assert_eq!(call(&mut other, pinned.clone())["type"], "welcome");
+    let conflict = call(
+        &mut other,
+        json!({"type":"enroll","id":1,"name":"notes","secret":"2".repeat(64)}),
+    );
+    assert_eq!(conflict["kind"], "conflict");
+    assert_eq!(other.read_line(&mut String::new()).unwrap(), 0);
+    let mut other = connect();
+    assert_eq!(call(&mut other, pinned.clone())["type"], "welcome");
+    let bad = call(
+        &mut other,
+        json!({"type":"auth","id":1,"credential":{"service":service,"secret":"2".repeat(64)}}),
+    );
+    assert_eq!(bad["kind"], "credential");
+    let auth = |id| json!({"type":"auth","id":id,"credential":{"service":service,"secret":secret}});
+    assert_eq!(call(&mut a, auth(2))["service"], *service);
+    let list = |peer: &mut BufReader<UnixStream>, id| {
+        call(peer, json!({"type":"list_services","id":id}))["rows"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let rows = list(&mut a, 3);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["ready"], false);
+    assert_eq!(rows[0]["title"], "notes");
+    assert_eq!(
+        call(&mut a, json!({"type":"ready","id":4}))["type"],
+        "ready"
+    );
+    let mut update = auth(1);
+    update["title"] = json!("Notebook");
+    assert_eq!(call(&mut b, update)["service"], *service);
+    let rows = list(&mut b, 2);
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row["id"], service["id"]);
+        assert_eq!(row["title"], "Notebook");
+        assert_eq!(row["description"], "Details");
+        assert_eq!(row["ready"], row["connection"] == first["connection"]);
+    }
+    s.edit(|layout| {
+        let sessions = layout["sessions"].as_array_mut().unwrap();
+        let windows = sessions[0]["windows"].as_array_mut().unwrap();
+        let index = windows
+            .iter()
+            .position(|window| window["id"] == a_pane["window"])
+            .unwrap();
+        let window = windows.remove(index);
+        sessions.push(json!({"name":"moved peer","windows":[window]}));
+    });
+    s.edit(|layout| {
+        let sessions = layout["sessions"].as_array_mut().unwrap();
+        let mut other = sessions.pop().unwrap();
+        let window = other["windows"].as_array_mut().unwrap().pop().unwrap();
+        sessions[0]["windows"].as_array_mut().unwrap().push(window);
+    });
+    assert_eq!(a.read_line(&mut String::new()).unwrap(), 0);
+    let rows = list(&mut b, 3);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["connection"], second["connection"]);
+    assert_eq!(
+        call(&mut connect(), hello(&a_pane, &a_token))["type"],
+        "welcome"
+    );
+
+    let (status, html) = s.exchange("GET", &format!("/panes/{owner}/webview/"), &headers, b"");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(html).unwrap();
+    let build = html
+        .split_once("const __APP_BUILD__ = \"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    let mut rpc_headers = headers.clone();
+    rpc_headers.push(("X-App-Build".into(), build.into()));
+    rpc_headers.push(("Content-Type".into(), "application/json".into()));
+    let rpc = |name, body: &[u8]| {
+        s.send_request(
+            "POST",
+            &format!("/panes/{owner}/webview/@rpc/{name}"),
+            &rpc_headers,
+            body,
+        )
+    };
+    let mut opening = rpc("dashboard/open", br#"["notes.ts"]"#);
+    poll("dashboard launch reached its POST gate", || {
+        blocked.is_file()
+    });
+    let (fresh_pane, fresh_token) = peer("peer-during-post");
+    let mut fresh = connect();
+    let reply = call(&mut fresh, hello(&fresh_pane, &fresh_token));
+    assert_eq!(reply["type"], "welcome");
+    assert_eq!(reply["database"], *database);
+    let mut update = auth(1);
+    update["title"] = json!("During launch");
+    assert_eq!(call(&mut fresh, update)["service"], *service);
+    let rows = list(&mut b, 4);
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["id"], service["id"]);
+        assert_eq!(row["title"], "During launch");
+    }
+    crate::runtime::release(&s.scratch, &release, "go");
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 204);
+    let mut stopping = rpc("@stop-build", b"");
+    assert_eq!(s.read_head(&mut stopping, &mut Vec::new()).status, 204);
+    s.screen_has(owner, "DASHBOARD-DONE-1=0");
+    assert!(!socket.exists());
+    assert_eq!(b.read_line(&mut String::new()).unwrap(), 0);
+    assert_eq!(fresh.read_line(&mut String::new()).unwrap(), 0);
+    s.text(owner, "again\n");
+    enter();
+    let mut restarted = connect();
+    assert_eq!(call(&mut restarted, pinned)["database"], *database);
+    assert_eq!(call(&mut restarted, auth(1))["service"], *service);
+    assert_eq!(list(&mut restarted, 2)[0]["title"], "During launch");
+    s.delete(&format!("/panes/{owner}")).ok();
+    assert_eq!(restarted.read_line(&mut String::new()).unwrap(), 0);
+    poll("dashboard tools socket removed after owner loss", || {
+        !socket.exists()
+    });
+    drop(client);
+    poll("dashboard session lock released", || {
+        fs::File::open(&lock).unwrap().try_lock().is_ok()
+    });
+    fs::remove_file(lock).unwrap();
 }
 
 #[test]

@@ -997,9 +997,9 @@ It does not stop pages that the server has already created.
 The supervisor runs a second copy of its executable in a separate OS
 session for blocking storage work. It does not give that process the
 terminal, the pane credentials or the host's socket. The supervisor
-keeps the grant and sends only `Grant::project` over a private Unix
-socket on descriptor 3. The target record alone is not proof of
-approval. A client must never supply it. The child checks the user
+keeps the grant. It sends `Grant::project` in the open request over
+a private Unix socket on descriptor 3. The target record alone is not
+proof of approval. A client must never supply it. The child checks the user
 of its peer. This check does not authenticate the supervisor against
 another process of the same user.
 
@@ -1014,9 +1014,10 @@ take the session while storage runs.
 `ko_app_broker/src/storage/worker.rs` defines the private exchange.
 The supervisor checks the lease before it requests the database.
 The child checks the project and opens the database before it returns
-the database identity. The supervisor checks this reply and the lease
-before it starts the host. A missing reply, a malformed record or a
-lost lease stops the start. The supervisor watches the storage
+the database identity. The supervisor checks this reply and the lease,
+then binds the tools listener before it starts the dashboard host.
+A missing reply, a malformed record or a lost lease stops the start.
+The supervisor watches the storage
 connection while the host runs, including while it waits for an API
 command. An unexpected message or loss of the child ends the dashboard.
 
@@ -1033,9 +1034,21 @@ another request. The child checks for early input even while it waits
 for space to write a reply. A lost reply does not mean that the write
 failed. The child never retries the operation.
 
-On shutdown the supervisor stops the host first. It finishes storage
-cleanup before it stops the grant. The child closes the database before
-it confirms the close. A normal stop requires this confirmation, the
+The supervisor checks the project and the peer's ticket before it
+sends a catalog request. The final line feed lets the worker act. If
+the ticket expires before the first byte, the supervisor can cancel
+the request. If the ticket expires after a partial write, the supervisor
+must close that connection without sending the line feed. It cannot
+start a new request on a stream that contains part of an old one.
+After a complete write it must read the result, even if the peer left.
+The worker has ten seconds to complete the exchange. A missing or
+incorrect reply stops the dashboard, not only the peer.
+
+On shutdown the supervisor closes the tools listener and connections,
+stops the proof commands and the dashboard host, and finishes storage
+cleanup before it stops the grant. It must not send a close request
+while it still expects a catalog reply. The child closes the database
+before it confirms the close. A normal stop requires this confirmation, the
 end of the stream and a successful child exit. Loss of the supervisor
 also closes the child's socket, so the child can close the database
 without a request. The idle connection has no time limit. Startup,
@@ -1104,9 +1117,11 @@ shutdown it removes only the socket that it bound. The supervisor must
 call `Tools::stop` with the same grant on every exit path, before it
 releases the lock.
 
-The supervisor owns the poll and the observer. It must drain the
-observer before it dispatches work, applies a result or lets a peer
-write a reply. A partial observer record defers work. Observer loss
+The supervisor uses one poll for the observer, the dashboard host,
+the listener and its peers, the proof commands and the storage child.
+It services them even while it waits for an app launch. It must drain
+the observer before it dispatches work, applies a result or writes a
+reply to a peer. A partial observer record defers work. Observer loss
 stops the broker. The transport checks the original instance and
 session and each pane's membership marker. A pane that leaves and
 returns loses its old connections even if both changes arrive on the
@@ -1119,7 +1134,10 @@ There are two ways to get a welcome:
   asks the supervisor for proof. The supervisor must run the installed
   `ko api /version` with the broker's socket and the peer's pane ID
   and token. It must check the exit status and the instance in the
-  reply. The peer cannot select a server or fall back to user access.
+  reply. A proof needs the complete response, end of stream and a
+  successful exit within five seconds. A failed proof denies only
+  that connection. The peer cannot select a server or fall back to
+  user access.
 - The service host uses a separate random grant. It has no pane token.
   The grant belongs to one run of the host. A restart revokes the old
   grant and closes the old host's connections.
@@ -1138,8 +1156,9 @@ to all its live rows. Enrollment creates no live row. Authentication
 adds one row with `ready` false. A list sorts the rows by
 service name, connection time and connection ID.
 
-Take at most four proofs and one catalog call at a time. Cancel work
-that was taken but never sent. For work that was sent, return every
+Take at most four proofs and one catalog call at a time. Stop a proof
+command if its peer loses access. Cancel work that was taken but never
+sent. For work that was sent, return every
 ticket to its completion method, even if the peer left. Otherwise the
 transport cannot release the slot. A storage error outside the catalog's
 rejection types must stop the broker.
