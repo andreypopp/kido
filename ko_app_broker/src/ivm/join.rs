@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use super::{Batch, Error, accumulate, narrow, next_count, set_count};
 
-type Index<K, R, W = i64> = BTreeMap<K, BTreeMap<R, W>>;
+pub(super) type Index<K, R, W = i64> = BTreeMap<K, BTreeMap<R, W>>;
 
 #[derive(Debug)]
-struct Change {
-    weight: i64,
-    next: i64,
+pub(super) struct Change {
+    pub(super) weight: i64,
+    pub(super) next: i64,
 }
 
 #[derive(Debug)]
@@ -51,7 +51,10 @@ fn stage<'a, K: Ord, R: Ord>(
     Ok(updates)
 }
 
-fn apply<K: Ord + Clone, R: Ord + Clone>(index: &mut Index<K, R>, updates: Index<&K, &R, Change>) {
+pub(super) fn apply<K: Ord + Clone, R: Ord + Clone>(
+    index: &mut Index<K, R>,
+    updates: Index<&K, &R, Change>,
+) {
     for (key, rows) in updates {
         let bucket = index.entry(key.clone()).or_default();
         for (row, change) in rows {
@@ -196,7 +199,7 @@ impl<K: Ord + Clone, L: Ord + Clone, R: Ord + Clone> Join<K, L, R> {
     }
 }
 
-fn next_left<'a, 'b, L: Ord>(
+pub(super) fn next_left<'a, 'b, L: Ord>(
     old: Option<&'a BTreeMap<L, i64>>,
     updates: Option<&'b BTreeMap<&'a L, Change>>,
 ) -> impl Iterator<Item = (&'a L, i64)> + use<'a, 'b, L> {

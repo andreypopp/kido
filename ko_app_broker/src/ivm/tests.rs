@@ -1,4 +1,84 @@
+use rusqlite::{Connection, params_from_iter};
+
 use super::*;
+
+pub(super) struct Rng(pub(super) u64);
+
+impl Rng {
+    pub(super) fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0.wrapping_shr(33).checked_rem(limit).unwrap()
+    }
+
+    /// `None` or a value below `values`.
+    pub(super) fn nullable(&mut self, values: u64) -> Option<i64> {
+        i64::try_from(self.below(values.checked_add(1).unwrap()))
+            .unwrap()
+            .checked_sub(1)
+            .filter(|value| *value >= 0)
+    }
+}
+
+/// Random inserts, deletes and updates of a bag of at most `limit` rows.
+pub(super) fn mutate<R: Clone>(
+    rng: &mut Rng,
+    rows: &mut Vec<R>,
+    limit: usize,
+    mut row: impl FnMut(&mut Rng) -> R,
+) {
+    for _ in 0..rng.below(4) {
+        let kind = rng.below(4);
+        if !rows.is_empty() && (kind == 0 || rows.len() >= limit) {
+            let at = rng.below(rows.len() as u64);
+            rows.swap_remove(usize::try_from(at).unwrap());
+        } else if !rows.is_empty() && kind == 1 {
+            let at = rng.below(rows.len() as u64);
+            *rows.get_mut(usize::try_from(at).unwrap()).unwrap() = row(rng);
+        } else if rows.len() < limit {
+            let next = match rows.first() {
+                Some(first) if kind == 2 => first.clone(),
+                _ => row(rng),
+            };
+            rows.push(next);
+        }
+    }
+}
+
+pub(super) fn fill<const N: usize>(db: &Connection, table: &str, rows: &[[Option<i64>; N]]) {
+    db.execute(&format!("DELETE FROM {table}"), []).unwrap();
+    let places = ["?"; N].join(",");
+    let mut insert = db
+        .prepare(&format!("INSERT INTO {table} VALUES ({places})"))
+        .unwrap();
+    for row in rows {
+        insert.execute(params_from_iter(row)).unwrap();
+    }
+}
+
+pub(super) fn select<const N: usize>(db: &Connection, sql: &str) -> Vec<[Option<i64>; N]> {
+    let mut query = db.prepare(sql).unwrap();
+    let mut rows: Vec<_> = query
+        .query_map([], |row| {
+            Ok(std::array::from_fn(|column| row.get(column).unwrap()))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+pub(super) fn copies<R: Ord + Clone>(batch: &Batch<R>) -> Vec<R> {
+    batch
+        .iter()
+        .flat_map(|(row, weight)| {
+            std::iter::repeat_n(row.clone(), usize::try_from(weight).unwrap())
+        })
+        .collect()
+}
 
 pub(super) fn batch<R: Ord>(rows: impl IntoIterator<Item = (R, i64)>) -> Batch<R> {
     let mut batch = Batch::new();

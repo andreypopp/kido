@@ -143,3 +143,69 @@ entries, it starts again with a lookup. This bounds the work for gaps
 between changed rows. Retractions keep the old output keys. Each new
 insertion gets a fresh key, including a replacement at a different
 position.
+
+## Subqueries, set operations and averages
+
+`SemiJoin` maintains `x IN (SELECT ...)` and `EXISTS` with an equality
+correlation. `Anti` gives `NOT EXISTS`. The operator indexes the left
+rows by key and counts the right rows of each key. Only a change between
+zero and more than zero right rows affects the other rows of a key. An
+additional match does no work on the left rows. When a key becomes
+visible, insert its new left rows. When it becomes hidden, retract its
+old left rows. This rule includes changes to both sides in one step.
+
+A key of `None` represents a null in an equality comparison. It matches
+nothing, not another null. A semi-join drops such a left row and an
+anti-join keeps it. For a key of more than one column, use `None` if any
+of the columns is null. For `IS`, use a key that contains the null as a
+value.
+
+`NOT IN` is not an anti-join on its value. The rules here apply to a
+single value on the left. Use SQLite for a `NOT IN` with a row of more
+than one value. If the subquery has no rows,
+the test is true, even for a null on the left. Otherwise, a null on
+either side makes the test unknown when there is no match. Compose three
+anti-joins to get this result in a `WHERE` clause. Use the correlation
+key, or one constant key if the subquery has no correlation:
+
+1. Test the left rows with a null value against all subquery rows, by
+   correlation key only.
+2. Test the other left rows against the subquery rows with a null value,
+   by correlation key only.
+3. Test the output of step 2 against the subquery rows with a value, by
+   correlation key and value.
+
+Add the outputs of steps 1 and 3. A left row occurs in only one of them.
+This composition keeps rows for which `NOT IN` is true. It does not tell
+false from unknown, so do not use it for the value of the expression in
+a select list. A correlation that is not an equality needs another plan.
+
+`SemiJoin::step_bounded` charges one unit for each left row that it
+contributes, including rows whose changes cancel. One subquery row can
+affect all left rows of its key. If the budget runs out, the step changes
+no state. Discard the query and use SQLite, as for a join. The limit does
+not bound the input batches, the indexes or their bytes.
+
+`Batch::union_all` adds the weights of two batches. `SetOperation` gives
+`UNION`, `INTERSECT` and `EXCEPT`. It counts the copies of a row on each
+side and emits the row at most once. In a set operation, two nulls are
+equal, unlike in a join key. The two inputs must have the same columns.
+The caller must supply rows whose Rust equality is the equality that
+SQLite uses for the operation. SQLite evaluates a sequence of set
+operations from left to right, so connect the operators in that order.
+
+An aggregate with `DISTINCT` counts the copies of each value in a group.
+Only the first copy and the last copy change the aggregate. Remove the
+nulls first, because `Totals::count` includes them. Then `Distinct` on
+the group and value, followed by `Group`, gives this result. Count all
+rows of the group separately: a group with only nulls still exists, with
+a count of zero and a null sum and average. A plan with
+more than one aggregate per group can count the values in its own state
+instead. `DISTINCT` does not change `MIN` or `MAX`.
+
+For `AVG`, retain the exact integer sum and the count of values that are
+not null. `Totals::count` is that count only if the input has no nulls.
+Call `average` only for output. It divides as SQLite does when
+all inputs are integers and their sum fits a signed 64-bit integer. Do
+not store the quotient or compute a new average from an old one. If the
+sum does not fit, use SQLite, which continues with an approximation.

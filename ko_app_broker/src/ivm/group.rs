@@ -8,6 +8,11 @@ pub struct Totals {
     pub sum: Option<i64>,
 }
 
+/// SQLite's `AVG` of integers whose sum fits `i64`.
+pub fn average(sum: i64, values: i64) -> Option<f64> {
+    (values > 0).then(|| sum as f64 / values as f64)
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct Accumulator {
     nulls: i128,
@@ -124,8 +129,131 @@ impl<K: Ord + Clone> Group<K> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use rusqlite::Connection;
+
     use super::*;
-    use crate::ivm::tests::{batch, changes};
+    use crate::ivm::Distinct;
+    use crate::ivm::tests::{Rng, batch, changes, fill, mutate};
+
+    type Row = [Option<i64>; 2];
+
+    fn random_row(rng: &mut Rng) -> Row {
+        let group = rng.nullable(3);
+        let value = rng.nullable(4).map(|value| {
+            // Some sums are above 2^53, where f64 is not exact.
+            if rng.below(3) == 0 {
+                value.checked_add((1 << 53) + 1).unwrap()
+            } else {
+                value
+            }
+        });
+        [group, value]
+    }
+
+    /// Group, rows, non-NULL values, their sum, and the bits of their average.
+    type Averages = Vec<(Option<i64>, i64, i64, Option<i64>, Option<u64>)>;
+
+    fn oracle(db: &Connection, distinct: &str) -> Averages {
+        let sql = format!(
+            "SELECT g, COUNT(*), COUNT({distinct} v), SUM({distinct} v), AVG({distinct} v) \
+             FROM t GROUP BY g ORDER BY g"
+        );
+        let mut query = db.prepare(&sql).unwrap();
+        query
+            .query_map([], |row| {
+                let average: Option<f64> = row.get(4)?;
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    average.map(f64::to_bits),
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn totals(
+        rows: &Batch<(Option<i64>, Totals)>,
+        values: &Batch<(Option<i64>, Totals)>,
+    ) -> Averages {
+        let values: BTreeMap<_, _> = values.iter().map(|(&pair, _)| pair).collect();
+        rows.iter()
+            .map(|(&(group, rows), weight)| {
+                assert_eq!(weight, 1);
+                let values = values.get(&group);
+                let count = values.map_or(0, |totals| totals.count);
+                let sum = values.and_then(|totals| totals.sum);
+                let average = sum.and_then(|sum| average(sum, count));
+                (group, rows.count, count, sum, average.map(f64::to_bits))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn distinct_aggregates_and_averages_match_sqlite() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t(g INTEGER, v INTEGER)")
+            .unwrap();
+        let mut rng = Rng(3);
+        let mut rows = Vec::new();
+        let mut distinct = Distinct::new();
+        let mut row_groups = Group::new();
+        let mut unique_groups = Group::new();
+        let mut groups = Group::new();
+        let mut counted = Batch::new();
+        let mut plain = Batch::new();
+        let mut unique = Batch::new();
+        let (mut only_null, mut mixed) = (false, false);
+        for _ in 0..600 {
+            let previous = rows.clone();
+            mutate(&mut rng, &mut rows, 10, random_row);
+            fill(&db, "t", &rows);
+            let all = changes(&previous, &rows);
+            let every = all
+                .filter_map(|&[group, _]| Ok(Some((group, None))))
+                .unwrap();
+            counted = counted
+                .union_all(&row_groups.step(&every).unwrap())
+                .unwrap();
+            let delta = all
+                .filter_map(|&[group, value]| Ok(value.map(|value| (group, value))))
+                .unwrap();
+            let amounts = |&(group, value): &(Option<i64>, i64)| Ok(Some((group, Some(value))));
+            let output = groups.step(&delta.filter_map(amounts).unwrap()).unwrap();
+            plain = plain.union_all(&output).unwrap();
+            let first = distinct.step(&delta).unwrap();
+            let output = unique_groups
+                .step(&first.filter_map(amounts).unwrap())
+                .unwrap();
+            unique = unique.union_all(&output).unwrap();
+            let expected = oracle(&db, "");
+            only_null |= expected.iter().any(|&(_, _, values, ..)| values == 0);
+            mixed |= expected
+                .iter()
+                .any(|&(_, rows, values, ..)| values > 0 && values < rows);
+            assert_eq!(totals(&counted, &plain), expected);
+            assert_eq!(totals(&counted, &unique), oracle(&db, "DISTINCT"));
+        }
+        assert!(only_null && mixed);
+    }
+
+    #[test]
+    fn average_of_no_values_and_of_negative_sums() {
+        let db = Connection::open_in_memory().unwrap();
+        let sql = "SELECT AVG(column1) FROM (VALUES (-9007199254740993), (-4), (-4))";
+        let expected: f64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(
+            average(-9_007_199_254_741_001, 3).map(f64::to_bits),
+            Some(expected.to_bits())
+        );
+        assert_eq!(average(0, 0), None);
+        assert_eq!(average(1, -1), None);
+    }
 
     #[test]
     fn global_totals_and_null_groups() {

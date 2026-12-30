@@ -9,10 +9,14 @@ pub(crate) use builder::with_sorted_batches;
 pub(crate) use builder::{BatchBuilder, BatchMode};
 mod join;
 mod ordered;
+mod semi;
+mod set;
 
-pub use group::{Group, Totals};
+pub use group::{Group, Totals, average};
 pub use join::Join;
 pub use ordered::Ordered;
+pub use semi::{SemiJoin, SemiKind};
+pub use set::{SetKind, SetOperation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -116,6 +120,14 @@ impl<R: Ord> Batch<R> {
             .flatten()
             .map(|(row, &weight)| (row, weight))
             .chain(sorted.iter().map(|(row, weight, _)| (row, *weight)))
+    }
+
+    pub fn union_all(&self, other: &Self) -> Result<Self, Error>
+    where
+        R: Clone,
+    {
+        let rows = self.iter().chain(other.iter());
+        Self::consolidate(rows.map(|(row, weight)| (row.clone(), weight)))
     }
 
     pub fn filter_map<T: Ord>(
