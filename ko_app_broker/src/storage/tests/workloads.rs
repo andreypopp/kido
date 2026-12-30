@@ -2,11 +2,17 @@ use std::{
     collections::{BTreeMap, btree_map::Entry},
     io::{self, Write},
     num::NonZeroU64,
+    time::Instant,
 };
+
+use ko_sys::clock::thread_cpu_time;
 
 use ko_wire::protocol::{
     decode, json,
-    tools::{EnrollmentSecret, Service, ServiceName, data::Outcome},
+    tools::{
+        EnrollmentSecret, Service, ServiceName,
+        data::{Outcome, Version},
+    },
 };
 use rusqlite::Transaction;
 use rusqlite::types::Value;
@@ -86,45 +92,148 @@ fn bind(statement: &Statement) -> sql::Statement {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct Time {
+    wall: Duration,
+    cpu: Duration,
+}
+
+impl Time {
+    fn add(self, other: Self) -> Self {
+        Self {
+            wall: self.wall.saturating_add(other.wall),
+            cpu: self.cpu.saturating_add(other.cpu),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Stamp {
+    wall: Instant,
+    cpu: Duration,
+}
+
+impl Stamp {
+    fn now() -> Self {
+        Self {
+            wall: Instant::now(),
+            cpu: thread_cpu_time(),
+        }
+    }
+
+    fn elapsed(self) -> Time {
+        Time {
+            wall: self.wall.elapsed(),
+            cpu: thread_cpu_time().saturating_sub(self.cpu),
+        }
+    }
+}
+
+fn timed<T>(run: impl FnOnce() -> T) -> (T, Time) {
+    let start = Stamp::now();
+    (run(), start.elapsed())
+}
+
+#[derive(Debug, Default)]
+struct WriteTiming {
+    total: Time,
+    checked_entry: Time,
+    checked_tail: Time,
+    sample: Time,
+    begin_capture: Time,
+    dml: Time,
+    finish_capture: Time,
+    stage: Time,
+}
+
+impl WriteTiming {
+    fn phases(&self) -> [(&'static str, Time); 9] {
+        let inside = self
+            .sample
+            .add(self.begin_capture)
+            .add(self.dml)
+            .add(self.finish_capture)
+            .add(self.checked_entry)
+            .add(self.checked_tail)
+            .add(self.stage);
+        let residual = Time {
+            wall: self.total.wall.saturating_sub(inside.wall),
+            cpu: self.total.cpu.saturating_sub(inside.cpu),
+        };
+        [
+            ("write", self.total),
+            ("checked_entry", self.checked_entry),
+            ("checked_tail", self.checked_tail),
+            ("sample", self.sample),
+            ("begin_capture", self.begin_capture),
+            ("dml", self.dml),
+            ("finish_capture", self.finish_capture),
+            ("stage", self.stage),
+            ("write_residual", residual),
+        ]
+    }
+}
+
 fn write_batch(
     db: &mut Database,
     mut registry: Option<&mut Registry>,
     end: End,
     statements: &[sql::Statement],
-) {
-    let mut reached_end = false;
-    let result = checked(db, |tx| {
-        if let Some(registry) = &mut registry {
-            registry.sample(tx)?;
-            sql::begin_capture(tx)?;
+) -> WriteTiming {
+    let mut times = WriteTiming::default();
+    (_, times.total) = timed(|| {
+        let mut tail_start = None;
+        let entry_start = Stamp::now();
+        let result = checked(db, |tx| {
+            times.checked_entry = entry_start.elapsed();
+            if let Some(registry) = &mut registry {
+                let (sample, time) = timed(|| registry.sample(tx));
+                times.sample = time;
+                sample?;
+                let (capture, time) = timed(|| sql::begin_capture(tx));
+                times.begin_capture = time;
+                capture?;
+            }
+            let (dml, time) = timed(|| {
+                for chunk in statements.chunks(32) {
+                    sql::execute_batch(tx, chunk)?;
+                }
+                Ok::<_, rusqlite::Error>(())
+            });
+            times.dml = time;
+            dml?;
+            let captured = if registry.is_some() {
+                let (capture, time) = timed(|| sql::finish_capture(tx));
+                times.finish_capture = time;
+                Some(capture?)
+            } else {
+                None
+            };
+            tail_start = Some(Stamp::now());
+            match end {
+                End::Commit => Ok(captured),
+                End::Rollback => Err(function_error("sales trace rollback")),
+            }
+        });
+        if let Some(start) = tail_start {
+            times.checked_tail = start.elapsed();
         }
-        for chunk in statements.chunks(32) {
-            sql::execute_batch(tx, chunk)?;
-        }
-        let captured = registry
-            .is_some()
-            .then(|| sql::finish_capture(tx))
-            .transpose()?;
-        reached_end = true;
         match end {
-            End::Commit => Ok(captured),
-            End::Rollback => Err(function_error("sales trace rollback")),
-        }
-    });
-    match end {
-        End::Commit => {
-            if let Some(changes) = result.unwrap() {
-                registry.unwrap().commit(changes);
+            End::Commit => {
+                if let Some(changes) = result.unwrap() {
+                    (_, times.stage) = timed(|| registry.unwrap().commit(changes));
+                }
+            }
+            End::Rollback => {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+                assert!(
+                    tail_start.is_some(),
+                    "the sales trace failed before the requested rollback"
+                );
             }
         }
-        End::Rollback => {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-            assert!(
-                reached_end,
-                "the sales trace failed before the requested rollback"
-            );
-        }
-    }
+    });
+    times
 }
 
 fn pull(tx: &Transaction<'_>, registry: &mut Registry, peer: Peer, consumer: &Consumer) -> Outcome {
@@ -140,6 +249,25 @@ fn pull(tx: &Transaction<'_>, registry: &mut Registry, peer: Peer, consumer: &Co
     }
 }
 
+fn typed_rows(rows: &Rows) -> Vec<Vec<sql::Scalar>> {
+    rows.iter()
+        .map(|row| row.iter().map(scalar).collect())
+        .collect()
+}
+
+fn authorized_rows(
+    tx: &Transaction<'_>,
+    query: &Statement,
+    columns: &[&str],
+) -> rusqlite::Result<Rows> {
+    let authorized = sql::execute(tx, &bind(query), sql::Mode::Watch)?;
+    let raw = read(tx, query)?;
+    assert_eq!(authorized.columns, columns, "{}", query.sql);
+    assert_eq!(authorized.rows, typed_rows(&raw), "{}", query.sql);
+    assert_eq!(authorized.row_count, raw.len());
+    Ok(raw)
+}
+
 fn verify_query(
     tx: &Transaction<'_>,
     query: &Statement,
@@ -148,21 +276,40 @@ fn verify_query(
     label: &str,
     consumer: &Consumer,
 ) -> rusqlite::Result<()> {
-    let authorized = sql::execute(tx, &bind(query), sql::Mode::Watch)?;
-    let raw = read(tx, query)?;
+    let raw = authorized_rows(tx, query, columns)?;
     assert_eq!(&raw, expected, "{label}: {}", query.sql);
-    assert_eq!(authorized.columns, columns, "{label}: {}", query.sql);
-    assert_eq!(
-        authorized.rows,
-        raw.iter()
-            .map(|row| row.iter().map(scalar).collect::<Vec<_>>())
-            .collect::<Vec<_>>(),
-        "{label}: {}",
-        query.sql
-    );
-    assert_eq!(authorized.row_count, raw.len());
     consumer.verify(columns, &raw, label);
     Ok(())
+}
+
+fn emit_delivery(
+    output: &mut Option<&mut io::StdoutLock<'_>>,
+    source: (&str, &str, u64),
+    query: &Statement,
+    columns: &[&str],
+    rows: &Rows,
+    previous: Option<Version>,
+    outcome: &Outcome,
+) {
+    if let Some(output) = output {
+        let (label, workload, subscriber) = source;
+        writeln!(
+            output,
+            "{}",
+            json(&(
+                "delivery",
+                label,
+                workload,
+                subscriber,
+                previous,
+                bind(query),
+                columns,
+                typed_rows(rows),
+                outcome
+            ))
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -205,12 +352,14 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
         write_batch(&mut db, Some(&mut registry), batch.end, &statements);
         checked(&mut db, |tx| {
             for (index, workload) in WORKLOADS.iter().enumerate() {
-                let peer = Peer::new(NonZeroU64::new((index as u64).saturating_add(1)).unwrap());
+                let subscriber = (index as u64).saturating_add(1);
+                let peer = Peer::new(NonZeroU64::new(subscriber).unwrap());
                 let mut verify = |query: Statement, minimum, columns: &[&str], rows: &Rows| {
-                    let (consumer, outcome) = match consumers.entry((query.sql, minimum)) {
+                    let (consumer, previous, outcome) = match consumers.entry((query.sql, minimum))
+                    {
                         Entry::Vacant(entry) => {
                             let reset = registry.watch(tx, peer, &service, bind(&query)).unwrap();
-                            (entry.insert(Consumer::new(reset.clone())), reset)
+                            (entry.insert(Consumer::new(reset.clone())), None, reset)
                         }
                         Entry::Occupied(entry) => {
                             let consumer = entry.into_mut();
@@ -222,30 +371,20 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
                                 outcome,
                                 Outcome::Patch { .. }
                             )));
+                            let previous = consumer.version;
                             consumer.deliver(outcome.clone()).unwrap();
-                            (consumer, outcome)
+                            (consumer, Some(previous), outcome)
                         }
                     };
-                    if let Some(output) = &mut output {
-                        let cells: Vec<_> = rows
-                            .iter()
-                            .map(|row| row.iter().map(scalar).collect::<Vec<_>>())
-                            .collect();
-                        writeln!(
-                            output,
-                            "{}",
-                            json(&(
-                                "delivery",
-                                batch.label,
-                                workload.name,
-                                bind(&query),
-                                columns,
-                                cells,
-                                outcome
-                            ))
-                        )
-                        .unwrap();
-                    }
+                    emit_delivery(
+                        &mut output,
+                        (batch.label, workload.name, subscriber),
+                        &query,
+                        columns,
+                        rows,
+                        previous,
+                        &outcome,
+                    );
                     assert_eq!(
                         registry.plan(peer, consumer.watch).unwrap(),
                         WatchPlan::Incremental,
@@ -278,11 +417,21 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
                 }
             }
             let workload = &WORKLOADS[0];
-            let peer = Peer::new(NonZeroU64::new(5).unwrap());
+            let subscriber = 5;
+            let peer = Peer::new(NonZeroU64::new(subscriber).unwrap());
             let query = Statement::new(workload.select, vec![]);
             let rows = expected.rows(workload.kind);
             if step == 0 {
                 let reset = registry.watch(tx, peer, &service, bind(&query)).unwrap();
+                emit_delivery(
+                    &mut output,
+                    (batch.label, workload.name, subscriber),
+                    &query,
+                    workload.columns,
+                    rows,
+                    None,
+                    &reset,
+                );
                 let consumer = Consumer::new(reset);
                 verify_query(tx, &query, workload.columns, rows, batch.label, &consumer)?;
                 lagging = Some(consumer);
@@ -296,6 +445,15 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
                     NonZeroU64::from(consumer.version).get().saturating_add(1)
                         < NonZeroU64::from(*version).get()
                 );
+                emit_delivery(
+                    &mut output,
+                    (batch.label, workload.name, subscriber),
+                    &query,
+                    workload.columns,
+                    rows,
+                    Some(consumer.version),
+                    &outcome,
+                );
                 consumer.deliver(outcome).unwrap();
                 verify_query(tx, &query, workload.columns, rows, batch.label, &consumer)?;
                 assert!(registry.unwatch(peer, consumer.watch));
@@ -305,6 +463,8 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
         .unwrap();
     }
     assert!(patches > 0);
-    assert_eq!(registry.stats().sqlite_queries, consumers.len() as u64);
+    let stats = registry.stats();
+    assert_eq!(stats.sqlite_queries, consumers.len() as u64);
+    assert!(stats.key_probes > 0);
     db.close().unwrap();
 }

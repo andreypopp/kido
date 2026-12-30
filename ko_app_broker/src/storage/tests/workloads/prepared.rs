@@ -1,7 +1,7 @@
 use rusqlite::{Connection, OpenFlags, StatementStatus, params_from_iter};
 
+use super::Project;
 use super::sales::{Rows, Statement};
-use super::{Database, Project, bind, checked, scalar, sql};
 
 #[derive(Debug)]
 pub(super) struct Follower(Connection);
@@ -33,19 +33,4 @@ impl Follower {
         tx.commit().unwrap();
         (rows, reprepares)
     }
-}
-
-pub(super) fn verify(db: &mut Database, query: &Statement, columns: &[&str], rows: &Rows) {
-    checked(db, |tx| {
-        let authorized = sql::execute(tx, &bind(query), sql::Mode::Watch)?;
-        let cells: Vec<_> = rows
-            .iter()
-            .map(|row| row.iter().map(scalar).collect::<Vec<_>>())
-            .collect();
-        assert_eq!(authorized.columns, columns, "{}", query.sql);
-        assert_eq!(authorized.rows, cells, "{}", query.sql);
-        assert_eq!(authorized.row_count, rows.len(), "{}", query.sql);
-        Ok(())
-    })
-    .unwrap();
 }

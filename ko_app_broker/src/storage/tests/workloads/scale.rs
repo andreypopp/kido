@@ -53,23 +53,19 @@ impl Sample {
 
     pub(super) fn statements(self) -> Vec<sql::Statement> {
         let mut writes = Vec::new();
-        let (first, last, shift) = match self {
+        let (first, last, shift, owner) = match self {
             Self::Quiet => {
                 return vec![bind(&Statement::new(
                     r#"UPDATE "sales.customer" SET name = name WHERE id = ?"#,
                     vec![trace::id(3)],
                 ))];
             }
-            Self::Sparse => (1_000_100, 1_000_100, 1),
-            Self::Cold => (1_000_001, 1_000_001, 50),
-            Self::Hot => (1_000_000, 1_000_000, 50),
-            Self::Bulk => (1_000_200, 1_000_711, 350),
+            Self::Sparse => (1_000_100, 1_000_100, 1, None),
+            Self::Cold => (1_000_001, 1_000_001, 50, Some(3)),
+            Self::Hot => (1_000_000, 1_000_000, 50, Some(1)),
+            Self::Bulk => (1_000_200, 1_000_711, 350, None),
         };
-        if let Some(owner) = match self {
-            Self::Cold => Some(3),
-            Self::Hot => Some(1),
-            Self::Quiet | Self::Sparse | Self::Bulk => None,
-        } {
+        if let Some(owner) = owner {
             writes.push(bind(&Statement::new(
                 r#"UPDATE "sales.customer" SET region = CASE region WHEN 'East' THEN 'West' ELSE 'East' END WHERE id = ?"#,
                 vec![trace::id(owner)],
