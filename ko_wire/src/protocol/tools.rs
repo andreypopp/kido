@@ -219,6 +219,8 @@ macro_rules! capability {
 capability!(HostGrant);
 capability!(EnrollmentSecret);
 
+pub mod invoke;
+
 fn service_name(s: &str) -> bool {
     let (base, suffix) = s
         .split_once(':')
