@@ -1,0 +1,559 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
+    time::Duration,
+};
+
+use ko_wire::protocol::{
+    decode,
+    tools::{EnrollmentSecret, Service, ServiceName},
+};
+use rusqlite::Transaction;
+
+use super::*;
+use crate::storage::{Database, tests::Project};
+
+const A: &str = "00000000-0000-4000-8000-00000000000a";
+const B: &str = "00000000-0000-4000-8000-00000000000b";
+const C: &str = "00000000-0000-4000-8000-00000000000c";
+const D: &str = "00000000-0000-4000-8000-00000000000d";
+const A_RAW: &str = "0000000000004000800000000000000A";
+const ITEM: &str = r#"{"name":"Item","schema":{"type":"object","additionalProperties":false,
+    "properties":{"id":{"type":"string","format":"uuid"},"done":{"type":"boolean"},
+    "amount":{"type":"integer"},"label":{"type":"string","minLength":2,"pattern":"\\S"},
+    "dueAt":{"type":"string","format":"date-time"},"koapp_capture_note":{"type":"string"}},
+    "required":["id","done","amount"]}}"#;
+
+fn owner(db: &mut Database, name: &str) -> Service {
+    db.enroll(
+        &ServiceName::try_from(name.to_owned()).unwrap(),
+        &EnrollmentSecret::try_from("1".repeat(64)).unwrap(),
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap()
+    .service
+}
+
+fn item(project: &Project) -> (Database, Service, Definition) {
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let def = decode(ITEM.as_bytes()).unwrap();
+    db.store
+        .transaction(Duration::from_secs(8), |tx| define(tx, &service, &def))
+        .unwrap();
+    (db, service, def)
+}
+
+fn statement(sql: &str, params: Vec<Scalar>) -> Statement {
+    Statement {
+        sql: sql.to_owned(),
+        params,
+    }
+}
+
+fn exec(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<QueryResult> {
+    execute(tx, &statement(sql, vec![]), Mode::Execute)
+}
+
+fn insert(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<QueryResult> {
+    execute(
+        tx,
+        &statement(
+            r#"INSERT INTO "sales.item" (id, done, amount) VALUES ($1, 1, 10)"#,
+            vec![Scalar::Text(id.to_owned())],
+        ),
+        Mode::Execute,
+    )
+}
+
+#[test]
+fn schema_is_closed_persistent_and_owned() {
+    for invalid in [
+        ITEM.replace(r#""type":"boolean""#, r#""type":"boolean","format":"uuid""#),
+        ITEM.replace(
+            r#""type":"boolean""#,
+            r#""anyOf":[{"type":"boolean"},{"type":"null","extra":1}]"#,
+        ),
+        ITEM.replace(r#""minLength":2"#, r#""minLength":null"#),
+    ] {
+        assert!(
+            decode::<Definition>(invalid.as_bytes()).is_err(),
+            "{invalid}"
+        );
+    }
+    let project = Project::new();
+    let (mut db, service, def) = item(&project);
+    let suffixed = owner(&mut db, "sales:team");
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            let mut reordered = def.clone();
+            reordered.schema.required.reverse();
+            let changes = tx.total_changes();
+            define(tx, &service, &reordered)?;
+            assert_eq!(tx.total_changes(), changes);
+            assert_eq!(
+                active_definitions(tx)?.into_keys().collect::<Vec<_>>(),
+                ["sales.item"]
+            );
+            for invalid in [
+                ITEM.replace("Item", "item"),
+                ITEM.replace("Item", "not.local"),
+                ITEM.replace("\"done\":{", "\"ID\":{"),
+                ITEM.replace("[\"id\",", "["),
+                ITEM.replace("[\"id\",", "[\"id\",\"id\","),
+                ITEM.replace("\"minLength\":2", "\"minLength\":-1"),
+            ] {
+                let invalid = decode(invalid.as_bytes()).unwrap();
+                assert!(define(tx, &service, &invalid).is_err());
+            }
+            let mut wrong = service.clone();
+            wrong.id = A.to_owned().try_into().unwrap();
+            assert!(define(tx, &wrong, &def).is_err());
+            assert!(define(tx, &suffixed, &def).is_err());
+            insert(tx, A)?;
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+    let mut db = project.open();
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            assert_eq!(
+                exec(tx, r#"SELECT id FROM "sales.item""#)?.rows,
+                [vec![Scalar::Text(A.into())]]
+            );
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn rejects_modified_schema_at_reopen_and_execution() {
+    for ddl in [
+        "DROP TABLE koapp_definitions",
+        "UPDATE koapp_definitions SET service_name='unknown'",
+        "UPDATE koapp_definitions SET definition='{}'",
+        "DELETE FROM koapp_definitions",
+        r#"CREATE INDEX rogue ON "sales.item"(amount)"#,
+        r#"CREATE TRIGGER rogue AFTER DELETE ON "sales.item" BEGIN DELETE FROM koapp_database; END"#,
+        r#"CREATE TRIGGER "koapp_capture:sales.item:delete" AFTER DELETE ON other BEGIN SELECT 1; END"#,
+        "CREATE TABLE pragma_module_list (name TEXT)",
+        "CREATE TABLE pragma_database_list (name TEXT)",
+        "CREATE TABLE pragma_foreign_key_list (name TEXT)",
+        r#"CREATE TABLE dependent (id TEXT REFERENCES "sales.item"(id) ON DELETE CASCADE)"#,
+        r#"DROP TABLE "sales.item"; CREATE VIEW "sales.item" AS SELECT * FROM other"#,
+    ] {
+        let project = Project::new();
+        let (mut db, _, _) = item(&project);
+        db.store
+            .connection
+            .execute_batch("CREATE TABLE other (id TEXT)")
+            .unwrap();
+        db.store.connection.execute_batch(ddl).unwrap();
+        assert_eq!(
+            db.store
+                .transaction(Duration::from_secs(8), |tx| exec(tx, "SELECT 1"))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidData,
+            "{ddl}"
+        );
+        db.close().unwrap();
+        assert_eq!(
+            Database::open(&project.target()).unwrap_err().kind(),
+            ErrorKind::InvalidData,
+            "{ddl}"
+        );
+    }
+}
+
+#[test]
+fn integrity_check_rejects_rows_written_without_checks() {
+    for value in [
+        "id='bad-id'",
+        "dueAt='not a timestamp'",
+        "koapp_capture_note=CAST(x'feff' AS TEXT)",
+    ] {
+        let project = Project::new();
+        let (mut db, _, _) = item(&project);
+        db.store
+            .transaction(Duration::from_secs(8), |tx| insert(tx, A))
+            .unwrap();
+        db.store
+            .connection
+            .execute_batch(&format!(
+                r#"PRAGMA ignore_check_constraints=ON;
+                UPDATE "sales.item" SET {value};
+                PRAGMA ignore_check_constraints=OFF;"#
+            ))
+            .unwrap();
+        db.close().unwrap();
+        assert_eq!(
+            Database::open(&project.target()).unwrap_err().kind(),
+            ErrorKind::InvalidData,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn checks_access_statement_shape_and_parameters() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            tx.execute("CREATE TABLE other (id TEXT)", [])?;
+            for denied in [
+                "PRAGMA recursive_triggers=OFF",
+                "CREATE TABLE no (id TEXT)",
+                "SAVEPOINT x",
+                "COMMIT",
+                "ATTACH ':memory:' AS x",
+                "SELECT name FROM sqlite_schema",
+                "SELECT * FROM koapp_services",
+                "SELECT * FROM main.koapp_definitions",
+                "SELECT count(*) FROM other",
+                "DELETE FROM koapp_database",
+                "SELECT load_extension('missing')",
+                "SELECT randomblob(1)",
+                "SELECT * FROM pragma_table_info('other')",
+                "SELECT count(*) FROM pragma_table_info('other')",
+                "SELECT count(*) FROM json_each('[1,2]')",
+                "SELECT count(*) FROM sqlite_schema",
+                "SELECT count(*) FROM koapp_definitions",
+                "WITH p AS (SELECT * FROM koapp_services) SELECT count(*) FROM p",
+                "SELECT 1; SELECT 2",
+                "SELECT 1; not sql",
+                "SELECT 1\0",
+                " ; -- only comment",
+                "SELECT 1 AS dup, 2 AS dup WHERE FALSE",
+                "SELECT x'00'",
+                "SELECT CAST(x'ff' AS TEXT)",
+                "SELECT 1e999",
+            ] {
+                assert!(exec(tx, denied).is_err(), "{denied}");
+            }
+            for denied in [
+                "SELECT gen_random_uuid()",
+                "SELECT datetime('now')",
+                "SELECT CURRENT_TIMESTAMP",
+                r#"INSERT INTO "sales.item" VALUES (1, 0, 'id', 'ok') RETURNING id"#,
+            ] {
+                assert!(
+                    execute(tx, &statement(denied, vec![]), Mode::Watch).is_err(),
+                    "{denied}"
+                );
+            }
+            for sql in [
+                "SELECT :a, :b",
+                "SELECT $1, ?",
+                "SELECT $1, $3",
+                "SELECT ?2, ?1",
+                "SELECT $01,$2",
+                "SELECT $0,$2",
+                "SELECT ?",
+            ] {
+                let params = vec![Scalar::Integer(1), Scalar::Integer(2)];
+                assert!(
+                    execute(tx, &statement(sql, params), Mode::Execute).is_err(),
+                    "{sql}"
+                );
+            }
+            let check = |sql, params| execute(tx, &statement(sql, params), Mode::Execute);
+            for sql in ["SELECT $1, ?1", "SELECT ?, ?1"] {
+                assert!(check(sql, vec![Scalar::Integer(1)]).is_err(), "{sql}");
+            }
+            assert_eq!(
+                check(
+                    r#"SELECT '?1' AS "?2", ? AS [?3] /* ?4 */ -- ?5"#,
+                    vec![Scalar::Integer(1)]
+                )?
+                .rows,
+                [vec![Scalar::Text("?1".into()), Scalar::Integer(1)]]
+            );
+            let result = check(
+                "SELECT $2 AS b, $1 AS a, $2 AS c; /* end */",
+                vec![Scalar::Integer(42), Scalar::Integer(1)],
+            )?;
+            assert_eq!(result.columns, ["b", "a", "c"]);
+            assert_eq!(
+                result.rows,
+                [vec![
+                    Scalar::Integer(1),
+                    Scalar::Integer(42),
+                    Scalar::Integer(1)
+                ]]
+            );
+            assert_eq!(
+                check(
+                    "SELECT ? AS a, ? AS b",
+                    vec![Scalar::Null, Scalar::Real(0.5)]
+                )?
+                .rows,
+                [vec![Scalar::Null, Scalar::Real(0.5)]]
+            );
+            let result = execute(
+                tx,
+                &statement(
+                    r#"WITH i AS (SELECT id FROM "sales.item") SELECT count(*) n FROM i"#,
+                    vec![],
+                ),
+                Mode::Watch,
+            )?;
+            assert_eq!(result.sources, BTreeSet::from(["sales.item".into()]));
+            assert_eq!(result.rows, [vec![Scalar::Integer(0)]]);
+            let count = exec(tx, r#"SELECT count(*) FROM "Sales.Item""#)?;
+            assert_eq!(count.sources, BTreeSet::from(["sales.item".into()]));
+            assert_eq!(count.rows, [vec![Scalar::Integer(0)]]);
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn checks_types_constraints_and_returning() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store.transaction(Duration::from_secs(8), |tx| {
+        for (id, done, amount, label) in [
+            ("bad", "1", "10", "'ok'"), (A, "2", "10", "'ok'"), (A, "1", "-1", "'ok'"),
+            (A, "1", "9007199254740992", "'ok'"), (A, "1", "1.5", "'ok'"),
+            (A, "1", "0", "'a'"), (A, "1", "0", "char(32,133)"),
+            (A, "1", "0", "CAST(x'ff61' AS TEXT)"),
+        ] {
+            assert!(exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount,label) VALUES ('{id}',{done},{amount},{label})"#)).is_err());
+        }
+        let result = exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{A}',1,9007199254740991) RETURNING rowid AS r, done AS d, +done AS e, amount AS a, label AS l"#))?;
+        assert_eq!(result.row_count, 1);
+        assert_eq!(result.rows, [vec![Scalar::Integer(1), Scalar::Boolean(true), Scalar::Integer(1), Scalar::Integer(9_007_199_254_740_991), Scalar::Null]]);
+        let result = exec(tx, r#"SELECT count(*) AS n, sum(amount) AS cents FROM "sales.item""#)?;
+        assert_eq!(result.rows, [vec![Scalar::Integer(1), Scalar::Integer(9_007_199_254_740_991)]]);
+        assert_eq!(exec(tx, r#"UPDATE "sales.item" SET done=0, amount=1"#)?.row_count, 1);
+        let result = exec(tx, r#"SELECT a.done AS d,b.amount AS n FROM "sales.item" a JOIN "sales.item" b ON a.id=b.id"#)?;
+        assert_eq!(result.rows, [vec![Scalar::Boolean(false), Scalar::Integer(1)]]);
+        Ok(())
+    }).unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
+    let project = Project::new();
+    let (mut db, _, def) = item(&project);
+    let prefixed = owner(&mut db, "koapp_capture_sales");
+    let pragma = owner(&mut db, "pragma_sales");
+    let changes = db.store.transaction(Duration::from_secs(8), |tx| {
+        define(tx, &pragma, &def)?;
+        let mut suffixed = def.clone();
+        suffixed.name = "Item_Insert".into();
+        define(tx, &prefixed, &suffixed)?;
+        for source in ["koapp_capture_sales.item_insert", "pragma_sales.item"] {
+            exec(tx, &format!(r#"INSERT INTO "{source}" (id,done,amount) VALUES ('{A}',1,10)"#))?;
+        }
+        insert(tx, A_RAW)?;
+        insert(tx, B)?;
+        begin_capture(tx)?;
+        for name in [r#""koapp_capture:sales.item:insert""#, "[koapp_capture:sales.item:insert]", "'koapp_capture:sales.item:insert'", "`KOAPP_CAPTURE:sales.item:insert`"] {
+            let spoof = format!("WITH {name} AS (SELECT rowid FROM temp.koapp_capture) SELECT * FROM {name}");
+            assert_eq!(exec(tx, &spoof).unwrap_err().to_string(), "reserved SQL capture name");
+        }
+        let safe = exec(tx, r#"SELECT 'ordinary koapp_capture:sales.item:insert string' AS text
+            /* "koapp_capture:sales.item:insert" */"#)?;
+        assert_eq!(safe.rows, [vec![Scalar::Text("ordinary koapp_capture:sales.item:insert string".into())]]);
+        assert_eq!(exec(tx, r#"SELECT id,koapp_capture_note FROM "koapp_capture_sales.item_insert""#)?.rows,
+            [vec![Scalar::Text(A.into()),Scalar::Null]]);
+        let count = exec(tx, r#"SELECT count(*) FROM "pragma_sales.item""#)?;
+        assert_eq!(count.rows, [vec![Scalar::Integer(1)]]);
+        assert_eq!(count.sources, BTreeSet::from(["pragma_sales.item".into()]));
+        assert!(exec(tx, "SELECT * FROM temp.koapp_capture").is_err());
+        tx.execute_batch("SAVEPOINT nested")?;
+        insert(tx, D)?;
+        tx.execute_batch("ROLLBACK TO nested; RELEASE nested")?;
+        exec(tx, r#"UPDATE "sales.item" SET done=0 WHERE rowid=1"#)?;
+        exec(tx, r#"DELETE FROM "sales.item" WHERE rowid=1"#)?;
+        insert(tx, A_RAW)?;
+        exec(tx, &format!(r#"UPDATE "sales.item" SET id='{A}' WHERE id='{A_RAW}'"#))?;
+        exec(tx, &format!(r#"INSERT OR REPLACE INTO "sales.item" (rowid,id,done,amount) VALUES (2,'{C}',1,10)"#))?;
+        finish_capture(tx)
+    }).unwrap();
+    assert_eq!(
+        changes,
+        Changes::Keys(BTreeMap::from([(
+            "sales.item".into(),
+            BTreeSet::from([A.into(), A_RAW.into(), B.into(), C.into()])
+        )]))
+    );
+    let empty = db
+        .store
+        .transaction(Duration::from_secs(8), |tx| {
+            begin_capture(tx)?;
+            finish_capture(tx)
+        })
+        .unwrap();
+    assert_eq!(empty, Changes::Keys(BTreeMap::new()));
+    db.close().unwrap();
+    project.open().close().unwrap();
+}
+
+#[test]
+fn unfinished_capture_prevents_commit() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    let result = db.store.transaction(Duration::from_secs(8), |tx| {
+        begin_capture(tx)?;
+        insert(tx, A)
+    });
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            assert_eq!(
+                exec(tx, r#"SELECT count(*) FROM "sales.item""#)?.rows,
+                [vec![Scalar::Integer(0)]]
+            );
+            begin_capture(tx)?;
+            assert_eq!(finish_capture(tx)?, Changes::Keys(BTreeMap::new()));
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn capture_overflow_is_bounded_even_if_keys_repeat() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    let changes = db.store.transaction(Duration::from_secs(8), |tx| {
+        begin_capture(tx)?;
+        exec(tx, r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10100)
+            INSERT OR REPLACE INTO "sales.item" (id,done,amount) SELECT '00000000-0000-4000-8000-00000000000a',1,i FROM n"#)?;
+        assert_eq!(tx.query_one("SELECT count(*) FROM temp.koapp_capture", [], |row| row.get::<_, i64>(0))?, 10001);
+        finish_capture(tx)
+    }).unwrap();
+    assert_eq!(changes, Changes::Reset);
+    db.close().unwrap();
+}
+
+#[test]
+fn errors_roll_back_batch_partial_fail_and_returning_conversion() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| insert(tx, A))
+        .unwrap();
+    for sql in [
+        format!(
+            r#"INSERT OR FAIL INTO "sales.item" (id,done,amount) VALUES ('{B}',0,1),('{A}',0,1)"#
+        ),
+        format!(r#"UPDATE "sales.item" SET id='{B}' WHERE id='{A}' RETURNING x'01'"#),
+    ] {
+        let result = db.store.transaction(Duration::from_secs(8), |tx| {
+            begin_capture(tx)?;
+            execute_batch(
+                tx,
+                &[
+                    statement(r#"UPDATE "sales.item" SET done=0"#, vec![]),
+                    statement(&sql, vec![]),
+                ],
+            )?;
+            finish_capture(tx)
+        });
+        assert!(result.is_err());
+        db.store
+            .transaction(Duration::from_secs(8), |tx| {
+                begin_capture(tx)?;
+                assert_eq!(finish_capture(tx)?, Changes::Keys(BTreeMap::new()));
+                assert_eq!(
+                    exec(tx, r#"SELECT id,done FROM "sales.item""#)?.rows,
+                    [vec![Scalar::Text(A.into()), Scalar::Boolean(true)]]
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+    db.close().unwrap();
+}
+
+#[test]
+fn bounds_individual_and_batch_results() {
+    let project = Project::new();
+    let mut db = project.open();
+    db.store.transaction(Duration::from_secs(8), |tx| {
+        let repeat = |n| format!("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<{n}) SELECT $1 AS text FROM n");
+        let text = Scalar::Text("a".repeat(128 * 1024));
+        let too_many = statement(&repeat(11), vec![text.clone()]);
+        assert!(execute(tx, &too_many, Mode::Execute).is_err());
+        assert!(exec(tx, &repeat(10001).replace("$1", "i")).is_err());
+        let job = statement(&repeat(6), vec![text]);
+        assert_eq!(execute(tx, &job, Mode::Execute)?.row_count, 6);
+        assert!(execute_batch(tx, &[job.clone(), job]).is_err());
+        assert!(execute_batch(tx, &vec![statement("SELECT 1", vec![]); 33]).is_err());
+        Ok(())
+    }).unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn reference_queries_cover_the_four_sales_shapes() {
+    let project = Project::new();
+    let mut db = project.open();
+    let sales = owner(&mut db, "sales");
+    let customer = decode(br#"{"name":"Customer","schema":{"type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","format":"uuid"},"region":{"type":"string"},"name":{"type":"string"}},
+        "required":["id","region","name"]}}"#).unwrap();
+    let order = decode(br#"{"name":"Order","schema":{"type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","format":"uuid"},"customerId":{"type":"string","format":"uuid"},
+        "amountCents":{"type":"integer"},"status":{"type":"string"},
+        "dueAt":{"anyOf":[{"type":"null"},{"type":"string","format":"date-time"}]}},
+        "required":["id","customerId","amountCents","status","dueAt"]}}"#).unwrap();
+    let date = "2026-03-01T10:00:00Z";
+    db.store.transaction(Duration::from_secs(8), |tx| {
+        define(tx, &sales, &customer)?;
+        define(tx, &sales, &order)?;
+        exec(tx, &format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{A}','west','Ada'),('{B}','east','Bea')"#))?;
+        exec(tx, &format!(r#"INSERT INTO "sales.order" (id,customerId,amountCents,status,dueAt) VALUES
+            ('{A}','{A}',10,'open',NULL),('{B}','{A}',20,'open','{date}'),('{C}','{B}',30,'paid',NULL)"#))?;
+        assert!(exec(tx, r#"UPDATE "sales.order" SET dueAt='not a date'"#).is_err());
+        let text = |s: &str| Scalar::Text(s.to_owned());
+        let n = Scalar::Integer;
+        let snapshots = || {
+            let queries = [
+                r#"SELECT o.id,o.status,o.dueAt FROM "sales.order" o ORDER BY o.status,o.dueAt NULLS LAST,o.id"#,
+                r#"SELECT o.status,COUNT(*) AS n,SUM(o.amountCents) AS cents FROM "sales.order" o GROUP BY o.status ORDER BY o.status"#,
+                r#"SELECT o.id,c.name FROM "sales.order" o JOIN "sales.customer" c ON o.customerId=c.id ORDER BY o.id"#,
+                r#"SELECT c.region,COUNT(*) AS n,SUM(o.amountCents) AS cents FROM "sales.order" o JOIN "sales.customer" c ON o.customerId=c.id GROUP BY c.region ORDER BY c.region"#,
+            ];
+            queries.iter().map(|sql| execute(tx, &statement(sql, vec![]), Mode::Watch)).collect::<rusqlite::Result<Vec<_>>>()
+        };
+        let [book, statuses, customers, regions]: [QueryResult; 4] = snapshots()?.try_into().unwrap();
+        let both = BTreeSet::from(["sales.customer".into(), "sales.order".into()]);
+        assert_eq!(book.rows, [vec![text(B),text("open"),text(date)],vec![text(A),text("open"),Scalar::Null],vec![text(C),text("paid"),Scalar::Null]]);
+        assert_eq!(statuses.rows, [vec![text("open"),n(2),n(30)],vec![text("paid"),n(1),n(30)]]);
+        assert_eq!(statuses.sources, BTreeSet::from(["sales.order".into()]));
+        assert_eq!(customers.rows, [vec![text(A),text("Ada")],vec![text(B),text("Ada")],vec![text(C),text("Bea")]]);
+        assert_eq!(customers.sources, both);
+        assert_eq!(regions.rows, [vec![text("east"),n(1),n(30)],vec![text("west"),n(2),n(30)]]);
+        assert_eq!(regions.sources, both);
+        begin_capture(tx)?;
+        exec(tx, &format!(r#"UPDATE "sales.customer" SET region='east',name='Ava' WHERE id='{A}'"#))?;
+        exec(tx, &format!(r#"UPDATE "sales.order" SET status='paid',amountCents=40 WHERE id='{B}'"#))?;
+        exec(tx, &format!(r#"DELETE FROM "sales.order" WHERE id IN ('{A}','{C}')"#))?;
+        assert_eq!(finish_capture(tx)?, Changes::Keys(BTreeMap::from([
+            ("sales.customer".into(),BTreeSet::from([A.into()])), ("sales.order".into(),BTreeSet::from([A.into(),B.into(),C.into()])),
+        ])));
+        let [book, statuses, customers, regions]: [QueryResult; 4] = snapshots()?.try_into().unwrap();
+        assert_eq!(book.rows, [vec![text(B),text("paid"),text(date)]]);
+        assert_eq!(statuses.rows, [vec![text("paid"),n(1),n(40)]]);
+        assert_eq!(customers.rows, [vec![text(B),text("Ava")]]);
+        assert_eq!(regions.rows, [vec![text("east"),n(1),n(40)]]);
+        exec(tx, r#"DELETE FROM "sales.customer""#)?;
+        assert_eq!(snapshots()?.into_iter().map(|r| r.row_count).collect::<Vec<_>>(), [1,1,0,0]);
+        Ok(())
+    }).unwrap();
+    db.close().unwrap();
+}

@@ -8,7 +8,7 @@ publish.workspace = true
 ko_sys = { path = "../ko_sys" }
 ko_wire = { path = "../ko_wire" }
 libc.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["column_decltype"] }
 serde.workspace = true
 sha2.workspace = true
 time.workspace = true
