@@ -221,3 +221,48 @@ Call `average` only for output. It divides as SQLite does when
 all inputs are integers and their sum fits a signed 64-bit integer. Do
 not store the quotient or compute a new average from an old one. If the
 sum does not fit, use SQLite, which continues with an approximation.
+
+## Duplicates, ties and nested limits
+
+A query can return equal rows, and its `ORDER BY` need not decide between
+different rows. `OrderedBag` keeps the number of copies of each pair of
+sort key and visible row. It orders rows by sort key and then by the row
+itself. Its output gives each copy a number, from zero. Use the sort key,
+the row and this number as the key of `Ordered`. Remove the copy with the
+highest number first. Equal copies are interchangeable, so the choice is
+not visible.
+
+A tie is one sort key with two or more different rows. Copies of one row
+are not a tie. SQL does not define the order in a tie, and SQLite can
+return an order that is different from the one here. A watch can use any
+valid order in a tie. Without `ORDER BY`, all rows have the same sort key.
+The contents of the row decide a tie, so a row that does not change
+keeps its place after each step and after a new seed. The visible row
+must not contain hidden columns, because they would affect the order.
+
+With `LIMIT` or `OFFSET`, the same order decides which tied rows are
+visible. The window is thus a valid result of the query, but SQLite can
+show different rows of a tie that an edge of the window divides. A new
+row in such a tie can replace a visible row if its contents sort first.
+
+When you compare a result with SQLite, divide the rows into groups with
+the same sort key. The groups must have the same order and the same
+number of rows. If all rows of a group are visible, the rows and their
+numbers of copies must be equal. If an edge of the window divides a
+group, each visible row must belong to that group, with no more copies
+than exist. Do not ignore the order of the groups.
+
+`TopK` applies `LIMIT` and `OFFSET` in a derived table. It retains all
+rows but outputs a batch with only the changes of the window. It has no
+row order, because the outer query sets its own.
+
+A step compares the old window with the new one from the first row, so
+its cost includes the rows that `OFFSET` skips. If the window is full and
+all changes sort after its last row, by sort key and then by row, the
+step does not examine the window.
+
+`OrderedBag::step_bounded` charges each copy that it adds or removes,
+before it creates the copy. `TopK::step_bounded` charges each different
+pair of sort key and row that it visits, once for the old window and
+once for the new one. This includes the pairs that `OFFSET` skips. If
+either budget runs out, the state does not change.
