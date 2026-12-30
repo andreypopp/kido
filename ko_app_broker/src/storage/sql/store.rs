@@ -8,7 +8,7 @@ use rusqlite::{ErrorCode, Transaction, TransactionState};
 use uuid::Uuid;
 
 use super::super::function_error;
-use super::{check_transaction, query, schema};
+use super::{check_transaction, query, schema, verdicts::Verdicts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::storage) struct SchemaVersion(i64);
@@ -27,6 +27,8 @@ pub(super) struct Schema {
     /// The table of each b-tree of `main`, by root page. The program check trusts it,
     /// so a wrong entry is a security fault.
     pub(super) roots: BTreeMap<i64, String>,
+    /// What the program check found, which dies with this schema.
+    pub(super) verdicts: Verdicts,
 }
 
 #[derive(Debug)]

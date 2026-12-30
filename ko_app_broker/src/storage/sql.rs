@@ -21,6 +21,7 @@ mod row_id;
 mod scalar;
 mod schema;
 mod store;
+mod verdicts;
 
 pub(super) use capture::job::{
     CaptureState, CaptureTxn, Observer, PinnedCapture, Plan as CapturePlan, Write, WriteError,
