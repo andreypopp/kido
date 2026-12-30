@@ -1457,6 +1457,48 @@ transport must collect fragments within the size limit, bound the
 queue, enforce the handshake and authentication sequence, and check
 that request IDs increase on each connection.
 
+### Tool invocation records
+
+`ko_wire/src/protocol/tools/invoke.rs` and
+`webview/app/tools/invoke-wire.ts` define the records for tool
+registration, discovery and calls. Both codecs use
+`webview/app/tools/invoke-wire.json` for their tests. These records
+are not complete frames. They do not assign request IDs, route calls
+or grant permission to run a tool.
+
+A registration supplies 1 to 64 definitions with distinct local names.
+Check the whole batch before accepting any definition. The 1 MiB limit
+applies to the compact registration record, including its type, but
+not to its transport envelope. Each description and search query can
+use up to 4096 UTF-8 bytes. Leave 64 KiB of the 16 MiB frame limit for
+the envelope. In a search result or a contract, use
+the full tool name. Split it at the last period. The service name
+can contain periods. The producer must sort summaries by full name
+and remove duplicates.
+
+The caller's request and the provider's invocation have separate
+identities. The provider gets the caller's service identity and a
+local tool name. It uses the invocation ID for its return or to match
+an interrupt. A return acknowledgement is not the result of the call.
+
+Schemas, arguments and results travel as JSON text so that the outer
+frame's integer rules do not change tool data. The codecs check the
+text without sorting the keys or changing number formats. Reject
+repeated object keys, including keys that differ only in their escape
+sequences. Each schema is an object or a Boolean of up to 64 KiB.
+Arguments must be an object. A result can be any JSON value. Each of
+these two texts can use up to 1 MiB. Each JSON text can contain up to
+65,536 values, including the root, and 64 levels of nested containers.
+An object key such as `__proto__` is data. Do not
+use it to set a prototype. The codecs check the shape of the schema,
+not whether the arguments or results satisfy it.
+
+For schema comparison, object key order does not matter. Array order
+matters. Compare the parsed numbers without converting integers to
+floating point. Two different number types can cause a conflict even
+if the values are equal. The parser does not provide arbitrary
+precision for numbers outside its integer range.
+
 ## The installed koapp
 
 `make -C webview/app install PREFIX=DIR` installs `bin/koapp` and
