@@ -7,7 +7,7 @@ import { pageToolsPath } from "./page-entry.ts";
 const bundled = await build({ entryPoints: [new URL("./page-client.ts", import.meta.url).pathname],
   bundle: true, write: false, format: "iife", globalName: "tools", platform: "browser" });
 
-function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protocol = "ko:") {
+function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protocol = "ko:", prelude = "") {
   let parse: (text: string) => unknown;
   const fetch = async (path: string, init: RequestInit) => {
     assert.equal(path, pageToolsPath);
@@ -21,7 +21,7 @@ function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protoc
   };
   const context = { fetch, location: { protocol }, AbortController, AbortSignal, TextEncoder,
     __APP_BUILD__: "current", __APP_TOOLS_OWNER__: "document" };
-  const initialized = runInNewContext(`${bundled.outputFiles![0]!.text}\n({ tools, parse: JSON.parse })`, context) as {
+  const initialized = runInNewContext(`${prelude}\n${bundled.outputFiles![0]!.text}\n({ tools, parse: JSON.parse })`, context) as {
     tools: typeof import("./page-client.ts"); parse: (text: string) => unknown;
   };
   parse = initialized.parse;
@@ -30,6 +30,20 @@ function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protoc
 
 const negZero = { type: "real", value: "8000000000000000" };
 const executed = { type: "executed", result: { columns: ["n"], rows: [[negZero]], row_count: "1" } };
+
+test("browser SDK accepts plain arguments with the native function text of WebKit", { timeout: 5000 }, async () => {
+  const webkit = `{
+    const { toString } = Function.prototype;
+    Function.prototype.toString = function () {
+      return Reflect.apply(toString, this, []).replace("{ [native code] }", "{\\n    [native code]\\n}");
+    };
+  }`;
+  const tools = sdk(body => {
+    assert.deepEqual(JSON.parse(body.op.args), { title: "Milk", tags: ["shop"], dueTo: null });
+    return { type: "called", result: "{}" };
+  }, "ko:", webkit);
+  await tools.call("todo.add", { title: "Milk", tags: ["shop"], dueTo: null });
+});
 
 test("isolated browser SDK keeps SQL bit patterns and authoritative results through concurrent cancellation", { timeout: 5000 }, async () => {
   const started = Promise.withResolvers<string>();
