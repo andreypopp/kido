@@ -647,6 +647,44 @@ state location where access control lists do not grant other users
 access to the store. The Node checks cover Unix ownership and mode
 bits, not access control lists.
 
+## Pane tools discovery
+
+`webview/app/tools/pane.ts` finds the broker for a host pane. The
+caller supplies the trusted absolute path of ko and the pane's socket,
+ID and token for this tree. Discovery copies these values. It does not
+search `PATH`, read the current directory or use another tree's
+identity. It refuses incomplete input before it runs ko. A missing
+pane identity can otherwise turn a request into a user request. It
+passes the socket path unchanged and requires the same spelling check
+as dashboard admission. The server directory can contain `..`.
+
+Each explicit attempt reads the server instance before and after the
+layout. The pane must have one live host row and belong to one open
+session, as a tile or a float. The first verified ko identity fixes the
+instance and session before the socket check. The scope ends if ko
+refuses the pane request or discovery sees a different server instance
+or session, a dead pane or a pane in a runtime. This also invalidates
+handshakes in progress. A return to the original session does not
+restore the scope.
+
+Discovery derives the tools socket from the instance, session and user
+ID. Before it gives the caller the handshake, it checks that the socket
+and its private directory belong to the user. Neither can be a symbolic
+link. These checks do not protect against another process of the same
+user. Discovery does not start a server or a dashboard, connect to the
+broker or read service credentials.
+
+The caller sets the handshake deadline. It passes the welcome from that
+connection to the same attempt before it uses credentials. If acceptance
+fails, the caller closes the connection.
+
+The first accepted welcome fixes the database. Later
+attempts name that database in the handshake. Each attempt can accept
+one welcome. Concurrent attempts must agree. A database mismatch
+rejects only that attempt. A failed operation does not trigger a retry
+or permit another binding. The broker still checks the pane token and
+live membership ("Local tools transport").
+
 ## Dashboard service modules
 
 `webview/app/dashboard-services/host.ts` runs in a service process,
