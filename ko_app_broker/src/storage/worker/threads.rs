@@ -474,6 +474,7 @@ mod tests {
                         (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
                     db.query_row(endless, [], |row| row.get::<_, i64>(0))
                 })
+                .unwrap()
                 .map_or(count, |_| -1)
             }),
         );

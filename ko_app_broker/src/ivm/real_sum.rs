@@ -127,13 +127,16 @@ fn rounded(partials: &[f64]) -> Result<f64, Error> {
 }
 
 impl PartialEq for RealSum {
-    /// Equal exact values can have different partials, so subtract.
+    /// Equal exact values can have different partials, so subtract. The largest
+    /// part comes first: a smaller one can overflow the difference before the
+    /// large parts cancel.
     fn eq(&self, other: &Self) -> bool {
         let mut difference = Buffer::<ROOM>::new(self.partials());
         // Only unequal values of opposite sign can overflow.
         other
             .partials()
             .iter()
+            .rev()
             .all(|&y| difference.grow(-y).is_ok())
             && difference.len == 0
     }
@@ -167,6 +170,17 @@ impl RealSum {
         } else {
             self.add_in::<ROOM>(value, magnitude)
         }
+    }
+
+    /// Adds `weight` times the exact value of `other`. An error leaves `self`
+    /// unchanged.
+    pub fn add_sum(&mut self, other: &Self, weight: i64) -> Result<(), Error> {
+        let mut next = self.clone();
+        for &part in other.partials() {
+            next.add(part, weight)?;
+        }
+        *self = next;
+        Ok(())
     }
 
     fn add_in<const N: usize>(&mut self, value: f64, magnitude: u64) -> Result<(), Error> {
@@ -432,6 +446,76 @@ mod tests {
             exact_ties > 20 && near_ties > 20,
             "{exact_ties} {near_ties}"
         );
+    }
+
+    #[test]
+    fn merged_sums_match_one_sum_of_all_values() {
+        for history in 0..6 {
+            let mut rng = Rng(history);
+            let mut merged = RealSum::default();
+            let mut single = RealSum::default();
+            let mut rows = Vec::new();
+            for _ in 0..300 {
+                let mut parts = [RealSum::default(), RealSum::default()];
+                let mut values = Vec::new();
+                for _ in 0..rng.below(6) {
+                    let value = value(&mut rng);
+                    let part = parts.get_mut(rng.below(2) as usize).unwrap();
+                    part.add(value, 1).unwrap();
+                    values.push(value);
+                }
+                let [mut part, other] = parts;
+                part.add_sum(&other, 1).unwrap();
+                let weight = *[1, -1, 3, -3].get(rng.below(4) as usize).unwrap();
+                // Large values of one sign can leave the range.
+                if merged.add_sum(&part, weight).is_err() {
+                    continue;
+                }
+                for value in values {
+                    single.add(value, weight).unwrap();
+                    rows.push((value, weight));
+                }
+                assert_eq!(merged, single);
+                assert_eq!(
+                    merged.total().map(f64::to_bits),
+                    single.total().map(f64::to_bits)
+                );
+                assert_eq!(merged.total(), Ok(Fixed::sum(&rows).round().0));
+            }
+            let all = merged.clone();
+            merged.add_sum(&all, -1).unwrap();
+            assert!(merged.is_zero());
+        }
+    }
+
+    #[test]
+    fn a_merge_that_fails_leaves_the_sum() {
+        let mut sum = seed([1e308, 0.1]);
+        let before = sum.clone();
+        // The small part fits, then the large part does not.
+        assert_eq!(sum.add_sum(&seed([1.0, 1e308]), 1), Err(Error::Overflow));
+        assert_eq!(sum, before);
+        assert_eq!(sum.parts(), before.parts());
+    }
+
+    #[test]
+    fn equality_near_the_maximum() {
+        let (a, b) = (seed([f64::MAX, 7.5e291]), seed([f64::MAX, -7.5e291]));
+        assert!(a != b && b != a);
+        // The same value in other parts, as another history can leave them.
+        let parts = |small: &[f64]| {
+            let mut values = small.to_vec();
+            values.push(f64::MAX);
+            RealSum(Parts::Heap(values.into()))
+        };
+        let (low, high) = (power(968), power(969));
+        for (left, right) in [
+            (parts(&[low]), parts(&[-low, high])),
+            (parts(&[low, high]), parts(&[low + high])),
+        ] {
+            assert_ne!(left.parts(), right.parts());
+            assert!(left == right && right == left);
+        }
     }
 
     #[test]

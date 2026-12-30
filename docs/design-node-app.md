@@ -1681,6 +1681,13 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+SQLite cannot check the progress budget inside one function call. A call
+on very large text can run past the deadline and hold the storage
+worker. For example, one `replace` with a search text of 500 KB on 1 MiB
+of text took between 5 and 8 seconds in a release build. Storage sets no
+size limit to prevent this. The service must limit the text that it
+gives to such a function.
+
 ## Service transaction frames
 
 `ko_app_broker/src/transactions.rs` manages transaction ownership. It
@@ -2182,6 +2189,21 @@ The caller must propagate any failure out of the transaction, including
 a result conversion error or a limit violation. SQLite can keep the
 first changes of a statement that fails. The transaction, not the
 statement or the batch, is the unit of rollback.
+
+The authorizer is not sufficient to protect the private tables.
+SQLite sends no `READ` callback for the merged column of a join with
+`USING` or `NATURAL`. Thus `query.rs` has two more checks, and each
+one refuses on its own. For a statement with one of these words, it
+finds each name in the text and refuses a private name. For every
+statement, it reads the `EXPLAIN` program before the first step,
+triggers included, and finds each table that the program opens. This
+check fails closed: an unknown opcode, root page or database refuses
+the statement. Its `OPCODES` list in `query.rs` must be examined at
+each SQLite upgrade.
+The checks of names read a text literal as a name, because SQLite
+accepts `'name'` as a table name. Thus a statement that has `USING`,
+`NATURAL`, `json_each` or `json_tree` and also a literal such as
+`'rtree'` or `'koapp_x'` is refused. Pass such a value as a parameter.
 
 ### Change capture
 

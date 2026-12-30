@@ -339,3 +339,75 @@ mathematical values without rounding, as SQLite does: 1 equals 1.0, and
 negative zero equals zero. Use it for the keys of joins, groups,
 `DISTINCT`, set operations and the order. It does not keep the type or
 the sign of zero, so keep the visible value separately.
+
+## Joins with rows outside the operator
+
+`join_sides` gives the change of an inner join without a copy of its
+inputs. Each input has a side that supplies the rows of one key.
+`JoinIndex` is a side in memory. A side can also read SQLite through an
+index. The two sides of a join can be of different kinds.
+
+A side in memory has the state before the step, and SQLite has the state
+after it. With the changes `dL` and `dR`, and the rows `L` and `R` that
+the sides give, the output is:
+
+```text
+dL x R + L x dR + c * dL x dR
+```
+
+If both sides have the state before the step, `c` is 1. If both have the
+state after it, `c` is -1. Otherwise it is 0. The step does not need to
+build the old rows of a key.
+
+Both changes must be complete and consolidated. Two sides that read
+SQLite must read the same snapshot, the one at which the changes end. A
+side must apply the same filter to its rows as to its changes. The
+operator reads a key at most once for each side, in ascending order. It
+does not read a side if the other input has no change. If both inputs
+change a key, it checks that the rows agree with the changes. This check
+does not find all missing changes, so a gap that the caller knows of
+always needs a new seed.
+
+The output is a sequence of weighted pairs. The same pair can occur with
+opposite weights in any order. A group can add the pairs directly and
+check its counts after the step. A tree of all pairs is not necessary
+there, and it takes most of the time when one key has many rows. The
+reader and the receiver of the pairs charge their work. After an error,
+discard the plan. `JoinIndex::apply_delta` is faster than `stage` and
+`apply`, but an error can leave a part of the change.
+
+`RealSum::add_sum` adds the exact value of another sum. Two sums are
+equal if their exact values are equal, but they have no order. Do not
+use a sum as a key or as part of a row in a batch.
+
+## Aggregates before a join
+
+`PartialJoin` aggregates one input of an inner equality join before the
+join. It keeps one `Tally` for each join key and each value of the
+`GROUP BY` columns of that input, and none of the rows. A `Tally` has the
+number of rows, and the count and the sum of each argument.
+
+The counts and sums are linear. Thus, the operator passes on the
+difference of a `Tally` and not its old and new values. The change of the
+result is the sum of `weight` times `Tally` over all outputs. With the
+difference `dT` and the rows `R` of the other side:
+
+- if `R` has the state before the step: `dT x R + T_new x dR`;
+- if `R` has the state after the step: `dT x R + T_old x dR`.
+
+Use it only if each argument and filter reads one input. An argument of
+the other input uses the number of rows of the `Tally`. `MIN`, `MAX`,
+`DISTINCT` and outer joins need another state.
+
+A sum of one key can leave the range of `i64`, because the key possibly
+has no partner. Check the range only in the group above the join, and
+check the sum of the absolute values: SQLite can overflow at an
+intermediate sum. A real sum or difference that is not finite fails the
+step, also for a key without a partner. The
+caller gives the type of each argument, and a value of another type is an
+error.
+
+The operator needs the old and new row of each change. An impossible
+state, for example a negative count, is `Underflow`. But a missing old
+value can also give a wrong sum that looks possible. Thus, an unknown old
+value always needs a new seed.

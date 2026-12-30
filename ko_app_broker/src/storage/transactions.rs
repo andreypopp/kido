@@ -55,7 +55,7 @@ impl Pool {
                     return Err(invalid("invalid transaction database"));
                 }
                 Ok(())
-            });
+            })?;
             files.verify()?;
             check?;
             connections.push((conn, sql::CaptureState::default()));
@@ -404,7 +404,7 @@ fn bounded<T>(
     if !budget.arm(connection)? {
         return Ok(Err(Failure::Refused));
     }
-    let result = with_deadline(connection, deadline, || work(&budget));
+    let result = with_deadline(connection, deadline, || work(&budget))?;
     connection.busy_timeout(BUSY).map_err(sql_error)?;
     result
 }

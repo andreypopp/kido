@@ -521,6 +521,54 @@ mod tests {
         found
     }
 
+    /// Integers of up to 15 digits for which `digits * 10^scale` lies on or next to a
+    /// midpoint of two f64. The product has the significant bits of
+    /// `n = digits * 5^scale`, and an `n` of `length` bits is a midpoint when
+    /// `n mod 2^(length - 53)` is half of that modulus. Scale 1 has no such case: its
+    /// `n` has at most 53 bits.
+    fn near_products(scale: u32) -> Vec<u64> {
+        const END: u128 = 1_000_000_000_000_000;
+        let five = 5_u128.pow(scale);
+        let bits = |n: u128| u128::BITS.checked_sub(n.leading_zeros()).unwrap();
+        // Newton's iteration for the inverse of an odd number modulo a power of two.
+        let inverse = (0..7).fold(five, |inverse, _| {
+            inverse.wrapping_mul(2_u128.wrapping_sub(five.wrapping_mul(inverse)))
+        });
+        let longest = bits(five.checked_mul(END.checked_sub(1).unwrap()).unwrap());
+        let mut found = Vec::new();
+        for length in bits(five).max(54)..=longest {
+            let modulus = 1_u128.checked_shl(length.checked_sub(53).unwrap()).unwrap();
+            let half = modulus.checked_div(2).unwrap();
+            let low = 1_u128
+                .checked_shl(length.checked_sub(1).unwrap())
+                .unwrap()
+                .div_ceil(five);
+            let high = 1_u128.checked_shl(length).unwrap().div_ceil(five).min(END);
+            // The tie, and the closest values on each side of it.
+            for rest in [0_i128, 1, -1, 2, -2, 3, -3] {
+                if rest != 0 && rest.unsigned_abs() >= half {
+                    continue;
+                }
+                let first = half.wrapping_add_signed(rest).wrapping_mul(inverse)
+                    & modulus.checked_sub(1).unwrap();
+                let start = low
+                    .saturating_sub(first)
+                    .div_ceil(modulus)
+                    .checked_mul(modulus)
+                    .and_then(|steps| steps.checked_add(first))
+                    .unwrap();
+                let step = usize::try_from(modulus).unwrap();
+                found.extend(
+                    (start..high)
+                        .step_by(step)
+                        .take(3)
+                        .map(|digits| u64::try_from(digits).unwrap()),
+                );
+            }
+        }
+        found
+    }
+
     #[test]
     fn accepted_decimal_literals_have_the_bits_that_sqlite_reads() {
         let db = Connection::open_in_memory().unwrap();
@@ -609,6 +657,13 @@ mod tests {
                 let fraction = digits.checked_rem(unit).unwrap();
                 assert!(check(&format!("{digits}e-{scale}")));
                 assert!(check(&format!("{whole}.{fraction:0width$}")));
+            }
+        }
+        for scale in 2..=19 {
+            let near = near_products(scale);
+            assert!(!near.is_empty(), "{scale}");
+            for digits in near {
+                assert!(check(&format!("{digits}e{scale}")));
             }
         }
     }

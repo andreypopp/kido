@@ -17,6 +17,14 @@ mod codec;
 )]
 mod explain;
 mod query;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the planner of watches has no scalar programs yet"
+    )
+)]
+mod scalar;
 mod schema;
 
 pub(super) use capture::job::{

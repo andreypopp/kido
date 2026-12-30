@@ -144,8 +144,29 @@ value that is this close to a `HAVING` limit, or to another such value
 in `ORDER BY`, can thus show, hide or order a row differently from a
 direct query. An average or a total of integers must be equal.
 
-The incremental path is the default when these checks pass. The
-compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
+The incremental path is the default when these checks pass. The query
+goes through three forms in `ko_app_broker/src/ivm_plan/`:
+
+1. `syntax.rs` reads the text and `resolve.rs` binds each name to a
+   column of the approved schema. They decline what they do not know.
+2. `logical.rs` is the result: a list of nodes (scan, filter, join,
+   aggregate, map, distinct) in which each node names its inputs by
+   position, and one sink with the output names, the order and the
+   window.
+3. `execute/` compiles that list to a second list of nodes that hold
+   state. A filter becomes a part of the node that reads its rows. A
+   filter that needs all inputs, such as an `OR` over two tables, runs
+   after the last join. The selected columns of a grouped query are a
+   part of the aggregate. It declines a list if this would change the
+   result.
+
+One step takes the changes of one refresh for all sources. Each node
+reads the complete delta of its inputs once and gives its own delta, and
+the sink turns the last one into edits. A step takes the plan by value.
+After an error the plan is gone, because its nodes can hold a part of
+the step.
+
+The compiler accepts a subset of SQL:
 
 - Use at most 8,192 bytes and 512 tokens. Use ASCII identifiers and
   double quotes around a dotted table name. A query can include `--`

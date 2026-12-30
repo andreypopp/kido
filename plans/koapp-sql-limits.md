@@ -367,16 +367,18 @@ error; `WatchStats` counts it.
      A statement reports after its prepare, before its first step, if it
      only reads. A batch only reads if each of its statements does.
      `changes()`, `total_changes()` and `last_insert_rowid()` are values of
-     one connection, so they can be wrong without an error.
-     `total_changes()` is refused everywhere: it counts the writes of the
-     broker and of other apps. The other two are valid only after a write
-     statement of the same batch or transaction, also if that statement
-     changed no row: record that `readonly()` was false, do not use the
-     has-written flag of the capture. A single `execute` outside of a
-     transaction and a watch refuse them. The error names `RETURNING`, a
-     batch and `transact()`. The authorizer finds the names, but not in a
-     trigger of the change capture. Test the two with an active watch
-     against a plain connection.
+     one connection. They work as in SQLite inside a batch and
+     `transact()`. A single `execute` outside of them and a watch refuse
+     them, because the value would be wrong without an error. The error
+     names `transact()` and `RETURNING`. `changes()` and
+     `last_insert_rowid()` are also refused before the first write
+     statement of the batch or transaction, because the value then comes
+     from another app. A write statement is one whose `readonly()` is
+     false, also if it changes no row. `total_changes()` has no such rule:
+     an app uses it as a difference. The authorizer finds the names, but
+     not in a trigger of the change capture. Test all three with an active
+     watch against a plain connection. If the capture or the broker changes
+     a value and it cannot be restored cheaply, refuse that function.
    - 1d, the queue for write transactions, `expired`, `readOnly`, and the
      SDK. No time limits for transactions and calls. A transaction that
      waits for the lock must not end by a timer of Tools or of the SDK.

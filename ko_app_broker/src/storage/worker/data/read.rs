@@ -243,7 +243,8 @@ fn query(
             }
             _ => Err(Rejection::Fatal(invalid())),
         }
-    });
+    })
+    .map_err(job::storage)?;
     drop(tx);
     files.verify().map_err(Rejection::Fatal)?;
     // A statement that the flag stopped has an error of its own.

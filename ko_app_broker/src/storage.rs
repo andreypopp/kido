@@ -158,7 +158,7 @@ impl Database {
                     catalog::validate_contents(&snapshot).map_err(sql_error)?;
                     Ok::<_, io::Error>(id)
                 },
-            )?;
+            )??;
             snapshot.commit().map_err(sql_error)?;
             let mode: String = store
                 .connection
@@ -485,11 +485,13 @@ impl Store {
                         if self.cancel.is_cancelled() {
                             return Err(TxnFailure::Cancelled);
                         }
-                        db.progress_handler(10_000, Some(move || Instant::now() >= deadline));
+                        db.progress_handler(10_000, Some(move || Instant::now() >= deadline))
+                            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
                         tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
                         Ok(value)
                     },
                 )
+                .map_err(TxnFailure::Storage)?
             });
         finish_transaction(db, Some(tx)).map_err(TxnFailure::Storage)?;
         // `sql_error` gives an interrupt this kind. The caller decides for `Rejected`.
@@ -532,7 +534,7 @@ fn with_stop<T>(stop: cancel::Cancel, work: impl FnOnce() -> T) -> T {
     result
 }
 
-fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> T {
+fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> io::Result<T> {
     let stop = STOP.with_borrow(Clone::clone);
     with_interrupt(
         db,
@@ -545,11 +547,12 @@ fn with_interrupt<T>(
     db: &Connection,
     stop: impl FnMut() -> bool + Send + 'static,
     work: impl FnOnce() -> T,
-) -> T {
-    db.progress_handler(10_000, Some(stop));
+) -> io::Result<T> {
+    db.progress_handler(10_000, Some(stop)).map_err(sql_error)?;
     let result = work();
-    db.progress_handler(0, None::<fn() -> bool>);
-    result
+    // `work` can commit, so an error here must not replace its result. The old deadline stays.
+    let _ = db.progress_handler(0, None::<fn() -> bool>);
+    Ok(result)
 }
 
 fn random_id(mut entropy: &File) -> io::Result<Uuid> {
@@ -560,13 +563,11 @@ fn random_id(mut entropy: &File) -> io::Result<Uuid> {
 
 fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
-    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
-    db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    configure_expressions(db)?;
     db.busy_timeout(BUSY)?;
     db.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;
-         PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",
+         PRAGMA synchronous=FULL;",
     )?;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
     db.create_scalar_function("gen_random_uuid", 0, flags, move |_| {
@@ -574,6 +575,16 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
             .map(|id| id.to_string())
             .map_err(|_| function_error("cannot generate UUID"))
     })?;
+    Ok(())
+}
+
+/// Everything that changes the result of an expression.
+fn configure_expressions(db: &Connection) -> rusqlite::Result<()> {
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
+    db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
     let pure = flags | FunctionFlags::SQLITE_DETERMINISTIC;
     db.create_scalar_function("koapp_utf8", 1, pure, |ctx| {
         Ok(ctx.get_raw(0).as_str().is_ok())

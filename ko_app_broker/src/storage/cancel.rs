@@ -45,7 +45,8 @@ struct Handler<'a>(&'a Connection);
 
 impl Drop for Handler<'_> {
     fn drop(&mut self) {
-        self.0.progress_handler(0, None::<fn() -> bool>);
+        // It fails only for a connection that rusqlite does not own.
+        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
     }
 }
 
@@ -53,11 +54,15 @@ impl Drop for Handler<'_> {
 ///
 /// Do not run `COMMIT` in `work`. Check the flag, call `COMMIT` outside, then report its real
 /// result.
-pub(in crate::storage) fn run<T>(db: &Connection, cancel: &Cancel, work: impl FnOnce() -> T) -> T {
+pub(in crate::storage) fn run<T>(
+    db: &Connection,
+    cancel: &Cancel,
+    work: impl FnOnce() -> T,
+) -> rusqlite::Result<T> {
     let flag = cancel.clone();
-    db.progress_handler(STEPS, Some(move || flag.stops()));
+    db.progress_handler(STEPS, Some(move || flag.stops()))?;
     let _handler = Handler(db);
-    work()
+    Ok(work())
 }
 
 #[cfg(test)]
@@ -113,7 +118,7 @@ mod tests {
             other.cancel();
             at
         });
-        let result = run(db, &cancel, work);
+        let result = run(db, &cancel, work).unwrap();
         let end = Instant::now();
         let at = canceller.join().unwrap();
         interrupted(result);
@@ -135,9 +140,12 @@ mod tests {
         let cancel = Cancel::new();
         cancel.cancel();
         let start = Instant::now();
-        interrupted(run(&db, &cancel, || {
-            db.query_row(ENDLESS, [], |row| row.get::<_, i64>(0))
-        }));
+        interrupted(
+            run(&db, &cancel, || {
+                db.query_row(ENDLESS, [], |row| row.get::<_, i64>(0))
+            })
+            .unwrap(),
+        );
         assert!(start.elapsed() < Duration::from_secs(1));
         assert_eq!(count(&db, "SELECT 7"), 7);
     }

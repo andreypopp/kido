@@ -87,7 +87,7 @@ fn predicate(term: &Predicate<Atom<usize, Operand>>) -> String {
 }
 
 /// One node per part, `;` between them, then the sink.
-fn render(plan: &Plan) -> String {
+pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
     let mut parts: Vec<String> = plan
         .nodes
         .iter()

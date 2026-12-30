@@ -4,9 +4,27 @@
 use super::logical::{Metric, Node, Plan, Sink, SortColumn};
 use super::syntax::{self, Bounds, Item, Literal, Name, Query};
 use super::{
-    Atom, Column, ColumnSpec, Expr, JoinKind, JoinSpec, Kind, Operand, ParameterKind, Predicate,
-    Source, SourceSpec, Window, WindowValue,
+    Atom, Column, ColumnSpec, Extreme, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
+    SourceSpec, Window, WindowValue,
 };
+
+/// What an output, order or HAVING term reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expr {
+    Column(Column),
+    Count(Option<Column>),
+    Sum(Column),
+    Average(Column),
+    Total(Column),
+    Extreme(Extreme, Column),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct JoinSpec {
+    kind: JoinKind,
+    prior: Column,
+    new: Column,
+}
 
 const INTEGER: Kind = Kind::Integer;
 
@@ -698,4 +716,4 @@ pub(super) fn resolve(sql: &str, params: &[ParameterKind], specs: &[SourceSpec])
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

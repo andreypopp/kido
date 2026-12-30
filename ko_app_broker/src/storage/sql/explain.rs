@@ -29,7 +29,7 @@ pub(in crate::storage) fn statement(error: &Error, sql: &str, denied: Option<&st
             "only one statement is allowed; use executeBatch for several".to_owned()
         }
         Error::UserFunctionError(error) => error.to_string(),
-        Error::NulError(_) | Error::Utf8Error(_) => error.to_string(),
+        Error::NulError(_) | Error::Utf8Error(..) => error.to_string(),
         _ => storage(),
     };
     let mut text = clip(&message, BYTES.saturating_sub(position.len()));
@@ -255,7 +255,8 @@ mod tests {
             } else {
                 Authorization::Allow
             }
-        }));
+        }))
+        .unwrap();
         for (sql, expected) in [
             (
                 "SELECT load_extension('x')",

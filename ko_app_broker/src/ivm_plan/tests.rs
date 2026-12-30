@@ -3,6 +3,9 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, params_from_iter, types};
 
 use super::execute::{Change, Executable, Limits, Live, Value};
+use super::logical::Node;
+use super::resolve::resolve as compile;
+use super::resolve::tests::render;
 use super::*;
 
 fn source(name: &str, columns: &[(&str, Kind, bool)]) -> SourceSpec {
@@ -18,10 +21,6 @@ fn source(name: &str, columns: &[(&str, Kind, bool)]) -> SourceSpec {
             })
             .collect(),
     }
-}
-
-fn col(source: usize, index: usize) -> Column {
-    Column { source, index }
 }
 
 fn sales() -> [SourceSpec; 2] {
@@ -60,181 +59,57 @@ fn todo() -> SourceSpec {
 #[test]
 fn sales_fixtures() {
     let sources = sales();
+    let rendered = |sql| render(&compile(sql, &[], &sources).unwrap());
     let sql = "SELECT o.id, o.customerId, o.amountCents, o.status, o.dueAt FROM \"sales.order\" AS o ORDER BY o.status, o.dueAt NULLS LAST, o.id";
     assert_eq!(
-        compile(sql, &[], &sources),
-        Some(Plan {
-            sources: vec![Source {
-                schema: 0,
-                required: vec![0, 1, 2, 3, 4]
-            }],
-            joins: vec![],
-            filters: vec![],
-            outputs: ["id", "customerId", "amountCents", "status", "dueAt"]
-                .into_iter()
-                .enumerate()
-                .map(|(index, name)| Output {
-                    name: name.into(),
-                    expr: Expr::Column(col(0, index))
-                })
-                .collect(),
-            group_by: vec![],
-            having: vec![],
-            distinct: false,
-            window: None,
-            order_by: [(3, true), (4, false), (0, true)]
-                .into_iter()
-                .map(|(index, nulls_first)| Order {
-                    expr: Expr::Column(col(0, index)),
-                    descending: false,
-                    nulls_first
-                })
-                .collect(),
-        })
+        rendered(sql),
+        "scan t0 [0, 1, 2, 3, 4]; map n0 [0, 1, 2, 3, 4]; sink id,customerId,amountCents,status,dueAt by c3 asc first,c4 asc last,c0 asc first"
     );
 
     let sql = "SELECT o.status, COUNT(*) AS n, SUM(o.amountCents) AS cents FROM \"sales.order\" AS o GROUP BY o.status ORDER BY o.status";
-    let plan = compile(sql, &[], &sources).unwrap();
-    assert_eq!(plan.group_by, vec![col(0, 3)]);
     assert_eq!(
-        plan.sources,
-        vec![Source {
-            schema: 0,
-            required: vec![0, 2, 3]
-        }]
-    );
-    assert_eq!(
-        plan.outputs,
-        vec![
-            Output {
-                name: "status".into(),
-                expr: Expr::Column(col(0, 3))
-            },
-            Output {
-                name: "n".into(),
-                expr: Expr::Count(None)
-            },
-            Output {
-                name: "cents".into(),
-                expr: Expr::Sum(col(0, 2))
-            }
-        ]
+        rendered(sql),
+        "scan t0 [0, 2, 3]; aggregate n0 [2] [Sum(1)]; map n1 [0, 1, 2]; sink status,n,cents by c0 asc first"
     );
 
     let sql = "SELECT o.id, c.region, o.status, o.amountCents FROM \"sales.order\" AS o JOIN \"sales.customer\" AS c ON o.customerId = c.id ORDER BY o.id";
-    let plan = compile(sql, &[], &sources).unwrap();
     assert_eq!(
-        plan.joins,
-        [JoinSpec {
-            kind: JoinKind::Inner,
-            prior: col(0, 1),
-            new: col(1, 0)
-        }]
-    );
-    assert_eq!(
-        plan.sources,
-        vec![
-            Source {
-                schema: 0,
-                required: vec![0, 1, 2, 3]
-            },
-            Source {
-                schema: 1,
-                required: vec![0, 1]
-            }
-        ]
+        rendered(sql),
+        "scan t0 [0, 1, 2, 3]; scan t1 [0, 1]; Inner join n0 n1 c1=c0; map n2 [0, 5, 3, 2]; sink id,region,status,amountCents by c0 asc first"
     );
 
     let sql = "SELECT c.region, COUNT(*) AS n, SUM(o.amountCents) AS cents FROM \"sales.order\" AS o JOIN \"sales.customer\" AS c ON o.customerId = c.id GROUP BY c.region ORDER BY c.region";
-    let plan = compile(sql, &[], &sources).unwrap();
-    assert_eq!(plan.group_by, vec![col(1, 1)]);
     assert_eq!(
-        plan.order_by,
-        vec![Order {
-            expr: Expr::Column(col(1, 1)),
-            descending: false,
-            nulls_first: true
-        }]
-    );
-    assert_eq!(
-        plan.outputs.iter().map(|out| out.expr).collect::<Vec<_>>(),
-        vec![
-            Expr::Column(col(1, 1)),
-            Expr::Count(None),
-            Expr::Sum(col(0, 2))
-        ]
+        rendered(sql),
+        "scan t0 [0, 1, 2]; scan t1 [0, 1]; Inner join n0 n1 c1=c0; aggregate n2 [4] [Sum(2)]; map n3 [0, 1, 2]; sink region,n,cents by c0 asc first"
     );
 }
 
 #[test]
 fn count_and_ordered_todo() {
     let sources = [todo()];
-    let count = compile("select CoUnT ( * ) from todo", &[], &sources).unwrap();
+    let rendered = |sql, kinds: &[ParameterKind], sources: &[SourceSpec]| {
+        render(&compile(sql, kinds, sources).unwrap())
+    };
     assert_eq!(
-        count.sources,
-        vec![Source {
-            schema: 0,
-            required: vec![0]
-        }]
+        rendered("select CoUnT ( * ) from todo", &[], &sources),
+        "scan t0 [0]; aggregate n0 [] []; map n1 [0]; sink CoUnT ( * ) by "
     );
     assert_eq!(
-        count.outputs,
-        vec![Output {
-            name: "CoUnT ( * )".into(),
-            expr: Expr::Count(None)
-        }]
-    );
-    let plan = compile("SELECT TITLE AS label FROM todo WHERE done = FALSE ORDER BY createdat DESC NULLS FIRST, ID", &[], &sources).unwrap();
-    assert_eq!(
-        plan.sources,
-        vec![Source {
-            schema: 0,
-            required: vec![0, 1, 2, 3]
-        }]
+        rendered(
+            "SELECT TITLE AS label FROM todo WHERE done = FALSE ORDER BY createdat DESC NULLS FIRST, ID",
+            &[],
+            &sources
+        ),
+        "scan t0 [0, 1, 2, 3]; filter n0 c3 = false; map n1 [1, 2, 0]; sink label by c1 desc first,c2 asc first"
     );
     assert_eq!(
-        plan.filters,
-        vec![Predicate::Atom(Atom {
-            column: col(0, 3),
-            test: Test::Compare(Comparison::Equal, Operand::Bool(false))
-        })]
-    );
-    assert_eq!(
-        plan.order_by,
-        vec![
-            Order {
-                expr: Expr::Column(col(0, 2)),
-                descending: true,
-                nulls_first: true
-            },
-            Order {
-                expr: Expr::Column(col(0, 0)),
-                descending: false,
-                nulls_first: true
-            }
-        ]
-    );
-    let distinct = compile(
-        "SELECT DISTINCT CREATEDAT FROM todo ORDER BY createdAt DESC",
-        &[],
-        &sources,
-    )
-    .unwrap();
-    assert!(distinct.distinct);
-    assert_eq!(
-        distinct.outputs,
-        vec![Output {
-            name: "createdAt".into(),
-            expr: Expr::Column(col(0, 2))
-        }]
-    );
-    assert_eq!(
-        distinct.order_by,
-        vec![Order {
-            expr: Expr::Column(col(0, 2)),
-            descending: true,
-            nulls_first: false
-        }]
+        rendered(
+            "SELECT DISTINCT CREATEDAT FROM todo ORDER BY createdAt DESC",
+            &[],
+            &sources
+        ),
+        "scan t0 [0, 2]; map n0 [1]; distinct n1; sink createdAt by c0 desc last"
     );
 }
 
@@ -252,41 +127,9 @@ fn grouped_count_keeps_hidden_keys() {
     measurements.primary_key = 2;
     let sql = "SELECT region, COUNT(*) AS n FROM measurements WHERE amount >= ? GROUP BY region ORDER BY region DESC NULLS FIRST";
     let plan = compile(sql, &[ParameterKind::Integer], &[measurements]).unwrap();
-    assert_eq!(plan.group_by, vec![col(0, 1)]);
     assert_eq!(
-        plan.order_by,
-        vec![Order {
-            expr: Expr::Column(col(0, 1)),
-            descending: true,
-            nulls_first: true
-        }]
-    );
-    assert_eq!(
-        plan.outputs,
-        vec![
-            Output {
-                name: "region".into(),
-                expr: Expr::Column(col(0, 1))
-            },
-            Output {
-                name: "n".into(),
-                expr: Expr::Count(None)
-            }
-        ]
-    );
-    assert_eq!(
-        plan.sources,
-        vec![Source {
-            schema: 0,
-            required: vec![0, 1, 2]
-        }]
-    );
-    assert_eq!(
-        plan.filters,
-        vec![Predicate::Atom(Atom {
-            column: col(0, 0),
-            test: Test::Compare(Comparison::GreaterOrEqual, Operand::Parameter(0))
-        })]
+        render(&plan),
+        "scan t0 [0, 1, 2]; filter n0 c0 >= $0; aggregate n1 [1] []; map n2 [0, 1]; sink region,n by c0 desc first"
     );
 }
 
@@ -301,29 +144,8 @@ fn typed_parameters_and_reversed_join() {
     )
     .unwrap();
     assert_eq!(
-        plan.joins,
-        [JoinSpec {
-            kind: JoinKind::Inner,
-            prior: col(0, 1),
-            new: col(1, 0)
-        }]
-    );
-    assert_eq!(
-        plan.filters,
-        vec![
-            Predicate::Atom(Atom {
-                column: col(0, 2),
-                test: Test::Compare(Comparison::GreaterOrEqual, Operand::Parameter(1))
-            }),
-            Predicate::Atom(Atom {
-                column: col(0, 3),
-                test: Test::Compare(Comparison::Equal, Operand::Parameter(0))
-            }),
-            Predicate::Atom(Atom {
-                column: col(1, 1),
-                test: Test::Compare(Comparison::Equal, Operand::Parameter(0))
-            }),
-        ]
+        render(&plan),
+        "scan t0 [0, 1, 2, 3]; filter n0 c2 >= $1; filter n1 c3 = $0; scan t1 [0, 1]; filter n3 c1 = $0; Inner join n2 n4 c1=c0; map n5 [0]; sink id by c0 asc first"
     );
     assert_eq!(
         compile(sql, &[ParameterKind::Text, ParameterKind::Bool], &sources),
@@ -332,17 +154,8 @@ fn typed_parameters_and_reversed_join() {
     let sql = "SELECT id FROM todo WHERE title=? AND done=? ORDER BY id";
     let plan = compile(sql, &[ParameterKind::Text, ParameterKind::Bool], &[todo()]).unwrap();
     assert_eq!(
-        plan.filters
-            .iter()
-            .map(|filter| match filter {
-                Predicate::Atom(Atom {
-                    test: Test::Compare(_, operand),
-                    ..
-                }) => operand.clone(),
-                _ => panic!("expected a comparison"),
-            })
-            .collect::<Vec<_>>(),
-        vec![Operand::Parameter(0), Operand::Parameter(1)]
+        render(&plan),
+        "scan t0 [0, 1, 3]; filter n0 c1 = $0; filter n1 c2 = $1; map n2 [0]; sink id by c0 asc first"
     );
 }
 
@@ -358,21 +171,19 @@ fn wildcard_bound_windows_and_comment_boundaries() {
     ];
     let plan = compile(sql, &kinds, sources).unwrap();
     assert!(
-        plan.outputs
+        plan.sink
+            .names
             .iter()
-            .map(|out| &out.name)
             .eq(source.columns.iter().map(|col| &col.name))
     );
     assert_eq!(
-        plan.window,
+        plan.sink.window,
         Some(Window {
             limit: WindowValue::Parameter(1),
             offset: WindowValue::Parameter(2)
         })
     );
-    assert!(
-        matches!(plan.filters.first(), Some(Predicate::Atom(Atom { test: Test::Compare(_, Operand::Text(text)), .. })) if text == "it's -- /* text */")
-    );
+    assert!(render(&plan).contains("'it's -- /* text */'"));
     let comma = "SELECT * FROM todo WHERE done=$2 ORDER BY id LIMIT $3,$1";
     let kinds = [
         ParameterKind::Integer,
@@ -380,7 +191,7 @@ fn wildcard_bound_windows_and_comment_boundaries() {
         ParameterKind::Integer,
     ];
     assert_eq!(
-        compile(comma, &kinds, sources).unwrap().window,
+        compile(comma, &kinds, sources).unwrap().sink.window,
         Some(Window {
             limit: WindowValue::Parameter(0),
             offset: WindowValue::Parameter(2)
@@ -532,7 +343,9 @@ fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
         "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id WHERE b.n >= $1 ORDER BY a.id";
     assert!(compile(filtered, &[ParameterKind::Integer], &sources).is_some());
     let query = "SELECT a.id FROM item AS a JOIN item AS b ON b.id=a.ref JOIN item AS c ON c.id=a.ref JOIN item AS d ON d.id=b.ref ORDER BY a.id,b.id,c.id,d.id";
-    assert_eq!(compile(query, &[], &sources).unwrap().joins.len(), 3);
+    let joined = compile(query, &[], &sources).unwrap();
+    let joins = |node: &&Node| matches!(node, Node::Join { .. });
+    assert_eq!(joined.nodes.iter().filter(joins).count(), 3);
 }
 
 #[test]
@@ -557,12 +370,8 @@ fn join_order_and_group_scope() {
     )
     .unwrap();
     assert_eq!(
-        both_keys.joins,
-        [JoinSpec {
-            kind: JoinKind::Inner,
-            prior: col(0, 3),
-            new: col(1, 1)
-        }]
+        render(&both_keys),
+        "scan t0 [0, 3]; scan t1 [0, 1]; Inner join n0 n1 c1=c1; map n2 [0, 2]; sink id by c0 asc first,c1 asc first"
     );
     assert_eq!(
         compile(
