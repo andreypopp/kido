@@ -13,7 +13,57 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::*;
-use crate::storage::{Database, tests::Project};
+use crate::storage::{Database, tests::Project, watch::{Peer, Registry}};
+
+fn watched_item(project: &Project) -> (Database, Service, Registry, Peer) {
+    let (mut db, actor, _) = item(project);
+    let mut registry = Registry::new(db.id());
+    let peer = Peer::new(std::num::NonZeroU64::MIN);
+    db.store.transaction(Duration::from_secs(8), |tx| {
+        registry.watch(tx, peer, &actor, statement(r#"SELECT id, done FROM "sales.item" ORDER BY id"#, vec![]))
+            .map_err(|_| crate::storage::function_error("watch failed"))?;
+        Ok(())
+    }).unwrap();
+    (db, actor, registry, peer)
+}
+
+#[test]
+fn reusable_capture_preserves_events_and_transaction_boundaries() {
+    use CaptureStrategy::*;
+    for strategy in [PerWrite, PerWriteShared, PersistentHeap, PersistentRust] {
+        let project = Project::new();
+        let (mut db, actor, mut registry, _) = watched_item(&project);
+        let write = |db: &mut Database, registry: &mut Registry, commands: &[&str]| {
+            db.capture_write(strategy, &actor, registry, &commands.iter().map(|sql| statement(sql, vec![])).collect::<Vec<_>>())
+        };
+        let (_, changes) = write(&mut db, &mut registry, &[&format!(r#"INSERT INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{A_RAW}',1,10),(2,'{B}',0,20)"#)]).unwrap();
+        assert_eq!(changes, Changes::Keys(BTreeMap::from([("sales.item".into(), BTreeSet::from([A_RAW.into(), B.into()]))])));
+        registry.commit(changes);
+        let forbidden = [
+            "SAVEPOINT nested".to_owned(),
+            "SELECT koapp_capture_record(0, NULL, 'a')".to_owned(),
+            "SELECT active FROM temp.koapp_capture_ctl".to_owned(),
+            format!(r#"INSERT OR FAIL INTO "sales.item" (id,done,amount) VALUES ('{C}',1,10),('{B}',0,10)"#),
+            format!(r#"INSERT OR ROLLBACK INTO "sales.item" (id,done,amount) VALUES ('{B}',0,10)"#),
+            format!(r#"UPDATE "sales.item" SET id='{C}' RETURNING x'01'"#),
+        ];
+        for sql in &forbidden {
+            assert!(write(&mut db, &mut registry, &[sql]).is_err(), "{strategy:?}: {sql}");
+        }
+        let replacement = format!(r#"INSERT OR REPLACE INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{B}',1,90)"#);
+        let ignore = format!(r#"INSERT OR IGNORE INTO "sales.item" (id,done,amount) VALUES ('{B}',0,10)"#);
+        let (results, changes) = write(&mut db, &mut registry, &[&ignore, &replacement]).unwrap();
+        assert_eq!(results.iter().map(|result| result.row_count).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(changes, Changes::Keys(BTreeMap::from([("sales.item".into(), BTreeSet::from([A_RAW.into(), B.into()]))])));
+        registry.commit(changes);
+        let count = db.store.transaction(Duration::from_secs(8), |tx| {
+            execute(tx, &statement(r#"SELECT id,amount FROM "sales.item""#, vec![]), Mode::Watch)
+        }).unwrap();
+        assert_eq!(count.rows, [vec![Scalar::Text(B.into()), Scalar::Integer(90)]]);
+        db.close().unwrap();
+    }
+}
+
 
 const A: &str = "00000000-0000-4000-8000-00000000000a";
 const B: &str = "00000000-0000-4000-8000-00000000000b";

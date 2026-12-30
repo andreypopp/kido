@@ -10,7 +10,8 @@ mod codec;
 mod query;
 mod schema;
 
-pub use capture::{Changes, begin_capture, finish_capture};
+pub use capture::{CapturePhase, CaptureStrategy, Changes, begin_capture, finish_capture};
+pub(super) use capture::job::{CaptureState, CaptureTxn, Write};
 pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{
     Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,
