@@ -40,6 +40,19 @@ pub(super) fn covers(plan: &[SourceSpec], reported: &BTreeMap<String, BTreeSet<S
         })
 }
 
+/// Whether a plan can use what the statement reads, and counts the times it cannot.
+pub(super) fn accepts(
+    plan: &[SourceSpec],
+    reads: Option<&BTreeMap<String, BTreeSet<String>>>,
+    stats: &mut WatchStats,
+) -> bool {
+    let accepted = reads.is_some_and(|reads| covers(plan, reads));
+    if !accepted {
+        stats.read_misses = stats.read_misses.saturating_add(1);
+    }
+    accepted
+}
+
 #[derive(Debug)]
 pub(super) struct Incremental {
     pub(super) sources: Vec<SourceSpec>,
@@ -136,7 +149,7 @@ impl Incremental {
             return Ok(Err(Why::Unsupported));
         }
         let reads = context.reads(statement).map_err(QueryError::into_sql)?;
-        if !reads.is_some_and(|reads| covers(&sources, &reads)) {
+        if !accepts(&sources, reads.as_ref(), stats) {
             return Ok(Err(Why::Unsupported));
         }
         executable.set_deadline(deadline.at());

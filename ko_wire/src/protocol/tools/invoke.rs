@@ -348,6 +348,13 @@ pub enum Event {
         caller: Service,
         name: LocalName,
         args: Args,
+        /// The inherited transaction is read-only.
+        #[serde(
+            default,
+            deserialize_with = "super::only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        read_only: bool,
     },
     Interrupt {
         invocation: InvocationId,

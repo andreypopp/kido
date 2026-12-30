@@ -32,6 +32,10 @@ pub(super) struct Gauge {
     pub(super) queued: AtomicBool,
     /// A checkpoint waits for a read, so the storage thread wants to know when one ends.
     pub(super) wanted: AtomicBool,
+    /// The read transactions that have a snapshot.
+    pub(super) snapshots: AtomicUsize,
+    /// The WAL is so large that an idle read transaction ends.
+    pub(super) large: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -42,6 +46,11 @@ pub(super) struct Limits {
     pub(super) urgent: u32,
     /// New reads wait for a `RESTART` above this number of pages.
     pub(super) force: u32,
+    /// Above this number of pages an idle read transaction ends.
+    pub(super) expire: u32,
+    /// The silence after which a transaction can end: the holder of the write lock while
+    /// another job waits for it, or a read transaction while the WAL is large.
+    pub(super) silence: Duration,
 }
 
 impl Default for Limits {
@@ -52,6 +61,8 @@ impl Default for Limits {
             urgent: 16 * 1024,
             // 256 MiB in pages of 4 KiB.
             force: 64 * 1024,
+            expire: 64 * 1024,
+            silence: Duration::from_secs(10),
         }
     }
 }
@@ -75,7 +86,6 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
-    #[cfg(test)]
     pub(super) fn new(limits: Limits) -> Self {
         Self { limits, kept: None }
     }
@@ -98,6 +108,9 @@ impl Checkpoint {
         gauge: &Gauge,
     ) -> rusqlite::Result<Step> {
         let (pages, commits) = WAL.get();
+        gauge
+            .large
+            .store(pages > self.limits.expire, Ordering::SeqCst);
         let limit = if gauge.queued.load(Ordering::SeqCst) {
             self.limits.urgent
         } else {
@@ -106,16 +119,19 @@ impl Checkpoint {
         if pages <= limit || self.kept == Some(commits) {
             return Ok(Step::Nothing);
         }
-        let alone = !transaction && gauge.running.load(Ordering::SeqCst) == 0;
+        let alone = !transaction
+            && gauge.running.load(Ordering::SeqCst) == 0
+            && gauge.snapshots.load(Ordering::SeqCst) == 0;
         let sql = if alone {
             "PRAGMA wal_checkpoint(RESTART)"
         } else {
             "PRAGMA wal_checkpoint(PASSIVE)"
         };
-        let timeout: u64 = db.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
-        db.busy_timeout(Duration::ZERO)?;
+        #[cfg(test)]
+        injected::count(db.path(), |counts| {
+            counts.attempts = counts.attempts.saturating_add(1)
+        });
         let busy: rusqlite::Result<bool> = db.query_row(sql, [], |row| row.get(0));
-        db.busy_timeout(Duration::from_millis(timeout))?;
         // A lock of a reader or a full disk keeps the WAL; a later attempt can succeed.
         let busy = match busy {
             Ok(busy) => busy,
@@ -132,11 +148,16 @@ impl Checkpoint {
         if alone && !busy {
             WAL.set((0, commits));
             self.kept = None;
+            gauge.large.store(false, Ordering::SeqCst);
             return Ok(Step::Restarted);
         }
         self.kept = Some(commits);
         // With no reader of this process, the next commit is the next time to try.
         Ok(if pages > self.limits.force && !transaction && !alone {
+            #[cfg(test)]
+            injected::count(db.path(), |counts| {
+                counts.holds = counts.holds.saturating_add(1)
+            });
             Step::Hold
         } else {
             Step::Kept
@@ -154,6 +175,31 @@ pub(super) mod injected {
     use super::Limits;
 
     static LIMITS: Mutex<BTreeMap<PathBuf, Limits>> = Mutex::new(BTreeMap::new());
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(in crate::storage) struct Counts {
+        pub(in crate::storage) attempts: usize,
+        pub(in crate::storage) holds: usize,
+    }
+
+    static COUNTS: Mutex<BTreeMap<PathBuf, Counts>> = Mutex::new(BTreeMap::new());
+
+    #[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+    pub(super) fn count(database: Option<&str>, add: impl FnOnce(&mut Counts)) {
+        if let Some(database) = database {
+            add(COUNTS.lock().unwrap().entry(database.into()).or_default());
+        }
+    }
+
+    #[allow(clippy::unwrap_used)]
+    pub(in crate::storage) fn counts(database: &Path) -> Counts {
+        COUNTS
+            .lock()
+            .unwrap()
+            .get(database)
+            .copied()
+            .unwrap_or_default()
+    }
 
     #[allow(clippy::unwrap_used)]
     pub(in crate::storage) fn set(state: PathBuf, limits: Limits) {
@@ -224,11 +270,13 @@ mod tests {
         due: 8,
         urgent: 32,
         force: 64,
+        expire: 64,
+        silence: Duration::from_secs(10),
     };
 
     fn open(path: &Path) -> Connection {
         let db = Connection::open(path).unwrap();
-        db.busy_timeout(Duration::from_secs(1)).unwrap();
+        db.busy_timeout(Duration::ZERO).unwrap();
         db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
             .unwrap();
         watch(&db);
@@ -326,10 +374,6 @@ mod tests {
             checkpoint.run(&writer, false, &readers).unwrap(),
             Step::Restarted
         );
-        let timeout: u64 = writer
-            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
-            .unwrap();
-        assert_eq!(timeout, 1000);
     }
 
     // A reader that the gauge does not count, such as one of another process.
@@ -354,6 +398,23 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_wal_is_not_large() {
+        let (_project, writer, _reader) = database();
+        let mut checkpoint = Checkpoint::new(Limits {
+            due: 0,
+            expire: 0,
+            ..SMALL
+        });
+        write(&writer);
+        let readers = gauge(0);
+        assert_eq!(
+            checkpoint.run(&writer, false, &readers).unwrap(),
+            Step::Restarted
+        );
+        assert!(!readers.large.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn a_transaction_keeps_the_wal_and_holds_no_read() {
         let (_project, writer, _reader) = database();
         let mut checkpoint = Checkpoint::new(SMALL);
@@ -372,6 +433,7 @@ mod tests {
             urgent: 500,
             due: 100,
             force: 1000,
+            ..Limits::default()
         });
         writer.pragma_update(None, "synchronous", "OFF").unwrap();
         for n in 0..10_000 {

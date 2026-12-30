@@ -2,10 +2,12 @@ import { addAbortListener } from "node:events";
 import { isAbsolute } from "node:path";
 import { credential } from "./credentials.ts";
 import { dataClient, dataExecute } from "./data-client.ts";
-import { arr, bool, int, lit, nullable, num, obj, opt, str, tool } from "./definitions.ts";
+import { refuseInside } from "./guard.ts";
+import { nodeGuard as guard } from "./node-guard.ts";
+import { arr, bool, id, int, lit, newId, nullable, num, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient, invokeCalls } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
-import { transactionClient } from "./transactions.ts";
+import { outerOperations, transactionClient } from "./transactions.ts";
 import { isServiceName, type Reply, type Service as Identity } from "./wire.ts";
 import type { Service } from "./service-types.ts";
 
@@ -55,7 +57,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
   link.signal.throwIfAborted();
   const data = link.data.bind(link);
   const invoke = { signal: link.signal, returnSlots: RETURN_SLOTS, request: link.invoke.bind(link) };
-  const transactions = transactionClient({ signal: link.signal, request: link.transaction.bind(link),
+  const transactions = transactionClient({ signal: link.signal, guard, request: link.transaction.bind(link),
     operations(signal, current) {
       return { execute: dataExecute({ signal, request: data }, current), ...invokeCalls(invoke, signal, current) };
     },
@@ -72,11 +74,29 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
   }
   link.signal.throwIfAborted();
   link.bindEvents(invokes.receive);
+  const { define, execute, executeBatch, watch } = dataClient({ signal: link.signal, request: data });
+  const before = () => refuseInside(guard, "Do this before transact().");
   const authenticated: Service = {
     identity: Object.freeze(service),
     signal: link.signal,
-    ...dataClient({ signal: link.signal, request: data }),
     ...invokes.service,
+    ...outerOperations(guard, { execute, call: invokes.service.call }),
+    async define(...args) {
+      before();
+      return define(...args);
+    },
+    async executeBatch(...args) {
+      refuseInside(guard, "Use tx.execute for each statement inside transact().");
+      return executeBatch(...args);
+    },
+    watch(...args) {
+      refuseInside(guard, "Start a watch outside of transact().");
+      return watch(...args);
+    },
+    async register(tools) {
+      before();
+      return invokes.service.register(tools);
+    },
     transact: transactions.transact,
     async ready(options: Options = {}) {
       checkSignal(options.signal);
@@ -97,7 +117,8 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
 }
 
 export function hostTools(binding: Readonly<Binding>, scope: Scope):
-  Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable"> & {
+  Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable">
+  & Pick<typeof import("./definitions.ts"), "id" | "newId"> & {
     enrollAndConnect(name: string, options?: ConnectOptions): Promise<Service>;
   } {
   const { socket, stateHome, instance, session, database, grant } = binding;
@@ -126,7 +147,9 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope):
 
   return {
     tool, obj, str, int, num, bool, arr, opt, lit, nullable,
+    id, newId,
     async enrollAndConnect(name: string, { title, description, signal }: ConnectOptions = {}): Promise<Service> {
+      refuseInside(guard, "Do this before transact().");
       if (disposing || lifetime.aborted) throw new Error("Service host scope closed.");
       checkSignal(signal);
       if (!isServiceName(name)) throw new Error("Invalid service name.");

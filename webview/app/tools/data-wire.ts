@@ -1,4 +1,4 @@
-import { FORMATS, type Field, type FieldType, type TableSchema } from "./table-schema.ts";
+import { compiles, FORMATS, type Field, type FieldType, type TableSchema } from "./table-schema.ts";
 
 export type Cell = { type: "null" } | { type: "bool"; value: boolean }
   | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string };
@@ -74,7 +74,7 @@ const FIELD_TYPES: Record<FieldType["type"], { literal: (value: unknown) => valu
   boolean: { literal: (value): value is boolean => typeof value === "boolean", keywords: {} },
   integer: { literal: (value): value is number => Number.isInteger(value), keywords: BOUNDS },
   number: { literal: finite, keywords: BOUNDS },
-  string: { literal: text, keywords: { minLength: length, maxLength: length, pattern: value => value === "\\S",
+  string: { literal: text, keywords: { minLength: length, maxLength: length, pattern: value => text(value) && compiles(value),
     format: value => FORMATS.some(format => format === value) } },
 };
 function annotated(value: Record<string, unknown>): boolean {

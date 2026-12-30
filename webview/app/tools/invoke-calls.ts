@@ -40,17 +40,16 @@ export function invokeCalls(port: InvokePort, scope: AbortSignal, current?: () =
     const { result } = await requestInvoke(port, { type: "call", name, args: encodeJson(args) }, "called", signal, { current });
     return decodeJson(result) as Json;
   };
-  return {
-    call,
-    client<T>(service: string): T {
-      return new Proxy(Object.create(null), {
-        get(_, key) {
-          if (typeof key !== "string" || key === "then") return undefined;
-          return (args = {}) => call(`${service}.${key}`, args);
-        },
-      });
+  return { call, client: <T>(service: string) => clientProxy<T>(call, service) };
+}
+
+export function clientProxy<T>(call: Operations["call"], service: string): T {
+  return new Proxy(Object.create(null), {
+    get(_, key) {
+      if (typeof key !== "string" || key === "then") return undefined;
+      return (args = {}) => call(`${service}.${key}`, args);
     },
-  };
+  });
 }
 
 export function invokeDiscovery(port: InvokePort, scope: AbortSignal): Pick<Operations, "search" | "describe"> {

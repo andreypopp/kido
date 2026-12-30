@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
-use std::time::{Duration, Instant};
 
 use ko_wire::protocol::tools::{
     ErrorKind, Reply, RequestId, Service, ToolName,
-    invoke::{Args, Completion, FailureKind, InvocationId, Operation, Outcome},
+    invoke::{Args, Completion, Event, FailureKind, InvocationId, Operation, Outcome},
     transaction::Handle,
 };
 
@@ -21,7 +20,6 @@ const DIRECTION_LIMIT: usize = 8;
 const TRAFFIC_BYTES: usize = 64 * 1024 * 1024;
 const TERMINAL_BYTES: usize = 2 * 1024 * 1024 + 1024;
 const CONTROL_BYTES: usize = 1024;
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 struct Call {
@@ -30,7 +28,6 @@ struct Call {
     id: RequestId,
     invocation: InvocationId,
     parent: Option<Handle>,
-    began: bool,
 }
 
 #[derive(Debug)]
@@ -51,10 +48,6 @@ impl Invocations {
             router: Router::new(),
             calls: BTreeMap::new(),
         }
-    }
-
-    pub(super) fn next_deadline(&self) -> Option<Instant> {
-        self.router.next_deadline()
     }
 
     fn caller_count(&self, key: Option<PeerKey>) -> usize {
@@ -114,6 +107,12 @@ impl Tools {
         lease: &Lease,
     ) -> io::Result<()> {
         let key = peer.key.ok_or(io::ErrorKind::InvalidData)?;
+        let closed = tx.as_ref().and_then(|tx| self.tx.engine.closed(key, tx));
+        if let Some(kind) = closed {
+            let message = message(kind)?;
+            let reply = Reply::Error { id, kind, message };
+            return peer.reply(&reply, self.output_budget(peer));
+        }
         let outcome = match op {
             Operation::Call { name, args } => {
                 match self.start_invocation(peer, id.clone(), (name, args), tx.as_ref(), lease) {
@@ -140,28 +139,21 @@ impl Tools {
         parent: Option<&Handle>,
         lease: &Lease,
     ) -> Result<(), Error> {
-        let now = Instant::now();
-        self.expire_work(Some(peer), now);
         let caller = peer.key.filter(|_| peer.mux()).ok_or(Error::Refused)?;
         if parent.is_some_and(|handle| !self.tx.engine.frame_ready(caller, handle)) {
             return Err(Error::Refused);
         }
         let ticket = self.ticket().map_err(|_| Error::Busy)?;
-        let deadline = now.checked_add(CALL_TIMEOUT).ok_or(Error::Busy)?;
         let invoke_room = args
             .as_ref()
             .len()
             .saturating_mul(2)
             .saturating_add(CONTROL_BYTES);
-        let provider = self
-            .invocations
-            .router
-            .begin(caller, ticket, &name, args, deadline)?;
+        let provider = self.invocations.router.begin(caller, ticket, &name, args)?;
         if let Err(error) = self.reserve_invocation(peer, caller, provider, invoke_room, lease) {
             self.invocations.router.cancel(ticket);
             return Err(error);
         }
-        self.expire_work(Some(peer), Instant::now());
         let invocation = self
             .invocations
             .router
@@ -187,8 +179,6 @@ impl Tools {
         } else {
             None
         };
-        let now = Instant::now();
-        self.expire_work(Some(peer), now);
         let current = self.invocation_target(peer, provider, lease).map(|_| ());
         let target = current.and_then(|()| {
             if child
@@ -197,7 +187,7 @@ impl Tools {
             {
                 return Err(Error::Cancelled);
             }
-            self.invocations.router.dispatch(ticket, now)
+            self.invocations.router.dispatch(ticket)
         });
         let target = match target {
             Ok(target) => target,
@@ -216,16 +206,16 @@ impl Tools {
                 id,
                 invocation,
                 parent: parent.cloned(),
-                began: false,
             },
         );
+        let mut event = target.event;
+        if let (Some(handle), Event::Invoke { read_only, .. }) = (&child, &mut event) {
+            *read_only = self.tx.engine.frame_read_only(provider, handle);
+        }
         if !self.deliver_invocation(
             Some(peer),
             target.peer,
-            &Reply::Event {
-                event: target.event,
-                tx: child,
-            },
+            &Reply::Event { event, tx: child },
             invoke_room,
             Credit::Invoke,
         ) {
@@ -302,7 +292,6 @@ impl Tools {
         invocation: &InvocationId,
         completion: Completion,
     ) -> io::Result<()> {
-        self.expire_work(Some(peer), Instant::now());
         if !peer.mux() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -334,11 +323,6 @@ impl Tools {
         }
     }
 
-    pub(super) fn expire_invocations(&mut self, own: Option<&mut Peer>, now: Instant) {
-        let effects = self.invocations.router.expire(now);
-        self.apply_invocation_effects(own, effects);
-    }
-
     pub(super) fn retire_invocations(&mut self, peer: &mut Peer) {
         if let Some(key) = peer.key.take() {
             self.retire_generation(key);
@@ -364,30 +348,25 @@ impl Tools {
         peer: PeerKey,
         ticket: Ticket,
         invocation: Option<InvocationId>,
-        now: Instant,
+        read_only: bool,
     ) -> Result<transactions::Job, transactions::Error> {
-        let call = match &invocation {
-            Some(id) => {
-                let dispatched = self
-                    .invocations
-                    .router
-                    .dispatched_ticket(peer, id)
-                    .ok_or(transactions::Error::Inactive)?;
-                Some(
-                    self.invocations
-                        .calls
-                        .get_mut(&dispatched)
-                        .filter(|call| call.parent.is_none() && !call.began)
-                        .ok_or(transactions::Error::Inactive)?,
-                )
+        if let Some(id) = &invocation {
+            let dispatched = self
+                .invocations
+                .router
+                .dispatched_ticket(peer, id)
+                .ok_or(transactions::Error::Inactive)?;
+            // An inherited transaction cannot begin one.
+            if !self
+                .invocations
+                .calls
+                .get(&dispatched)
+                .is_some_and(|call| call.parent.is_none())
+            {
+                return Err(transactions::Error::Inactive);
             }
-            None => None,
-        };
-        let job = self.tx.engine.begin(peer, ticket, invocation, now)?;
-        if let Some(call) = call {
-            call.began = true;
         }
-        Ok(job)
+        self.tx.engine.begin(peer, ticket, invocation, read_only)
     }
 
     fn apply_invocation_effects(
@@ -450,7 +429,20 @@ impl Tools {
                         self.tx.engine.finish_invocation(&call.invocation)
                     };
                     actions.extend(effects.into_iter().map(Action::Transaction));
-                    if let Ok(reply) = invocation_reply(call.id, outcome) {
+                    let close = call
+                        .parent
+                        .as_ref()
+                        .filter(|_| matches!(outcome, Err(Error::UnknownOutcome)))
+                        .and_then(|handle| self.tx.engine.call_close(call.caller, handle));
+                    let reply = match close {
+                        Some(kind) => message(kind).map(|message| Reply::Error {
+                            id: call.id,
+                            kind,
+                            message,
+                        }),
+                        None => invocation_reply(call.id, outcome),
+                    };
+                    if let Ok(reply) = reply {
                         self.deliver_invocation(
                             own.as_deref_mut(),
                             call.caller,
@@ -488,6 +480,7 @@ impl Tools {
                     }
                 }
                 Action::Transaction(TxEffect::Storage(job)) => self.enqueue_rollback(job),
+                Action::Transaction(TxEffect::Cancel(job)) => self.enqueue_cancel(job),
                 Action::Transaction(TxEffect::Reply { ticket, outcome }) => {
                     let payload = if result
                         .as_ref()

@@ -111,6 +111,7 @@ fn invocation(frame: Reply, actor: &Service) -> InvocationId {
                 caller,
                 name,
                 args,
+                ..
             },
     } = frame
     else {
@@ -249,7 +250,7 @@ fn eight_reciprocal_calls_and_returns_preserve_both_directions() {
 }
 
 #[test]
-fn self_cancel_and_expiry_interrupt_once_and_refuse_late_returns() {
+fn self_cancel_interrupts_once_and_refuses_late_returns() {
     let mut h = Harness::new();
     let (a, am) = connected(&mut h, "a", 1);
     register(&mut h, &a);
@@ -278,22 +279,6 @@ fn self_cancel_and_expiry_interrupt_once_and_refuse_late_returns() {
     assert_eq!(mux_reply(&mut reader), error(4, ErrorKind::UnknownOutcome));
     finish(&a, 6, job);
     assert_eq!(h.reply(&a), error(6, ErrorKind::Refused));
-    call(&a, 7, "a.run");
-    let job = invocation(h.reply(&a), &am.service);
-    let due = h.tools.invocations.next_deadline().unwrap();
-    assert_eq!(h.tools.armed, Some(due));
-    h.tools.expire_invocations(None, due);
-    finish(&a, 8, job.clone());
-    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 8)));
-    assert_eq!(
-        mux_reply(&mut reader),
-        Reply::Event {
-            tx: None,
-            event: Event::Interrupt { invocation: job }
-        }
-    );
-    assert_eq!(mux_reply(&mut reader), error(7, ErrorKind::UnknownOutcome));
-    assert_eq!(mux_reply(&mut reader), error(8, ErrorKind::Refused));
 }
 
 #[test]
@@ -313,6 +298,7 @@ fn transaction_invocation_checks_provider_and_restores_parent_after_child_return
         id: id(n),
         op: TxOp::Begin {
             invocation: Some(invocation),
+            read_only: false,
         },
     };
     fn refuse_begin(h: &mut Harness, peer: &UnixStream, n: u32, request: Request) {
@@ -642,4 +628,55 @@ fn provider_disconnect_settles_without_replay_on_reconnect() {
             }
         }
     );
+}
+
+#[test]
+fn a_call_of_the_holder_passes_the_requests_before_it_at_the_memory_limit() {
+    let mut h = Harness::new();
+    let (a, _) = connected(&mut h, "a", 1);
+    let (b, _) = connected(&mut h, "b", 2);
+    for peer in [&a, &b] {
+        register(&mut h, peer);
+        ready(&mut h, peer, 3);
+    }
+    let tx = h.root(&a, 4);
+    // The data request needs memory of the link, the call of the holder does not.
+    let blocked = |h: &mut Harness, peer: &UnixStream, n: u32, target: &str, tx| {
+        send(
+            peer,
+            Request::Data {
+                id: id(n),
+                op: protocol::decode(
+                    br#"{"type":"execute","statement":{"sql":"SELECT 1","params":[]}}"#,
+                )
+                .unwrap(),
+                tx: None,
+            },
+        );
+        send(
+            peer,
+            Request::Invoke {
+                id: id(n + 1),
+                op: Operation::Call {
+                    name: target.to_owned().try_into().unwrap(),
+                    args: "{}".to_owned().try_into().unwrap(),
+                },
+                tx: Some(tx),
+            },
+        );
+        h.until(|tools| tools.peers.iter().any(|peer| peer.last == Some(id(n + 1))));
+        let Stream::Live(lease) = &h.observer else {
+            panic!("expected lease")
+        };
+        assert!(h.tools.take_holder_transaction(lease).is_none());
+    };
+    blocked(&mut h, &a, 5, "b.run", tx);
+    let Reply::Event {
+        tx: Some(child), ..
+    } = h.reply(&b)
+    else {
+        panic!("expected child")
+    };
+    blocked(&mut h, &b, 15, "a.run", child);
+    assert!(matches!(h.reply(&a), Reply::Event { tx: Some(_), .. }));
 }

@@ -374,8 +374,8 @@ pub enum FieldType {
             deserialize_with = "present",
             skip_serializing_if = "Option::is_none"
         )]
-        #[schemars(with = "Pattern")]
-        pattern: Option<Pattern>,
+        #[schemars(with = "String")]
+        pattern: Option<String>,
         #[serde(
             default,
             deserialize_with = "present",
@@ -384,12 +384,6 @@ pub enum FieldType {
         #[schemars(with = "Format")]
         format: Option<Format>,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum Pattern {
-    #[serde(rename = "\\S")]
-    NonSpace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -437,17 +437,18 @@ fn define_extra(db: &mut Database, actor: &Service, ids: std::ops::Range<usize>)
             for id in ids {
                 let definition = format!(
                     r#"{{"name":"Extra{id}","schema":{{"type":"object","additionalProperties":false,
-                "properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#
+                "properties":{{"id":{{"type":"string","pattern":"^extra{id}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#
                 );
                 sql::define(tx, actor, &decode(definition.as_bytes()).unwrap())?;
             }
             Ok(())
         })
         .unwrap_or_else(|error| match error {
-            TxnFailure::Rejected(error) | TxnFailure::Commit(error) => panic!("define: {error}"),
+            TxnFailure::Rejected(error) => panic!("define: {error}"),
+            TxnFailure::Commit(error) => panic!("define: {error}"),
             TxnFailure::Storage(error) => panic!("define storage: {error}"),
             TxnFailure::Cancelled => panic!("cancelled"),
-            TxnFailure::BeginBusy => panic!("define: database is locked"),
+            TxnFailure::Busy => panic!("define: database is locked"),
         });
 }
 
@@ -1016,8 +1017,7 @@ fn release_bulk_commit_hold_benchmark() {
                 let start = Stamp::now();
                 let rows = if let Some(slots) = &mut slots {
                     let key = Key::new(NonZeroU64::MIN);
-                    let deadline = crate::ipc::until(std::time::Duration::from_secs(60)).unwrap();
-                    slots.begin(&mut db, key, deadline).unwrap().unwrap();
+                    slots.begin(&mut db, key).unwrap().unwrap();
                     let statement = data::Statement {
                         sql: statement.sql.clone(),
                         params: Vec::new(),

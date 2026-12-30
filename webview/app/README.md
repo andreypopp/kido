@@ -233,9 +233,22 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
 - Use `watch` to read snapshots of a query with `for await`. Close the
   watch when you no longer need it.
 - Use `transact(async tx => { ... })` to commit SQL and tool calls
-  together. Use `tx.execute`, `tx.call` or `tx.client` in the callback.
-  Await each operation before you return. Throw to roll back. Do not
-  keep `tx` or a client made from it after the callback returns.
+  together. Use `tx.execute`, `tx.call` or `tx.client` in the callback,
+  never `execute` or `call`. Await each operation before you return.
+  Throw to roll back. Do not keep `tx` or a client made from it after
+  the callback returns.
+- A transaction blocks the writes of all other apps from its start to its
+  end. Do slow work, such as `fetch` or a call of a model, before
+  `transact`. If the callback runs no statement for ten seconds while
+  another app waits to write, the transaction ends with an error of the
+  kind `expired`, and nothing is saved.
+- To read several results from one state of the database, use
+  `transact(async tx => { ... }, { readOnly: true })`. It blocks nobody and
+  cannot write.
+
+In a tool handler, `ctx.transact` commits when its callback ends. If the
+caller of the tool used a transaction, the handler joins it, and the
+caller commits.
 
 The first operation opens a connection. The page cannot publish tools
 or define tables. If a call loses its reply, do not assume that it had

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::{catalog::bounded_text, function_error};
 use super::{
-    capture,
+    capture, check, explain,
     schema::without_annotations,
     store::{Compiled, Schema},
 };
@@ -114,11 +114,8 @@ pub(super) fn schema(
          UNION ALL SELECT name FROM pragma_module_list",
     )?;
     let mut rows = statement.query([])?;
-    // The capture tables are the only objects in `temp`. SQLite registers the `jsonb_`
-    // modules at their first use, so no list of one connection is sure to have them.
-    let mut non_ctes = BTreeSet::from(
-        [capture::HEAP, capture::CONTROL, "jsonb_each", "jsonb_tree"].map(str::to_owned),
-    );
+    // The capture tables are the only objects in `temp`.
+    let mut non_ctes = BTreeSet::from([capture::HEAP, capture::CONTROL].map(str::to_owned));
     let mut remaining = MAX_SCHEMA_NAME_BYTES;
     while let Some(row) = rows.next()? {
         let name = bounded_text(row, 0, MAX_SQL)?.to_ascii_lowercase();
@@ -275,6 +272,7 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("median", Rows),
         ("min", Scalar),
         ("mod", Scalar),
+        ("new_id", Volatile),
         ("nth_value", Rows),
         ("ntile", Rows),
         ("nullif", Scalar),
@@ -339,7 +337,7 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
 };
 
 /// The table-valued functions that read only their arguments.
-const TABLE_FUNCTIONS: [&str; 2] = ["json_each", "json_tree"];
+const TABLE_FUNCTIONS: [&str; 4] = ["json_each", "json_tree", "jsonb_each", "jsonb_tree"];
 
 pub(super) fn class(name: &str) -> Class {
     FUNCTIONS
@@ -394,7 +392,7 @@ fn authorize<'db>(
     policy: Arc<Policy>,
     sources: Arc<Mutex<Reads>>,
     counters: Counters,
-    refused: Arc<OnceLock<&'static str>>,
+    refused: Arc<OnceLock<String>>,
 ) -> rusqlite::Result<Authorized<'db>> {
     db.authorizer(Some(move |ctx: AuthContext<'_>| {
         use AuthAction::*;
@@ -428,7 +426,7 @@ fn authorize<'db>(
                 Function { function_name } => match counters.refusal(function_name) {
                     Some(text) => {
                         // The first refusal ends the statement.
-                        let _ = refused.set(text);
+                        let _ = refused.set(text.to_owned());
                         false
                     }
                     None => function_allowed(function_name),
@@ -473,6 +471,14 @@ fn authorize<'db>(
         if allowed {
             Authorization::Allow
         } else {
+            // The text of a write does not depend on the table.
+            let write = matches!(ctx.action, Insert { table_name } | Delete { table_name }
+                | Update { table_name, .. } if !table_name.starts_with("sqlite_"));
+            let _ = refused.set(if mode == Mode::Watch && write {
+                "a watch can only read".to_owned()
+            } else {
+                explain::denial(&ctx.action)
+            });
             Authorization::Deny
         }
     }))?;
@@ -515,6 +521,8 @@ enum Lexeme<'sql> {
     Quoted {
         body: &'sql str,
         quote: char,
+        /// The token before it is `=`, `<`, `>` or `|`.
+        operand: bool,
     },
 }
 
@@ -693,9 +701,12 @@ fn lex<'sql>(
             || (!ch.is_ascii() && ch != '\u{feff}')
     };
     let mut chars = sql.char_indices().peekable();
+    let mut after_operator = false;
     while let Some((start, ch)) = chars.next() {
+        let operand = after_operator;
         match ch {
             '?' if chars.peek().is_some_and(|(_, next)| next.is_ascii_digit()) => {
+                after_operator = false;
                 each(Lexeme::Numbered)?;
             }
             '-' if chars.next_if(|(_, next)| *next == '-').is_some() => {
@@ -709,18 +720,24 @@ fn lex<'sql>(
                 }
             }
             '\'' | '"' | '`' | '[' => {
+                after_operator = false;
                 let close = if ch == '[' { ']' } else { ch };
                 while let Some((end, _)) = chars.by_ref().find(|(_, ch)| *ch == close) {
                     if ch != '[' && chars.next_if(|(_, next)| *next == close).is_some() {
                         continue;
                     }
                     if let Some(body) = sql.get(start.saturating_add(1)..end) {
-                        each(Lexeme::Quoted { body, quote: close })?;
+                        each(Lexeme::Quoted {
+                            body,
+                            quote: close,
+                            operand,
+                        })?;
                     }
                     break;
                 }
             }
             ch if word(ch) => {
+                after_operator = false;
                 let mut end = start.saturating_add(ch.len_utf8());
                 while let Some((at, next)) = chars.next_if(|(_, next)| word(*next)) {
                     end = at.saturating_add(next.len_utf8());
@@ -729,7 +746,8 @@ fn lex<'sql>(
                     each(Lexeme::Word(text))?;
                 }
             }
-            _ => (),
+            ch if ch.is_ascii_whitespace() || ch == '\u{feff}' => (),
+            ch => after_operator = matches!(ch, '=' | '<' | '>' | '|'),
         }
     }
     Ok(())
@@ -745,12 +763,12 @@ fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<BT
     lex(sql, |lexeme| {
         match lexeme {
             // A numbered question mark can alias a named parameter without changing its SQLite name.
-            Lexeme::Numbered => return Err(function_error("invalid SQL parameters")),
+            Lexeme::Numbered => return Err(function_error(PARAMETER_FORM)),
             Lexeme::Word(word) => {
                 joins |= word.eq_ignore_ascii_case("using") || word.eq_ignore_ascii_case("natural");
             }
             // SQLite reports a CTE name in the same authorizer field as a trigger name.
-            Lexeme::Quoted { body, quote } => {
+            Lexeme::Quoted { body, quote, .. } => {
                 if !body.contains(quote)
                     && body
                         .get(..capture::HEAP.len())
@@ -782,7 +800,13 @@ fn names(sql: &str) -> rusqlite::Result<BTreeSet<String>> {
             Lexeme::Word(word) => {
                 names.insert(word.to_ascii_lowercase());
             }
-            Lexeme::Quoted { body, quote } => {
+            // No table name can follow these characters in the grammar of SQLite.
+            Lexeme::Quoted {
+                quote: '\'',
+                operand: true,
+                ..
+            } => (),
+            Lexeme::Quoted { body, quote, .. } => {
                 let doubled = [quote, quote].iter().collect::<String>();
                 let name = body.replace(&doubled, quote.encode_utf8(&mut [0; 4]));
                 names.insert(name.to_ascii_lowercase());
@@ -817,16 +841,19 @@ fn first_statement(mut sql: &str) -> &str {
     }
 }
 
-fn denied() -> rusqlite::Error {
+fn denied(table: Option<&str>) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_AUTH),
-        Some("not authorized".to_owned()),
+        Some(table.map_or_else(
+            || "the statement reads data which is not available to apps".to_owned(),
+            explain::unavailable,
+        )),
     )
 }
 
-/// The refusal of a counter function says more than "not authorized".
-fn explained(error: rusqlite::Error, refused: &OnceLock<&'static str>) -> rusqlite::Error {
-    refused.get().map_or(error, |text| function_error(text))
+/// The error with the text for the app, from the refusal of the authorizer if there is one.
+fn explained(error: rusqlite::Error, sql: &str, refused: &OnceLock<String>) -> rusqlite::Error {
+    explain::explained(error, sql, refused.get().map(String::as_str))
 }
 
 impl Policy {
@@ -848,17 +875,33 @@ impl Policy {
             if self.schema.tables.contains_key(&name) {
                 tables.push(name);
             } else if self.private(&name) {
-                return Err(denied());
+                return Err(denied(Some(&name)));
             }
         }
         Ok(tables)
     }
 }
 
+const PARAMETER_FORM: &str = "use ? or $1, $2 for parameters, and not both in one statement";
+
 fn bind(stmt: &mut rusqlite::Statement<'_>, params: &[Scalar]) -> rusqlite::Result<()> {
-    let invalid = || function_error("invalid SQL parameters");
+    let invalid = || function_error(PARAMETER_FORM);
     if stmt.parameter_count() != params.len() {
-        return Err(invalid());
+        // A form which is never accepted says more than the count.
+        let number = |name: &str| {
+            name.strip_prefix('$')
+                .is_some_and(|n| n.parse::<usize>().is_ok_and(|p| p.to_string() == n))
+        };
+        let mut names = (1..=stmt.parameter_count()).map(|i| stmt.parameter_name(i));
+        let named = names.clone().any(|name| name.is_some());
+        if named && !names.all(|name| name.is_some_and(number)) {
+            return Err(invalid());
+        }
+        return Err(explain::refused(format!(
+            "the statement has {} parameters, but {} values were given",
+            stmt.parameter_count(),
+            params.len()
+        )));
     }
     let named = stmt.parameter_name(1).is_some();
     for i in 1..=params.len() {
@@ -875,7 +918,11 @@ fn bind(stmt: &mut rusqlite::Statement<'_>, params: &[Scalar]) -> rusqlite::Resu
             _ => return Err(invalid()),
         };
         let index = index.checked_sub(1).ok_or_else(invalid)?;
-        match params.get(index).ok_or_else(invalid)? {
+        let missing = || {
+            let number = index.saturating_add(1);
+            explain::refused(format!("parameter ${number} has no value"))
+        };
+        match params.get(index).ok_or_else(missing)? {
             Scalar::Null => stmt.raw_bind_parameter(i, Null)?,
             Scalar::Boolean(v) => stmt.raw_bind_parameter(i, v)?,
             Scalar::Integer(n) => stmt.raw_bind_parameter(i, n)?,
@@ -897,23 +944,40 @@ fn run_statement(
     let mut batch = Batch::new(tx, &statement.sql);
     let mut stmt = batch
         .next()?
-        .ok_or_else(|| function_error("expected a SQL statement"))?;
-    if batch.next()?.is_some()
-        || stmt.is_explain() != 0
-        || (mode == Mode::Watch && !stmt.readonly())
-    {
-        return Err(function_error("invalid SQL statement"));
+        .ok_or_else(|| function_error("the SQL text has no statement"))?;
+    if batch.next()?.is_some() {
+        return Err(function_error(
+            "only one statement is allowed; use executeBatch for several",
+        ));
+    }
+    if stmt.is_explain() != 0 {
+        return Err(function_error("EXPLAIN is not allowed"));
+    }
+    if mode == Mode::Watch && !stmt.readonly() {
+        return Err(function_error("a watch can only read"));
     }
     prepared(stmt.readonly())?;
     bind(&mut stmt, &statement.params)?;
     if stmt.column_count() > MAX_COLUMNS {
-        return Err(function_error("SQL column limit exceeded"));
+        return Err(explain::refused(format!(
+            "the result has {} columns; the limit is {MAX_COLUMNS}",
+            stmt.column_count()
+        )));
     }
     let mut columns = Vec::new();
     for column in stmt.columns() {
         let name = column.name();
-        if name.len() > MAX_COLUMN_NAME_BYTES || columns.iter().any(|(column, _)| column == name) {
-            return Err(function_error("invalid SQL result column name"));
+        if name.len() > MAX_COLUMN_NAME_BYTES {
+            return Err(explain::refused(format!(
+                "a column name of the result is longer than {MAX_COLUMN_NAME_BYTES} bytes; \
+                 give it an alias with AS"
+            )));
+        }
+        if columns.iter().any(|(column, _)| column == name) {
+            let name = name.chars().take(64).collect::<String>();
+            return Err(explain::refused(format!(
+                "the result has two columns with the name \"{name}\"; give one an alias with AS"
+            )));
         }
         charge(bytes, 32_usize.saturating_add(name.len().saturating_mul(6)))?;
         columns.push((name.to_owned(), column.decl_type() == Some("INT")));
@@ -922,7 +986,9 @@ fn run_statement(
     let mut rows = Vec::new();
     let row_count = if columns.is_empty() {
         if mode == Mode::Watch {
-            return Err(function_error("expected a SQL query"));
+            return Err(function_error(
+                "a watch needs a query which returns columns",
+            ));
         }
         stmt.raw_execute()?
     } else {
@@ -930,7 +996,10 @@ fn run_statement(
         while let Some(row) = cursor.next()? {
             if rows.len() >= MAX_ROWS.min(MAX_CELLS.checked_div(columns.len()).unwrap_or_default())
             {
-                return Err(function_error("SQL row limit exceeded"));
+                return Err(explain::refused(format!(
+                    "the result has too many rows; the limit is {MAX_ROWS} rows and \
+                     {MAX_CELLS} values"
+                )));
             }
             charge(bytes, 32)?;
             let mut values = Vec::with_capacity(columns.len());
@@ -998,7 +1067,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         }
         let explain = format!("EXPLAIN {}", first_statement(sql));
         let mut batch = Batch::new(self.tx, &explain);
-        let mut program = batch.next()?.ok_or_else(denied)?;
+        let mut program = batch.next()?.ok_or_else(|| denied(None))?;
         if let Some(params) = params {
             bind(&mut program, params)?;
         }
@@ -1017,14 +1086,14 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 "TableLock" => (p(2)?, p(3)?),
                 "VOpen" if self.only_json_tables(sql)? => continue,
                 _ if OPCODES.binary_search(&opcode).is_ok() => continue,
-                _ => return Err(denied()),
+                _ => return Err(denied(None)),
             };
             let roots = match database {
                 0 => &self.policy.schema.roots,
                 1 => &self.policy.temp_roots,
-                _ => return Err(denied()),
+                _ => return Err(denied(None)),
             };
-            let table = roots.get(&root).ok_or_else(denied)?;
+            let table = roots.get(&root).ok_or_else(|| denied(None))?;
             if database == 0 && self.policy.schema.tables.contains_key(table) {
                 tables.insert(table.clone());
             } else if !(database == 1
@@ -1032,7 +1101,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 && self.policy.capture.allows_write()
                 && table.starts_with("koapp_"))
             {
-                return Err(denied());
+                return Err(denied(Some(table)));
             }
         }
         Ok(tables)
@@ -1140,7 +1209,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             .and_then(|names| names.map(|names| self.policy.joined(names)).transpose())
             .map_err(QueryError::Statement)?;
         let reads = Arc::default();
-        let refused = Arc::<OnceLock<&'static str>>::default();
+        let refused = Arc::<OnceLock<String>>::default();
         let guard = authorize(
             self.tx,
             Mode::Watch,
@@ -1153,11 +1222,14 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         let opened = self
             .tx
             .prepare(&statement.sql)
-            .map(drop)
+            .and_then(|prepared| match prepared.is_explain() {
+                0 => Ok(()),
+                _ => Err(function_error("EXPLAIN is not allowed")),
+            })
             .and_then(|()| self.opened(&statement.sql, Some(&statement.params)));
         drop(guard);
         let opened = opened
-            .map_err(|error| explained(error, &refused))
+            .map_err(|error| explained(error, &statement.sql, &refused))
             .map_err(QueryError::Statement)?;
         let reads = recorded(reads)?;
         // A join with USING reads columns, and a program can open tables, without a READ.
@@ -1228,13 +1300,14 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             preflight(&statement.sql, &self.policy.capture)
                 .and_then(|names| names.map(|names| self.policy.joined(names)).transpose())
                 .map_err(QueryError::Statement)?;
+            let refused = Arc::<OnceLock<String>>::default();
             let guard = authorize(
                 self.tx,
                 Mode::Execute,
                 self.policy.clone(),
                 Arc::default(),
                 counters,
-                Arc::default(),
+                Arc::clone(&refused),
             )
             .map_err(QueryError::Storage)?;
             let readonly = self
@@ -1242,6 +1315,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 .prepare(&statement.sql)
                 .map(|prepared| prepared.readonly());
             drop(guard);
+            let readonly = readonly.map_err(|error| explained(error, &statement.sql, &refused));
             if !readonly.map_err(QueryError::Statement)? {
                 return Ok(false);
             }
@@ -1259,7 +1333,8 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         let mut written = false;
         statements
             .iter()
-            .map(|statement| {
+            .zip(1..)
+            .map(|(statement, number)| {
                 let counters = if batch {
                     Counters::Work { written }
                 } else {
@@ -1268,6 +1343,12 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 self.run_one(statement, Mode::Execute, bytes, counters, |readonly| {
                     written |= !readonly;
                     prepared(readonly)
+                })
+                .map_err(|error| match error {
+                    QueryError::Statement(error) if batch && statements.len() > 1 => {
+                        QueryError::Statement(explain::numbered(error, number))
+                    }
+                    error => error,
                 })
             })
             .collect()
@@ -1285,7 +1366,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             .and_then(|names| names.map_or(Ok(Vec::new()), |names| self.policy.joined(names)))
             .map_err(QueryError::Statement)?;
         let sources = Arc::default();
-        let refused = Arc::<OnceLock<&'static str>>::default();
+        let refused = Arc::<OnceLock<String>>::default();
         let guard = authorize(
             self.tx,
             mode,
@@ -1295,14 +1376,16 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             Arc::clone(&refused),
         )
         .map_err(QueryError::Storage)?;
+        check::clear_refusal();
         let result = run_statement(self.tx, statement, mode, bytes, prepared, || {
             self.opened(&statement.sql, Some(&statement.params))
-        });
+        })
+        .map_err(|error| explain::refused_id(error, &self.policy.schema.tables));
         drop(guard);
         let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
         sources.extend(joined);
         let mut result = result
-            .map_err(|error| explained(error, &refused))
+            .map_err(|error| explained(error, &statement.sql, &refused))
             .map_err(QueryError::Statement)?;
         sources.append(&mut result.sources);
         for source in &sources {

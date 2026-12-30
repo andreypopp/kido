@@ -4,7 +4,7 @@ use ko_wire::protocol::{
     decode, json,
     tools::{Service, ServiceId, ServiceName},
 };
-use rusqlite::{ErrorCode, Transaction, params};
+use rusqlite::{Transaction, params};
 
 use super::super::{catalog::bounded_text, function_error};
 #[cfg(test)]
@@ -12,7 +12,7 @@ use super::check_transaction;
 #[cfg(test)]
 use super::store::SchemaStore;
 use super::store::{Compiled, SchemaTx};
-use super::{Rejection, capture, check};
+use super::{Rejection, capture, check, row_id};
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
     source TEXT PRIMARY KEY NOT NULL,
@@ -44,7 +44,7 @@ struct Entry {
     ddl: Option<String>,
 }
 
-fn identifier(name: &str) -> bool {
+pub(super) fn identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     name.len() <= 63
         && bytes
@@ -125,6 +125,7 @@ impl Table {
         }
         let mut columns = Vec::new();
         let mut names = BTreeSet::new();
+        let table = definition.name.to_ascii_lowercase();
         for (name, field) in &mut schema.properties {
             if !identifier(name) || !names.insert(name.to_ascii_lowercase()) {
                 return Err(invalid());
@@ -135,12 +136,24 @@ impl Table {
                 return Err(invalid());
             }
             let required = schema.required.binary_search(name).is_ok() && !nullable;
+            let row = match ty {
+                FieldType::String {
+                    pattern: Some(pattern),
+                    ..
+                } if pattern != r"\S" => Some(row_id::table(pattern).ok_or_else(invalid)?),
+                _ => None,
+            };
+            // Another constraint could refuse every default id.
             if name == "id"
                 && !(required
+                    && row == Some(table.as_str())
                     && matches!(
                         ty,
                         FieldType::String {
-                            format: Some(Format::Uuid),
+                            values: None,
+                            min_length: None,
+                            max_length: None,
+                            format: None,
                             ..
                         }
                     ))
@@ -160,6 +173,9 @@ impl Table {
             }
             if required {
                 ddl.push_str(" NOT NULL");
+            }
+            if name == "id" {
+                ddl.push_str(&format!(" DEFAULT (new_id('{table}'))"));
             }
             ddl.push_str(&check::checks(ty, &source, name));
             columns.push(ddl);
@@ -246,21 +262,6 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, 
         [], |_| Ok(()),
     )?;
     Ok(tables)
-}
-
-pub(in crate::storage) fn validate_contents(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    tables(tx)?;
-    let invalid = || function_error("invalid database integrity");
-    tx.query_one("PRAGMA main.integrity_check", [], |row| {
-        if bounded_text(row, 0, 2)? != "ok" {
-            return Err(invalid());
-        }
-        Ok(())
-    })
-    .map_err(|error| match error.sqlite_error_code() {
-        Some(ErrorCode::ConstraintViolation | ErrorCode::Unknown) => invalid(),
-        _ => error,
-    })
 }
 
 #[cfg(test)]

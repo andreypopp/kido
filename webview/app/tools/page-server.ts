@@ -7,15 +7,20 @@ import type { PageTools, PageToolsRoute } from "../server.ts";
 import { servicePort, type ServicePort } from "./client.ts";
 import { paneClient } from "./pane-client.ts";
 import { pageToolsMarker, pageToolsPath } from "./page-entry.ts";
-import { isPageErrorKind, pageBodyLimit, pageCallLimit, pageDeadline, pageError, pageOperation, pageWatchLimit, type PageOperation, type PageOutcome } from "./page-wire.ts";
+import { isPageErrorKind, isPageMessage, pageBodyLimit, pageCallLimit, pageError, pageOperation, pageWatchLimit, type PageOperation, type PageOutcome } from "./page-wire.ts";
 
-type Handle = { owner: string; port: ServicePort; raw: string; timer?: ReturnType<typeof setTimeout>; pulling?: boolean; disconnected?: () => void };
-const watchLeaseMs = 90_000;
-const transactionLeaseMs = 25_000;
+type Handle = { owner: string; port: ServicePort; raw: string; timer?: ReturnType<typeof setTimeout>; pulling?: boolean; running: number; disconnected?: () => void };
+// Only for a page which went away. It does not run while a request of the handle does.
+const leaseMs = 90_000;
+const bodyMs = 10_000;
 const maxTransactions = 8;
 
+const jsonHeaders = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+
 function reply(response: ServerResponse, status: number, body: unknown) {
-  if (!response.destroyed) response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(body));
+  if (response.destroyed) return;
+  if (!response.headersSent) response.writeHead(status, jsonHeaders);
+  response.end(JSON.stringify(body));
 }
 
 export function pageTools(env: Readonly<NodeJS.ProcessEnv>, name: string, signal: AbortSignal): PageTools | undefined {
@@ -46,6 +51,7 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
   const watches = new Map<string, Handle>();
   const transactions = new Map<string, Handle>();
   const requests = new Map<string, AbortController>();
+  let counted = 0;
   const earlyCancels = new Map<string, ReturnType<typeof setTimeout>>();
   const cleanup = new Set<Promise<void>>();
   const running = new Set<Promise<PageOutcome>>();
@@ -73,7 +79,7 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
   }
   function arm(map: Map<string, Handle>, id: string, handle: Handle) {
     clearTimeout(handle.timer);
-    handle.timer = setTimeout(() => discard(map, id, handle), map === watches ? watchLeaseMs : transactionLeaseMs).unref();
+    handle.timer = setTimeout(() => discard(map, id, handle), leaseMs).unref();
   }
   function keep(map: Map<string, Handle>, id: string, handle: Handle) {
     map.set(id, handle);
@@ -81,9 +87,10 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
     handle.port.signal.addEventListener("abort", handle.disconnected, { once: true });
     arm(map, id, handle);
   }
-  function owned(map: Map<string, Handle>, id: string, owner: string) {
+  function owned(map: Map<string, Handle>, id: string, owner: string, missing: "refused" | "expired" = "refused") {
     const handle = map.get(id);
-    if (!handle || handle.owner !== owner) throw pageError("refused");
+    if (!handle) throw pageError(missing);
+    if (handle.owner !== owner) throw pageError("refused");
     if (handle.port.signal.aborted) {
       release(map, id, handle);
       throw pageError("unavailable");
@@ -112,7 +119,7 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
       }
     }
     if (lane === "transaction" && op.type !== "begin") {
-      const handle = owned(transactions, op.tx, owner);
+      const handle = owned(transactions, op.tx, owner, op.type === "commit" ? "expired" : "refused");
       release(transactions, op.tx, handle);
       return handle.port.transaction({ ...op, tx: handle.raw });
     }
@@ -126,7 +133,7 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
         const result = await port.data(op, signal);
         if (result.type !== "reset") throw pageError("unavailable");
         const id = String(++sequence);
-        const handle = { owner, port, raw: result.watch };
+        const handle = { owner, port, raw: result.watch, running: 0 };
         if (stop.signal.aborted || signal.aborted) { discard(watches, id, handle); throw pageError("cancelled"); }
         if (port.signal.aborted) throw pageError("unavailable");
         keep(watches, id, handle);
@@ -145,16 +152,25 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
         const result = await port.transaction(op, signal);
         if (result.type !== "begun") throw pageError("unavailable");
         const id = randomUUID().replaceAll("-", "");
-        const handle = { owner, port, raw: result.tx };
+        const handle = { owner, port, raw: result.tx, running: 0 };
         if (stop.signal.aborted || signal.aborted) { discard(transactions, id, handle); throw pageError("cancelled"); }
         if (port.signal.aborted) throw pageError("unavailable");
         keep(transactions, id, handle);
         return { ...result, tx: id };
       } finally { openingTransactions--; }
     }
-    const tx = "tx" in input && input.tx ? owned(transactions, input.tx, owner) : undefined;
-    const port = tx?.port ?? await connect(signal);
-    return lane === "invoke" ? port.invoke(op, signal, tx?.raw) : port.data(op, signal, tx?.raw);
+    const id = "tx" in input ? input.tx : undefined;
+    const tx = id ? owned(transactions, id, owner, "expired") : undefined;
+    if (tx) {
+      clearTimeout(tx.timer);
+      tx.running++;
+    }
+    try {
+      const port = tx?.port ?? await connect(signal);
+      return await (lane === "invoke" ? port.invoke(op, signal, tx?.raw) : port.data(op, signal, tx?.raw));
+    } finally {
+      if (tx && --tx.running === 0 && transactions.get(id!) === tx) arm(transactions, id!, tx);
+    }
   }
 
   function header(request: IncomingMessage, name: string, required = true) {
@@ -195,10 +211,11 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
       const disconnected = new AbortController();
       const abort = () => disconnected.abort();
       response.once("close", abort);
-      const scope = AbortSignal.any([disconnected.signal, stop.signal, AbortSignal.timeout(pageDeadline)]);
+      const scope = AbortSignal.any([disconnected.signal, stop.signal]);
       const socket = request.socket;
       const timeout = () => { if (!request.complete) socket.destroy(); };
       scope.addEventListener("abort", timeout, { once: true });
+      const late = setTimeout(timeout, bodyMs).unref();
       const requestKey = `${owner}:${id}`;
       let operationSignal: AbortSignal | undefined;
       try {
@@ -209,6 +226,7 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
           if (bytes > pageBodyLimit) return reply(response, 413, { error: "invalid" });
           chunks.push(chunk);
         }
+        clearTimeout(late);
         scope.throwIfAborted();
         let input: unknown;
         try { input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, bytes))); }
@@ -230,10 +248,15 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
           return reply(response, 200, { error: "cancelled" });
         }
         const control = operation.op.type === "unwatch" || operation.op.type === "commit" || operation.op.type === "rollback";
-        if (requests.size >= 4 * (pageCallLimit + 1) || !control && requests.size >= 4 * pageCallLimit) return reply(response, 429, { error: "busy" });
+        // An end and an operation of a transaction never wait behind others: their handles bound them.
+        const free = control || "tx" in operation && operation.tx !== undefined;
+        if (!free && counted >= 4 * pageCallLimit) return reply(response, 429, { error: "busy" });
         const cancel = new AbortController();
         requests.set(requestKey, cancel);
+        if (!free) counted++;
         const signal = operationSignal = AbortSignal.any([scope, cancel.signal]);
+        // The client of Kido.app limits the wait for the head, and an operation can wait for the write lock.
+        response.writeHead(200, jsonHeaders).flushHeaders();
         const task = (async () => {
           await previous;
           signal.throwIfAborted();
@@ -241,12 +264,17 @@ export function pageToolsRoute(build: string, pane: string, connect: (signal: Ab
         })();
         running.add(task);
         try { reply(response, 200, await task); }
-        finally { running.delete(task); requests.delete(requestKey); }
+        finally { running.delete(task); requests.delete(requestKey); if (!free) counted--; }
       } catch (error) {
         const kind = error instanceof Error && "kind" in error ? error.kind : undefined;
         const aborted = operationSignal?.aborted || scope.aborted;
-        reply(response, 200, { error: isPageErrorKind(kind) ? kind : aborted ? "cancelled" : "unavailable" });
+        if (!isPageErrorKind(kind)) return reply(response, 200, { error: aborted ? "cancelled" : "unavailable" });
+        // Only a text of the broker: the client has the text of the kind itself.
+        const message = error instanceof Error && isPageMessage(error.message) && error.message !== pageError(kind).message
+          ? error.message : undefined;
+        reply(response, 200, { error: kind, message });
       } finally {
+        clearTimeout(late);
         response.off("close", abort);
         scope.removeEventListener("abort", timeout);
       }

@@ -19,10 +19,10 @@ use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 
 const WAIT: Duration = Duration::from_secs(8);
 const CUSTOMER: &[u8] = br#"{"name":"customer","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"region":{"type":"string"},"name":{"type":"string"}},
+    "properties":{"id":{"type":"string","pattern":"^customer_[0-9a-hjkmnp-tv-z]{20}$"},"region":{"type":"string"},"name":{"type":"string"}},
     "required":["id","region","name"]}}"#;
 const ORDER: &[u8] = br#"{"name":"order","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"customerId":{"type":"string","format":"uuid"},
+    "properties":{"id":{"type":"string","pattern":"^order_[0-9a-hjkmnp-tv-z]{20}$"},"customerId":{"type":"string","pattern":"^customer_[0-9a-hjkmnp-tv-z]{20}$"},
     "amountCents":{"type":"integer"},"status":{"type":"string"},"dueAt":{"type":"string","format":"date-time"}},
     "required":["id","customerId","amountCents","status"]}}"#;
 
@@ -352,6 +352,7 @@ fn check_sales_workloads(direct: bool, extra: &[&str]) {
             watchers.push((query, client));
         }
     }
+    assert_eq!(registry.stats().read_misses, 0);
     let mut patches = 0;
     let steps = trace
         .changes
@@ -418,11 +419,11 @@ fn mixed_images_probe_only_missing_keys() {
         &[
             statement(
                 r#"DELETE FROM "sales.customer" WHERE id=?"#,
-                vec![scalar(&sales::trace::id(1))],
+                vec![scalar(&sales::trace::customer_id(1))],
             ),
             statement(
                 r#"UPDATE "sales.customer" SET name='updated' WHERE id=?"#,
-                vec![scalar(&sales::trace::id(2))],
+                vec![scalar(&sales::trace::customer_id(2))],
             ),
         ],
         true,
@@ -481,14 +482,14 @@ fn wide_union_does_not_consume_narrow_image_budget() {
                 r#"UPDATE "sales.customer" SET region=?, name='wide' WHERE id=?"#,
                 vec![
                     Scalar::Text("x".repeat(600_000)),
-                    scalar(&sales::trace::id(1)),
+                    scalar(&sales::trace::customer_id(1)),
                 ],
             ),
             statement(
                 r#"UPDATE "sales.customer" SET region=region||? WHERE id=?"#,
                 vec![
                     Scalar::Text("x".repeat(600_000)),
-                    scalar(&sales::trace::id(1)),
+                    scalar(&sales::trace::customer_id(1)),
                 ],
             ),
         ],
@@ -543,7 +544,7 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
             r#"UPDATE "sales.customer" SET name=? WHERE id=?"#,
             vec![
                 Scalar::Text(String::from(name)),
-                scalar(&sales::trace::id(1)),
+                scalar(&sales::trace::customer_id(1)),
             ],
         )
     };
@@ -701,17 +702,20 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
     for (sql, params, count) in [
         (
             r#"UPDATE "sales.customer" SET id=? WHERE id=?"#,
-            vec![scalar(&sales::trace::id(99)), scalar(&sales::trace::id(1))],
+            vec![
+                scalar(&sales::trace::customer_id(99)),
+                scalar(&sales::trace::customer_id(1)),
+            ],
             2,
         ),
         (
             r#"INSERT OR REPLACE INTO "sales.customer" (id,region,name) VALUES (?,'North','replaced')"#,
-            vec![scalar(&sales::trace::id(99))],
+            vec![scalar(&sales::trace::customer_id(99))],
             1,
         ),
         (
             r#"DELETE FROM "sales.customer" WHERE id=?"#,
-            vec![scalar(&sales::trace::id(99))],
+            vec![scalar(&sales::trace::customer_id(99))],
             1,
         ),
     ] {
@@ -815,7 +819,7 @@ fn shared_fallback_refresh_and_recovery() {
     db.store
         .transaction(WAIT, |tx| {
             let extra = br#"{"name":"extra","schema":{"type":"object","additionalProperties":false,
-                "properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#;
+                "properties":{"id":{"type":"string","pattern":"^extra_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#;
             sql::define(tx, &service, &decode(extra).unwrap())
         })
         .unwrap();
@@ -1077,7 +1081,7 @@ fn check_self_join(direct: bool) {
         &mut registry,
         &[statement(
             r#"UPDATE "sales.customer" SET region='North' WHERE id=?"#,
-            vec![scalar(&sales::trace::id(1))],
+            vec![scalar(&sales::trace::customer_id(1))],
         )],
         true,
         direct,
@@ -1114,6 +1118,12 @@ fn check_sql_extensions<const N: usize>(queries: [(Statement, WatchPlan); N], up
             query.clone(),
         ))
     });
+    if queries
+        .iter()
+        .all(|(_, plan)| *plan == WatchPlan::Incremental)
+    {
+        assert_eq!(registry.stats().read_misses, 0);
+    }
     for commands in std::iter::once(None).chain(updates.iter().copied().map(Some)) {
         if let Some(commands) = commands {
             let statements = commands
@@ -1180,10 +1190,10 @@ fn having_reentry_takes_a_fresh_key_and_survivors_keep_theirs() {
         &mut db,
         &mut registry,
         r#"INSERT INTO "sales.order" (id,customerId,amountCents,status) VALUES
-      ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000009',100,'a'),
-      ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000009',50,'b'),
-      ('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000009',40,'c'),
-      ('00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000009',1,'h')"#,
+      ('order_00000000000000000001','customer_00000000000000000009',100,'a'),
+      ('order_00000000000000000002','customer_00000000000000000009',50,'b'),
+      ('order_00000000000000000003','customer_00000000000000000009',40,'c'),
+      ('order_00000000000000000004','customer_00000000000000000009',1,'h')"#,
     );
     // SUM takes the single-metric path, MAX takes the multi-metric one.
     let mut watches = ["sum", "max"].map(|metric| {
@@ -1477,10 +1487,10 @@ fn offset_window_preserves_survivors_and_retires_skipped_keys() {
         &mut db,
         &mut registry,
         r#"INSERT INTO "sales.customer" (id,name,region) VALUES
-      ('00000000-0000-4000-8000-000000000001','a','Same'),
-      ('00000000-0000-4000-8000-000000000002','b','Same'),
-      ('00000000-0000-4000-8000-000000000003','c','Same'),
-      ('00000000-0000-4000-8000-000000000004','d','Same')"#,
+      ('customer_00000000000000000001','a','Same'),
+      ('customer_00000000000000000002','b','Same'),
+      ('customer_00000000000000000003','c','Same'),
+      ('customer_00000000000000000004','d','Same')"#,
     );
     let query = statement(
         r#"SELECT name FROM "sales.customer" WHERE name != ? ORDER BY region,id LIMIT ? OFFSET ?"#,
@@ -1635,9 +1645,9 @@ fn ordered_limit_hides_tail_edits_and_assigns_new_keys_on_reentry() {
         &mut db,
         &mut registry,
         r#"INSERT INTO "sales.customer" (id,name,region) VALUES
-      ('00000000-0000-4000-8000-000000000001','first','Same'),
-      ('00000000-0000-4000-8000-000000000002','second','Same'),
-      ('00000000-0000-4000-8000-000000000003','tail','Same')"#,
+      ('customer_00000000000000000001','first','Same'),
+      ('customer_00000000000000000002','second','Same'),
+      ('customer_00000000000000000003','tail','Same')"#,
     );
     let query = statement(
         r#"SELECT name FROM "sales.customer" ORDER BY region,id LIMIT 1"#,
@@ -1731,11 +1741,11 @@ fn ordered_limit_hides_tail_edits_and_assigns_new_keys_on_reentry() {
 fn chained_and_left_joins_match_sqlite_on_each_committed_snapshot() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
-    let definition = decode(br#"{"name":"node","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"},"parent":{"type":"string"}},"required":["id"]}}"#).unwrap();
+    let definition = decode(br#"{"name":"node","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^node_[0-9a-hjkmnp-tv-z]{20}$"},"parent":{"type":"string"}},"required":["id"]}}"#).unwrap();
     db.store
         .transaction(WAIT, |tx| sql::define(tx, &service, &definition))
         .unwrap();
-    let id = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let id = |n: u32| format!("node_00000000{n:012}");
     let [a, b, c, d, n] = [1, 2, 3, 4, 5].map(id);
     let write = |db: &mut Database, registry: &mut Registry, commands: &[String]| {
         let statements = commands
@@ -1833,7 +1843,7 @@ fn chained_join_fanout_falls_back_to_sqlite_on_the_same_snapshot() {
     };
     let customers = insert(
         "customer",
-        "'00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 'A', 'East'",
+        "'customer_00000000' || substr('000000000000' || i,-12), 'A', 'East'",
     );
     publish(&mut db, &mut registry, &[customers], true);
     let query = statement(
@@ -1853,7 +1863,7 @@ fn chained_join_fanout_falls_back_to_sqlite_on_the_same_snapshot() {
     );
     let orders = insert(
         "order",
-        "1, '00000000-0000-4000-8000-000000000001', NULL, '00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 'East'",
+        "1, 'customer_00000000000000000001', NULL, 'order_00000000' || substr('000000000000' || i,-12), 'East'",
     );
     let (_, changes) = db
         .capture_write_projected(&service, &mut registry, &[orders])
@@ -1885,7 +1895,7 @@ fn chained_join_fanout_falls_back_to_sqlite_on_the_same_snapshot() {
 fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
-    let definition = decode(br#"{"name":"flag","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"},"done":{"type":"boolean"}},"required":["id","done"]}}"#).unwrap();
+    let definition = decode(br#"{"name":"flag","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^flag_[0-9a-hjkmnp-tv-z]{20}$"},"done":{"type":"boolean"}},"required":["id","done"]}}"#).unwrap();
     db.store
         .transaction(WAIT, |tx| sql::define(tx, &service, &definition))
         .unwrap();
@@ -1893,7 +1903,7 @@ fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
         &mut db,
         &mut registry,
         &[statement(
-            r#"INSERT INTO "sales.flag" VALUES (1, '00000000-0000-4000-8000-000000000001')"#,
+            r#"INSERT INTO "sales.flag" VALUES (1, 'flag_00000000000000000001')"#,
             vec![],
         )],
         true,
@@ -1947,7 +1957,7 @@ fn expanded_primary_keys_force_a_bounded_reset() {
     let (mut db, service, mut registry) = setup(&project);
     let insert = statement(
         r#"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 10001)
-        INSERT INTO "sales.customer" SELECT '00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 'A', 'East' FROM n"#,
+        INSERT INTO "sales.customer" SELECT 'customer_00000000' || substr('000000000000' || i,-12), 'A', 'East' FROM n"#,
         vec![],
     );
     publish(&mut db, &mut registry, &[insert], true);
@@ -1964,7 +1974,7 @@ fn expanded_primary_keys_force_a_bounded_reset() {
         WatchPlan::Incremental
     );
     let move_keys = statement(
-        r#"UPDATE "sales.customer" SET id='00000000-0000-4001-8000-' || substr(id,-12) WHERE id <= '00000000-0000-4000-8000-000000005001'"#,
+        r#"UPDATE "sales.customer" SET id='customer_00000001' || substr(id,-12) WHERE id <= 'customer_00000000000000005001'"#,
         vec![],
     );
     publish(&mut db, &mut registry, &[move_keys], true);
@@ -2034,6 +2044,20 @@ fn a_plan_that_misses_a_reported_column_is_not_accepted() {
     assert!(!covers(&slots, &reported("sales.item", &["ROWID"])));
     assert!(!covers(&slots, &reported("sales.order", &[])));
     assert!(!covers(&[], &reported("sales.item", &[])));
+
+    let accepts = super::incremental::accepts;
+    let mut stats = super::WatchStats::default();
+    assert!(accepts(
+        &slots,
+        Some(&reported("sales.item", &["done"])),
+        &mut stats
+    ));
+    assert_eq!(stats.read_misses, 0);
+    let missing = reported("sales.item", &["done"]);
+    assert!(!accepts(&slots[..1], Some(&missing), &mut stats));
+    assert_eq!(stats.read_misses, 1);
+    assert!(!accepts(&slots, None, &mut stats));
+    assert_eq!(stats.read_misses, 2);
 }
 
 #[test]
@@ -2067,7 +2091,7 @@ fn table_and_new_functions_use_the_sqlite_plan() {
 
 const READING: &[u8] =
     br#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"tag":{"type":"string"},
+    "properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"tag":{"type":"string"},
     "n":{"type":"integer"},"x":{"type":"number"}},"required":["id","tag"]}}"#;
 const MAX: i64 = 9_007_199_254_740_991;
 
@@ -2084,7 +2108,7 @@ fn readings() -> (Project, Database, Service, Registry) {
 
 fn reading(n: u32, tag: &str, value: &str, x: &str) -> String {
     format!(
-        r#"INSERT INTO "sales.reading" (id,tag,n,x) VALUES ('00000000-0000-4000-8000-{n:012}','{tag}',{value},{x})"#
+        r#"INSERT INTO "sales.reading" (id,tag,n,x) VALUES ('reading_00000000{n:012}','{tag}',{value},{x})"#
     )
 }
 
@@ -2320,9 +2344,15 @@ fn number_columns_stay_incremental_and_compare_by_value() {
             ],
             vec![r#"UPDATE "sales.reading" SET x=-3.25 WHERE tag='a'"#.into()],
             // Row 5 finds row 3, then loses it.
-            vec![r#"UPDATE "sales.reading" SET tag='00000000-0000-4000-8000-000000000003' WHERE tag='c'"#.into()],
-            vec![r#"DELETE FROM "sales.reading" WHERE id='00000000-0000-4000-8000-000000000003'"#.into()],
-            vec![r#"UPDATE "sales.reading" SET tag='c' WHERE id='00000000-0000-4000-8000-000000000005'"#.into()],
+            vec![
+                r#"UPDATE "sales.reading" SET tag='reading_00000000000000000003' WHERE tag='c'"#
+                    .into(),
+            ],
+            vec![r#"DELETE FROM "sales.reading" WHERE id='reading_00000000000000000003'"#.into()],
+            vec![
+                r#"UPDATE "sales.reading" SET tag='c' WHERE id='reading_00000000000000000005'"#
+                    .into(),
+            ],
             vec![r#"UPDATE "sales.reading" SET x=-0.0, n=NULL WHERE tag='b'"#.into()],
             vec![r#"DELETE FROM "sales.reading" WHERE tag!='c'"#.into()],
         ],
@@ -2645,7 +2675,7 @@ fn overflow_inserts(positive: u32, negative: u32) -> Statement {
     statement(
         &format!(
             r#"WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM c WHERE i<{total})
-            INSERT INTO "sales.reading" (id,tag,n) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 't', CASE WHEN i<={positive} THEN {MAX} ELSE -{MAX} END FROM c"#,
+            INSERT INTO "sales.reading" (id,tag,n) SELECT 'reading_00000000' || substr('000000000000' || i,-12), 't', CASE WHEN i<={positive} THEN {MAX} ELSE -{MAX} END FROM c"#,
             total = positive.checked_add(negative).unwrap()
         ),
         vec![],
@@ -2727,7 +2757,7 @@ fn sales_workloads_stay_incremental_with_negative_amounts() {
             direct,
             &[
                 r#"UPDATE "sales.order" SET amountCents=-amountCents-1 WHERE status='open'"#,
-                r#"INSERT INTO "sales.order" (id,customerId,amountCents,status) SELECT '00000000-0000-4000-9000-000000000001', id, -9007199254740991, 'open' FROM "sales.customer" LIMIT 1"#,
+                r#"INSERT INTO "sales.order" (id,customerId,amountCents,status) SELECT 'order_00000001000000000001', id, -9007199254740991, 'open' FROM "sales.customer" LIMIT 1"#,
                 r#"DELETE FROM "sales.order" WHERE amountCents < -1000"#,
             ],
         );
@@ -2784,15 +2814,20 @@ fn zeros_with_a_sign_match_sqlite_after_each_commit() {
 fn a_join_with_using_refreshes_after_each_change() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
+    // A second table of the same name, so that equal ids can join.
+    let crm = owner(&mut db, "crm");
+    db.store
+        .transaction(WAIT, |tx| sql::define(tx, &crm, &decode(CUSTOMER).unwrap()))
+        .unwrap();
     // The merged column is the only one that the last forms use.
     let queries = [
         r#"SELECT count(*) AS c FROM "sales.customer" AS a JOIN "sales.customer" AS b USING (id)"#,
-        r#"SELECT count(*) AS c FROM "sales.customer" JOIN "sales.order" USING (id)"#,
-        r#"SELECT count(*) AS c FROM "sales.customer" NATURAL JOIN "sales.order""#,
-        r#"SELECT id FROM "sales.customer" JOIN "sales.order" USING (id)"#,
-        r#"SELECT id FROM "sales.customer" LEFT JOIN "sales.order" USING (id) ORDER BY id"#,
-        r#"SELECT id FROM "sales.customer" RIGHT JOIN "sales.order" USING (id) ORDER BY id"#,
-        r#"SELECT id FROM "sales.customer" FULL JOIN "sales.order" USING (id) ORDER BY id"#,
+        r#"SELECT count(*) AS c FROM "sales.customer" JOIN "crm.customer" USING (id)"#,
+        r#"SELECT count(*) AS c FROM "sales.customer" NATURAL JOIN "crm.customer""#,
+        r#"SELECT id FROM "sales.customer" JOIN "crm.customer" USING (id)"#,
+        r#"SELECT id FROM "sales.customer" LEFT JOIN "crm.customer" USING (id) ORDER BY id"#,
+        r#"SELECT id FROM "sales.customer" RIGHT JOIN "crm.customer" USING (id) ORDER BY id"#,
+        r#"SELECT id FROM "sales.customer" FULL JOIN "crm.customer" USING (id) ORDER BY id"#,
     ]
     .map(|sql| statement(sql, vec![]));
     let mut clients = queries
@@ -2804,8 +2839,8 @@ fn a_join_with_using_refreshes_after_each_change() {
                 .store
                 .transaction(WAIT, |tx| Ok(sql::execute(tx, query, mode)?.sources))
                 .unwrap();
-            let both = query.sql.contains("sales.order");
-            assert_eq!(sources.contains("sales.order"), both, "{}", query.sql);
+            let both = query.sql.contains("crm.customer");
+            assert_eq!(sources.contains("crm.customer"), both, "{}", query.sql);
             assert!(sources.contains("sales.customer"), "{}", query.sql);
         }
         assert_eq!(
@@ -2813,16 +2848,16 @@ fn a_join_with_using_refreshes_after_each_change() {
             WatchPlan::Sqlite
         );
     }
-    let id = "00000000-0000-4000-8000-000000000001";
+    let id = "customer_00000000000000000001";
+    let insert =
+        |table: &str| format!(r#"INSERT INTO "{table}" (id,region,name) VALUES ('{id}','n','a')"#);
     // Each commit after the first two changes only one of the tables.
-    for commit in [
-        format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{id}','n','a')"#),
-        format!(
-            r#"INSERT INTO "sales.order" (id,customerId,amountCents,status) VALUES ('{id}','{id}',1,'open')"#
-        ),
-        r#"DELETE FROM "sales.customer""#.to_owned(),
-        format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{id}','n','a')"#),
-        r#"DELETE FROM "sales.order""#.to_owned(),
+    for (commit, joined) in [
+        (insert("sales.customer"), 0),
+        (insert("crm.customer"), 1),
+        (r#"DELETE FROM "sales.customer""#.to_owned(), 0),
+        (insert("sales.customer"), 1),
+        (r#"DELETE FROM "crm.customer""#.to_owned(), 0),
     ] {
         publish(&mut db, &mut registry, &[statement(&commit, vec![])], true);
         db.store
@@ -2840,6 +2875,14 @@ fn a_join_with_using_refreshes_after_each_change() {
                             .unwrap(),
                     );
                     oracle(tx, query, client)?;
+                }
+                for query in &queries[1..4] {
+                    let result = sql::execute(tx, query, sql::Mode::Watch)?;
+                    let found = match result.rows.as_slice() {
+                        [row] if query.sql.contains("count") => row == &[Scalar::Integer(joined)],
+                        rows => rows.len() == usize::try_from(joined).unwrap(),
+                    };
+                    assert!(found, "{commit}: {} {:?}", query.sql, result.rows);
                 }
                 Ok(())
             })
