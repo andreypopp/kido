@@ -1,7 +1,11 @@
 # Shared query watches
 
 The storage child owns one registry for one database connection. A
-registry cannot survive a reopen. `ko_app_broker/src/storage/watch.rs`
+registry cannot survive a reopen. Never pass a transaction from a second
+connection, even if it opens the same database. SQLite data versions
+are local to each connection. The database UUID check rejects a different
+database. It cannot detect a second connection to the same database.
+`ko_app_broker/src/storage/watch.rs`
 defines its transaction interface. The registry does not wait for a
 change or keep transport requests. The caller must authenticate the
 service and supply a fresh peer generation for each connection.
@@ -60,7 +64,9 @@ An unsupported plan uses the shared SQLite result. Rerun the query on a
 relevant change and compare the rows before publishing a new version.
 If incremental processing fails, discard the plan and use SQLite on the
 same snapshot. Do not use this recovery path to hide a storage integrity
-or authorization failure. Do not send a result before the checked read
+or authorization failure. Keep statement errors separate from failures
+to check the schema or the database identity. Report a busy database or
+an interrupted read as such, including during projection reads. Do not send a result before the checked read
 transaction succeeds. If the read transaction fails after a registry
 operation, invalidate the registry and release a new subscription that
 the caller did not receive. Handle a `WatchError` as a failed operation,
@@ -87,5 +93,5 @@ SQLite queries on the same workload. There is no plan selector in the
 wire protocol. Check `Registry::plan` for the subscription after each
 refresh before reporting an incremental measurement. `Registry::stats`
 counts shared seeds, refreshes, key probes, SQLite queries, recovery
-seeds and delivered resets. It also reports the current retained bytes.
+seeds and generated resets. It also reports the current retained bytes.
 A second subscriber can receive a reset without a second seed.

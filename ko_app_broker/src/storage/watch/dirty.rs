@@ -11,7 +11,28 @@ pub(super) struct DirtyKeys {
 }
 
 impl DirtyKeys {
-    pub(super) fn insert(&mut self, source: &str, key: &str, available: usize) -> bool {
+    pub(super) fn stage(
+        &mut self,
+        sources: &BTreeSet<String>,
+        changes: &BTreeMap<String, BTreeSet<String>>,
+        available: usize,
+    ) -> Option<usize> {
+        let before = self.bytes;
+        for (source, ids) in changes
+            .iter()
+            .filter(|(source, _)| sources.contains(*source))
+        {
+            for id in ids {
+                let left = available.saturating_sub(self.bytes.saturating_sub(before));
+                if !self.insert(source, id, left) {
+                    return None;
+                }
+            }
+        }
+        Some(self.bytes.saturating_sub(before))
+    }
+
+    fn insert(&mut self, source: &str, key: &str, available: usize) -> bool {
         let source_keys = self.sources.get_mut(source);
         if source_keys.as_ref().is_some_and(|keys| keys.contains(key)) {
             return true;
