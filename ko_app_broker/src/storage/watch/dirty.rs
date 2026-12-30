@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_KEYS: usize = 10_000;
-const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Default)]
 pub(super) struct DirtyKeys {
     sources: BTreeMap<String, BTreeSet<String>>,
     count: usize,
     bytes: usize,
+    pub(super) images: super::projected::Images,
 }
 
 impl DirtyKeys {

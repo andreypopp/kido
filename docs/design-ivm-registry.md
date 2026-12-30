@@ -51,6 +51,37 @@ rebuild instead. Each incremental view can keep up to 10,000 dirty keys
 and 1 MiB of key data, subject to the registry budget. A slow reader
 does not need a log of commits.
 
+## Capturing projected rows
+
+After the transaction sample, `Registry::capture_projection` supplies
+the union of the columns that live incremental plans need. A physical
+table occurs once. The columns include the primary key and any values
+used only for a filter, join, group or sort. A self-join can need
+different columns on its two inputs. A SQLite-only view needs no
+projected values, but its source changes still matter.
+
+The changed keys are authoritative. Projected rows are optional. Pass
+both to `Registry::commit_projected` only after a successful commit.
+This path requires a capture that can prove the final value for each
+key. In particular, if a statement can roll back to a savepoint without
+discarding the corresponding callback records, use the transactional
+key log instead. Never infer a final value from an unordered event list.
+A primary key change removes the old key and sets the new one. A
+replacement can delete more than one row before the final insertion.
+
+For each key, distinguish a missing image, a known deletion and a row
+that contains SQL nulls. A later change replaces the earlier image,
+even when only a key is available. If an image is missing, incompatible
+or too large, read the current row by key in the next snapshot. If key
+coverage is uncertain, rebuild instead. Keep at most 1 MiB of projected
+rows per view and charge them against the registry budget as well.
+
+Refresh only on demand. Check the snapshot even when all images are
+available. In that case the incremental step needs no source query.
+Apply the changes to all logical inputs in one step. The output version
+does not advance for a change that leaves the result and identities
+unchanged.
+
 ## Choosing the result
 
 Execute the authorized watch query in SQLite. This supplies the columns,
@@ -66,8 +97,8 @@ If incremental processing fails, discard the plan and use SQLite on the
 same snapshot. Do not use this recovery path to hide a storage integrity
 or authorization failure. Keep statement errors separate from failures
 to check the schema or the database identity. Report a busy database or
-an interrupted read as such, including during projection reads. Do not send a result before the checked read
-transaction succeeds. If the read transaction fails after a registry
+an interrupted read as such, including during projection reads. Do not
+send a result before the checked read transaction succeeds. If the read transaction fails after a registry
 operation, invalidate the registry and release a new subscription that
 the caller did not receive. Handle a `WatchError` as a failed operation,
 not a successful transaction with an error as its return value.
@@ -92,6 +123,7 @@ Trusted Rust callers can use `Registry::sqlite_only` to measure shared
 SQLite queries on the same workload. There is no plan selector in the
 wire protocol. Check `Registry::plan` for the subscription after each
 refresh before reporting an incremental measurement. `Registry::stats`
-counts shared seeds, refreshes, key probes, SQLite queries, recovery
-seeds and generated resets. It also reports the current retained bytes.
+counts shared seeds, refreshes, direct input rows, key probes, SQLite
+queries, recovery seeds and generated resets. Direct inputs include
+known deletions and count each logical slot of a self-join. It also reports the current retained bytes.
 A second subscriber can receive a reset without a second seed.

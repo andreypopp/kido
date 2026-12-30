@@ -14,11 +14,11 @@ use super::super::{
     function_error,
     sql::{Projection, QueryContext, QueryResult, Scalar, Statement},
 };
-use super::{dirty::DirtyKeys, sqlite::source_specs};
+use super::{WatchStats, dirty::DirtyKeys, sqlite::source_specs};
 
 #[derive(Debug)]
 pub(super) struct Incremental {
-    sources: Vec<SourceSpec>,
+    pub(super) sources: Vec<SourceSpec>,
     pub(super) live: Live,
 }
 
@@ -101,16 +101,45 @@ impl Incremental {
         Ok((incremental.retained_bytes() <= available).then_some(incremental))
     }
 
+    pub(super) fn fully_projected(&self, dirty: &DirtyKeys) -> bool {
+        let keys = self
+            .sources
+            .iter()
+            .filter_map(|spec| dirty.get(&spec.name))
+            .map(BTreeSet::len)
+            .sum::<usize>();
+        keys == dirty.images.count
+    }
+
     pub(super) fn step(
         self,
-        context: &QueryContext<'_, '_>,
+        context: Option<&QueryContext<'_, '_>>,
         dirty: &DirtyKeys,
-        probes: &mut u64,
+        stats: &mut WatchStats,
     ) -> rusqlite::Result<Option<(Self, Edits)>> {
         let Self { sources, live } = self;
-        let result = read_changes(context, &sources, Some(dirty), probes, |changes| {
-            live.step(changes)
-        })?;
+        let result = match context {
+            Some(context) => read_changes(
+                context,
+                &sources,
+                Some(dirty),
+                &mut stats.key_probes,
+                |changes| live.step(changes),
+            )?,
+            None => {
+                let mut budget = Budget::new();
+                live.step(dirty.images.changes().map(|(change, bytes)| {
+                    budget.spend(bytes)?;
+                    stats.direct_rows = stats.direct_rows.saturating_add(1);
+                    Ok(Change {
+                        source: change.source,
+                        id: change.id.clone(),
+                        current: change.current.clone(),
+                    })
+                }))
+                .ok()
+            }
+        };
         Ok(result.map(|(live, edits)| (Self { sources, live }, edits)))
     }
 
@@ -126,7 +155,7 @@ impl Incremental {
     }
 }
 
-fn value(scalar: &Scalar) -> Option<Value> {
+pub(super) fn value(scalar: &Scalar) -> Option<Value> {
     Some(match scalar {
         Scalar::Null => Value::Null,
         Scalar::Boolean(value) => Value::Bool(*value),
@@ -153,6 +182,15 @@ struct Budget {
 }
 
 impl Budget {
+    fn new() -> Self {
+        let limits = Limits::default();
+        Self {
+            rows: limits.input_rows,
+            bytes: limits.scratch_bytes,
+            start: Instant::now(),
+        }
+    }
+
     fn expired(&self) -> bool {
         self.start.elapsed() >= Duration::from_secs(2)
     }
@@ -196,12 +234,7 @@ fn read_changes<T>(
                 (None, _) => Cursor::Empty,
             })
             .collect::<Vec<_>>();
-        let limits = Limits::default();
-        let mut budget = Budget {
-            rows: limits.input_rows,
-            bytes: limits.scratch_bytes,
-            start: Instant::now(),
-        };
+        let mut budget = Budget::new();
         let mut slot = 0_usize;
         let mut storage_error = None;
         let mut changes = std::iter::from_fn(|| {
