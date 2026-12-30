@@ -330,3 +330,24 @@ test("dashboard ends a partial reply within its deadline", async t => {
   peer.write('{"type":"opened"');
   await assert.rejects(opened, /authorization ended/);
 });
+
+test("the log call takes one target and reads one at a time", async t => {
+  const { edge } = await live(t);
+  const gate = Promise.withResolvers<[]>();
+  const asked: unknown[] = [];
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal),
+  }, target => { asked.push(target); return asked.length === 1 ? gate.promise : Promise.reject(new Error("PRIVATE")); });
+  const signal = new AbortController().signal;
+  for (const target of [null, "a", {}, { file: 1 }, { file: "a", name: "b" }]) {
+    await assert.rejects(calls.logs.run(target, signal), /Cannot read the log/);
+  }
+  const first = calls.logs.run({ file: "a.ts" }, signal);
+  const second = assert.rejects(calls.logs.run({ name: "a" }, signal), /^Error: Cannot read the log\.$/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked.length, 1);
+  gate.resolve([]);
+  assert.deepEqual(await first, []);
+  await second;
+  assert.deepEqual(asked, [{ file: "a.ts" }, { name: "a" }]);
+});

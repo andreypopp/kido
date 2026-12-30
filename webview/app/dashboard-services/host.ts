@@ -9,7 +9,8 @@ import { interruptible } from "../tools/interruptible.ts";
 import { nodeGuard } from "../tools/node-guard.ts";
 import { runDefinition, type Cleanup } from "../tools/service.ts";
 import { evaluate, fingerprint, ServiceInputs } from "./compiler.ts";
-import { errorText } from "./errors.ts";
+import { errorText, mapped } from "./errors.ts";
+import { ignoreData, logFile, serviceConsole, serviceLog, type Level } from "./log.ts";
 
 type Dispose = () => unknown;
 type Scope = { path: string; signal: AbortSignal; onDispose(fn: Dispose): void };
@@ -41,6 +42,9 @@ type Generation = {
   /** Set while the service starts. */
   step?: string;
   map?: SourceMap;
+  /** The name of its definition. */
+  name?: string;
+  ready?: true;
   /** The start: it never rejects, and it is false if the service failed. */
   run?: Promise<boolean>;
   close?: Cleanup;
@@ -83,6 +87,8 @@ export function serviceHost(project: Approved, edge: Edge) {
   /** By target: the next wait. It outlives the generations of one file. */
   const waits = new Map<string, number>();
   const secrets = new Set(edge.secrets);
+  ignoreData(project);
+  const log = serviceLog(project, secrets);
   const entries = new Map<string, Generation>();
   const retiring = new Set<Generation>();
   const jobs = new Set<Promise<void>>();
@@ -98,6 +104,25 @@ export function serviceHost(project: Approved, edge: Edge) {
   function failure(path: string, error: unknown, gen?: Generation, prefix?: string): Failure {
     const bundle = gen?.map && { script: gen.entry.target, map: gen.map };
     return { kind: "failed", path, ...errorText(error, { root: project.root, secrets, bundle }, prefix) };
+  }
+
+  function note(level: Level, gen: Generation | undefined, text: string) {
+    log.write(level, gen ? logFile(gen.entry.path) : "-", gen?.name ?? "-", text);
+  }
+
+  /** The head of a stack, before its frames, mostly says what the error text already says. */
+  function described({ error, stack }: Failure): string {
+    if (!stack) return error;
+    const lines = stack.split("\n");
+    const at = lines.findIndex(line => line.startsWith("    at "));
+    const frames = at < 0 ? [] : lines.slice(at);
+    const message = lines.slice(0, at < 0 ? lines.length : at).join(" ").replace(/^\w+(?: \[\w+\])?: /, "");
+    return [error, ...(error.includes(message) ? frames : lines)].join("\n");
+  }
+
+  /** The entry for an error of the code of a service, also for one which shows no row. */
+  function logError(gen: Generation, text: string, error: unknown) {
+    note("error", gen, described(failure(gen.entry.path, error, gen, `${text}: `)));
   }
 
   function check() {
@@ -141,11 +166,15 @@ export function serviceHost(project: Approved, edge: Edge) {
     return gen.closing ??= Promise.resolve().then(async () => {
       abort(gen);
       await gen.run;
+      if (gen.ready) note("info", gen, "stop");
       try {
         const { close } = gen;
         // A cleanup which throws has ended, so it stops nothing. Its error is known here.
         if (close) await current.run(gen, () => bounded(() => Promise.resolve().then(close)
-          .catch(error => { gen.cleanupError = error ?? true; }), deadline, "close"));
+          .catch(error => {
+            gen.cleanupError = error ?? true;
+            logError(gen, "cleanup", error);
+          }), deadline, "close"));
       } finally {
         await bounded(async () => {
           const results = await Promise.allSettled(gen.disposers.splice(0).map(fn => Promise.resolve().then(fn)));
@@ -158,12 +187,14 @@ export function serviceHost(project: Approved, edge: Edge) {
 
   function quarantine(gen: Generation, error: unknown) {
     const { entry } = gen;
+    const row = failure(entry.path, error, gen, "Start the dashboard again. ");
+    note("error", gen, described(row));
     if (stop.signal.aborted) return;
     if (!quarantined.has(entry.path) && quarantined.size >= 256) {
       revoked = failure(directory, "Too many services did not stop safely. Start the dashboard again.");
       return;
     }
-    quarantined.set(entry.path, { target: entry.target, failure: failure(entry.path, error, gen, "Start the dashboard again. ") });
+    quarantined.set(entry.path, { target: entry.target, failure: row });
   }
 
   function blocked(entry: Entry): boolean {
@@ -183,7 +214,9 @@ export function serviceHost(project: Approved, edge: Edge) {
     const reason = String((signal.reason as { message?: unknown } | undefined)?.message ?? signal.reason);
     const error = new Error(`Connection lost: ${reason.replace(/\.$/, "")}. The service starts again.`);
     error.stack = "";
-    return failure(gen.entry.path, error);
+    const row = failure(gen.entry.path, error);
+    note("warn", gen, row.error);
+    return row;
   }
 
   function schedule(gen: Generation) {
@@ -249,12 +282,16 @@ export function serviceHost(project: Approved, edge: Edge) {
       });
       check();
       inputs.check();
-      const definition = evaluate(script, entry.target, module);
+      const definition = evaluate(script, entry.target, module, serviceConsole((level, text) => {
+        // console.error(error) is the usual line of a log: its frames are positions of the bundle.
+        note(level, gen, text.includes(entry.target) ? mapped(text, project.root, { script: entry.target, map }) : text);
+      }));
       const step = <T>(label: string, work: () => Promise<T>) => {
         gen.step = label;
         return interruptible(signal, work);
       };
       const { name, title, description } = definition;
+      gen.name = name;
       const service = await step("Connect", () => connect(name, {
         title, description, signal, onSecret: secret => { secrets.add(secret); },
       }));
@@ -262,6 +299,8 @@ export function serviceHost(project: Approved, edge: Edge) {
       await runDefinition(definition, service, signal, { step, start });
       signal.throwIfAborted();
       const ready = now();
+      gen.ready = true;
+      note("info", gen, "ready");
       addAbortListener(service.signal, () => {
         if (gen.scope.signal.aborted || stop.signal.aborted) return;
         if (now() - ready >= stableMs) waits.delete(entry.target);
@@ -279,6 +318,7 @@ export function serviceHost(project: Approved, edge: Edge) {
         if (connection?.aborted) gen.failure = lost(gen, connection);
         else {
           gen.failure = failure(entry.path, error, gen);
+          note("error", gen, described(gen.failure));
           if (gen.step === "Connect") gen.retry = true;
         }
       }
@@ -292,6 +332,7 @@ export function serviceHost(project: Approved, edge: Edge) {
     const inputs = new ServiceInputs(project, entry, previous);
     const gen: Generation = { entry, inputs, scope: new AbortController(), disposers: [], since: now() };
     entries.set(entry.target, gen);
+    note("info", gen, "start");
     gen.run = current.run(gen, () => execute(gen));
     track(gen.run.then(async started => {
       if (!started) await clean(gen).then(() => schedule(gen), error => quarantine(gen, error));
@@ -311,6 +352,7 @@ export function serviceHost(project: Approved, edge: Edge) {
     }
     for (const item of quarantined.values()) rows.set(item.failure.path, item.failure);
     if (revoked) rows.set(revoked.path, revoked);
+    if (log.problem && !rows.has(directory)) rows.set(directory, { kind: "failed", path: directory, error: log.problem });
     edge.report([...rows.values()].sort((a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1));
   }
 
@@ -353,6 +395,11 @@ export function serviceHost(project: Approved, edge: Edge) {
       failures.set(directory, revoked ?? failure(directory, error));
       await Promise.all([...entries.values()].map(retire));
     }
+    // A failure of the discovery comes with each scan, and gets one entry.
+    for (const [path, row] of failures) {
+      if (scanFailures.get(path)?.error === row.error) continue;
+      log.write("error", path === directory ? "-" : logFile(path), "-", described(row));
+    }
     scanFailures = failures;
     publish();
   }
@@ -362,11 +409,14 @@ export function serviceHost(project: Approved, edge: Edge) {
     /** The row for an error which no service code caught. */
     fatal(error: unknown): Failure {
       const gen = current.getStore();
-      return failure(gen?.entry.path ?? directory, error, gen, "Uncaught error, all services stopped: ");
+      const row = failure(gen?.entry.path ?? directory, error, gen, "Uncaught error, all services stopped: ");
+      note("error", gen, described(row));
+      return row;
     },
     /** Waits for the starts which run now. */
     async idle(): Promise<void> {
       await Promise.allSettled([...jobs]);
+      await log.flush();
     },
     scan(): Promise<void> {
       if (stop.signal.aborted) return Promise.resolve();
@@ -378,6 +428,7 @@ export function serviceHost(project: Approved, edge: Edge) {
       stopping = true;
       closing = Promise.resolve().then(async () => {
         const results = await Promise.allSettled([...active.map(clean), scanning]);
+        await log.close();
         if (results.some(result => result.status === "rejected") || active.some(gen => gen.cleanupError !== undefined)) {
           throw new Error("Service host cleanup failed.");
         }

@@ -1,5 +1,5 @@
 import { call, TransportError } from '../client.ts';
-import type { DashboardSnapshot } from '../dashboard-types.ts';
+import type { DashboardSnapshot, LogEntry, LogTarget } from '../dashboard-types.ts';
 import { mount } from './view.tsx';
 
 type Services = DashboardSnapshot['services'];
@@ -7,6 +7,7 @@ const root = document.querySelector<HTMLElement>('#root')!;
 const snapshot = call('dashboard', 'snapshot', { reload: false });
 const open = call('dashboard', 'open', { reload: false });
 const readServices = call('dashboard', 'services', { reload: false });
+const readLogs = call('dashboard', 'logs', { reload: false });
 const life = new AbortController();
 const disconnected = { kind: 'disconnected', reason: 'The service feed is not available.' } satisfies Services;
 const reconnecting = { kind: 'reconnecting', reason: disconnected.reason } satisfies Services;
@@ -21,7 +22,10 @@ window.addEventListener('pagehide', () => {
 void snapshot(life.signal).then(value => {
   if (life.signal.aborted) return;
   const initial = value as DashboardSnapshot;
-  dashboard = mount(root, { async launch(id) { await open(id, life.signal); } });
+  dashboard = mount(root, {
+    async launch(id) { await open(id, life.signal); },
+    async logs(target: LogTarget, signal) { return await readLogs(target, AbortSignal.any([signal, life.signal])) as LogEntry[]; },
+  });
   let current = initial.services;
   function update(services: Services) {
     current = services;

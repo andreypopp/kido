@@ -8,7 +8,8 @@ import { webview, type Webview } from "../index.ts";
 import type { components } from "../ko-api.d.ts";
 import { appView, wireId } from "./dashboard-launch.ts";
 import type { Approved } from "./dashboard-trust.ts";
-import type { DashboardSnapshot } from "./dashboard-types.ts";
+import type { DashboardSnapshot, LogEntry, LogTarget } from "./dashboard-types.ts";
+import { readLog } from "./dashboard-services/log.ts";
 import { renderDashboard } from "./dashboard/document.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
 import { isServiceRow } from "./tools/wire.ts";
@@ -184,7 +185,14 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
   };
 }
 
-export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: DashboardSnapshot, inventory: Awaited<ReturnType<typeof appView>>) {
+function logTarget(value: unknown): value is LogTarget {
+  return record(value) && (fields(value, "file") && typeof value.file === "string"
+    || fields(value, "name") && typeof value.name === "string");
+}
+
+export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: DashboardSnapshot, inventory: Awaited<ReturnType<typeof appView>>,
+  entries: (target: LogTarget) => Promise<LogEntry[]> = async () => []) {
+  let logRead: Promise<unknown> = Promise.resolve();
   let opening: Promise<void> | undefined;
   let reading: { reply: Promise<Services>; subscribe(signal: AbortSignal): void } | undefined;
   return {
@@ -212,6 +220,17 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
       }
       reading.subscribe(signal);
       return reading.reply;
+    } },
+    logs: { values: 1, uploads: false, async run(target: unknown, signal: AbortSignal): Promise<LogEntry[]> {
+      if (!logTarget(target)) throw new Error("Cannot read the log.");
+      // One read at a time.
+      const reply = logRead.then(() => {
+        signal.throwIfAborted();
+        edge.signal.throwIfAborted();
+        return entries(target);
+      });
+      logRead = reply.catch(() => {});
+      return reply.catch(() => { throw new Error("Cannot read the log."); });
     } },
     open: { values: 1, uploads: false, async run(id: string, signal: AbortSignal) {
       if (opening) throw new Error("An app is already opening.");
@@ -251,7 +270,7 @@ async function host() {
     edge.signal.throwIfAborted();
     const admission = rpcAdmission();
     edge.signal.addEventListener("abort", admission.stop, { once: true });
-    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: dashboardCalls(edge, snapshot, inventory) } },
+    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: dashboardCalls(edge, snapshot, inventory, target => readLog(project, target)) } },
       build, undefined, { admission, bindCall() {}, restarting: () => false, end: edge.stop, voices: new Set(), stopScope: "build" });
     const server = createServer((request, response) => {
       response.setHeader("Cache-Control", "no-store");

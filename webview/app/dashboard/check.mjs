@@ -84,6 +84,50 @@ try {
     await shot(`services-starting-520-${dark ? 'dark' : 'light'}`);
     await update('initial');
     await todo.click();
+    const log = name => page.evaluate(name => window.fixture.log(name), name);
+    const atEnd = () => inspector.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight <= 1);
+    for (const width of [320, 520]) {
+      await page.setViewportSize({ width, height: 600 });
+      const label = `${width}-${dark ? 'dark' : 'light'}`;
+      await log('none');
+      // A connection which the host does not run has no output.
+      await verify(inspector.locator('.log')).toHaveCount(0);
+      await failed.click();
+      await verify(inspector).toContainText('No output yet.');
+      await shot(`log-empty-${label}`);
+      await todo.click();
+      await log('sample');
+      await verify(inspector).toContainText('opening <b>not markup</b>');
+      await inspector.evaluate(node => { node.scrollTop = node.scrollHeight; });
+      await shot(`log-${label}`);
+      await log('long');
+      await verify(inspector.locator('.log li')).toHaveCount(6);
+      await verify.poll(atEnd).toBe(true);
+      await shot(`log-long-${label}`);
+      assert.ok(await inspector.evaluate(node => node.scrollWidth <= node.clientWidth));
+      await inspector.evaluate(node => { node.scrollTop = 0; });
+      await log('more');
+      await verify(inspector).toContainText('one more line');
+      assert.equal(await inspector.evaluate(node => node.scrollTop), 0);
+    }
+    await log('full');
+    await verify(inspector.locator('.log li')).toHaveCount(200);
+    await inspector.evaluate(node => { node.scrollTop = node.scrollHeight / 2; });
+    const first = await inspector.evaluate(node => {
+      const top = node.getBoundingClientRect().top;
+      const row = [...node.querySelectorAll('.log li')].find(row => row.getBoundingClientRect().bottom > top);
+      const text = row.querySelector('.text');
+      getSelection().selectAllChildren(text);
+      return { text: text.textContent, top: row.getBoundingClientRect().top };
+    });
+    await log('moved');
+    await verify(inspector).toContainText('line 204');
+    const kept = inspector.locator('.log li', { has: page.getByText(first.text, { exact: true }) });
+    assert.ok(Math.abs(await kept.evaluate(row => row.getBoundingClientRect().top) - first.top) <= 1);
+    assert.equal(await page.evaluate(() => getSelection().toString()), first.text);
+    await log('none');
+    await verify(inspector.locator('.log')).toHaveCount(0);
+    await page.setViewportSize({ width: 520, height: 600 });
     await back.click();
     await verify(services).toBeFocused();
   }

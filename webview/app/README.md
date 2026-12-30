@@ -246,7 +246,12 @@ export default service("todo", {
   the service cannot start again until you start the dashboard again.
 - Catch the errors of work that goes on. An uncaught one stops all
   services of the dashboard.
-- The Services view shows each error with its stack.
+- The Services view shows each error with its stack, and the output of
+  `console` with its time and level. The same text is in
+  `.koapp/logs/services.log`. Output of `process.stdout.write` and of
+  child processes goes nowhere.
+- The dashboard creates `.koapp/.gitignore` for the database and the logs
+  if there is none. Commit `.koapp/services` and `.koapp/apps`.
 - Another service calls these tools with
   `tx.client<typeof todo>("todo")`, after
   `import type todo from "./todo.ts"`. If two services use each other's

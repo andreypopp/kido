@@ -1,4 +1,4 @@
-import type { DashboardSnapshot } from '../dashboard-types.ts';
+import type { DashboardSnapshot, LogEntry } from '../dashboard-types.ts';
 import { mount } from './view.tsx';
 
 const live = {
@@ -51,9 +51,27 @@ const presets = {
   removeFirstCalendar: { services: { kind: 'live', rows: live.rows.slice(1) } },
   removeLastCalendar: { services: { kind: 'live', rows: live.rows.slice(1, -1) } },
 } satisfies Record<string, Partial<DashboardSnapshot>>;
+const at = (second: number) => Date.UTC(2025, 11, 29, 10, 23, second);
+let log: LogEntry[] = [];
+const sample: LogEntry[] = [
+  { time: at(1), level: 'info', file: 'todo.ts', text: 'start' },
+  { time: at(2), level: 'debug', file: 'todo.ts', text: 'opening <b>not markup</b>' },
+  { time: at(3), level: 'info', file: 'todo.ts', text: '┌─────────┬────────┐\n│ (index) │ title  │\n├─────────┼────────┤\n│ 0       │ \'milk\' │\n└─────────┴────────┘' },
+  { time: at(4), level: 'warn', file: 'todo.ts', text: 'Connection lost: Service connection closed. The service starts again.' },
+  { time: at(5), level: 'error', file: 'todo.ts', text: 'start(): no such column: dueTO\n    at Object.start (.koapp/services/todo.ts:42:19)' },
+];
+const logs = {
+  none: [],
+  sample,
+  long: [...sample, { time: at(6), level: 'info', file: 'todo.ts', text: 'word '.repeat(600) + 'x'.repeat(300) }],
+  more: [...sample, { time: at(7), level: 'info', file: 'todo.ts', text: 'one more line' }],
+  full: Array.from({ length: 200 }, (_, i) => ({ time: at(1), level: 'info' as const, file: 'todo.ts', text: `line ${i}` })),
+  moved: Array.from({ length: 200 }, (_, i) => ({ time: at(1), level: 'info' as const, file: 'todo.ts', text: `line ${i + 5}` })),
+} satisfies Record<string, LogEntry[]>;
 const opened: string[] = [];
 let rejectLaunch: ((error: Error) => void) | undefined;
 const dashboard = mount(document.querySelector<HTMLElement>('#root')!, {
+  async logs() { return log; },
   async launch(id) {
     opened.push(id);
     if (id === 'todo.ts') await new Promise<void>((_, reject) => { rejectLaunch = reject; });
@@ -64,6 +82,7 @@ Object.assign(window, {
     opened,
     rejectLaunch: () => rejectLaunch?.(new Error('Cannot open this app: <example>')),
     update: (name: keyof typeof presets) => dashboard.update({ ...initial, ...presets[name] }),
+    log: (name: keyof typeof logs) => { log = logs[name]; },
   },
 });
 dashboard.update(initial);

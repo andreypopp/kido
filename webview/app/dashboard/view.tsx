@@ -6,13 +6,16 @@ import { Page } from '../../ui/page.tsx';
 import { TextButton } from '../../ui/text-button.tsx';
 import './view.css';
 
-import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot } from '../dashboard-types.ts';
+import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot, LogEntry, LogTarget } from '../dashboard-types.ts';
 
 type FileRow = Extract<Entry, { path: string }>;
 type Connection = Exclude<Entry, FileRow>;
 const isFile = (row: Entry): row is FileRow => row.kind === 'failed' || row.kind === 'starting';
 
-type Actions = { launch(id: string): Promise<void> };
+type Actions = {
+  launch(id: string): Promise<void>;
+  logs(target: LogTarget, signal: AbortSignal): Promise<readonly LogEntry[]>;
+};
 const appIdLabel = (app: App) => app.id + (app.kind === 'directory' ? '/' : '');
 const appPath = (app: App) => `.koapp/apps/${app.id}${app.kind === 'directory' ? '/page.ts' : ''}`;
 const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
@@ -72,9 +75,69 @@ function Details({ row }: { row: Entry }) {
   </div>;
 }
 
-function Inspector({ row, id }: { row: Entry; id: string }) {
+/** The log of the selected row, read again each second. `follow` runs before an update which moves the end. */
+function useLog(read: Actions['logs'], row: Entry, follow: () => void) {
+  const file = isFile(row) ? fileName(row.path) : undefined;
+  const name = isFile(row) ? undefined : row.name;
+  const [log, setLog] = useState<{ key: string; entries: readonly LogEntry[] }>();
+  const key = JSON.stringify([file, name]);
+  useEffect(() => {
+    const life = new AbortController();
+    let next: ReturnType<typeof setTimeout> | undefined;
+    let shown: string | undefined;
+    async function poll() {
+      try {
+        const entries = await read(file === undefined ? { name: name! } : { file }, life.signal);
+        if (life.signal.aborted) return;
+        const text = JSON.stringify(entries);
+        if (text !== shown) {
+          if (shown !== undefined) follow();
+          shown = text;
+          setLog({ key, entries });
+        }
+      } catch {}
+      if (!life.signal.aborted) next = setTimeout(() => { void poll(); }, 1000);
+    }
+    void poll();
+    return () => { life.abort(); clearTimeout(next); };
+  }, [key]);
+  return log?.key === key ? log.entries : undefined;
+}
+
+function Log({ entries }: { entries: readonly LogEntry[] }) {
+  if (!entries.length) return <div className="log secondary">No output yet.</div>;
+  // Two files can export one name.
+  const files = new Set(entries.map(entry => entry.file)).size > 1;
+  // A key stays with its entry when older ones go away at the top.
+  const equal = new Map<string, number>();
+  const keys = entries.map(entry => {
+    const key = JSON.stringify([entry.time, entry.file, entry.text]);
+    equal.set(key, (equal.get(key) ?? 0) + 1);
+    return `${equal.get(key)}${key}`;
+  });
+  return <ol className="log" aria-label="Output">{entries.map((entry, i) => <li key={keys[i]} className={entry.level}>
+    <time dateTime={new Date(entry.time).toISOString()}>{shortTime.format(entry.time)}</time>
+    <span className="level">{entry.level}</span>
+    <span className="text">{files && <span className="secondary">{entry.file} </span>}{entry.text}</span>
+  </li>)}</ol>;
+}
+
+function Inspector({ row, id, read }: { row: Entry; id: string; read: Actions['logs'] }) {
   const scroll = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(false);
+  // The entries from the first visible one on, with their places: WebKit has no scroll anchoring.
+  const held = useRef<readonly (readonly [Element, number])[]>([]);
   const [scrollable, setScrollable] = useState(false);
+  const entries = useLog(read, row, () => {
+    const node = scroll.current;
+    if (!node) return;
+    atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 1;
+    const top = node.getBoundingClientRect().top;
+    const rows = Array.from(node.querySelectorAll('.log li'), row => [row, row.getBoundingClientRect()] as const);
+    // Above the log the details are in view, and they do not move.
+    held.current = atEnd.current || !rows.length || rows[0][1].top >= top ? []
+      : rows.filter(([, box]) => box.bottom > top).map(([row, box]) => [row, box.top] as const);
+  });
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node || !node.firstElementChild) return;
@@ -86,8 +149,16 @@ function Inspector({ row, id }: { row: Entry; id: string }) {
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [id]);
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (node && atEnd.current) node.scrollTop = node.scrollHeight;
+    const kept = held.current.find(([row]) => row.isConnected);
+    if (node && kept) node.scrollTop += kept[0].getBoundingClientRect().top - kept[1];
+    atEnd.current = false;
+    held.current = [];
+  }, [entries]);
   return <div className="inspector"><div className="inspector-scroll" ref={scroll} role="region" aria-label="Service details" tabIndex={scrollable ? 0 : -1}>
-    <Band width="pane" tint="neutral" bar="none"><Details row={row} /></Band>
+    <Band width="pane" tint="neutral" bar="none"><Details row={row} />{entries && (entries.length > 0 || isFile(row)) && <Log entries={entries} />}</Band>
   </div></div>;
 }
 
@@ -105,7 +176,7 @@ function ServiceRow({ row, id, selected, duplicate, sameName, select }: { row: E
   </button>;
 }
 
-function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launchApp: Actions['launch'] }) {
+function Dashboard({ snapshot, launchApp, readLogs }: { snapshot: DashboardSnapshot; launchApp: Actions['launch']; readLogs: Actions['logs'] }) {
   const [view, setView] = useState<'apps' | 'services'>('apps');
   const [appsQuery, setAppsQuery] = useState('');
   const [servicesQuery, setServicesQuery] = useState('');
@@ -305,7 +376,7 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
     </> : services.kind === 'live' ? <>
       {rows.length === 0 && <div className="empty"><strong>No services are connected.</strong><div>koapp loads services from <code>.koapp/services</code>.</div></div>}
       {serviceMatches.length > 0 && <div className="service-index">{serviceMatches.map(({ row, id }) => <ServiceRow key={id} id={id} row={row} selected={id === selectedId} duplicate={duplicateServices.has(rowLabel(row))} sameName={!isFile(row) && sameNamedServices.has(titleAndName(row))} select={() => setSelection(id)} />)}</div>}
-      {selected && <Inspector {...selected} />}
+      {selected && <Inspector {...selected} read={readLogs} />}
     </> : services.kind === 'unavailable' ? <div className="empty">{services.reason}</div> : services.kind !== 'connecting' && <Band tint="neutral" bar="warning" width="pane">
       <strong>{services.kind === 'failed' ? 'Cannot start the broker.' : 'Cannot reach the broker.'}</strong>
       <div className="reason secondary">{services.reason}{services.kind === 'reconnecting' && ' Reconnecting…'}</div>
@@ -313,10 +384,10 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
   </div></Page>;
 }
 
-export function mount(root: HTMLElement, { launch }: Actions) {
+export function mount(root: HTMLElement, { launch, logs }: Actions) {
   const react = createRoot(root);
   return {
-    update(snapshot: DashboardSnapshot): void { react.render(<Dashboard snapshot={snapshot} launchApp={launch} />); },
+    update(snapshot: DashboardSnapshot): void { react.render(<Dashboard snapshot={snapshot} launchApp={launch} readLogs={logs} />); },
     dispose(): void { react.unmount(); },
   };
 }
