@@ -16,7 +16,8 @@ If no dashboard runs, the tool says so, and the next use tries again.
   query lists them.
 - `service_describe` shows the input and output schemas of a service tool.
 - `service_call` calls a service tool with the supplied arguments. A call
-  can change data.
+  can change data. If the tool fails, the agent gets its message and the
+  warning that the tool can have saved changes before that.
 - `data_search` finds tables by the name, title or description of a table
   or a field. An empty query lists them.
 - `data_describe` shows the fields of a table with their JSON Schema.

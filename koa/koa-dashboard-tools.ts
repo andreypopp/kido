@@ -5,9 +5,7 @@ import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
 import type { ToolRegistration } from '@earendil-works/pi-durable';
 import { nul, union } from '@earendil-works/pi-schema';
 import type { SqlResult, TableSummary } from '../webview/app/tools/data-access.ts';
-import type { ToolName } from '../webview/app/tools/definitions.ts';
 import { UnsafeIntegerError } from '../webview/app/tools/data-values.ts';
-import { isToolName } from '../webview/app/tools/invoke-wire.ts';
 import { paneClient } from '../webview/app/tools/pane-client.ts';
 import { NoBrokerError } from '../webview/app/tools/pane.ts';
 import { arr, bool, defineTool, num, obj, opt, str } from './extension/index.ts';
@@ -19,13 +17,11 @@ export const NO_DASHBOARD = 'No dashboard runs in this ko session. Start "koapp 
 export const MAX_QUERY_ROWS = 2000;
 export const UNSAFE_RESULT = 'The statement ran, and a write is saved: do not run it again. The result has an integer outside the safe range; use CAST(... AS TEXT) for that column.';
 
+const TOOL_FAILED = 'The tool can have run and saved changes. Check before you call it again.';
+
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 const result = (value: unknown) => output(JSON.stringify(value));
 const name = str({ description: 'The full tool name, for example calendar.list.' });
-
-function checkToolName(value: string): asserts value is ToolName {
-  if (!isToolName(value)) throw new Error('Invalid service tool name.');
-}
 
 // Whole items only, within DEFAULT_MAX_BYTES of their JSON.
 function fitting<T>(items: readonly T[], encode: (item: T) => string, max = Infinity, used = 0): string[] {
@@ -99,7 +95,6 @@ export function dashboardTools({ ko, env, cwd, pane, runtime, insideKo }: HostFa
           parameters: obj({ name }),
           replay: 'safe',
           async execute({ name }, _api, { abortSignal }) {
-            checkToolName(name);
             return result(await (await dashboard(abortSignal)).describe(name, { signal: abortSignal }));
           },
         }),
@@ -109,9 +104,15 @@ export function dashboardTools({ ko, env, cwd, pane, runtime, insideKo }: HostFa
           parameters: obj({ name, args: obj({}, { open: true, description: 'Arguments that match the input schema. Use {} for no arguments.' }) }),
           replay: 'unsafe',
           async execute({ name, args }, _api, { abortSignal }) {
-            checkToolName(name);
             if (!isJsonValue(args) || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid service tool arguments.');
-            return result(await (await dashboard(abortSignal)).call(name, args, { signal: abortSignal }));
+            const client = await dashboard(abortSignal);
+            try {
+              return result(await client.call(name, args, { signal: abortSignal }));
+            } catch (error) {
+              // The message of the tool comes first and complete.
+              if (error instanceof Error && 'kind' in error && error.kind === 'failed') throw new Error(`${error.message}\n${TOOL_FAILED}`, { cause: error });
+              throw error;
+            }
           },
         }),
         defineTool({

@@ -2730,7 +2730,8 @@ as an error with that message:
   was saved. Do not repeat a write only because of it. A provider with too
   many calls gives this kind too, with a message that says so. So does a
   statement of the handler that ends a transaction of the caller, with a
-  fixed text: the text of a nested statement is not for the owner.
+  fixed text: the text of a nested statement is not for the owner. It goes
+  to the log of the handler's own service, once for each call.
 - `unknown_outcome`: the provider, the connection or the reply was lost,
   or the call was cancelled after its dispatch.
 
