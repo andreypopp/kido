@@ -2129,17 +2129,80 @@ a result conversion error or a limit violation. SQLite can keep the
 first changes of a statement that fails. The transaction, not the
 statement or the batch, is the unit of rollback.
 
+### Change capture
+
 `ko_app_broker/src/storage/sql/capture.rs` records changes between the
 start and end of capture in the same transaction. Temporary triggers
-record both keys of a move. Recursive triggers also record the row that
-SQLite deletes to resolve a replacement conflict. The log has no
-unique constraint. An outer conflict policy must not discard a change.
-Rollback to a savepoint removes its records. Storage combines repeated
-keys only when it reads the log. Storage refuses to commit
-with capture still active. On overflow, the caller must repeat the
-full query. It must not publish any changes until the outer commit
-succeeds. The log covers only this connection. It cannot certify the
-absence of writes from another connection.
+record both keys of a move. Recursive triggers also record each row that
+SQLite deletes to resolve a replacement conflict. Capture counts
+mutations, not distinct keys. After 10,000 mutations, discard the list
+and request a reset. Storage refuses to commit with capture still
+active, even if the statement changed no rows. The caller must not
+publish changes until the outer commit succeeds. The triggers cover
+only this connection. They cannot detect writes from another connection.
+
+For a watched statement or atomic batch, the worker reuses temporary
+triggers that call the Rust recorder. It collects the keys and, where
+possible, the projected values described below. A SQLite-only watch
+needs keys but no projected values. With no watches, remove an old
+installation before the next write and run without capture. Clients
+cannot choose a method.
+
+The low-level interface for transactions with savepoints installs
+triggers and a temporary log for one transaction. The log has no unique
+constraint. An outer conflict policy must not discard a change. Rollback
+to a savepoint removes its records. Storage combines repeated keys when
+it reads the log.
+
+The worker shares the verified table definitions across capture setup,
+statement execution and collection. This check is valid only inside the
+same transaction, after the first read fixes its snapshot. It cannot
+span a definition change. The service cannot supply a physical schema,
+a trigger, a capture method or a verified transaction. The storage comparison stops at the
+transaction boundary. It excludes reply encoding and transport for all
+methods. The worker still checks the encoded reply before commit.
+
+The reusable methods keep temporary triggers on one connection. The
+first observed write installs them. An installation does not mean that
+capture is active. Check the exact temporary objects and the idle state
+before reuse. A change to the set of sources or the columns to collect
+requires a new installation. A rollback must leave the previous
+installation usable. Never adopt unexpected temporary objects.
+
+For comparison, a second reusable method writes a temporary log and
+empties it after each capture. The production method calls a private
+Rust function from the verified triggers. Service SQL cannot call that
+function directly. The function copies bounded data. It cannot run SQL
+or update a subscription.
+
+SQLite cannot undo a Rust callback. For this reason, Rust capture is
+available only for a complete statement or atomic batch. The caller
+cannot execute other SQL, make a savepoint or retry a statement inside
+that operation. Any failure, including a result conversion or reply
+size error, discards the data and aborts the transaction. Code that
+needs savepoints must use the transactional log.
+
+The worker does not install these triggers on the separate connections
+for transactions across tool calls. Each successful write commit on
+one of those connections invalidates the views. The registry also
+checks for external commits on its own connection. Never compare data
+versions from two connections.
+
+The key-only callback records raw old and new IDs. The projected
+callback also collects the columns that active incremental queries
+need. It processes events in trigger order. A delete records absence.
+An update first records absence for the old ID and then records the new
+values, even if the ID did not change. The last event for an ID gives
+its final state because the verified service schema permits no other
+triggers or foreign key actions that can change that row. If this
+condition changes, read the final rows from SQLite instead. An absent
+row differs from a row with null fields and from an unknown result.
+If the columns exceed SQLite's function argument limit, keep only keys
+for that source. If the projected values exceed the 8 MiB capture budget,
+discard all projected values for the batch. Keep the complete set of
+changed keys and read the missing rows from SQLite. See
+[Shared query watches](design-ivm-registry.md) for the plan selection
+and recovery rules.
 
 ## Transaction records
 

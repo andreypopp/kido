@@ -2,11 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::rc::Rc;
 
-use super::{Comparison, Kind, Operand, ParameterKind, Source, SourceSpec};
-use crate::ivm::{Batch, Error, Join, Ordered};
+use super::{
+    Atom, Column, Comparison, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
+    SourceSpec, Test,
+};
+use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Ordered};
 
+mod chain;
 mod layout;
-use layout::{Layout, SortKey};
+mod multi_group;
+mod prefix;
+use layout::{Layout, Rows, SortKey};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
@@ -68,7 +74,8 @@ impl Default for Limits {
 struct Input {
     pk: usize,
     columns: Vec<(Kind, bool)>,
-    filters: Vec<(usize, Comparison, Value)>,
+    filters: Vec<Atom<usize, Value>>,
+    filter_cost: usize,
 }
 
 impl Input {
@@ -91,16 +98,42 @@ impl Input {
                 return Err(Error::InvalidValue);
             }
         }
-        Ok(self.filters.iter().all(|(index, cmp, rhs)| {
-            row.get(*index).is_some_and(|lhs| {
-                *lhs != Value::Null
-                    && match cmp {
-                        Comparison::Equal => lhs == rhs,
-                        Comparison::GreaterOrEqual => lhs >= rhs,
-                    }
-            })
+        Ok(self.filters.iter().all(|atom| {
+            row.get(atom.column)
+                .is_some_and(|value| atom.test.accepts(value))
         }))
     }
+}
+
+impl Test<Value> {
+    fn accepts(&self, value: &Value) -> bool {
+        let comparable = |rhs: &Value| *value != Value::Null && *rhs != Value::Null;
+        match self {
+            Self::Compare(op, rhs) => {
+                comparable(rhs)
+                    && match op {
+                        Comparison::Equal => value == rhs,
+                        Comparison::NotEqual => value != rhs,
+                        Comparison::Less => value < rhs,
+                        Comparison::LessOrEqual => value <= rhs,
+                        Comparison::Greater => value > rhs,
+                        Comparison::GreaterOrEqual => value >= rhs,
+                    }
+            }
+            Self::Null { negated } => (*value == Value::Null) != *negated,
+            Self::In(values) => values.iter().any(|rhs| comparable(rhs) && value == rhs),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Joins {
+    None,
+    Pair {
+        keys: [usize; 2],
+        index: Join<Value, Row, Row>,
+    },
+    Chain(Vec<chain::Stage>),
 }
 
 #[derive(Debug)]
@@ -109,7 +142,8 @@ pub struct Executable {
     columns: Vec<String>,
     inputs: Vec<Input>,
     layout: Layout,
-    join: Option<[usize; 2]>,
+    joins: Joins,
+    prefix: Option<prefix::Prefix>,
     limits: Limits,
     metadata: usize,
     base: usize,
@@ -143,7 +177,7 @@ impl Executable {
                 .binary_search(&column.index)
                 .ok()
         };
-        let layout = Layout::compile(&plan, slot)?;
+        let mut layout = Layout::compile(&plan, slot)?;
         let mut metadata = 0usize;
         let mut base = 2048usize;
         let mut inputs = Vec::new();
@@ -170,23 +204,67 @@ impl Executable {
                 pk,
                 columns,
                 filters: Vec::new(),
+                filter_cost: 0,
             });
         }
-        for filter in &plan.filters {
-            let value = match filter.value {
-                Operand::Parameter(index) => params.get(index)?.clone(),
-                Operand::Bool(value) => Value::Bool(value),
-            };
-            base = base.checked_add(128)?.checked_add(text_len(&value))?;
-            inputs.get_mut(filter.column.source)?.filters.push((
-                slot(filter.column)?,
-                filter.comparison,
-                value,
-            ));
+        let outer = plan.joins.iter().any(|join| join.kind == JoinKind::Left);
+        for filter in plan.filters {
+            let mut size = 0usize;
+            let filter = filter.map(&mut |atom| {
+                size = size.checked_add(128)?;
+                let test = atom.test.map(|operand| {
+                    let value = match operand {
+                        Operand::Parameter(index) => params.get(index)?.clone(),
+                        Operand::Bool(value) => Value::Bool(value),
+                        Operand::Integer(value) => Value::Integer(value),
+                        Operand::Text(value) => Value::Text(value.into()),
+                        Operand::Null => Value::Null,
+                    };
+                    size = size.checked_add(64)?.checked_add(text_len(&value))?;
+                    Some(value)
+                })?;
+                Some(Atom {
+                    column: Column {
+                        index: slot(atom.column)?,
+                        ..atom.column
+                    },
+                    test,
+                })
+            })?;
+            base = base.checked_add(size)?;
+            match filter {
+                Predicate::Atom(atom) if !outer => {
+                    let input = inputs.get_mut(atom.column.source)?;
+                    input.filter_cost = input.filter_cost.checked_add(size)?;
+                    input.filters.push(Atom {
+                        column: atom.column.index,
+                        test: atom.test,
+                    });
+                }
+                filter => layout.add_filter(filter, size)?,
+            }
         }
-        let join = match plan.join {
-            Some((left, right)) => Some([slot(left)?, slot(right)?]),
-            None => None,
+        let joins = match plan.joins.as_slice() {
+            [] => Joins::None,
+            [join] if join.kind == JoinKind::Inner => Joins::Pair {
+                keys: [slot(join.prior)?, slot(join.new)?],
+                index: Join::new(),
+            },
+            joins => Joins::Chain(
+                joins
+                    .iter()
+                    .map(|join| {
+                        Some(chain::Stage::new(
+                            join.kind,
+                            Column {
+                                index: slot(join.prior)?,
+                                ..join.prior
+                            },
+                            slot(join.new)?,
+                        ))
+                    })
+                    .collect::<Option<_>>()?,
+            ),
         };
         let stage_cost = 4096usize.checked_add(layout.width()?.checked_mul(256)?)?;
         let columns: Vec<_> = plan.outputs.into_iter().map(|output| output.name).collect();
@@ -194,12 +272,22 @@ impl Executable {
             metadata = metadata.checked_add(label_charge(name)?)?;
         }
         base = base.checked_add(metadata)?.checked_add(stage_cost)?;
+        let prefix = if let Some(limit) = plan.limit {
+            if limit > limits.result_rows {
+                return None;
+            }
+            base = base.checked_add(limit.checked_mul(192)?)?;
+            Some(prefix::Prefix::new(limit))
+        } else {
+            None
+        };
         Some(Self {
             sources: plan.sources,
             columns,
             inputs,
             layout,
-            join,
+            joins,
+            prefix,
             limits,
             metadata,
             base,
@@ -224,7 +312,6 @@ impl Executable {
         }
         let live = Live {
             cache: (0..self.inputs.len()).map(|_| BTreeMap::new()).collect(),
-            join: self.join.map(|_| Join::new()),
             ordered: Ordered::new(),
             next_key: 0,
             input_rows: 0,
@@ -233,7 +320,8 @@ impl Executable {
             retained: self.base,
             plan: self,
         };
-        live.apply(changes, true).map(|(live, _)| live)
+        live.apply(changes, true, BatchMode::Tree)
+            .map(|(live, _)| live)
     }
 }
 
@@ -241,7 +329,6 @@ impl Executable {
 pub struct Live {
     plan: Executable,
     cache: Vec<BTreeMap<Rc<str>, Row>>,
-    join: Option<Join<Value, Row, Row>>,
     ordered: Ordered<SortKey, (Key, Row)>,
     next_key: u64,
     input_rows: usize,
@@ -331,9 +418,21 @@ fn pair_budget(limit: usize, deltas: usize, max_pairs: usize) -> Result<usize, E
     ))
 }
 
+fn allocate_key(next: &mut u64) -> Result<Key, Error> {
+    *next = next.checked_add(1).ok_or(Error::Overflow)?;
+    Key::new(*next).ok_or(Error::Overflow)
+}
+
 impl Live {
     pub fn rows(&self) -> impl Iterator<Item = (Key, &Row)> {
-        self.ordered.iter().map(|(_, (key, row))| (*key, row))
+        let prefix = self.plan.prefix.as_ref();
+        self.ordered
+            .iter()
+            .take(prefix.map_or(usize::MAX, |prefix| prefix.limit))
+            .filter_map(move |(sort, (key, row))| match prefix {
+                Some(prefix) => prefix.key(sort).map(|key| (key, row)),
+                None => Some((*key, row)),
+            })
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -344,13 +443,22 @@ impl Live {
         self,
         changes: impl IntoIterator<Item = Result<Change, Error>>,
     ) -> Result<(Self, Edits), Error> {
-        self.apply(changes, false)
+        self.apply(changes, false, BatchMode::Tree)
+    }
+
+    pub(crate) fn step_with_mode(
+        self,
+        changes: impl IntoIterator<Item = Result<Change, Error>>,
+        mode: BatchMode,
+    ) -> Result<(Self, Edits), Error> {
+        self.apply(changes, false, mode)
     }
 
     fn apply(
         mut self,
         changes: impl IntoIterator<Item = Result<Change, Error>>,
         seed: bool,
+        mode: BatchMode,
     ) -> Result<(Self, Edits), Error> {
         let limits = self.plan.limits;
         let mut inputs = Delta::default();
@@ -359,9 +467,19 @@ impl Live {
         let mut seen_bytes = 0usize;
         let mut overdraft = 0usize;
         let mut join_deltas = 0usize;
+        let mut chain_inputs = if matches!(self.plan.joins, Joins::Chain(_)) {
+            (0..self.plan.inputs.len())
+                .map(|_| Batch::new())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let mut seen = BTreeSet::new();
-        let mut singles = Batch::new();
-        let mut joins = [Batch::new(), Batch::new()];
+        let mut singles = BatchBuilder::new(mode, INPUT_DELTA_BYTES)?;
+        let mut joins = [
+            BatchBuilder::new(mode, INPUT_DELTA_BYTES)?,
+            BatchBuilder::new(mode, INPUT_DELTA_BYTES)?,
+        ];
         for change in changes {
             let Change {
                 source,
@@ -372,6 +490,8 @@ impl Live {
                 .checked_add(256)
                 .and_then(|size| size.checked_add(id.len()))
                 .ok_or(Error::Overflow)?;
+            let spec = self.plan.inputs.get(source).ok_or(Error::InvalidValue)?;
+            spend(&mut delta_space, spec.filter_cost)?;
             let mut available = delta_space;
             spend(&mut available, overdraft)?;
             spend(&mut available, seen_bytes)?;
@@ -381,7 +501,6 @@ impl Live {
             if !seen.insert((source, id.clone())) || (seed && current.is_none()) {
                 return Err(Error::InvalidValue);
             }
-            let spec = self.plan.inputs.get(source).ok_or(Error::InvalidValue)?;
             let cache = self.cache.get_mut(source).ok_or(Error::InvalidValue)?;
             let current = match current {
                 Some(row) if spec.accepts(&id, &row)? => Some(row),
@@ -402,6 +521,9 @@ impl Live {
                     2,
                 )?;
                 spend(&mut delta_space, INPUT_DELTA_BYTES)?;
+                if matches!(self.plan.joins, Joins::Chain(_)) {
+                    chain::charge_input(&mut delta_space, row)?;
+                }
                 if weight == -1 {
                     spend(&mut delta_space, bytes)?;
                 }
@@ -412,20 +534,25 @@ impl Live {
                 spend(&mut available, seen_bytes)?;
                 overdraft = working_retained.saturating_sub(limits.retained_bytes);
                 spend(&mut available, overdraft)?;
-                if let Some(keys) = self.plan.join {
-                    let key = keys
-                        .get(source)
-                        .and_then(|&index| row.get(index))
-                        .ok_or(Error::InvalidValue)?;
-                    if *key != Value::Null {
-                        join_deltas = join_deltas.checked_add(1).ok_or(Error::Overflow)?;
-                        joins
-                            .get_mut(source)
-                            .ok_or(Error::InvalidValue)?
-                            .add((key.clone(), row.clone()), weight)?;
+                match &self.plan.joins {
+                    Joins::Pair { keys, .. } => {
+                        let key = keys
+                            .get(source)
+                            .and_then(|&index| row.get(index))
+                            .ok_or(Error::InvalidValue)?;
+                        if *key != Value::Null {
+                            join_deltas = join_deltas.checked_add(1).ok_or(Error::Overflow)?;
+                            joins
+                                .get_mut(source)
+                                .ok_or(Error::InvalidValue)?
+                                .add((key.clone(), row.clone()), weight)?;
+                        }
                     }
-                } else {
-                    singles.add(row.clone(), weight)?;
+                    Joins::Chain(_) => chain_inputs
+                        .get_mut(source)
+                        .ok_or(Error::InvalidValue)?
+                        .add(row.clone(), weight)?,
+                    Joins::None => singles.add(row.clone(), weight)?,
                 }
             }
             if let Some(row) = current {
@@ -435,10 +562,11 @@ impl Live {
         drop(seen);
         let input_rows = inputs.apply(self.input_rows, limits.input_rows)?;
         spend(&mut delta_space, overdraft)?;
-        let joined = if let Some(join) = &mut self.join {
+        let singles = singles.finish()?;
+        let joined = if let Joins::Pair { index, .. } = &mut self.plan.joins {
             let [left, right] = joins;
             let pairs = pair_budget(delta_space, join_deltas, limits.max_pairs)?;
-            let result = join.step_bounded(&left, &right, pairs)?;
+            let result = index.step_bounded(&left.finish()?, &right.finish()?, pairs)?;
             let released = join_deltas
                 .checked_mul(INPUT_DELTA_BYTES)
                 .ok_or(Error::Overflow)?;
@@ -455,24 +583,50 @@ impl Live {
         } else {
             None
         };
+        let chained = if let Joins::Chain(stages) = &mut self.plan.joins {
+            Some(chain::step(
+                stages,
+                chain_inputs,
+                &mut delta_space,
+                &mut retained,
+                self.retained,
+                limits,
+                self.plan.layout.width().ok_or(Error::Overflow)?,
+            )?)
+        } else {
+            None
+        };
         let rows = singles
             .iter()
-            .map(|(row, weight)| ((row, None), weight))
+            .map(|(row, weight)| (Rows::Single(row), weight))
             .chain(
                 joined
                     .iter()
                     .flat_map(Batch::iter)
-                    .map(|((left, right), weight)| ((left, Some(right)), weight)),
+                    .map(|((left, right), weight)| (Rows::Pair(left, right), weight)),
+            )
+            .chain(
+                chained
+                    .iter()
+                    .flat_map(Batch::iter)
+                    .map(|(row, weight)| (Rows::Chain(row), weight)),
             );
-        let sink =
-            self.plan
-                .layout
-                .project(rows, &mut retained, delta_space, self.plan.stage_cost)?;
+        let sink = self.plan.layout.project(
+            rows,
+            &mut retained,
+            &mut delta_space,
+            self.plan.stage_cost,
+            mode,
+        )?;
         drop(joined);
+        drop(chained);
         drop(singles);
         let mut result_rows = Delta::default();
         let mut result_bytes = Delta::default();
-        let mut ordered = Batch::new();
+        let mut ordered = BatchBuilder::new(
+            mode,
+            self.plan.stage_cost.checked_div(4).ok_or(Error::Overflow)?,
+        )?;
         let mut remove = Vec::new();
         for ((sort, row), weight) in sink.iter() {
             result_rows.record(weight, 1)?;
@@ -486,13 +640,12 @@ impl Live {
             let key = match weight {
                 -1 => {
                     let (key, _) = self.ordered.get(sort).ok_or(Error::InvalidOrderKey)?;
-                    remove.push(*key);
+                    if self.plan.prefix.is_none() {
+                        remove.push(*key);
+                    }
                     *key
                 }
-                1 => {
-                    self.next_key = self.next_key.checked_add(1).ok_or(Error::Overflow)?;
-                    Key::new(self.next_key).ok_or(Error::Overflow)?
-                }
+                1 => allocate_key(&mut self.next_key)?,
                 _ => return Err(Error::InvalidOrderKey),
             };
             ordered.add((sort.clone(), (key, row.clone())), weight)?;
@@ -509,19 +662,40 @@ impl Live {
         }
         self.result_bytes = result_bytes.apply(self.result_bytes, limits.result_bytes)?;
         self.retained = retained.apply(self.retained, limits.retained_bytes)?;
+        let ordered = ordered.finish()?;
         self.ordered.step(&ordered)?;
+        if let Some(prefix) = &mut self.plan.prefix {
+            let edits = prefix.update(
+                &self.ordered,
+                &ordered,
+                &mut self.next_key,
+                &mut delta_space,
+            )?;
+            return Ok((self, edits));
+        }
         let put = if seed {
             Vec::new()
         } else {
-            ordered
-                .iter()
-                .filter(|(_, weight)| *weight == 1)
-                .map(|((sort, (key, row)), _)| Put {
-                    key: *key,
-                    after: self.ordered.predecessor(sort).map(|(_, (key, _))| *key),
-                    row: row.clone(),
-                })
-                .collect()
+            let inserted = || ordered.iter().filter(|(_, weight)| *weight == 1);
+            let make_put = |(key, row): &(Key, Row), previous: Option<&(Key, Row)>| Put {
+                key: *key,
+                after: previous.map(|(key, _)| *key),
+                row: row.clone(),
+            };
+            match mode {
+                BatchMode::Tree => inserted()
+                    .map(|((sort, row), _)| {
+                        make_put(row, self.ordered.predecessor(sort).map(|(_, row)| row))
+                    })
+                    .collect(),
+                BatchMode::Sorted => inserted()
+                    .zip(
+                        self.ordered
+                            .merge_predecessors(inserted().map(|((sort, _), _)| sort)),
+                    )
+                    .map(|(((_, row), _), previous)| make_put(row, previous))
+                    .collect(),
+            }
         };
         Ok((self, Edits { remove, put }))
     }

@@ -103,7 +103,11 @@ impl Database {
             None
         };
         let connection = files.connect(entropy)?;
-        let mut store = Store { connection, files };
+        let mut store = Store {
+            connection,
+            files,
+            capture: sql::CaptureState::default(),
+        };
         let id = if let Some(id) = new_id {
             let mode: String = store
                 .connection
@@ -369,6 +373,7 @@ fn parse_id(text: &str) -> io::Result<Uuid> {
 struct Store {
     connection: Connection,
     files: Files,
+    capture: sql::CaptureState,
 }
 
 enum TxnFailure<E> {
@@ -398,6 +403,23 @@ impl Store {
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, TxnFailure<E>> {
+        self.checked_primary_transaction(behavior, budget, |tx, _| work(tx))
+    }
+
+    fn checked_capture_transaction<T, E>(
+        &mut self,
+        budget: Duration,
+        work: impl FnOnce(&Transaction<'_>, &mut sql::CaptureTxn<'_>) -> Result<T, E>,
+    ) -> Result<T, TxnFailure<E>> {
+        self.checked_primary_transaction(TransactionBehavior::Deferred, budget, work)
+    }
+
+    fn checked_primary_transaction<T, E>(
+        &mut self,
+        behavior: TransactionBehavior,
+        budget: Duration,
+        work: impl FnOnce(&Transaction<'_>, &mut sql::CaptureTxn<'_>) -> Result<T, E>,
+    ) -> Result<T, TxnFailure<E>> {
         self.files.verify().map_err(TxnFailure::Storage)?;
         let db = &self.connection;
         let tx = match Transaction::new_unchecked(db, behavior) {
@@ -413,24 +435,32 @@ impl Store {
                 });
             }
         };
+        let mut capture = None;
         let result = crate::ipc::until(budget)
             .map_err(TxnFailure::Storage)
             .and_then(|deadline| {
                 with_deadline(db, deadline, || {
-                    let result = work(&tx);
+                    let scoped = capture.insert(
+                        self.capture
+                            .transaction(&tx)
+                            .map_err(|error| TxnFailure::Storage(sql_error(error)))?,
+                    );
+                    let result = work(&tx, scoped);
                     self.files.verify().map_err(TxnFailure::Storage)?;
                     let value = result.map_err(TxnFailure::Rejected)?;
-                    tx.query_one(
-                        "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
-                        [],
-                        |_| Ok(()),
-                    )
-                    .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+                    scoped
+                        .verify_commit(&tx)
+                        .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
                     tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
                     Ok(value)
                 })
             });
         finish_transaction(db, Some(tx)).map_err(TxnFailure::Storage)?;
+        if let Some(capture) = capture {
+            capture
+                .complete(result.is_ok())
+                .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+        }
         result
     }
 }

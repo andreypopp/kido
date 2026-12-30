@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
-use super::{Delta, Row, Value, charge, spend, text_len};
-use crate::ivm::{Batch, Distinct, Error, Group};
-use crate::ivm_plan::{Column, Expr, Plan};
+use super::{Delta, Row, Value, charge, multi_group, spend, text_len};
+use crate::ivm::{Batch, BatchBuilder, BatchMode, Distinct, Error, Group};
+use crate::ivm_plan::{Atom, Column, Expr, Plan, Predicate};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct SortValue {
@@ -32,7 +32,28 @@ impl SortKey {
     }
 }
 
-type Rows<'a> = (&'a Row, Option<&'a Row>);
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Rows<'a> {
+    Single(&'a Row),
+    Pair(&'a Row, &'a Row),
+    Chain(&'a [Option<Row>]),
+}
+
+impl<'a> Rows<'a> {
+    pub(super) fn get(self, column: Column) -> Result<&'a Value, Error> {
+        let row = match self {
+            Self::Single(row) if column.source == 0 => row,
+            Self::Pair(left, _) if column.source == 0 => left,
+            Self::Pair(_, right) if column.source == 1 => right,
+            Self::Chain(rows) => match rows.get(column.source).ok_or(Error::InvalidValue)? {
+                Some(row) => row,
+                None => return Ok(&Value::Null),
+            },
+            _ => return Err(Error::InvalidValue),
+        };
+        row.get(column.index).ok_or(Error::InvalidValue)
+    }
+}
 type OrderedRow = (SortKey, Row);
 type Deltas = Batch<OrderedRow>;
 
@@ -40,14 +61,8 @@ type Deltas = Batch<OrderedRow>;
 struct Slot(Column);
 
 impl Slot {
-    fn get(self, (left, right): Rows<'_>) -> Result<&Value, Error> {
-        match self.0.source {
-            0 => Some(left),
-            1 => right,
-            _ => None,
-        }
-        .and_then(|row| row.get(self.0.index))
-        .ok_or(Error::InvalidValue)
+    fn get(self, rows: Rows<'_>) -> Result<&Value, Error> {
+        rows.get(self.0)
     }
 }
 
@@ -62,15 +77,83 @@ struct Sort {
 enum GroupOutput {
     Key(usize),
     Count,
-    Sum,
+    Metric(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Metric {
+    Count(Slot),
+    Sum(Slot),
+}
+
+fn sum_value(value: &Value) -> Result<Option<i64>, Error> {
+    match value {
+        Value::Integer(value) => Ok(Some(*value)),
+        Value::Null => Ok(None),
+        _ => Err(Error::InvalidValue),
+    }
+}
+
+#[derive(Debug)]
+enum GroupState {
+    Single(Group<Row>),
+    Multi(multi_group::Groups),
+}
+
+#[derive(Debug)]
+enum GroupInput {
+    Single(BatchBuilder<(Row, Option<i64>)>),
+    Multi(BatchBuilder<(Row, Vec<Option<i64>>)>),
+}
+
+#[derive(Debug)]
+enum MetricValues<'a> {
+    Single(Option<i64>),
+    Multi(&'a [(i64, Option<i64>)]),
+}
+
+impl MetricValues<'_> {
+    fn value(&self, metric: &Metric, index: usize) -> Result<Value, Error> {
+        let sum = |value: Option<i64>| value.map_or(Value::Null, Value::Integer);
+        match (self, metric) {
+            (Self::Single(value), Metric::Sum(_)) => Ok(sum(*value)),
+            (Self::Multi(values), metric) => {
+                let (count, value) = values.get(index).ok_or(Error::InvalidGroupKey)?;
+                Ok(match metric {
+                    Metric::Count(_) => Value::Integer(*count),
+                    Metric::Sum(_) => sum(*value),
+                })
+            }
+            _ => Err(Error::InvalidGroupKey),
+        }
+    }
+}
+
+fn charge_groups<'a>(
+    keys: impl Iterator<Item = &'a Row>,
+    global: bool,
+    remaining: &mut usize,
+    sink_cost: usize,
+) -> Result<(), Error> {
+    let mut previous = None;
+    for key in keys {
+        if previous != Some(key) {
+            spend(remaining, sink_cost)?;
+            previous = Some(key);
+        }
+    }
+    if previous.is_none() && global {
+        spend(remaining, sink_cost)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
 struct GroupLayout {
     columns: Vec<Slot>,
-    sum: Option<Slot>,
+    metrics: Vec<Metric>,
     outputs: Vec<GroupOutput>,
-    state: Group<Row>,
+    state: GroupState,
 }
 
 #[derive(Debug)]
@@ -86,6 +169,8 @@ enum Projection {
 pub(super) struct Layout {
     projection: Projection,
     sort: Vec<Sort>,
+    filters: Vec<Predicate<Atom<Column, Value>>>,
+    filter_cost: usize,
 }
 
 impl Layout {
@@ -105,7 +190,7 @@ impl Layout {
             if plan.distinct {
                 return None;
             }
-            let mut sum = None;
+            let mut metrics = Vec::new();
             let group_outputs = plan
                 .outputs
                 .iter()
@@ -114,10 +199,16 @@ impl Layout {
                         Expr::Column(column) => GroupOutput::Key(
                             plan.group_by.iter().position(|&group| group == column)?,
                         ),
-                        Expr::Count => GroupOutput::Count,
-                        Expr::Sum(column) => {
-                            sum = Some(slot(column)?);
-                            GroupOutput::Sum
+                        Expr::Count(None) => GroupOutput::Count,
+                        Expr::Count(Some(column)) | Expr::Sum(column) => {
+                            let index = metrics.len();
+                            let slot = slot(column)?;
+                            metrics.push(if matches!(out.expr, Expr::Sum(_)) {
+                                Metric::Sum(slot)
+                            } else {
+                                Metric::Count(slot)
+                            });
+                            GroupOutput::Metric(index)
                         }
                     })
                 })
@@ -129,13 +220,20 @@ impl Layout {
                     .copied()
                     .map(slot)
                     .collect::<Option<_>>()?,
-                sum,
-                outputs: group_outputs,
-                state: if plan.group_by.is_empty() {
-                    Group::global(Rc::from([]))
+                state: if matches!(metrics.as_slice(), [] | [Metric::Sum(_)]) {
+                    GroupState::Single(if plan.group_by.is_empty() {
+                        Group::global(Rc::from([]))
+                    } else {
+                        Group::new()
+                    })
                 } else {
-                    Group::new()
+                    GroupState::Multi(multi_group::Groups::new(
+                        plan.group_by.is_empty(),
+                        metrics.len(),
+                    ))
                 },
+                metrics,
+                outputs: group_outputs,
             })
         } else {
             let outputs = plan
@@ -172,7 +270,22 @@ impl Layout {
                 })
             })
             .collect::<Option<_>>()?;
-        Some(Self { projection, sort })
+        Some(Self {
+            projection,
+            sort,
+            filters: Vec::new(),
+            filter_cost: 0,
+        })
+    }
+
+    pub(super) fn add_filter(
+        &mut self,
+        filter: Predicate<Atom<Column, Value>>,
+        size: usize,
+    ) -> Option<()> {
+        self.filter_cost = self.filter_cost.checked_add(size)?;
+        self.filters.push(filter);
+        Some(())
     }
 
     pub(super) fn width(&self) -> Option<usize> {
@@ -204,46 +317,81 @@ impl Layout {
         &mut self,
         rows: impl Iterator<Item = (Rows<'a>, i64)>,
         retained: &mut Delta,
-        mut remaining: usize,
+        remaining: &mut usize,
         sink_cost: usize,
+        mode: BatchMode,
     ) -> Result<Deltas, Error> {
-        let mut projected = Batch::new();
+        let mut projected =
+            BatchBuilder::new(mode, sink_cost.checked_div(4).ok_or(Error::Overflow)?)?;
+        let filters = &self.filters;
+        let filter_cost = self.filter_cost;
+        let accepts = |rows: Rows<'_>, remaining: &mut usize| -> Result<bool, Error> {
+            spend(remaining, filter_cost)?;
+            for filter in filters {
+                if !filter.matches(&mut |atom| Ok(atom.test.accepts(rows.get(atom.column)?)))? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
         match &mut self.projection {
             Projection::Grouped(layout) => {
-                let mut input = Batch::new();
+                let metrics = &layout.metrics;
                 let group_input_cost = layout
                     .columns
                     .len()
                     .checked_mul(size_of::<Value>())
                     .and_then(|size| size.checked_add(192))
+                    .and_then(|size| size.checked_add(metrics.len().checked_mul(64)?))
                     .ok_or(Error::Overflow)?;
+                let mut input = match layout.state {
+                    GroupState::Single(_) => {
+                        GroupInput::Single(BatchBuilder::new(mode, group_input_cost)?)
+                    }
+                    GroupState::Multi(_) => {
+                        GroupInput::Multi(BatchBuilder::new(mode, group_input_cost)?)
+                    }
+                };
                 for (rows, weight) in rows {
-                    spend(&mut remaining, group_input_cost)?;
+                    if !accepts(rows, remaining)? {
+                        continue;
+                    }
+                    spend(remaining, group_input_cost)?;
                     let key = layout
                         .columns
                         .iter()
                         .map(|slot| slot.get(rows).cloned())
                         .collect::<Result<Row, _>>()?;
-                    let value = match layout.sum.map(|slot| slot.get(rows)).transpose()? {
-                        Some(Value::Integer(value)) => Some(*value),
-                        None | Some(Value::Null) => None,
-                        _ => return Err(Error::InvalidValue),
-                    };
-                    input.add((key, value), weight)?;
-                }
-                let mut previous = None;
-                for ((key, _), _) in input.iter() {
-                    if previous != Some(key) {
-                        spend(&mut remaining, sink_cost)?;
-                        previous = Some(key);
+                    match &mut input {
+                        GroupInput::Single(input) => {
+                            let value = match metrics.as_slice() {
+                                [] => None,
+                                [Metric::Sum(slot)] => sum_value(slot.get(rows)?)?,
+                                _ => return Err(Error::InvalidValue),
+                            };
+                            input.add((key, value), weight)?;
+                        }
+                        GroupInput::Multi(input) => {
+                            let values = metrics
+                                .iter()
+                                .map(|metric| match *metric {
+                                    Metric::Sum(slot) => sum_value(slot.get(rows)?),
+                                    Metric::Count(slot) => {
+                                        Ok((*slot.get(rows)? != Value::Null).then_some(0))
+                                    }
+                                })
+                                .collect::<Result<Vec<_>, _>>()?;
+                            input.add((key, values), weight)?;
+                        }
                     }
                 }
-                if previous.is_none() && layout.columns.is_empty() {
-                    spend(&mut remaining, sink_cost)?;
-                }
-                let totals = layout.state.step(&input)?;
-                for ((key, totals), weight) in totals.iter() {
-                    retained.record(weight, charge(key.iter(), 512, 2)?)?;
+                let state_cost = metrics
+                    .len()
+                    .checked_mul(128)
+                    .and_then(|bytes| bytes.checked_add(512))
+                    .ok_or(Error::Overflow)?;
+                let mut emit = |key: &Row, count, values: MetricValues<'_>, weight| {
+                    retained.record(weight, charge(key.iter(), state_cost, 2)?)?;
                     let row = layout
                         .outputs
                         .iter()
@@ -251,16 +399,53 @@ impl Layout {
                             GroupOutput::Key(index) => {
                                 key.get(index).cloned().ok_or(Error::InvalidGroupKey)
                             }
-                            GroupOutput::Count => Ok(Value::Integer(totals.count)),
-                            GroupOutput::Sum => Ok(totals.sum.map_or(Value::Null, Value::Integer)),
+                            GroupOutput::Count => Ok(Value::Integer(count)),
+                            GroupOutput::Metric(index) => values
+                                .value(metrics.get(index).ok_or(Error::InvalidGroupKey)?, index),
                         })
                         .collect::<Result<Row, _>>()?;
-                    projected.add((Self::sort(&self.sort, (key, None))?, row), weight)?;
+                    projected.add((Self::sort(&self.sort, Rows::Single(key))?, row), weight)
+                };
+                let global = layout.columns.is_empty();
+                match (&mut layout.state, input) {
+                    (GroupState::Single(state), GroupInput::Single(input)) => {
+                        let input = input.finish()?;
+                        charge_groups(
+                            input.iter().map(|((key, _), _)| key),
+                            global,
+                            remaining,
+                            sink_cost,
+                        )?;
+                        for ((key, totals), weight) in state.step(&input)?.iter() {
+                            emit(key, totals.count, MetricValues::Single(totals.sum), weight)?;
+                        }
+                    }
+                    (GroupState::Multi(state), GroupInput::Multi(input)) => {
+                        let input = input.finish()?;
+                        charge_groups(
+                            input.iter().map(|((key, _), _)| key),
+                            global,
+                            remaining,
+                            sink_cost,
+                        )?;
+                        for ((key, totals), weight) in state.step(&input)?.iter() {
+                            emit(
+                                key,
+                                totals.count,
+                                MetricValues::Multi(&totals.metrics),
+                                weight,
+                            )?;
+                        }
+                    }
+                    _ => return Err(Error::InvalidValue),
                 }
             }
             Projection::Flat { outputs, distinct } => {
                 for (rows, weight) in rows {
-                    spend(&mut remaining, sink_cost)?;
+                    if !accepts(rows, remaining)? {
+                        continue;
+                    }
+                    spend(remaining, sink_cost)?;
                     let row = outputs
                         .iter()
                         .map(|slot| slot.get(rows).cloned())
@@ -268,7 +453,7 @@ impl Layout {
                     projected.add((Self::sort(&self.sort, rows)?, row), weight)?;
                 }
                 if let Some(distinct) = distinct {
-                    projected = distinct.step(&projected)?;
+                    let projected = distinct.step(&projected.finish()?)?;
                     for ((sort, row), weight) in projected.iter() {
                         retained.record(
                             weight,
@@ -277,9 +462,10 @@ impl Layout {
                                 .ok_or(Error::Overflow)?,
                         )?;
                     }
+                    return Ok(projected);
                 }
             }
         }
-        Ok(projected)
+        projected.finish()
     }
 }

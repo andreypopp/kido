@@ -14,11 +14,15 @@ use super::super::{
     function_error,
     sql::{Projection, QueryContext, QueryResult, Scalar, Statement},
 };
-use super::{dirty::DirtyKeys, sqlite::source_specs};
+use super::{
+    WatchStats,
+    dirty::{DirtyKeys, Image},
+    sqlite::source_specs,
+};
 
 #[derive(Debug)]
 pub(super) struct Incremental {
-    sources: Vec<SourceSpec>,
+    pub(super) sources: Vec<SourceSpec>,
     pub(super) live: Live,
 }
 
@@ -74,9 +78,13 @@ impl Incremental {
         if executable.columns() != oracle.columns || !names.into_iter().eq(&oracle.sources) {
             return Ok(None);
         }
-        let Some(live) = read_changes(context, &sources, None, &mut 0, |changes| {
-            executable.seed(changes)
-        })?
+        let Some(live) = read_changes(
+            context,
+            &sources,
+            None,
+            &mut WatchStats::default(),
+            |changes| executable.seed(changes),
+        )?
         else {
             return Ok(None);
         };
@@ -101,16 +109,33 @@ impl Incremental {
         Ok((incremental.retained_bytes() <= available).then_some(incremental))
     }
 
+    pub(super) fn fully_projected(&self, dirty: &DirtyKeys) -> bool {
+        !self
+            .sources
+            .iter()
+            .enumerate()
+            .any(|(slot, spec)| dirty.needs_probe(slot, &spec.name))
+    }
+
     pub(super) fn step(
         self,
-        context: &QueryContext<'_, '_>,
+        context: Option<&QueryContext<'_, '_>>,
         dirty: &DirtyKeys,
-        probes: &mut u64,
+        stats: &mut WatchStats,
     ) -> rusqlite::Result<Option<(Self, Edits)>> {
         let Self { sources, live } = self;
-        let result = read_changes(context, &sources, Some(dirty), probes, |changes| {
-            live.step(changes)
-        })?;
+        let result = match context {
+            Some(context) => read_changes(context, &sources, Some(dirty), stats, |changes| {
+                live.step(changes)
+            })?,
+            None => {
+                let mut budget = Budget::new();
+                let changes = dirty
+                    .images()
+                    .map(|(slot, id, image)| budget.direct(slot, id, image, stats));
+                live.step_with_mode(changes, dirty.batch_mode()).ok()
+            }
+        };
         Ok(result.map(|(live, edits)| (Self { sources, live }, edits)))
     }
 
@@ -126,7 +151,7 @@ impl Incremental {
     }
 }
 
-fn value(scalar: &Scalar) -> Option<Value> {
+pub(super) fn value(scalar: &Scalar) -> Option<Value> {
     Some(match scalar {
         Scalar::Null => Value::Null,
         Scalar::Boolean(value) => Value::Bool(*value),
@@ -138,9 +163,10 @@ fn value(scalar: &Scalar) -> Option<Value> {
 
 enum Cursor<'stmt, 'tx, 'keys> {
     Scan(Rows<'stmt>),
-    Probe(
-        &'stmt mut rusqlite::Statement<'tx>,
+    Keys(
+        Option<&'stmt mut rusqlite::Statement<'tx>>,
         btree_set::Iter<'keys, String>,
+        &'keys DirtyKeys,
     ),
     Empty,
 }
@@ -153,6 +179,31 @@ struct Budget {
 }
 
 impl Budget {
+    fn new() -> Self {
+        let limits = Limits::default();
+        Self {
+            rows: limits.input_rows,
+            bytes: limits.scratch_bytes,
+            start: Instant::now(),
+        }
+    }
+
+    fn direct(
+        &mut self,
+        slot: usize,
+        id: &Rc<str>,
+        image: &Image,
+        stats: &mut WatchStats,
+    ) -> Result<Change, Error> {
+        self.spend(image.bytes)?;
+        stats.direct_rows = stats.direct_rows.saturating_add(1);
+        Ok(Change {
+            source: slot,
+            id: id.clone(),
+            current: image.current.clone(),
+        })
+    }
+
     fn expired(&self) -> bool {
         self.start.elapsed() >= Duration::from_secs(2)
     }
@@ -171,7 +222,7 @@ fn read_changes<T>(
     context: &QueryContext<'_, '_>,
     sources: &[SourceSpec],
     dirty: Option<&DirtyKeys>,
-    probes: &mut u64,
+    stats: &mut WatchStats,
     consume: impl FnOnce(&mut dyn Iterator<Item = Result<Change, Error>>) -> Result<T, Error>,
 ) -> rusqlite::Result<Option<T>> {
     let projection = if dirty.is_some() {
@@ -179,9 +230,9 @@ fn read_changes<T>(
     } else {
         Projection::Scan
     };
-    let projected = sources.iter().map(|spec| {
+    let projected = sources.iter().enumerate().map(|(slot, spec)| {
         dirty
-            .is_none_or(|keys| keys.get(&spec.name).is_some())
+            .is_none_or(|keys| keys.needs_probe(slot, &spec.name))
             .then_some(spec)
     });
     context.with_projections(projected, projection, |statements| {
@@ -190,18 +241,13 @@ fn read_changes<T>(
             .zip(sources)
             .map(|(stmt, spec)| match (stmt, dirty) {
                 (Some(stmt), None) => Cursor::Scan(stmt.raw_query()),
-                (Some(stmt), Some(dirty)) => dirty
-                    .get(&spec.name)
-                    .map_or(Cursor::Empty, |keys| Cursor::Probe(stmt, keys.iter())),
-                (None, _) => Cursor::Empty,
+                (stmt, Some(dirty)) => dirty.get(&spec.name).map_or(Cursor::Empty, |keys| {
+                    Cursor::Keys(stmt.as_mut(), keys.iter(), dirty)
+                }),
+                (None, None) => Cursor::Empty,
             })
             .collect::<Vec<_>>();
-        let limits = Limits::default();
-        let mut budget = Budget {
-            rows: limits.input_rows,
-            bytes: limits.scratch_bytes,
-            start: Instant::now(),
-        };
+        let mut budget = Budget::new();
         let mut slot = 0_usize;
         let mut storage_error = None;
         let mut changes = std::iter::from_fn(|| {
@@ -213,13 +259,19 @@ fn read_changes<T>(
                         row.map(|row| decode(row, slot, spec, &mut budget))
                             .transpose()
                     }),
-                    Cursor::Probe(stmt, keys) => keys
+                    Cursor::Keys(stmt, keys, dirty) => keys
                         .next()
                         .map(|key| {
+                            if let Some((id, image)) = dirty.image(slot, key) {
+                                return Ok(budget.direct(slot, id, image, stats));
+                            }
+                            let stmt = stmt
+                                .as_mut()
+                                .ok_or_else(|| function_error("missing watch projection"))?;
                             if budget.expired() {
                                 return Ok(Err(Error::WorkLimit));
                             }
-                            *probes = probes.saturating_add(1);
+                            stats.key_probes = stats.key_probes.saturating_add(1);
                             let mut rows = stmt.query([key])?;
                             if let Some(row) = rows.next()? {
                                 let decoded = decode(row, slot, spec, &mut budget)?;

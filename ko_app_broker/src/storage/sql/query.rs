@@ -62,13 +62,21 @@ pub struct QueryResult {
 struct Policy {
     tables: BTreeMap<String, super::schema::Table>,
     non_ctes: BTreeSet<String>,
-    capture: Option<BTreeMap<String, String>>,
+    capture: capture::Access,
 }
 
 fn policy(tx: &Transaction<'_>) -> rusqlite::Result<Arc<Policy>> {
     check_transaction(tx)?;
     let tables = tables(tx)?;
-    let capture = capture::verified(tx, &tables)?;
+    let capture = capture::access(tx, &tables)?;
+    build_policy(tx, tables, capture)
+}
+
+fn build_policy(
+    tx: &Transaction<'_>,
+    tables: BTreeMap<String, super::schema::Table>,
+    capture: capture::Access,
+) -> rusqlite::Result<Arc<Policy>> {
     let mut statement = tx.prepare(
         "SELECT name FROM main.sqlite_schema WHERE type IN ('table', 'view')
          UNION ALL SELECT name FROM temp.sqlite_schema WHERE type IN ('table', 'view')
@@ -122,21 +130,25 @@ fn authorize(
         use AuthAction::*;
         let database = ctx.database_name;
         let main = database.is_some_and(|db| db.eq_ignore_ascii_case("main"));
-        let capture_source = ctx
-            .accessor
-            .and_then(|accessor| policy.capture.as_ref()?.get(accessor));
+        let capture_source = ctx.accessor.and_then(|name| policy.capture.source(name));
         let allowed = if let Some(source) = capture_source {
             match ctx.action {
-                Select => true,
+                Select => mode == Mode::Execute,
                 Read {
                     table_name,
                     column_name,
                 } => {
-                    (main && table_name.eq_ignore_ascii_case(source) && column_name == "id")
-                        || capture::heap_read(table_name, column_name, database)
+                    mode == Mode::Execute
+                        && ((main
+                            && table_name.eq_ignore_ascii_case(source)
+                            && policy.capture.main_column(column_name, source))
+                            || policy.capture.read(table_name, column_name, database))
                 }
                 Insert { table_name } => {
-                    mode == Mode::Execute && capture::heap_insert(table_name, database)
+                    mode == Mode::Execute && policy.capture.insert(table_name, database)
+                }
+                Function { function_name } => {
+                    mode == Mode::Execute && policy.capture.function(function_name)
                 }
                 _ => false,
             }
@@ -166,6 +178,7 @@ fn authorize(
                 }
                 Insert { table_name } | Delete { table_name } | Update { table_name, .. } => {
                     mode == Mode::Execute
+                        && policy.capture.allows_write()
                         && main
                         && policy.tables.contains_key(&table_name.to_ascii_lowercase())
                 }
@@ -209,7 +222,10 @@ fn input(statement: &Statement) -> rusqlite::Result<usize> {
         .saturating_add(MAX_PARAM_BYTES.saturating_sub(left)))
 }
 
-fn preflight(sql: &str, capture: Option<&BTreeMap<String, String>>) -> rusqlite::Result<()> {
+fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<()> {
+    if capture.contains_tag(sql) {
+        return Err(function_error("reserved SQL capture name"));
+    }
     let mut chars = sql.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
         match ch {
@@ -237,12 +253,11 @@ fn preflight(sql: &str, capture: Option<&BTreeMap<String, String>>) -> rusqlite:
                     }
                     // SQLite reports a CTE name in the same authorizer field as a trigger name.
                     if !escaped
-                        && let Some(accessors) = capture
                         && let Some(token) = sql.get(start.saturating_add(1)..end)
                         && token
                             .get(..capture::HEAP.len())
                             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(capture::HEAP))
-                        && accessors.contains_key(&token.to_ascii_lowercase())
+                        && capture.baseline_name(token)
                     {
                         return Err(function_error("reserved SQL capture name"));
                     }
@@ -391,6 +406,27 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         })
     }
 
+    pub(super) fn with_capture(
+        tx: &'tx Transaction<'conn>,
+        tables: BTreeMap<String, super::schema::Table>,
+        capture: capture::Access,
+    ) -> rusqlite::Result<Self> {
+        Ok(Self {
+            tx,
+            policy: build_policy(tx, tables, capture)?,
+        })
+    }
+
+    pub(super) fn finish_baseline(&self) -> rusqlite::Result<Option<capture::Changes>> {
+        match &self.policy.capture {
+            capture::Access::Baseline(names) => names
+                .as_ref()
+                .map(|names| capture::finish_baseline(self.tx, &self.policy.tables, names))
+                .transpose(),
+            _ => Err(function_error("invalid SQL capture mode")),
+        }
+    }
+
     pub(in crate::storage) fn is_utf8(&self) -> rusqlite::Result<bool> {
         self.tx
             .pragma_query_value(Some("main"), "encoding", |row| row.get::<_, String>(0))
@@ -415,13 +451,13 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         self.run(statement, Mode::Watch, &mut bytes)
     }
 
-    fn run(
+    pub(super) fn run(
         &self,
         statement: &Statement,
         mode: Mode,
         bytes: &mut usize,
     ) -> Result<QueryResult, QueryError> {
-        preflight(&statement.sql, self.policy.capture.as_ref()).map_err(QueryError::Statement)?;
+        preflight(&statement.sql, &self.policy.capture).map_err(QueryError::Statement)?;
         let sources = Arc::new(Mutex::new(BTreeSet::new()));
         let guard = authorize(self.tx, mode, self.policy.clone(), sources.clone());
         let result = run_statement(self.tx, statement, mode, bytes);
@@ -515,6 +551,13 @@ pub(in crate::storage) fn execute_batch_checked(
     tx: &Transaction<'_>,
     statements: &[Statement],
 ) -> Result<Vec<QueryResult>, QueryError> {
+    let mut bytes = batch_budget(statements)?;
+    QueryContext::new(tx)
+        .map_err(QueryError::Storage)?
+        .run_batch(statements, &mut bytes)
+}
+
+pub(super) fn batch_budget(statements: &[Statement]) -> Result<usize, QueryError> {
     if statements.is_empty() || statements.len() > MAX_STATEMENTS {
         return Err(QueryError::Statement(function_error(
             "SQL batch job limit exceeded",
@@ -525,9 +568,23 @@ pub(in crate::storage) fn execute_batch_checked(
         let size = input(statement).map_err(QueryError::Statement)?;
         charge(&mut bytes, size).map_err(QueryError::Statement)?;
     }
-    let context = QueryContext::new(tx).map_err(QueryError::Storage)?;
-    statements
-        .iter()
-        .map(|statement| context.run(statement, Mode::Execute, &mut bytes))
-        .collect()
+    Ok(bytes)
+}
+
+impl QueryContext<'_, '_> {
+    pub(super) fn run_batch(
+        &self,
+        statements: &[Statement],
+        bytes: &mut usize,
+    ) -> Result<Vec<QueryResult>, QueryError> {
+        statements
+            .iter()
+            .map(|statement| self.run(statement, Mode::Execute, bytes))
+            .collect()
+    }
+}
+
+pub(super) fn statement_budget(statement: &Statement) -> Result<usize, QueryError> {
+    input(statement).map_err(QueryError::Statement)?;
+    Ok(MAX_BYTES)
 }

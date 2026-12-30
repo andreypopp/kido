@@ -37,7 +37,10 @@ the read and the sample would be lost. Invalidate all views after a
 schema change or when the change history is uncertain.
 
 For local writes use the capture rules in
-[Service SQL in storage](design-node-app.md#service-sql-in-storage).
+[Service SQL in storage](design-node-app.md#change-capture).
+The worker selects projected Rust capture for a watched statement or
+batch. The recorder needs only keys for sources with no live incremental
+plan. A write with no subscriptions needs neither capture nor sampling.
 Publish the changed keys only after the outer transaction commits.
 Never publish a rolled-back batch. A failure to maintain a view cannot
 turn a committed write into a failed write.
@@ -51,6 +54,42 @@ rebuild instead. Each incremental view can keep up to 10,000 dirty keys
 and 1 MiB of key data, subject to the registry budget. A slow reader
 does not need a log of commits.
 
+## Capturing projected rows
+
+After the transaction sample, `Registry::capture_projection` supplies
+the union of the columns that live incremental plans need. A physical
+table occurs once. The columns include the primary key and any values
+used only for a filter, join, group or sort. A self-join can need
+different columns on its two inputs. A SQLite-only view needs no
+projected values, but its source changes still matter.
+
+The changed keys are authoritative. Projected rows are optional. Pass
+both to `Registry::commit_projected` only after a successful commit.
+This path requires a capture that can prove the final value for each
+key. In particular, if a statement can roll back to a savepoint without
+discarding the corresponding callback records, use the transactional
+key log instead. Never infer a final value from an unordered event list.
+A primary key change removes the old key and sets the new one. A
+replacement can delete more than one row before the final insertion.
+
+For each key, distinguish a missing image, a known deletion and a row
+that contains SQL nulls. A later change replaces the earlier image,
+even when only a key is available. If an image is missing, incompatible
+or too large, read the current row by key in the next snapshot. If key
+coverage is uncertain, rebuild instead. Keep at most 1 MiB of projected
+rows per view and charge them against the registry budget as well.
+Limit the work to stage images across views to an 8 MiB allowance per
+commit. If a dirty input lacks an image, probe only that key for the
+logical input that needs it. Keep the valid images for other keys.
+Charge each view only for the values it retains, not for the wider
+projection that other views need.
+
+Refresh only on demand. Check the snapshot even when all images are
+available. In that case the incremental step needs no source query.
+Apply the changes to all logical inputs in one step. The output version
+does not advance for a change that leaves the result and identities
+unchanged.
+
 ## Choosing the result
 
 Execute the authorized watch query in SQLite. This supplies the columns,
@@ -60,16 +99,59 @@ plan. Use only the approved schema to generate source reads. Keep the
 SQLite authorizer active during preparation and execution. Compare the
 ordered, typed result with SQLite before using the plan.
 
+The incremental path is the default when these checks pass. The
+compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
+
+- Use at most 8,192 bytes and 512 tokens. Use ASCII identifiers and
+  double quotes around a dotted table name. Comments and a trailing
+  semicolon are outside the incremental grammar.
+- Use a single `SELECT` with up to four table inputs. Each `JOIN` or
+  `INNER JOIN` adds one table. At most one join can be `LEFT JOIN` or
+  `LEFT OUTER JOIN`. Each `ON` clause must compare one qualified column
+  from the new table with one from an earlier input. Use equality and
+  the same column kind. Give the inputs different names. A self-join
+  needs aliases.
+- Select columns, `COUNT(*)`, `COUNT(column)` or `SUM(column)`. A sum
+  needs a nonnegative integer column. A query can combine several
+  counts and sums. Use `AS` for aliases. With grouping, select only
+  group columns and aggregates. A global aggregate has no order clause.
+  `DISTINCT` applies only to a projection without grouping or aggregates.
+- Combine `WHERE` terms with `AND`, `OR` and up to 16 levels of
+  parentheses. Compare a column to a value with `=`, `==`, `!=`, `<>`,
+  `<`, `<=`, `>` or `>=`. A term can also test `IS NULL`, `IS NOT NULL`
+  or `IN` with a list of values. Use typed parameters, signed decimal
+  integers, single-quoted text without escaped quotes, `TRUE`, `FALSE`
+  or `NULL`. Non-null values must match the column kind. Real values,
+  conversions between kinds and general negation use SQLite.
+- Supply a total order. For one table, include its primary key. For
+  joins, include all input primary keys. For a single inner join, the
+  primary key of one side suffices when the join uses the primary key
+  on the other side. For a single left join, the left primary key
+  suffices when the right join column is its primary key. For grouped
+  output, order by all group columns and no other columns. For
+  `DISTINCT`, the order columns must be exactly the selected columns.
+  Order terms can specify direction and null placement.
+- With a total `ORDER BY`, `LIMIT` can be a nonnegative integer
+  constant up to 10,000. A bound limit or an offset uses SQLite. The
+  entire ordered result, including rows outside the visible prefix,
+  must fit the incremental result limits.
+
+These are eligibility conditions, not a second SQL dialect for clients.
+The compiler can decline a query, for example if names are ambiguous,
+the database encoding is not UTF-8, or the seed exceeds a work limit.
+The worker does not infer a plan from an example query or accept a
+client request to force one.
+
 An unsupported plan uses the shared SQLite result. Rerun the query on a
 relevant change and compare the rows before publishing a new version.
 If incremental processing fails, discard the plan and use SQLite on the
 same snapshot. Do not use this recovery path to hide a storage integrity
 or authorization failure. Keep statement errors separate from failures
 to check the schema or the database identity. Report a busy database or
-an interrupted read as such, including during projection reads. Do not send a result before the checked read
-transaction succeeds. If the read transaction fails after a registry
-operation, invalidate the registry and release a new subscription that
-the caller did not receive. Handle a `WatchError` as a failed operation,
+an interrupted read as such, including during projection reads. Do not
+send a result before the checked read transaction succeeds. If the read
+transaction fails after a registry operation, invalidate the registry.
+Release any new subscription that the caller did not receive. Handle a `WatchError` as a failed operation,
 not a successful transaction with an error as its return value.
 
 ## Delivery
@@ -92,6 +174,8 @@ Trusted Rust callers can use `Registry::sqlite_only` to measure shared
 SQLite queries on the same workload. There is no plan selector in the
 wire protocol. Check `Registry::plan` for the subscription after each
 refresh before reporting an incremental measurement. `Registry::stats`
-counts shared seeds, refreshes, key probes, SQLite queries, recovery
-seeds and generated resets. It also reports the current retained bytes.
-A second subscriber can receive a reset without a second seed.
+counts shared seeds, refreshes, direct input rows, key probes, SQLite
+queries, recovery seeds and generated resets. Direct inputs include
+known deletions and count each logical slot of a self-join. The registry
+also reports the current retained bytes. A second subscriber can receive
+a reset without a second seed.

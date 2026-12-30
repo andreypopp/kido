@@ -10,12 +10,17 @@ mod codec;
 mod query;
 mod schema;
 
+pub(super) use capture::job::{
+    CaptureState, CaptureTxn, Observer, Plan as CapturePlan, Write, WriteError, WriteResult,
+};
+#[cfg(test)]
+pub(super) use capture::{CapturePhase, CaptureStrategy};
 pub use capture::{Changes, begin_capture, finish_capture};
 pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{
     Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,
 };
-pub(super) use schema::{DEFINITIONS_DDL, validate_contents, verify_owner};
+pub(super) use schema::{DEFINITIONS_DDL, column_spec, validate_contents, verify_owner};
 pub use schema::{
     Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
     active_definitions, define,

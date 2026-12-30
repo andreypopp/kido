@@ -55,6 +55,31 @@ fn values(live: &Live) -> Vec<Vec<Value>> {
 }
 
 #[test]
+fn rejected_row_charges_filter_and_seen_work_together() {
+    let specs = [source(
+        "items",
+        &[("id", Kind::Text, false), ("flag", Kind::Bool, false)],
+        0,
+    )];
+    let query = "SELECT id FROM items WHERE flag=FALSE ORDER BY id";
+    let limits = Limits {
+        scratch_bytes: 400,
+        ..Limits::default()
+    };
+    let compile = || Executable::compile(query, &[], &specs, limits).unwrap();
+    let row = [text("a"), Value::Bool(true)];
+    assert!(matches!(
+        compile().seed([change(0, "a", Some(&row))]),
+        Err(Error::WorkLimit)
+    ));
+    let live = compile().seed([]).unwrap();
+    assert!(matches!(
+        live.step([change(0, "a", Some(&row))]),
+        Err(Error::WorkLimit)
+    ));
+}
+
+#[test]
 fn order_and_sparse_patch_replay() {
     let exec = Executable::compile("SELECT o.id, o.customerId, o.amountCents AS cents, o.status, o.dueAt FROM \"sales.order\" AS o ORDER BY o.status, o.dueAt DESC NULLS LAST, o.id", &[], &sales(), Limits::default()).unwrap();
     assert_eq!(

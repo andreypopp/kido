@@ -63,7 +63,7 @@ fn sales_fixtures() {
                 schema: 0,
                 required: vec![0, 1, 2, 3, 4]
             }],
-            join: None,
+            joins: vec![],
             filters: vec![],
             outputs: ["id", "customerId", "amountCents", "status", "dueAt"]
                 .into_iter()
@@ -75,6 +75,7 @@ fn sales_fixtures() {
                 .collect(),
             group_by: vec![],
             distinct: false,
+            limit: None,
             order_by: [(3, true), (4, false), (0, true)]
                 .into_iter()
                 .map(|(index, nulls_first)| Order {
@@ -105,7 +106,7 @@ fn sales_fixtures() {
             },
             Output {
                 name: "n".into(),
-                expr: Expr::Count
+                expr: Expr::Count(None)
             },
             Output {
                 name: "cents".into(),
@@ -116,7 +117,14 @@ fn sales_fixtures() {
 
     let sql = "SELECT o.id, c.region, o.status, o.amountCents FROM \"sales.order\" AS o JOIN \"sales.customer\" AS c ON o.customerId = c.id ORDER BY o.id";
     let plan = compile(sql, &[], &sources).unwrap();
-    assert_eq!(plan.join, Some((col(0, 1), col(1, 0))));
+    assert_eq!(
+        plan.joins,
+        [JoinSpec {
+            kind: JoinKind::Inner,
+            prior: col(0, 1),
+            new: col(1, 0)
+        }]
+    );
     assert_eq!(
         plan.sources,
         vec![
@@ -144,7 +152,11 @@ fn sales_fixtures() {
     );
     assert_eq!(
         plan.outputs.iter().map(|out| out.expr).collect::<Vec<_>>(),
-        vec![Expr::Column(col(1, 1)), Expr::Count, Expr::Sum(col(0, 2))]
+        vec![
+            Expr::Column(col(1, 1)),
+            Expr::Count(None),
+            Expr::Sum(col(0, 2))
+        ]
     );
 }
 
@@ -163,7 +175,7 @@ fn count_and_ordered_todo() {
         count.outputs,
         vec![Output {
             name: "CoUnT ( * )".into(),
-            expr: Expr::Count
+            expr: Expr::Count(None)
         }]
     );
     let plan = compile("SELECT TITLE AS label FROM todo WHERE done = FALSE ORDER BY createdat DESC NULLS FIRST, ID", &[], &sources).unwrap();
@@ -176,11 +188,10 @@ fn count_and_ordered_todo() {
     );
     assert_eq!(
         plan.filters,
-        vec![Filter {
+        vec![Predicate::Atom(Atom {
             column: col(0, 3),
-            comparison: Comparison::Equal,
-            value: Operand::Bool(false)
-        }]
+            test: Test::Compare(Comparison::Equal, Operand::Bool(false))
+        })]
     );
     assert_eq!(
         plan.order_by,
@@ -253,7 +264,7 @@ fn grouped_count_keeps_hidden_keys() {
             },
             Output {
                 name: "n".into(),
-                expr: Expr::Count
+                expr: Expr::Count(None)
             }
         ]
     );
@@ -266,11 +277,10 @@ fn grouped_count_keeps_hidden_keys() {
     );
     assert_eq!(
         plan.filters,
-        vec![Filter {
+        vec![Predicate::Atom(Atom {
             column: col(0, 0),
-            comparison: Comparison::GreaterOrEqual,
-            value: Operand::Parameter(0)
-        }]
+            test: Test::Compare(Comparison::GreaterOrEqual, Operand::Parameter(0))
+        })]
     );
 }
 
@@ -284,25 +294,29 @@ fn typed_parameters_and_reversed_join() {
         &sources,
     )
     .unwrap();
-    assert_eq!(plan.join, Some((col(0, 1), col(1, 0))));
+    assert_eq!(
+        plan.joins,
+        [JoinSpec {
+            kind: JoinKind::Inner,
+            prior: col(0, 1),
+            new: col(1, 0)
+        }]
+    );
     assert_eq!(
         plan.filters,
         vec![
-            Filter {
+            Predicate::Atom(Atom {
                 column: col(0, 2),
-                comparison: Comparison::GreaterOrEqual,
-                value: Operand::Parameter(1)
-            },
-            Filter {
+                test: Test::Compare(Comparison::GreaterOrEqual, Operand::Parameter(1))
+            }),
+            Predicate::Atom(Atom {
                 column: col(1, 1),
-                comparison: Comparison::Equal,
-                value: Operand::Parameter(0)
-            },
-            Filter {
+                test: Test::Compare(Comparison::Equal, Operand::Parameter(0))
+            }),
+            Predicate::Atom(Atom {
                 column: col(0, 3),
-                comparison: Comparison::Equal,
-                value: Operand::Parameter(0)
-            },
+                test: Test::Compare(Comparison::Equal, Operand::Parameter(0))
+            }),
         ]
     );
     assert_eq!(
@@ -314,7 +328,13 @@ fn typed_parameters_and_reversed_join() {
     assert_eq!(
         plan.filters
             .iter()
-            .map(|filter| filter.value)
+            .map(|filter| match filter {
+                Predicate::Atom(Atom {
+                    test: Test::Compare(_, operand),
+                    ..
+                }) => operand.clone(),
+                _ => panic!("expected a comparison"),
+            })
             .collect::<Vec<_>>(),
         vec![Operand::Parameter(0), Operand::Parameter(1)]
     );
@@ -324,7 +344,7 @@ fn typed_parameters_and_reversed_join() {
 fn rejects_unmodeled_semantics() {
     let mut todo = todo();
     todo.columns.extend(
-        ["false", "current_timestamp", "rowid", "amount$1"].map(|name| ColumnSpec {
+        ["false", "true", "current_timestamp", "rowid", "amount$1"].map(|name| ColumnSpec {
             name: name.into(),
             kind: Kind::Text,
             nullable: true,
@@ -337,14 +357,20 @@ fn rejects_unmodeled_semantics() {
         "SELECT id FROM todo WHERE done=false ORDER BY id",
         "SELECT amount$1 FROM todo ORDER BY id",
         "SELECT id FROM todo ORDER BY title",
-        "SELECT id FROM todo ORDER BY id LIMIT 1",
+        "SELECT id FROM todo LIMIT 1",
+        "SELECT id FROM todo ORDER BY id LIMIT 1 OFFSET 1",
+        "SELECT id FROM todo ORDER BY id LIMIT 1, 1",
+        "SELECT id FROM todo ORDER BY id LIMIT -1",
+        "SELECT id FROM todo ORDER BY id LIMIT ?",
+        "SELECT id FROM todo ORDER BY title LIMIT 1",
         "SELECT id FROM todo ORDER BY id ASC DESC",
         "SELECT id FROM todo ORDER BY 1",
         "SELECT id FROM todo ORDER BY id COLLATE BINARY",
         "SELECT id FROM todo ORDER BY id; SELECT id FROM todo",
         "SELECT id FROM todo ORDER BY id -- end",
         "SELECT id FROM todo ORDER BY id /* end */",
-        "SELECT id FROM todo WHERE title='a' ORDER BY id",
+        "SELECT id FROM todo WHERE title='a''b' ORDER BY id",
+        "SELECT id AS true FROM todo WHERE done=true ORDER BY todo.id",
         "SELECT id FROM todo WHERE done=true ORDER BY id",
         "SELECT x.id FROM todo ORDER BY id",
         "SELECT todo.id FROM todo AS t ORDER BY t.id",
@@ -353,7 +379,7 @@ fn rejects_unmodeled_semantics() {
         "SELECT title AS id FROM todo ORDER BY id",
         "SELECT title AS x, id AS X FROM todo ORDER BY todo.id",
         "SELECT id, COUNT(*) FROM todo",
-        "SELECT COUNT(id) FROM todo",
+        "SELECT COUNT(DISTINCT id) FROM todo",
         "SELECT SUM(done) FROM todo",
         "SELECT COUNT(*) OVER () FROM todo",
         "SELECT title, COUNT(*) FROM todo GROUP BY done ORDER BY done",
@@ -368,7 +394,6 @@ fn rejects_unmodeled_semantics() {
         assert_eq!(compile(sql, &[], &sources), None, "{sql}");
     }
     for (where_, kinds) in [
-        ("(done=?)", vec![ParameterKind::Bool]),
         ("title=$01", vec![ParameterKind::Text]),
         ("title=$0", vec![ParameterKind::Text]),
         ("title=$2", vec![ParameterKind::Text, ParameterKind::Text]),
@@ -381,8 +406,7 @@ fn rejects_unmodeled_semantics() {
             "title=? AND title=$1",
             vec![ParameterKind::Text, ParameterKind::Text],
         ),
-        ("title=?", vec![ParameterKind::Null]),
-        ("title>=?", vec![ParameterKind::Text]),
+        ("title>=?", vec![ParameterKind::Integer]),
         ("done=?", vec![ParameterKind::Integer]),
     ] {
         assert_eq!(
@@ -406,6 +430,36 @@ fn rejects_unmodeled_semantics() {
 }
 
 #[test]
+fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
+    let sources = [source(
+        "item",
+        &[
+            ("id", Kind::Text, false),
+            ("ref", Kind::Text, true),
+            ("n", Kind::NonNegativeInteger, false),
+        ],
+    )];
+    let sql = "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.ref=b.id ORDER BY a.id";
+    assert!(compile(sql, &[], &sources).is_some());
+    for query in [
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.ref ORDER BY a.id",
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id ORDER BY b.id",
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.n=b.id ORDER BY a.id,b.id",
+        "SELECT a.id FROM item AS a JOIN item AS b ON a.id=c.id JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
+        "SELECT a.id FROM item AS a JOIN item AS b ON b.ref=b.id JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id LEFT JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
+        "SELECT a.id FROM item AS a JOIN item AS b ON a.id=b.id JOIN item AS c ON b.id=c.id ORDER BY a.id",
+    ] {
+        assert_eq!(compile(query, &[], &sources), None, "{query}");
+    }
+    let filtered =
+        "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id WHERE b.n >= $1 ORDER BY a.id";
+    assert!(compile(filtered, &[ParameterKind::Integer], &sources).is_some());
+    let query = "SELECT a.id FROM item AS a JOIN item AS b ON b.id=a.ref JOIN item AS c ON c.id=a.ref JOIN item AS d ON d.id=b.ref ORDER BY a.id,b.id,c.id,d.id";
+    assert_eq!(compile(query, &[], &sources).unwrap().joins.len(), 3);
+}
+
+#[test]
 fn join_order_and_group_scope() {
     let mut sources = sales();
     sources
@@ -426,7 +480,14 @@ fn join_order_and_group_scope() {
         &sources,
     )
     .unwrap();
-    assert_eq!(both_keys.join, Some((col(0, 3), col(1, 1))));
+    assert_eq!(
+        both_keys.joins,
+        [JoinSpec {
+            kind: JoinKind::Inner,
+            prior: col(0, 3),
+            new: col(1, 1)
+        }]
+    );
     assert_eq!(
         compile(
             &format!("SELECT id {base} ORDER BY o.id, c.id"),

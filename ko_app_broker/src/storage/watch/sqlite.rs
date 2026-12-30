@@ -1,11 +1,11 @@
 use rusqlite::Transaction;
 use uuid::Uuid;
 
-use crate::ivm_plan::{ColumnSpec, Kind, SourceSpec};
+use crate::ivm_plan::SourceSpec;
 
 use super::super::{
     function_error,
-    sql::{self, Definition, Field, FieldType, NullableField, QueryResult, Scalar},
+    sql::{self, Definition, QueryResult, Scalar},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,28 +35,7 @@ pub(super) fn source_specs<'a>(
             let columns = schema
                 .properties
                 .iter()
-                .map(|(name, field)| {
-                    let (field, nullable) = match field {
-                        Field::Value(ty) => (ty, !schema.required.contains(name)),
-                        Field::Nullable { any_of } => {
-                            let ty = match any_of {
-                                NullableField::ValueFirst(ty, _)
-                                | NullableField::NullFirst(_, ty) => ty,
-                            };
-                            (ty, true)
-                        }
-                    };
-                    let kind = match field {
-                        FieldType::Boolean {} => Kind::Bool,
-                        FieldType::Integer {} => Kind::NonNegativeInteger,
-                        FieldType::String { .. } => Kind::Text,
-                    };
-                    ColumnSpec {
-                        name: name.clone(),
-                        kind,
-                        nullable,
-                    }
-                })
+                .map(|(name, field)| sql::column_spec(name, field, schema.required.contains(name)))
                 .collect();
             Some(SourceSpec {
                 name: name.to_owned(),

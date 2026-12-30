@@ -1,7 +1,9 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub mod execute;
+mod predicate;
 mod sql;
+pub use predicate::{Atom, Comparison, Operand, Predicate, Test};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceSpec {
@@ -36,12 +38,13 @@ pub enum ParameterKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub sources: Vec<Source>,
-    pub join: Option<(Column, Column)>,
-    pub filters: Vec<Filter>,
+    pub joins: Vec<JoinSpec>,
+    pub filters: Vec<Predicate<Atom<Column, Operand>>>,
     pub outputs: Vec<Output>,
     pub group_by: Vec<Column>,
     pub distinct: bool,
     pub order_by: Vec<Order>,
+    pub limit: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,22 +60,16 @@ pub struct Column {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Filter {
-    pub column: Column,
-    pub comparison: Comparison,
-    pub value: Operand,
+pub enum JoinKind {
+    Inner,
+    Left,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Comparison {
-    Equal,
-    GreaterOrEqual,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operand {
-    Parameter(usize),
-    Bool(bool),
+pub struct JoinSpec {
+    pub kind: JoinKind,
+    pub prior: Column,
+    pub new: Column,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +81,7 @@ pub struct Output {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Expr {
     Column(Column),
-    Count,
+    Count(Option<Column>),
     Sum(Column),
 }
 
@@ -164,45 +161,58 @@ fn spec<'a>(scopes: &[Scope<'a>], column: Column) -> Option<&'a ColumnSpec> {
 
 pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> Option<Plan> {
     let parsed = sql::parse(sql)?;
-    if params.len() > parsed.filters.len() {
-        return None;
-    }
     let left = Scope::new(parsed.source, sources)?;
     let mut scopes = vec![left];
-    let join = if let Some(raw) = parsed.join {
+    let mut joins = Vec::new();
+    let mut outer = false;
+    for raw in parsed.joins {
+        if raw.kind == JoinKind::Left {
+            if outer {
+                return None;
+            }
+            outer = true;
+        }
         let right = Scope::new(raw.source, sources)?;
-        if right.name.eq_ignore_ascii_case(scopes.first()?.name)
+        if scopes
+            .iter()
+            .any(|scope| scope.name.eq_ignore_ascii_case(right.name))
             || raw.lhs.qualifier.is_none()
             || raw.rhs.qualifier.is_none()
         {
             return None;
         }
+        let new_source = scopes.len();
         scopes.push(right);
         let lhs = resolve(&mut scopes, raw.lhs)?;
         let rhs = resolve(&mut scopes, raw.rhs)?;
-        if lhs.source == rhs.source || spec(&scopes, lhs)?.kind != spec(&scopes, rhs)?.kind {
+        let (prior, new) = if lhs.source == new_source {
+            (rhs, lhs)
+        } else {
+            (lhs, rhs)
+        };
+        if prior.source >= new_source
+            || new.source != new_source
+            || spec(&scopes, prior)?.kind != spec(&scopes, new)?.kind
+        {
             return None;
         }
-        Some(if lhs.source == 0 {
-            (lhs, rhs)
-        } else {
-            (rhs, lhs)
-        })
-    } else {
-        None
-    };
+        joins.push(JoinSpec {
+            kind: raw.kind,
+            prior,
+            new,
+        });
+    }
     let mut outputs: Vec<Output> = Vec::new();
-    let mut sum = false;
     for raw in parsed.projection {
         let expr = match raw.expr {
             sql::Expr::Direct(col) => Expr::Column(resolve(&mut scopes, col)?),
-            sql::Expr::Count => Expr::Count,
+            sql::Expr::Count(None) => Expr::Count(None),
+            sql::Expr::Count(Some(col)) => Expr::Count(Some(resolve(&mut scopes, col)?)),
             sql::Expr::Sum(col) => {
                 let col = resolve(&mut scopes, col)?;
-                if sum || spec(&scopes, col)?.kind != Kind::NonNegativeInteger {
+                if spec(&scopes, col)?.kind != Kind::NonNegativeInteger {
                     return None;
                 }
-                sum = true;
                 Expr::Sum(col)
             }
         };
@@ -225,8 +235,8 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
     }
     let aggregate = outputs
         .iter()
-        .any(|out| matches!(out.expr, Expr::Count | Expr::Sum(_)));
-    let filters = filters(&parsed.filters, params, &outputs, &mut scopes)?;
+        .any(|out| matches!(out.expr, Expr::Count(_) | Expr::Sum(_)));
+    let filters = predicate::compile(parsed.filters, params, &outputs, &mut scopes)?;
     let shadows = |raw: sql::Column<'_>, column| {
         raw.qualifier.is_none()
             && outputs.iter().any(|out| {
@@ -276,20 +286,23 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
             source: 0,
             index: scopes.first()?.spec.primary_key,
         };
-        match (join, scopes.as_slice()) {
-            (None, [_]) => ordered(left_pk),
-            (Some((left, right)), [_, right_scope]) => {
-                let right_pk = Column {
-                    source: 1,
-                    index: right_scope.spec.primary_key,
-                };
-                (ordered(left_pk) && (ordered(right_pk) || right == right_pk))
-                    || (ordered(right_pk) && left == left_pk)
-            }
-            _ => false,
+        if let [join] = joins.as_slice() {
+            let right_pk = Column {
+                source: 1,
+                index: scopes.get(1)?.spec.primary_key,
+            };
+            (ordered(left_pk) && (ordered(right_pk) || join.new == right_pk))
+                || (join.kind == JoinKind::Inner && ordered(right_pk) && join.prior == left_pk)
+        } else {
+            scopes.iter().enumerate().all(|(source, scope)| {
+                ordered(Column {
+                    source,
+                    index: scope.spec.primary_key,
+                })
+            })
         }
     };
-    if !total {
+    if !total || (parsed.limit.is_some() && order_by.is_empty()) {
         return None;
     }
     Some(Plan {
@@ -300,84 +313,14 @@ pub fn compile(sql: &str, params: &[ParameterKind], sources: &[SourceSpec]) -> O
                 scope.source
             })
             .collect(),
-        join,
+        joins,
         filters,
         outputs,
         group_by,
         distinct: parsed.distinct,
         order_by,
+        limit: parsed.limit,
     })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Binding {
-    Unset,
-    Named,
-    Positional(usize),
-}
-
-fn filters(
-    raw: &[sql::Filter<'_>],
-    params: &[ParameterKind],
-    outputs: &[Output],
-    scopes: &mut [Scope<'_>],
-) -> Option<Vec<Filter>> {
-    if raw.iter().any(|term| term.value == sql::Value::False)
-        && (scopes.iter().any(|scope| {
-            scope
-                .spec
-                .columns
-                .iter()
-                .any(|col| col.name.eq_ignore_ascii_case("false"))
-        }) || outputs
-            .iter()
-            .any(|out| out.name.eq_ignore_ascii_case("false")))
-    {
-        return None;
-    }
-    let mut seen = vec![false; params.len()];
-    let mut binding = Binding::Unset;
-    let mut filters = Vec::new();
-    for raw in raw {
-        let column = resolve(scopes, raw.column)?;
-        let kind = spec(scopes, column)?.kind;
-        if raw.comparison == Comparison::GreaterOrEqual && kind != Kind::NonNegativeInteger {
-            return None;
-        }
-        let (mode, index) = match (binding, raw.value) {
-            (mode, sql::Value::False) => (mode, None),
-            (Binding::Unset | Binding::Named, sql::Value::Named(index)) => {
-                (Binding::Named, Some(index))
-            }
-            (Binding::Unset, sql::Value::Param) => (Binding::Positional(1), Some(0)),
-            (Binding::Positional(next), sql::Value::Param) => {
-                (Binding::Positional(next.checked_add(1)?), Some(next))
-            }
-            (Binding::Named, sql::Value::Param)
-            | (Binding::Positional(_), sql::Value::Named(_)) => return None,
-        };
-        binding = mode;
-        let value = if let Some(index) = index {
-            let expected = match kind {
-                Kind::Text => ParameterKind::Text,
-                Kind::Bool => ParameterKind::Bool,
-                Kind::NonNegativeInteger => ParameterKind::Integer,
-            };
-            if *params.get(index)? != expected {
-                return None;
-            }
-            *seen.get_mut(index)? = true;
-            Operand::Parameter(index)
-        } else {
-            (kind == Kind::Bool).then_some(Operand::Bool(false))?
-        };
-        filters.push(Filter {
-            column,
-            comparison: raw.comparison,
-            value,
-        });
-    }
-    seen.into_iter().all(|used| used).then_some(filters)
 }
 
 #[cfg(test)]

@@ -1,7 +1,12 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 
+mod builder;
 mod group;
+
+#[cfg(test)]
+pub(crate) use builder::with_sorted_batches;
+pub(crate) use builder::{BatchBuilder, BatchMode};
 mod join;
 mod ordered;
 
@@ -34,8 +39,22 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Batch<R: Ord>(BTreeMap<R, i64>);
+#[derive(Debug, Clone)]
+pub struct Batch<R: Ord>(BatchRows<R>);
+
+#[derive(Debug, Clone)]
+enum BatchRows<R> {
+    Tree(BTreeMap<R, i64>),
+    Sorted(Vec<(R, i64, usize)>),
+}
+
+impl<R: Ord> PartialEq for Batch<R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl<R: Ord> Eq for Batch<R> {}
 
 impl<R: Ord> Default for Batch<R> {
     fn default() -> Self {
@@ -45,7 +64,7 @@ impl<R: Ord> Default for Batch<R> {
 
 impl<R: Ord> Batch<R> {
     pub fn new() -> Self {
-        Self(BTreeMap::new())
+        Self(BatchRows::Tree(BTreeMap::new()))
     }
 
     pub fn consolidate(rows: impl IntoIterator<Item = (R, i64)>) -> Result<Self, Error> {
@@ -60,7 +79,19 @@ impl<R: Ord> Batch<R> {
         if weight == 0 {
             return Ok(());
         }
-        match self.0.entry(row) {
+        let tree = match &mut self.0 {
+            BatchRows::Tree(tree) => tree,
+            BatchRows::Sorted(rows) => {
+                self.0 = BatchRows::Tree(
+                    std::mem::take(rows)
+                        .into_iter()
+                        .map(|(row, weight, _)| (row, weight))
+                        .collect(),
+                );
+                return self.add(row, weight);
+            }
+        };
+        match tree.entry(row) {
             Entry::Occupied(mut entry) => {
                 let next = entry.get().checked_add(weight).ok_or(Error::Overflow)?;
                 if next == 0 {
@@ -77,7 +108,14 @@ impl<R: Ord> Batch<R> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&R, i64)> {
-        self.0.iter().map(|(row, &weight)| (row, weight))
+        let (tree, sorted) = match &self.0 {
+            BatchRows::Tree(tree) => (Some(tree.iter()), &[][..]),
+            BatchRows::Sorted(rows) => (None, rows.as_slice()),
+        };
+        tree.into_iter()
+            .flatten()
+            .map(|(row, &weight)| (row, weight))
+            .chain(sorted.iter().map(|(row, weight, _)| (row, *weight)))
     }
 
     pub fn filter_map<T: Ord>(
@@ -114,7 +152,7 @@ fn narrow<R: Ord, T: Ord>(
             Ok((own(row), weight))
         })
         .collect::<Result<_, _>>()
-        .map(Batch)
+        .map(|rows| Batch(BatchRows::Tree(rows)))
 }
 
 fn next_count(old: i64, delta: i64) -> Result<i64, Error> {
