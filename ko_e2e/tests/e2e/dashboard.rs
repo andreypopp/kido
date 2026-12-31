@@ -1386,7 +1386,15 @@ impl<'a> HostedDashboard<'a> {
         }));
         let welcome = client.welcome();
         let mut headers = server.client_headers(welcome["client"].as_str().unwrap());
-        yes(server, owner);
+        // A trusted project is not asked again.
+        let mut asks = false;
+        poll("the trust question or the dashboard", || {
+            asks = server.screen(owner).contains("[y] Yes");
+            asks || server.row(owner)["surface"]["webview"]["serving"] == true
+        });
+        if asks {
+            yes(server, owner);
+        }
         server.wait_row(owner, "dashboard document and serve stream", |row| {
             let view = &row["surface"]["webview"];
             view["page"]["path"] == "/" && view["serving"] == true
@@ -1844,8 +1852,8 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
     dashboard.stop();
 }
 
-/// A shell pane of the session which runs `koapp` with the given arguments.
-fn koapp_shell<'a>(
+/// A shell pane of the session which runs command lines in the project.
+fn session_shell<'a>(
     s: &'a Server,
     session: &Value,
     project: &'a Path,
@@ -1859,27 +1867,36 @@ fn koapp_shell<'a>(
             "env":[{"name":"XDG_STATE_HOME", "value": s.dir.canonicalize().unwrap()}]}),
     );
     let shell = shell["pane"].as_str().unwrap().to_owned();
-    let launcher = dashboard_args().remove(0);
     let step = std::cell::Cell::new(0);
-    move |args: &str| {
+    move |line: &str| {
         step.set(step.get() + 1);
         let out = project.join(format!("out-{}", step.get()));
         let done = project.join(format!("done-{}", step.get()));
         s.text(
             &shell,
             &format!(
-                "'{}' {args} >'{}' 2>&1; echo $? >'{done}.tmp'; mv '{done}.tmp' '{done}'\n",
-                launcher.display(),
+                "{{ {line}; }} >'{}' 2>&1; echo $? >'{done}.tmp'; mv '{done}.tmp' '{done}'\n",
                 out.display(),
                 done = done.display(),
             ),
         );
-        poll(args, || done.exists());
+        poll(line, || done.exists());
         (
             fs::read_to_string(done).unwrap() == "0\n",
             fs::read_to_string(out).unwrap(),
         )
     }
+}
+
+/// A shell pane of the session which runs `koapp` with the given arguments.
+fn koapp_shell<'a>(
+    s: &'a Server,
+    session: &Value,
+    project: &'a Path,
+) -> impl Fn(&str) -> (bool, String) + 'a {
+    let shell = session_shell(s, session, project);
+    let launcher = dashboard_args().remove(0);
+    move |args: &str| shell(&format!("'{}' {args}", launcher.display()))
 }
 
 #[test]
@@ -1984,8 +2001,6 @@ export default service("shop", {{ title: "{version}", tables: [table("item", {{ 
         "str()",
         &add("{ count: int() }", "str()", "`${args.count}`"),
     );
-    // The harness answers the question for trust, which a trusted project does not ask.
-    fs::remove_dir_all(s.dir.join("koapp/trust")).unwrap();
     dashboard = HostedDashboard::start_in_session(&s, &project, Some(&session));
     ready(&dashboard, "v3");
     assert_eq!(tools(), ["shop.add"]);
@@ -2054,35 +2069,7 @@ export default service("todo", {{ tables: [{tables}] }});
     ready("todo");
     ready("sales");
 
-    let shell = crate::panes::post(
-        &s,
-        None,
-        "/panes",
-        &json!({"session": dashboard.session, "cwd": project,
-            "command":{"type":"argv", "argv":["/bin/sh", "-c", "while IFS= read -r line; do eval \"$line\"; done"]},
-            "env":[{"name":"XDG_STATE_HOME", "value": s.dir.canonicalize().unwrap()}]}),
-    );
-    let shell = shell["pane"].as_str().unwrap().to_owned();
-    let launcher = dashboard_args().remove(0);
-    let step = std::cell::Cell::new(0);
-    let koapp = |args: &str| -> (bool, String) {
-        step.set(step.get() + 1);
-        let out = project.join(format!("out-{}", step.get()));
-        let done = project.join(format!("done-{}", step.get()));
-        s.text(
-            &shell,
-            &format!(
-                "'{}' {args} >'{}' 2>&1; echo $? >'{done}.tmp'; mv '{done}.tmp' '{done}'\n",
-                launcher.display(),
-                out.display(),
-                done = done.display(),
-            ),
-        );
-        poll(args, || done.exists());
-        let out = fs::read_to_string(out).unwrap();
-        eprintln!("$ koapp {args}\n{out}");
-        (fs::read_to_string(done).unwrap() == "0\n", out)
-    };
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
     let (ok, out) = koapp(
         r#"query 'INSERT INTO "todo.Todo" (id, title) VALUES ($1, $2), ($3, $4)' '"todo_00000000000000000001"' '"Paint"' '"todo_00000000000000000002"' '"Sand"'"#,
     );
@@ -2242,6 +2229,89 @@ SELECT 'task_' || substr(id, 6), title, priority FROM "todo.Todo""#,
     );
     ready("todo");
     s.delete(&format!("/panes/{pane}")).ok();
+    dashboard.stop();
+}
+
+#[test]
+fn dashboard_restores_a_backup_as_the_readme_says() {
+    let restore = include_str!("../../../webview/app/README.md")
+        .split("```sh\n")
+        .skip(1)
+        .map(|rest| rest.split_once("```").unwrap().0)
+        .find(|block| block.contains(".koapp/backups/NAME.sqlite"))
+        .unwrap();
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    let todo = |fields: &str| {
+        let replacement = project.join("replacement.ts");
+        let source = format!(
+            r#"import {{ int, service, str, table }} from "ko:app/data";
+export default service("todo", {{ tables: [table("Todo", {{ {fields} }})] }});
+"#
+        );
+        fs::write(&replacement, source).unwrap();
+        fs::rename(replacement, services.join("todo.ts")).unwrap();
+    };
+    let ready = |dashboard: &HostedDashboard| {
+        poll("todo", || {
+            dashboard
+                .services()
+                .iter()
+                .any(|row| row["name"] == "todo" && row["kind"] == "ready")
+        });
+    };
+    todo("title: str()");
+    let dashboard = HostedDashboard::start(&s, &project);
+    ready(&dashboard);
+    let shell = session_shell(&s, &dashboard.session, &project);
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let run = |args: &str| {
+        let (ok, out) = koapp(args);
+        assert!(ok, "{out}");
+        out
+    };
+    let all = r#"query 'SELECT * FROM "todo.Todo" ORDER BY id'"#;
+    run(
+        r#"query 'INSERT INTO "todo.Todo" (id, title) VALUES ($1, $2), ($3, $4)' '"todo_00000000000000000001"' '"Paint"' '"todo_00000000000000000002"' '"Sand"'"#,
+    );
+    let old = run(all);
+
+    todo("title: str(), priority: int()");
+    fs::write(
+        project.join("priority.sql"),
+        r#"INSERT INTO new."todo.Todo" (id, title, priority) SELECT id, title, 2 FROM "todo.Todo""#,
+    )
+    .unwrap();
+    let migrated = run("migrate priority.sql");
+    let backup = Path::new(
+        migrated
+            .lines()
+            .find_map(|line| line.strip_prefix("Backup: "))
+            .unwrap(),
+    );
+    let name = backup.file_stem().unwrap().to_str().unwrap();
+    ready(&dashboard);
+    run(
+        r#"query 'INSERT INTO "todo.Todo" (id, title, priority) VALUES ($1, $2, 1)' '"todo_00000000000000000003"' '"Later"'"#,
+    );
+
+    let session = dashboard.session.clone();
+    todo("title: str()");
+    // The request of Control-D in the page, then the wait for the end.
+    dashboard.stop();
+    for line in restore.replace("NAME", name).lines() {
+        let (ok, out) = shell(line);
+        assert!(ok, "{line}: {out}");
+    }
+    let dashboard = HostedDashboard::start_in_session(&s, &project, Some(&session));
+    ready(&dashboard);
+    assert_eq!(run(all), old);
+    run(
+        r#"query 'INSERT INTO "todo.Todo" (id, title) VALUES ($1, $2)' '"todo_00000000000000000004"' '"New"'"#,
+    );
+    assert_eq!(run(all).lines().count(), 3);
     dashboard.stop();
 }
 

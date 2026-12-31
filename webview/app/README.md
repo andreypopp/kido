@@ -670,7 +670,8 @@ rows are not copied, and how many are added.
 Before the change, `migrate` copies the database to `.koapp/backups/` and
 prints its path. The last five copies stay. `--no-backup` skips the copy,
 which needs as much free space as the database has. To go back, put the
-earlier service files back, stop the dashboard, and run in the project:
+earlier service files back, stop the dashboard with Control-D in its pane,
+and run in the project:
 
 ```sh
 rm -f .koapp/db .koapp/db-wal .koapp/db-shm

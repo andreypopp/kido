@@ -186,6 +186,6 @@ Other cases:
 All changed tables of all services go in one command. A failed one leaves
 all as before. Other writes wait while it runs. `--no-backup` skips the
 backup. To restore one, put the earlier service files back, stop the
-dashboard, then `rm -f .koapp/db .koapp/db-wal .koapp/db-shm`, `cp
+dashboard with Control-D in its pane, then `rm -f .koapp/db .koapp/db-wal .koapp/db-shm`, `cp
 .koapp/backups/NAME.sqlite .koapp/db` and `chmod 600 .koapp/db`; later
 writes are lost.
