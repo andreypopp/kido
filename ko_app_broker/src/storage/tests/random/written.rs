@@ -165,6 +165,7 @@ const fn over(mut query: Written, domain: Domain) -> Written {
 mod expressions;
 mod joins;
 mod nested;
+mod using;
 
 /// The statements of all stages, in the order of the stages.
 pub(super) static WRITTEN: LazyLock<Vec<&'static Written>> = LazyLock::new(|| {
@@ -172,5 +173,6 @@ pub(super) static WRITTEN: LazyLock<Vec<&'static Written>> = LazyLock::new(|| {
         .iter()
         .chain(&joins::STATEMENTS)
         .chain(&nested::STATEMENTS)
+        .chain(&using::STATEMENTS)
         .collect()
 });

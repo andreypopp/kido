@@ -287,6 +287,9 @@ struct Scope<'a> {
     from: Result<usize, Box<Plan>>,
     /// A query in an expression. It is no part of the identity of a row.
     subquery: bool,
+    /// The fields that `USING` compares with a source before this one, and
+    /// the kind of that join.
+    merged: Vec<(usize, JoinKind)>,
 }
 
 fn hidden(name: &str) -> bool {
@@ -340,6 +343,7 @@ impl<'a> Scopes<'a> {
             required: vec![spec.primary_key],
             from: Ok(schema),
             subquery: false,
+            merged: Vec::new(),
         })
     }
 
@@ -351,28 +355,95 @@ impl<'a> Scopes<'a> {
         Some(())
     }
 
-    fn column(&mut self, name: Name<'_>) -> Option<Column> {
-        if hidden(name.name) {
-            return None;
-        }
-        let mut found = None;
+    /// The columns that the name can mean, from left to right.
+    fn matching(&self, name: Name<'_>) -> Vec<Column> {
+        let mut found = Vec::new();
         for (source, scope) in self.0.iter().enumerate() {
             if name
                 .qualifier
                 .is_none_or(|qualifier| qualifier.eq_ignore_ascii_case(scope.name))
             {
                 for (index, field) in scope.fields.iter().take(scope.visible).enumerate() {
-                    if name.name.eq_ignore_ascii_case(&field.name)
-                        && found.replace(Column { source, index }).is_some()
-                    {
-                        return None;
+                    if name.name.eq_ignore_ascii_case(&field.name) {
+                        found.push(Column { source, index });
                     }
                 }
             }
         }
-        let column = found?;
+        found
+    }
+
+    /// The join with `USING` that compares the column.
+    fn merge(&self, column: Column) -> Option<JoinKind> {
+        let merged = &self.0.get(column.source)?.merged;
+        let found = merged.iter().find(|merged| merged.0 == column.index)?;
+        Some(found.1)
+    }
+
+    fn column(&mut self, name: Name<'_>) -> Option<Column> {
+        if hidden(name.name) {
+            return None;
+        }
+        let found = self.matching(name);
+        let (&first, others) = found.split_first()?;
+        // `USING` makes one name of the columns, unless one is left out of it.
+        if !others.iter().all(|&column| self.merge(column).is_some()) {
+            return None;
+        }
+        let column = match others.first().and_then(|&other| self.merge(other)) {
+            Some(JoinKind::Right) => *others.first()?,
+            Some(JoinKind::Full) => return None,
+            _ => first,
+        };
         self.require(column)?;
         Some(column)
+    }
+
+    /// The two columns of which the name takes the one that is not NULL.
+    fn coalesced(&self, name: Name<'_>) -> Option<(Column, Column)> {
+        match self.matching(name).as_slice() {
+            &[first, second]
+                if name.qualifier.is_none() && self.merge(second) == Some(JoinKind::Full) =>
+            {
+                Some((first, second))
+            }
+            _ => None,
+        }
+    }
+
+    /// The columns that `USING` compares for each join.
+    fn using(&mut self, joins: &[syntax::Join<'_>]) -> Option<Vec<Vec<(Column, Column)>>> {
+        let outer = joins
+            .iter()
+            .any(|join| matches!(join.kind, JoinKind::Right | JoinKind::Full));
+        let mut pairs = Vec::new();
+        for (join, new) in joins.iter().zip(1..) {
+            let mut compared = Vec::new();
+            for &name in &join.using {
+                let found = self.matching(Name {
+                    qualifier: None,
+                    name,
+                });
+                let &left = found.first().filter(|column| column.source < new)?;
+                let &right = found.iter().find(|column| column.source == new)?;
+                let (one, two) = (self.field(left)?, self.field(right)?);
+                // A sum of reals has no affinity and goes to the output only.
+                if one.kind.is_none()
+                    || one.kind != two.kind
+                    || one.affinity != two.affinity
+                    || outer && found.len() > 2
+                    || hidden(name)
+                {
+                    return None;
+                }
+                self.require(left)?;
+                self.require(right)?;
+                self.0.get_mut(new)?.merged.push((right.index, join.kind));
+                compared.push((left, right));
+            }
+            pairs.push(compared);
+        }
+        Some(pairs)
     }
 
     fn field(&self, column: Column) -> Option<&Field> {
@@ -517,6 +588,8 @@ fn aggregate_call(kind: &Syntax<'_>, arguments: usize) -> bool {
 
 #[derive(Debug)]
 struct Resolver<'a, 'q> {
+    /// The columns that `USING` compares for each join.
+    using: Vec<Vec<(Column, Column)>>,
     /// The sources of the query around a query in an expression.
     outer: Option<&'q mut Scopes<'a>>,
     correlated: Vec<(Column, Column)>,
@@ -644,6 +717,27 @@ impl<'a> Resolver<'a, '_> {
         (self.scopes.kind(inner)? == kind).then_some((outer, inner))
     }
 
+    /// The text of a name of a FULL JOIN with `USING`. The CAST gives it the
+    /// affinity of the columns, which `coalesce` would take away.
+    fn coalesce(&mut self, (first, second): (Column, Column)) -> Option<Text> {
+        self.scopes.require(first)?;
+        self.scopes.require(second)?;
+        let type_name = match self.scopes.kind(first)? {
+            Kind::Text => "TEXT",
+            Kind::Bool | Kind::Integer => "INTEGER",
+            Kind::Real => "REAL",
+        };
+        let mut text = Text {
+            text: "CAST(coalesce(".to_owned(),
+            ..Text::default()
+        };
+        text.push(self.input(Expr::Column(first))?);
+        text.text.push_str(", ");
+        text.push(self.input(Expr::Column(second))?);
+        text.text.push_str(&format!(") AS {type_name})"));
+        Some(text)
+    }
+
     fn primary_key(&self, column: Column) -> bool {
         self.scopes
             .0
@@ -751,6 +845,14 @@ impl<'a> Resolver<'a, '_> {
                 };
             }
             Syntax::Column(name) => {
+                if let Some(columns) = self.scopes.coalesced(name) {
+                    // A group key with this value has lost its affinity.
+                    return if grouped {
+                        None
+                    } else {
+                        self.coalesce(columns)
+                    };
+                }
                 if !self.names_column(name) {
                     let target = self.alias(name).filter(|_| alias)?;
                     let mut text = self.render(target, grouped, false)?;
@@ -950,7 +1052,9 @@ impl<'a> Resolver<'a, '_> {
     fn term(&mut self, id: Id, grouped: bool, alias: bool) -> Option<Expr> {
         let node = self.node(id)?;
         let (kind, arguments) = (node.kind, node.args.len());
-        if let Syntax::Column(name) = kind {
+        if let Syntax::Column(name) = kind
+            && self.scopes.coalesced(name).is_none()
+        {
             if !self.names_column(name) {
                 let target = self.alias(name).filter(|_| alias)?;
                 return self.term(target, grouped, false);
@@ -1083,7 +1187,8 @@ impl<'a> Resolver<'a, '_> {
             } else if grouped {
                 let node = resolver.node(id)?;
                 let target = match node.kind {
-                    Syntax::Column(name) => resolver.alias(name)?,
+                    // A column that gave none above is not an alias.
+                    Syntax::Column(name) if !resolver.names_column(name) => resolver.alias(name)?,
                     _ => id,
                 };
                 let node = resolver.node(target)?;
@@ -1144,11 +1249,19 @@ impl<'a> Resolver<'a, '_> {
         // The terms of WHERE, which without a RIGHT or FULL JOIN include those
         // of each inner join.
         let mut pool = Vec::new();
+        // The equalities of `USING` of the inner joins.
+        let mut merged = Vec::new();
         for (at, join) in self.query.joins.iter().enumerate() {
+            let using = self.using.get(at)?.clone();
+            let new = at.checked_add(1)?;
             let Some(on) = join.on else {
+                if join.kind == JoinKind::Inner && !full {
+                    merged.extend(using);
+                } else if !using.is_empty() {
+                    self.outer(new, join.kind, &[], using)?;
+                }
                 continue;
             };
-            let new = at.checked_add(1)?;
             // An alias of the output is no name here, and no aggregate runs.
             if aggregates(self.query, on)
                 || any(
@@ -1165,7 +1278,7 @@ impl<'a> Resolver<'a, '_> {
                 pool.extend(terms);
                 continue;
             }
-            self.outer(new, join.kind, &terms)?;
+            self.outer(new, join.kind, &terms, Vec::new())?;
         }
         if let Some(filter) = self.query.filter {
             conjuncts(self.query, filter, &mut pool)?;
@@ -1206,6 +1319,12 @@ impl<'a> Resolver<'a, '_> {
                 }
             }
         }
+        for pair in merged {
+            self.equal.push(pair);
+            equalities
+                .get_mut(pair.1.source.checked_sub(1)?)?
+                .push(pair);
+        }
         for (at, pairs) in equalities.into_iter().enumerate() {
             if !pairs.is_empty() {
                 self.key(at, pairs)?;
@@ -1230,10 +1349,16 @@ impl<'a> Resolver<'a, '_> {
     /// The `ON` of a join that keeps it for itself: each term of it is a part of
     /// the condition, but a term of a `LEFT JOIN` which reads only the joined
     /// source filters that source.
-    fn outer(&mut self, new: usize, kind: JoinKind, terms: &[Id]) -> Option<()> {
+    fn outer(
+        &mut self,
+        new: usize,
+        kind: JoinKind,
+        terms: &[Id],
+        mut pairs: Vec<(Column, Column)>,
+    ) -> Option<()> {
         let left = kind == JoinKind::Left && !full(&self.joins);
         let join = new.checked_sub(1)?;
-        let mut pairs = Vec::new();
+        let conditions = terms.len().checked_add(pairs.len())?;
         for &id in terms {
             if let Some(pair) = self.equality(id) {
                 if pair.1.source > new {
@@ -1262,7 +1387,7 @@ impl<'a> Resolver<'a, '_> {
                 Term::Text(text) => self.filter(Place::On(new), text),
             }
         }
-        self.joins.get_mut(join)?.single = left && terms.len() == 1 && pairs.len() == 1;
+        self.joins.get_mut(join)?.single = left && conditions == 1 && pairs.len() == 1;
         if !pairs.is_empty() {
             self.key(join, pairs)?;
         }
@@ -1411,13 +1536,30 @@ fn outputs(resolver: &mut Resolver<'_, '_>) -> Option<Vec<Output>> {
                             .iter()
                             .take(scope.visible)
                             .enumerate()
+                            // `*` has each name of `USING` once.
+                            .filter(|&(index, _)| {
+                                qualifier.is_some()
+                                    || resolver.scopes.merge(Column { source, index }).is_none()
+                            })
                             .map(|(index, field)| (Column { source, index }, field.name.clone())),
                     );
                 }
                 if !found {
                     return None;
                 }
-                for (column, name) in columns {
+                for (mut column, name) in columns {
+                    let merged = Name {
+                        qualifier: None,
+                        name: &name,
+                    };
+                    let shared = resolver
+                        .scopes
+                        .matching(merged)
+                        .into_iter()
+                        .any(|column| resolver.scopes.merge(column).is_some());
+                    if qualifier.is_none() && shared {
+                        column = resolver.scopes.column(merged)?;
+                    }
                     resolver.scopes.require(column)?;
                     push(&name, Ok(column))?;
                 }
@@ -1427,7 +1569,10 @@ fn outputs(resolver: &mut Resolver<'_, '_>) -> Option<Vec<Output>> {
                 let name = match (alias, node.kind) {
                     (Some(alias), _) => alias,
                     (None, Syntax::Column(name)) => {
-                        let column = resolver.scopes.column(name)?;
+                        let column = match resolver.scopes.coalesced(name) {
+                            Some((first, _)) => first,
+                            None => resolver.scopes.column(name)?,
+                        };
                         &resolver.scopes.field(column)?.name
                     }
                     (None, _) => resolver.sql.get(node.outer.start..node.outer.end)?,
@@ -1879,6 +2024,7 @@ impl<'a> Statement<'a> {
             key,
             from: Err(Box::new(plan)),
             subquery: false,
+            merged: Vec::new(),
         })
     }
 
@@ -2242,6 +2388,7 @@ fn block<'a, 'q>(
             single: false,
         });
     }
+    let using = scopes.using(&query.joins)?;
     // `x IN` as a whole term of WHERE drops the rows alike for 0 and NULL.
     let mut terms = Vec::new();
     if let Some(filter) = query.filter {
@@ -2318,6 +2465,7 @@ fn block<'a, 'q>(
                 .any(|alias| alias.0.eq_ignore_ascii_case(name))
     });
     let mut resolver = Resolver {
+        using,
         outer,
         correlated: Vec::new(),
         values,

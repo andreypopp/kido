@@ -356,14 +356,12 @@ fn a_cut_tie_group_over_the_result_limits_stays_incremental() {
 }
 
 #[test]
-fn a_join_with_using_or_natural_uses_sqlite() {
+fn a_natural_join_uses_sqlite() {
     let (_project, mut db, service, mut registry) = filled(ROWS.into_iter());
-    for (sql, who) in [
-        r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.reading" AS b USING (id) ORDER BY a.id"#,
-        r#"SELECT a.id FROM "sales.reading" AS a NATURAL JOIN "sales.reading" AS b ORDER BY a.id"#,
-    ]
-    .into_iter()
-    .zip(1..)
+    for (sql, who) in
+        [r#"SELECT a.id FROM "sales.reading" AS a NATURAL JOIN "sales.reading" AS b ORDER BY a.id"#]
+            .into_iter()
+            .zip(1..)
     {
         let query = statement(sql, vec![]);
         let mut client = Client::new(open_watch(
@@ -373,9 +371,23 @@ fn a_join_with_using_or_natural_uses_sqlite() {
             &service,
             query.clone(),
         ));
-        write(&mut db, &service, &mut registry, &reading(20 + who as u32, "z", "1", "1.5"));
-        client.apply(pull(&mut db, &mut registry, peer(who), client.watch, Some(client.version)));
-        assert_eq!(registry.plan(peer(who), client.watch).unwrap(), WatchPlan::Sqlite);
+        write(
+            &mut db,
+            &service,
+            &mut registry,
+            &reading(20 + who as u32, "z", "1", "1.5"),
+        );
+        client.apply(pull(
+            &mut db,
+            &mut registry,
+            peer(who),
+            client.watch,
+            Some(client.version),
+        ));
+        assert_eq!(
+            registry.plan(peer(who), client.watch).unwrap(),
+            WatchPlan::Sqlite
+        );
         db.store
             .transaction(WAIT, |tx| oracle(tx, &query, &client))
             .unwrap();

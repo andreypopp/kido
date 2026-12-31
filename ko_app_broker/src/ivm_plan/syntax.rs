@@ -118,6 +118,8 @@ pub(super) struct Join<'a> {
     pub kind: JoinKind,
     pub table: Table<'a>,
     pub on: Option<Id>,
+    /// The names of `USING`.
+    pub using: Vec<&'a str>,
 }
 
 /// The position of a node in [`Query::nodes`].
@@ -1079,10 +1081,20 @@ impl<'a> Parser<'a> {
                 }
                 kind.unwrap_or(JoinKind::Inner)
             };
+            let table = self.table()?;
+            let (using, on) = if self.keyword("USING") {
+                self.take(Token::Open).then_some(())?;
+                let using = self.list(|p| p.identifier(false))?;
+                self.take(Token::Close).then_some(())?;
+                (using, None)
+            } else {
+                (Vec::new(), self.condition("ON")?)
+            };
             joins.push(Join {
                 kind,
-                table: self.table()?,
-                on: self.condition("ON")?,
+                table,
+                on,
+                using,
             });
         }
     }

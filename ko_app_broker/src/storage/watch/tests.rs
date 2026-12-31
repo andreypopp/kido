@@ -2828,7 +2828,26 @@ fn a_join_with_using_refreshes_after_each_change() {
     let mut clients = queries
         .clone()
         .map(|query| Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query)));
-    for (query, client) in queries.iter().zip(&clients) {
+    // NATURAL stays on SQLite, and so does a LEFT JOIN that SQLite leaves out
+    // of its program, as no column of it is read.
+    use WatchPlan::{Incremental, Sqlite};
+    let plans: Vec<_> = clients
+        .iter()
+        .map(|client| registry.plan(peer(1), client.watch).unwrap())
+        .collect();
+    assert_eq!(
+        plans,
+        [
+            Incremental,
+            Incremental,
+            Sqlite,
+            Incremental,
+            Sqlite,
+            Incremental,
+            Incremental
+        ]
+    );
+    for query in &queries {
         for mode in [sql::Mode::Execute, sql::Mode::Watch] {
             let sources = db
                 .store
@@ -2843,10 +2862,6 @@ fn a_join_with_using_refreshes_after_each_change() {
             );
             assert!(sources.contains(&"sales.customer".into()), "{}", query.sql);
         }
-        assert_eq!(
-            registry.plan(peer(1), client.watch).unwrap(),
-            WatchPlan::Sqlite
-        );
     }
     let id = "customer_00000000000000000001";
     let insert =

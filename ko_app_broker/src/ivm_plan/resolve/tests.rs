@@ -385,7 +385,6 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
             "o.customerId=c.id AND count(*)>0",
         ),
         edit(joined, "o.customerId=c.id", "o.customerId=c.id AND shown>0"),
-        edit(joined, "ON o.customerId=c.id", "USING (id)"),
         edit(joined, " JOIN", " NATURAL JOIN"),
         edit(
             r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id JOIN "sales.customer" AS d ON o.customerId=d.id ORDER BY o.id,c.id,d.id"#,
@@ -477,4 +476,33 @@ fn one_change_to_an_accepted_statement_refuses_it() {
         assert!(resolve(&base, &params, &specs).is_some(), "{base}");
         assert_eq!(resolve(&changed, &other, &specs), None, "{changed}");
     }
+}
+
+/// The read check does not see a column that `USING` merges, so a plan must
+/// require it of both tables, also when the output does not use it.
+#[test]
+fn a_using_column_is_required_of_both_tables() {
+    let plan = resolve(
+        r#"SELECT a.id FROM "sales.order" a JOIN "sales.order" b USING (customerId)"#,
+        &[],
+        &specs(),
+    )
+    .unwrap();
+    let specs = specs();
+    let required: Vec<bool> = plan
+        .sources
+        .iter()
+        .map(|source| match source {
+            crate::ivm_plan::logical::Relation::Table(source) => {
+                let column = specs[source.schema]
+                    .columns
+                    .iter()
+                    .position(|column| column.name == "customerId")
+                    .unwrap();
+                source.required.contains(&column)
+            }
+            _ => false,
+        })
+        .collect();
+    assert_eq!(required, [true, true]);
 }

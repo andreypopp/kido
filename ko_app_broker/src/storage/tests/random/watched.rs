@@ -5,6 +5,7 @@ use super::expr::ExprQuery;
 use super::nested::Nested;
 use super::query::{Expected, Query, Reason};
 use super::reduce;
+use super::using::Using;
 use super::written::{UNDECIDED, Written};
 use crate::storage::sql::{Scalar, Statement};
 
@@ -14,6 +15,7 @@ pub(super) enum Watched {
     Expr(Box<ExprQuery>),
     Written(&'static Written),
     Nested(Box<Nested>),
+    Using(Box<Using>),
 }
 
 impl Watched {
@@ -30,6 +32,7 @@ impl Watched {
             Watched::Expr(query) => query.statement(),
             Watched::Written(query) => query.statement(),
             Watched::Nested(query) => query.statement(),
+            Watched::Using(query) => query.statement(),
         }
     }
 
@@ -40,6 +43,7 @@ impl Watched {
             Watched::Expr(query) => query.full(),
             Watched::Written(query) => query.full(),
             Watched::Nested(query) => query.full(),
+            Watched::Using(query) => query.full(),
         }
     }
 
@@ -50,6 +54,7 @@ impl Watched {
             Watched::Expr(query) => query.identity(),
             Watched::Written(query) => query.full(),
             Watched::Nested(query) => query.identity(),
+            Watched::Using(query) => query.identity(),
         }
     }
 
@@ -60,6 +65,7 @@ impl Watched {
             Watched::Expr(query) => query.hidden().len(),
             Watched::Written(_) => 0,
             Watched::Nested(query) => query.hidden().len(),
+            Watched::Using(query) => query.hidden().len(),
         }
     }
 
@@ -70,6 +76,7 @@ impl Watched {
             Watched::Expr(query) => query.order.len(),
             Watched::Written(query) => query.sorted(),
             Watched::Nested(query) => query.sorted(),
+            Watched::Using(query) => query.sorted(),
         }
     }
 
@@ -92,6 +99,7 @@ impl Watched {
             ),
             Watched::Written(query) => (query.window.map_or(0, |w| w.1), query.window.map(|w| w.0)),
             Watched::Nested(query) => query.window(),
+            Watched::Using(query) => query.window(),
         }
     }
 
@@ -101,6 +109,7 @@ impl Watched {
             Watched::Expr(query) => query.total(),
             Watched::Written(_) => true,
             Watched::Nested(query) => query.total(),
+            Watched::Using(query) => query.total(),
         }
     }
 
@@ -110,7 +119,7 @@ impl Watched {
             // The order of texts with a NUL differs, and the plan is left.
             Watched::Expr(query) => nul && query.order.iter().any(|o| o.nocase),
             Watched::Written(query) => query.either(),
-            Watched::Tree(_) | Watched::Nested(_) => false,
+            Watched::Tree(_) | Watched::Nested(_) | Watched::Using(_) => false,
         }
     }
 
@@ -120,6 +129,7 @@ impl Watched {
             Watched::Expr(query) => query.expected(),
             Watched::Written(query) => query.expected(),
             Watched::Nested(query) => query.expected(),
+            Watched::Using(query) => query.expected(),
         }
     }
 
@@ -129,6 +139,7 @@ impl Watched {
             Watched::Written(query) => query.skipped,
             Watched::Expr(query) => query.undecided_outputs(),
             Watched::Nested(query) => query.undecided_outputs(),
+            Watched::Using(query) => query.undecided_outputs(),
             Watched::Tree(_) => 0,
         }
     }
@@ -147,6 +158,7 @@ impl Watched {
             Watched::Expr(query) => query.reads(),
             Watched::Written(query) => query.reads(),
             Watched::Nested(query) => query.reads(),
+            Watched::Using(query) => query.reads(),
         }
     }
 
@@ -162,6 +174,11 @@ impl Watched {
                 .map(|q| Watched::Expr(Box::new(q)))
                 .collect(),
             Watched::Written(_) => Vec::new(),
+            Watched::Using(query) => query
+                .simpler()
+                .into_iter()
+                .map(|q| Watched::Using(Box::new(q)))
+                .collect(),
             Watched::Nested(query) => query
                 .simpler()
                 .into_iter()

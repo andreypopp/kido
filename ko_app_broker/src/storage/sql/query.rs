@@ -784,22 +784,28 @@ fn table_function(name: &TableName) -> bool {
     TABLE_FUNCTIONS.iter().any(|function| name.is(function))
 }
 
+/// What a text with a join that merges columns says.
+struct Merging {
+    /// Each name in it.
+    names: BTreeSet<TableName>,
+    /// Which columns a NATURAL join merges, the text does not say.
+    natural: bool,
+}
+
 /// Checks the text. SQLite sends no READ for the merged column of a join with USING
-/// or NATURAL, so for such a statement this returns each name in it.
-fn preflight(
-    sql: &str,
-    capture: &capture::Access,
-) -> rusqlite::Result<Option<BTreeSet<TableName>>> {
+/// or NATURAL, so for such a statement this returns what it says.
+fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<Merging>> {
     if capture.contains_tag(sql) {
         return Err(function_error("reserved SQL capture name"));
     }
-    let mut joins = false;
+    let (mut using, mut natural) = (false, false);
     lex(sql, |lexeme| {
         match lexeme {
             // A numbered question mark can alias a named parameter without changing its SQLite name.
             Lexeme::Numbered => return Err(function_error(PARAMETER_FORM)),
             Lexeme::Word(word) => {
-                joins |= word.eq_ignore_ascii_case("using") || word.eq_ignore_ascii_case("natural");
+                using |= word.eq_ignore_ascii_case("using");
+                natural |= word.eq_ignore_ascii_case("natural");
             }
             // SQLite reports a CTE name in the same authorizer field as a trigger name.
             Lexeme::Quoted { body, quote, .. } => {
@@ -815,14 +821,15 @@ fn preflight(
         }
         Ok(())
     })?;
-    if !joins {
+    if !using && !natural {
         return Ok(None);
     }
     #[cfg(test)]
     if NAME_GUARD_OFF.get() {
         return Ok(None);
     }
-    names(sql).map(Some)
+    let names = names(sql)?;
+    Ok(Some(Merging { names, natural }))
 }
 
 /// Each name in the text.
@@ -1309,14 +1316,23 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     }
 
     /// What a watch query reads. It prepares the statement and does not run it.
-    /// `None`: SQLite does not report each column, as in a join with USING or NATURAL.
+    /// `None`: SQLite does not report each column, as in a NATURAL join. A plan of
+    /// a join with USING must have the columns that it names, so for such a
+    /// statement each table that it opens counts, also without a column.
     pub(in crate::storage) fn reads(
         &self,
         statement: &Statement,
     ) -> Result<Option<Reads>, QueryError> {
         input(statement).map_err(QueryError::Statement)?;
-        let joined = preflight(&statement.sql, &self.policy.capture)
-            .and_then(|names| names.map(|names| self.policy.joined(names)).transpose())
+        let merging = preflight(&statement.sql, &self.policy.capture)
+            .and_then(|merging| {
+                merging
+                    .map(|merging| {
+                        self.policy.joined(merging.names)?;
+                        Ok(merging.natural)
+                    })
+                    .transpose()
+            })
             .map_err(QueryError::Statement)?;
         let reads = Arc::default();
         let refused = Arc::<OnceLock<String>>::default();
@@ -1341,9 +1357,15 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         let opened = opened
             .map_err(|error| explained(error, &statement.sql, &refused))
             .map_err(QueryError::Statement)?;
-        let reads = recorded(reads)?;
-        // A join with USING reads columns, and a program can open tables, without a READ.
-        let complete = joined.is_none() && opened.iter().all(|table| reads.contains_key(table));
+        let mut reads = recorded(reads)?;
+        if merging == Some(false) {
+            for table in &opened {
+                reads.entry(table.clone()).or_default();
+            }
+        }
+        // A NATURAL join reads columns, and a program can open tables, without a READ.
+        let complete =
+            merging != Some(true) && opened.iter().all(|table| reads.contains_key(table));
         Ok(complete.then_some(reads))
     }
 
@@ -1418,7 +1440,11 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             running(cancel).map_err(QueryError::Statement)?;
             input(statement).map_err(QueryError::Statement)?;
             preflight(&statement.sql, &self.policy.capture)
-                .and_then(|names| names.map(|names| self.policy.joined(names)).transpose())
+                .and_then(|merging| {
+                    merging
+                        .map(|merging| self.policy.joined(merging.names))
+                        .transpose()
+                })
                 .map_err(QueryError::Statement)?;
             let refused = Arc::<OnceLock<String>>::default();
             let guard = authorize(
@@ -1493,7 +1519,9 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         sink: Option<RowSink<'_>>,
     ) -> Result<QueryResult, QueryError> {
         let joined = preflight(&statement.sql, &self.policy.capture)
-            .and_then(|names| names.map_or(Ok(Vec::new()), |names| self.policy.joined(names)))
+            .and_then(|merging| {
+                merging.map_or(Ok(Vec::new()), |merging| self.policy.joined(merging.names))
+            })
             .map_err(QueryError::Statement)?;
         let sources = Arc::default();
         let refused = Arc::<OnceLock<String>>::default();

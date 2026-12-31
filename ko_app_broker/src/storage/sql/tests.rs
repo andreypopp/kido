@@ -2563,18 +2563,19 @@ fn each_table_that_a_program_opens_is_a_source_or_refuses_the_statement() {
                 execute(tx, &statement(quoted, vec![]), mode)?;
             }
             let context = QueryContext::new(tx)?;
-            for sql in [
+            // USING names its columns, so the table counts without one. NATURAL does not.
+            let using = statement(
                 r#"SELECT count(*) FROM "sales.item" AS a JOIN "sales.item" AS b USING (id)"#,
+                vec![],
+            );
+            let reads = context.reads(&using).map_err(QueryError::into_sql)?;
+            assert!(reads.is_some_and(|reads| reads.contains_key(&TableName::from("sales.item"))));
+            let natural = statement(
                 r#"SELECT * FROM "sales.item" NATURAL JOIN "crm.item""#,
-            ] {
-                let query = statement(sql, vec![]);
-                assert!(
-                    context
-                        .reads(&query)
-                        .map_err(QueryError::into_sql)?
-                        .is_none()
-                );
-            }
+                vec![],
+            );
+            let reads = context.reads(&natural).map_err(QueryError::into_sql)?;
+            assert!(reads.is_none());
             Ok(())
         })
         .unwrap();
@@ -3852,6 +3853,7 @@ fn watches_in_any_spelling_follow_a_write_of_another_service() {
         r#"SELECT lower(title) AS t FROM "SALES.todo" ORDER BY t"#,
         r#"SELECT count(*) AS c FROM "SALES.TODO""#,
         r#"SELECT title FROM "sales.NOTE" JOIN "SALES.TODO" USING (title)"#,
+        r#"SELECT title FROM "sales.NOTE" NATURAL JOIN (SELECT title FROM "SALES.TODO")"#,
     ] {
         let query = statement(sql, vec![]);
         let (outcome, sources) = db

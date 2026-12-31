@@ -197,10 +197,11 @@ The compiler accepts a subset of SQL:
   trailing semicolon. An alias can come with or without `AS`.
 - Use a single `SELECT`. Its sources can be tables, queries in
   parentheses and the members of a `WITH` list. Expressions can hold
-  queries. See [Nested queries](#nested-queries). The sources come together with a comma, `JOIN`,
-  `INNER JOIN`, `CROSS JOIN`, or `LEFT`, `RIGHT` or `FULL JOIN`, also
-  with `OUTER`. `ON` can be any expression or absent. Give the inputs
-  different names. A self-join needs aliases. See [Joins](#joins).
+  queries. See [Nested queries](#nested-queries). The sources come
+  together with a comma, `JOIN`, `INNER JOIN`, `CROSS JOIN`, or `LEFT`,
+  `RIGHT` or `FULL JOIN`, also with `OUTER`. `ON` can be any expression
+  or absent, or `USING` names the columns. Give the inputs different
+  names. A self-join needs aliases. See [Joins](#joins).
 - Select `*`, `alias.*` and expressions. Expand `*` in source order.
   Within each source, use the order of the columns in the verified
   SQLite table. The name of an output without an alias is its text.
@@ -297,10 +298,29 @@ compares all their pairs.
 | `ON` of a `LEFT JOIN` | In the join. A term that reads only the joined source runs on its rows before the join. |
 | Each `ON` in a query with a `RIGHT` or `FULL JOIN` | In its own join, and `WHERE` runs after all joins |
 
-`USING`, `NATURAL` and joins in parentheses use SQLite. SQLite does not
-report the columns that `USING` and `NATURAL` read, so the check that a
-plan reads all of them cannot see these. An output alias or an aggregate
-in `ON`, and an outer join whose `ON` reads a later table, use SQLite too.
+`USING (k)` is an equality of the joined table and of the leftmost table
+that has `k`. The unqualified name then means one column:
+
+| Join | The value of `k` |
+| --- | --- |
+| Inner, `LEFT` | The leftmost column |
+| `RIGHT` | The column of the joined table |
+| `FULL` | The one that is not `NULL`, with the affinity of the columns, but shown as a number for a boolean |
+
+SQLite does not report that it reads the columns of `USING`. The plan must
+have them for both tables, and each table that SQLite opens must be in the
+plan (`storage/sql/query.rs`, `reads`). `NATURAL` names no columns, so this
+check is not possible for it.
+
+These joins use SQLite: `NATURAL`, joins in parentheses, an output alias or
+an aggregate in `ON`, an outer join whose `ON` reads a later table, and
+these forms of `USING`:
+
+- two columns of different kinds
+- a name that three or more tables have, in a query with a `RIGHT` or
+  `FULL JOIN`
+- with a `FULL JOIN`, `*`, and in a query with groups the merged name in an
+  expression, or a column of one table beside the merged group key
 
 A seed reads the joined sources of each `LEFT JOIN` first. Padded rows
 that no snapshot has then do not reach the expressions.

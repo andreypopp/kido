@@ -2488,7 +2488,7 @@ mod tests {
 
         let private = "SELECT hex(digest) AS id FROM (SELECT 'n' AS digest)
             FULL JOIN koapp_services USING (digest)";
-        let allowed = r#"SELECT count(*) AS n FROM "example.item" JOIN "other.item" USING (id)"#;
+        let allowed = r#"SELECT count(*) AS n FROM "example.item" NATURAL JOIN "other.item""#;
         let private_writes = [
             r#"INSERT INTO "example.item" (id) SELECT 'item_00000000000000000009'
                FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)

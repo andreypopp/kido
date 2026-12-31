@@ -110,7 +110,7 @@ pub(super) static STATEMENTS: [Written; 17] = [
         "a0.id, a1.id AS j",
         "\"s0.t\" AS a0 JOIN \"s1.t\" AS a1 USING (id)",
         &[ID, ID1],
-        Never("USING"),
+        J,
     ),
     of(
         "a0.id, a1.id AS j",

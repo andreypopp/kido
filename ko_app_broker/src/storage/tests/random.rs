@@ -40,6 +40,7 @@ mod query;
 mod reader;
 mod reduce;
 mod sums;
+mod using;
 mod watched;
 mod written;
 
@@ -60,6 +61,7 @@ const OTHER: u64 = 3;
 const EXPRESSIONS: u64 = 1 << 34;
 const WRITTEN: u64 = 1 << 35;
 const NESTED: u64 = 1 << 36;
+const USING: u64 = 1 << 37;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,7 +201,10 @@ fn columns_of(sql: &str) -> Vec<usize> {
 }
 
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
-    let query = if seed >= NESTED {
+    let query = if seed >= USING {
+        rng.1 = IDS;
+        Watched::Using(Box::new(using::generate(rng)))
+    } else if seed >= NESTED {
         // Few rows, for subqueries of each row.
         rng.1 = IDS;
         Watched::Nested(Box::new(nested::generate(rng)))
@@ -220,6 +225,10 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     let mut setup = model.seed(rng);
     // Tables that are empty at the start.
     if rng.chance(12) {
+        (model, setup) = (Model::default(), Vec::new());
+    }
+    // The first comparison drops a plan that is wrong, so it must see no row.
+    if matches!(query, Watched::Using(_)) && rng.chance(30) {
         (model, setup) = (Model::default(), Vec::new());
     }
     // No row, and so no padded row, before the commits.
@@ -1106,6 +1115,7 @@ fn check(
                 }
                 let kinds: BTreeSet<String> = match &case.query {
                     Watched::Nested(query) => query.forms(),
+                    Watched::Using(query) => query.forms(),
                     Watched::Expr(query) if query.joins.is_empty() => ["none".to_owned()].into(),
                     Watched::Expr(query) => query
                         .joins

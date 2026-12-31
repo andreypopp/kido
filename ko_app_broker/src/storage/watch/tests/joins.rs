@@ -506,3 +506,77 @@ fn release_open_children() {
         update("order", &format!("status = '{status}'"), 0)
     });
 }
+
+/// `a(x, k)` and `b(k, y)` have the integer `qty` as `k`, with NULL keys.
+const QTY: &str = "WITH a AS (SELECT id x, qty k FROM item), b AS (SELECT qty k, id y FROM item
+    WHERE done), d AS (SELECT qty k, parent z FROM item)";
+
+#[test]
+fn joins_with_using() {
+    let texts: Vec<_> = [
+        "SELECT * FROM a JOIN b USING (k) ORDER BY x, y",
+        "SELECT * FROM a LEFT JOIN b USING (k) ORDER BY x, y",
+        "SELECT * FROM a RIGHT JOIN b USING (k) ORDER BY x, y",
+        "SELECT x, k, a.k ak, b.k bk, y FROM a RIGHT JOIN b USING (k) WHERE k > 1 ORDER BY k, x, y",
+        "SELECT x, k, a.k ak, b.k bk, y FROM a FULL JOIN b USING (k) ORDER BY k, x, y",
+        // The name has the affinity of the column, also over a FULL JOIN.
+        "SELECT x, k, y FROM a FULL JOIN b USING (k) WHERE k = '2' ORDER BY x, y",
+        "SELECT x, y FROM a FULL JOIN b USING (k) WHERE k + 1 > 3 OR k IS NULL ORDER BY x, y",
+        "SELECT k, count(*) n, count(x) m FROM a FULL JOIN b USING (k) GROUP BY k ORDER BY k",
+        "SELECT k, count(*) n FROM a LEFT JOIN b USING (k) GROUP BY k ORDER BY k",
+        "SELECT x, k, y FROM a JOIN b USING (k) WHERE k > 1 ORDER BY k, x, y",
+        // Three tables.
+        "SELECT x, y, z FROM a JOIN b USING (k) LEFT JOIN d USING (k) ORDER BY x, y, z",
+        // The leftmost table that has the name, also if a table before the join
+        // is not merged on it.
+        "SELECT x, y, z FROM a JOIN b ON a.x = b.y JOIN d USING (k) ORDER BY x, y, z",
+    ]
+    .iter()
+    .map(|text| format!("{QTY} {text}"))
+    .chain(
+        [
+            "SELECT a.name, b.name other FROM customer a JOIN customer b USING (id) ORDER BY a.name",
+            "SELECT id, c.name, o.status FROM customer c LEFT JOIN orders o USING (id) ORDER BY id",
+            "SELECT i.id i_id, done, j.qty FROM item i FULL JOIN item j USING (id, done)
+             ORDER BY i.id, j.id",
+            "SELECT x.id i_id, done, y.id j_id FROM item x RIGHT JOIN item y USING (done)
+             ORDER BY x.id, y.id",
+        ]
+        .map(str::to_owned),
+    )
+    .collect();
+    check(
+        &texts.iter().map(String::as_str).collect::<Vec<_>>(),
+        WatchPlan::Incremental,
+    );
+    // A boolean of both sides of a FULL JOIN is a number.
+    check(
+        &[
+            "SELECT x.id i_id, done, y.id j_id FROM item x FULL JOIN item y USING (done)
+           ORDER BY x.id, y.id",
+        ],
+        WatchPlan::Incremental,
+    );
+}
+
+#[test]
+fn joins_with_using_that_sqlite_keeps() {
+    let texts: Vec<_> = [
+        // HAVING takes the merged name, not the alias.
+        "SELECT count(*) AS k FROM a FULL JOIN b USING (k) GROUP BY k HAVING k > 1 ORDER BY 1",
+        "SELECT a.x, count(*) AS k FROM a FULL JOIN b USING (k) GROUP BY a.x HAVING k > 1
+         ORDER BY a.x",
+        "SELECT * FROM a FULL JOIN b USING (k) ORDER BY x, y",
+        // A name in three tables beside a RIGHT JOIN.
+        "SELECT x, y, z FROM a JOIN b USING (k) RIGHT JOIN d USING (k) ORDER BY x, y, z",
+        // The name does not decide the column of one side.
+        "SELECT k, a.k ak, count(*) FROM a FULL JOIN b USING (k) GROUP BY k ORDER BY k",
+    ]
+    .iter()
+    .map(|text| format!("{QTY} {text}"))
+    .collect();
+    check(
+        &texts.iter().map(String::as_str).collect::<Vec<_>>(),
+        WatchPlan::Sqlite,
+    );
+}
