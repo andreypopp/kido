@@ -15,14 +15,11 @@ function fixture() {
   let next = 1;
   let onPause = () => {};
   let holding: Promise<void> | undefined;
-  let onGrace: () => void | Promise<void> = () => {};
-  const held = new Map<string, Promise<void>>();
   let time = 0;
   const launcher = appLauncher({
     async panes() { calls.push("panes"); return structuredClone(panes); },
     async place(pane, over) {
       calls.push(`place ${pane} ${over ?? "-"}`);
-      await held.get(`place ${pane}`);
       if (fails.has("place")) return false;
       Object.assign(panes.find(row => row.pane === pane)!, { beside: true, state: "live" });
       if (over) panes.find(row => row.pane === over)!.beside = false;
@@ -43,22 +40,14 @@ function fixture() {
       panes.push(facts(pane, { beside: false, serving: false, state: "starting" }));
       return pane;
     },
-  }, {
-    async pause(_, ms) {
-      if (ms === 500) return onGrace();
-      time += 100;
-      onPause();
-    },
-    now: () => time,
-  });
+  }, { async pause() { time += 100; onPause(); }, now: () => time });
   const serve = (pane: string) => Object.assign(panes.find(row => row.pane === pane)!, { serving: true, state: "live" });
   const hold = () => {
     const gate = Promise.withResolvers<void>();
     holding = gate.promise;
     return gate.resolve;
   };
-  return { launcher, panes, calls, fails, serve, hold, held, during(run: () => void) { onPause = run; },
-    grace(run: () => void | Promise<void>) { onGrace = run; } };
+  return { launcher, panes, calls, fails, serve, hold, during(run: () => void) { onPause = run; } };
 }
 
 async function withNotes() {
@@ -91,7 +80,7 @@ test("another app takes the place when it serves, and the old one closes", async
   during(() => serve("pane_2"));
   assert.deepEqual(await launcher.open("b", "beside", signal), { pane: "pane_2" });
   await setImmediate();
-  assert.deepEqual(calls, ["panes", "open b", "panes", "panes", "place pane_2 pane_1", "panes", "close pane_1"]);
+  assert.deepEqual(calls, ["panes", "open b", "panes", "panes", "place pane_2 pane_1", "close pane_1"]);
   assert.deepEqual(await launcher.state(signal), { open: "b" });
 });
 
@@ -225,61 +214,6 @@ test("a layout edit which is done but answered with an error counts as done", as
   during(() => serve("pane_2"));
   assert.deepEqual(await launcher.open("b", "beside", signal), { pane: "pane_2" });
   await setImmediate();
-  assert.deepEqual(calls.slice(-4), ["place pane_2 pane_1", "panes", "panes", "close pane_1"]);
+  assert.deepEqual(calls.slice(-3), ["place pane_2 pane_1", "panes", "close pane_1"]);
   assert.deepEqual(await launcher.state(signal), { open: "b" });
-});
-
-test("a new app which goes away soon after it took the place gives it back", async () => {
-  const { launcher, panes, calls, serve, during, grace } = await withNotes();
-  during(() => serve("pane_2"));
-  grace(() => { panes.splice(1); });
-  assert.deepEqual(await launcher.open("b", "beside", signal), { pane: "pane_2" });
-  await setImmediate();
-  assert.equal(panes[0]!.beside, true);
-  assert.equal(calls.includes("close pane_1"), false);
-  assert.deepEqual(await launcher.state(signal), { open: "a", kept: { id: "b", reason: "Todo did not start." } });
-});
-
-test("a later launch in the grace time closes the first old app", async () => {
-  const { launcher, panes, calls, serve, during, grace } = await withNotes();
-  const gate = Promise.withResolvers<void>();
-  grace(() => gate.promise);
-  during(() => serve("pane_2"));
-  await launcher.open("b", "beside", signal);
-  during(() => serve("pane_3"));
-  await launcher.open("c", "beside", signal);
-  gate.resolve();
-  await setImmediate();
-  assert.deepEqual(panes.map(row => row.pane), ["pane_3"]);
-  assert.equal(calls.includes("place pane_1 -"), false);
-  assert.deepEqual(await launcher.state(signal), { open: "c" });
-});
-
-test("a launch waits while the old app goes back to its place", async () => {
-  const { launcher, panes, serve, during, grace, held } = await withNotes();
-  const gate = Promise.withResolvers<void>();
-  during(() => serve("pane_2"));
-  grace(() => { panes.splice(1); });
-  held.set("place pane_1", gate.promise);
-  await launcher.open("b", "beside", signal);
-  await setImmediate();
-  const again = launcher.open("a", "beside", signal);
-  gate.resolve();
-  assert.deepEqual(await again, { pane: "pane_1" });
-  assert.deepEqual(await launcher.state(signal), { open: "a" });
-});
-
-test("a new app which stops serving and goes away later gives the place back", async () => {
-  const { launcher, panes, calls, serve, during, grace } = await withNotes();
-  let waits = 0;
-  during(() => serve("pane_2"));
-  grace(() => {
-    panes[1]!.serving = false;
-    during(() => { if (++waits === 3) panes.splice(1); });
-  });
-  assert.deepEqual(await launcher.open("b", "beside", signal), { pane: "pane_2" });
-  await setImmediate();
-  assert.equal(panes[0]!.beside, true);
-  assert.equal(calls.includes("close pane_1"), false);
-  assert.deepEqual(await launcher.state(signal), { open: "a", kept: { id: "b", reason: "Todo did not start." } });
 });

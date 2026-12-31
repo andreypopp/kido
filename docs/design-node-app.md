@@ -1394,11 +1394,8 @@ says so. An app whose first build fails does serve: its page shows the
 error ("Watch"). It takes the place, and the next good edit starts it
 there.
 
-An app serves its page before its `onInit` runs, so it can still fail
-after it took the place. The old app thus closes only 500 ms after the
-exchange, and only while the new one serves; the user waits for none of
-this. If the new app ends, the old one comes back and the page shows
-the reason.
+An app serves its page before its `onInit` runs. An app whose `onInit`
+fails can thus take the place first, and then the old app is closed too.
 
 The dashboard does not end an app that can ask its user something. A
 root record with `closeable` means that the program takes its own

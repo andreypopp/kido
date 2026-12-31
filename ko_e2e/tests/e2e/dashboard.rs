@@ -3068,7 +3068,6 @@ fn dashboard_launch_in_place() {
         "await ctx.view.status({ state: 'idle', closeable: true });",
     );
     server_app(&apps, "broken", "");
-    server_app(&apps, "noinit", "throw new Error('no init');");
     let broken = apps.join("broken/start.ts");
     let source = fs::read_to_string(&broken).unwrap();
     fs::write(&broken, source + "throw new Error('no start');\n").unwrap();
@@ -3097,21 +3096,6 @@ fn dashboard_launch_in_place() {
     );
     poll("the failed app is gone", || tiled(s).len() == 1);
     assert_eq!(names(&tiled(s)), [[owner, &b]]);
-
-    // Its server part fails after it serves, so the answer can be either one.
-    let rows = s.rows().len();
-    dashboard.open("noinit", "beside");
-    poll_detailed(
-        "the old app is back",
-        (Duration::from_secs(20), Duration::from_millis(20)),
-        || {
-            let windows = tiled(s);
-            (s.rows().len() == rows && names(&windows) == [[owner, b.as_str()]])
-                .then_some(())
-                .ok_or_else(|| format!(": old {b}, windows {windows:?}, rows {:?}", s.rows()))
-        },
-    );
-    assert_eq!(size_of(&tiled(s), &b), place);
 
     s.delete(&format!("/panes/{b}")).ok();
     let right = s
