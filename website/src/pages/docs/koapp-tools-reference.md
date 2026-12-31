@@ -80,7 +80,7 @@ The type of the second argument of `run`.
 interface CallContext {
   readonly caller: { readonly id: string; readonly name: string };
   readonly signal: AbortSignal;
-  execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options): Promise<SqlResult<R>>;
+  execute<R = SqlRow>(sql: string, params?: readonly SqlValue[], options?: Options): Promise<SqlResult<R>>;
   transact<T>(work: (tx: Transaction) => Promise<T>, options?: TransactOptions): Promise<T>;
   client<S>(name: NameOf<S>): ClientOf<S>;
   call(name: string, args: JsonObject, options?: Options): Promise<Json>;
@@ -164,7 +164,7 @@ const id = newId("Todo");   // "todo_01jgc3k9x2v7m4q8t5wz"
 ### `execute`
 
 ```ts
-execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options): Promise<SqlResult<R>>
+execute<R = SqlRow>(sql: string, params?: readonly SqlValue[], options?: Options): Promise<SqlResult<R>>
 ```
 
 Runs one SQL statement and saves its change. See [`execute`](../koapp-sql/#execute).
@@ -184,7 +184,7 @@ Runs a list of statements as one unit: all are saved, or none. Returns one resul
 ### `watch`
 
 ```ts
-watch<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options): SqlWatch<R>
+watch<R = SqlRow>(sql: string, params?: readonly SqlValue[], options?: Options): SqlWatch<R>
 ```
 
 Starts a live query. It returns at once; the query starts when you read the first value. See [Live queries](../koapp-sql/#live-queries).
@@ -216,7 +216,7 @@ The type of `tx`. It stops working when `work` returns.
 ```ts
 interface Transaction {
   readonly signal: AbortSignal;
-  execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options): Promise<SqlResult<R>>;
+  execute<R = SqlRow>(sql: string, params?: readonly SqlValue[], options?: Options): Promise<SqlResult<R>>;
   client<S>(name: NameOf<S>): ClientOf<S>;
   call(name: string, args: JsonObject, options?: Options): Promise<Json>;
 }
@@ -274,20 +274,21 @@ type Index = { unique: boolean; on: { field: string; desc: boolean }[]; where?: 
 
 `schema` is the JSON Schema of a row. `indexes` has the entries of both lists of the table, `indexes` and `unique`.
 
-### `SqlScalar`, `SqlRow`, `SqlResult`, `SqlStatement`
+### `SqlScalar`, `SqlValue`, `SqlRow`, `SqlResult`, `SqlStatement`
 
 ```ts
 type SqlScalar = null | boolean | string | number;
-type SqlRow = Readonly<Record<string, SqlScalar>>;
+type SqlValue = SqlScalar | readonly SqlValue[] | { readonly [key: string]: SqlValue | undefined };
+type SqlRow = Readonly<Record<string, SqlValue>>;
 type SqlResult<R = SqlRow> = {
   readonly columns: readonly string[];
   readonly rows: readonly R[];
   readonly rowCount: number;
 };
-type SqlStatement = { readonly sql: string; readonly params?: readonly SqlScalar[] };
+type SqlStatement = { readonly sql: string; readonly params?: readonly SqlValue[] };
 ```
 
-A `SqlScalar` is a value of a parameter or of a column. A number parameter must be finite. An integer in a result that a JavaScript number cannot hold exactly throws a `RangeError`.
+A `SqlValue` is a value of a parameter or of a column: a simple value (`SqlScalar`), or a list or a plain object for a [list or object field](../koapp-sql/#lists-and-objects). A list or an object in a result cannot be changed. A number parameter must be finite. An integer in a result that a JavaScript number cannot hold exactly throws a `RangeError`.
 
 ### `SqlWatch`
 

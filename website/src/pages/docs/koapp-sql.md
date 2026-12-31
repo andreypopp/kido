@@ -28,7 +28,7 @@ console.log(rowCount, rows.map(row => row.number));
 - `rows`: the rows that the statement returns, each one an object with a key for each column. A statement without result columns gives an empty array.
 - `rowCount`: for a `SELECT`, or a statement with `RETURNING`, the number of rows that it returns. For each other statement, the number of rows that it changed.
 
-A value in a row is a string, a number, a boolean or `null`. A `bool()` field comes back as `true` or `false`.
+A value in a row is a string, a number, a boolean or `null`, or a list or an object for a [field of that kind](#lists-and-objects). A `bool()` field comes back as `true` or `false`.
 
 The type argument, `execute<Invoice>`, tells TypeScript the form of a row. koapp does not check it. Keep it equal to the columns of the statement.
 
@@ -64,7 +64,7 @@ await execute(
 
 - `$1` is the first value of the array. You can use a number more than one time in a statement.
 - You can write `?` for each value in place of the numbers. Then the values are taken in order. Do not use both forms in one statement.
-- A value is a string, a finite number, a boolean or `null`. `undefined` is not a value: write `value ?? null`.
+- A value is a string, a finite number, a boolean or `null`. For a [list or object field](#lists-and-objects), it is a list or a plain object. `undefined` is not a value: write `value ?? null`.
 - The number of values must agree with the statement.
 
 Do not build a statement from the text of a user with `+` or `${}`. A parameter cannot change the meaning of the statement; pasted text can.
@@ -116,6 +116,107 @@ A statement that is not allowed fails with the kind `refused`, and the message n
 | Size of a result | 8 MiB |
 
 The result of a live query has the same limits. A result above the limit is an error; it is not cut. Thus put a `LIMIT` on each query whose table can grow, and read more rows with a second query that starts after the last row.
+
+## Lists and objects
+
+A field of a table can hold a [list or an object](../koapp-tables/#lists-and-objects). The examples use the table `"contacts.Person"` of that page, with the fields `tags` (a list of strings) and `address` (an object with `city` and `zip`, or `null`).
+
+### Write and read
+
+Pass a list or an object as a parameter, and you get a list or an object back in the row:
+
+```ts
+// .koapp/apps/people.ts
+import { execute } from "ko:app/data";
+
+type Person = { id: string; name: string; tags: string[]; address: { city: string; zip: string } | null };
+
+await execute(
+  `INSERT INTO "contacts.Person" (name, tags, address) VALUES ($1, $2, $3)`,
+  ["Ana", ["family", "bern"], { city: "Bern", zip: "3000" }],
+);
+const { rows } = await execute<Person>(
+  `SELECT id, name, tags, address FROM "contacts.Person" WHERE address ->> 'city' = $1 ORDER BY name, id`,
+  ["Bern"],
+);
+console.log(rows[0]?.tags[0], rows[0]?.address?.zip);
+```
+
+- To change a list or an object, write the complete new value: `UPDATE "contacts.Person" SET tags = $1 WHERE id = $2`.
+- A value in a row cannot be changed in place. Copy it first: `[...row.tags, "new"]`.
+- `null` as a parameter is SQL `NULL`: the field is empty.
+- In TypeScript, a parameter must be a list or a plain object of JSON values. A value whose type is an `interface` is refused by the type check; declare it with `type`, or with `Static<typeof schema>`.
+
+### Use a part of the value
+
+The operator `->>` reads one part of an object or a list as an SQL value. `json_extract` does the same with a path:
+
+```sql
+address ->> 'city'                  -- the key city of the object
+tags ->> 0                          -- the first item of the list
+json_extract(address, '$.city')     -- the same as the first line
+json_array_length(tags)             -- the number of items
+```
+
+You can use such a part in `WHERE`, `GROUP BY` and `ORDER BY`, as you use a field:
+
+```sql
+SELECT address ->> 'city' AS city, count(*) AS n
+FROM "contacts.Person"
+WHERE address IS NOT NULL
+GROUP BY address ->> 'city'
+ORDER BY city
+```
+
+To find the rows whose list has one item, use `json_each`, which gives one row for each item of a list:
+
+```sql
+SELECT p.id, p.name
+FROM "contacts.Person" p
+WHERE EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = $1)
+ORDER BY p.name, p.id
+```
+
+Such a search reads all rows of the table, because no index covers the items of a list. For a table with many rows, see [When a second table is better](../koapp-tables/#when-a-second-table-is-better).
+
+### Which results are lists and objects
+
+The table keeps a list or an object as JSON text. You get a list or an object when a result column is the field itself: selected directly, with `AS`, through a join, a subquery or `WITH`, or from `RETURNING`.
+
+Each other expression gives text or a simple value:
+
+| You select | You get |
+| --- | --- |
+| `tags`, `p.tags AS labels` | A list |
+| `address ->> 'city'` | A simple value: here a string |
+| `address -> 'lines'`, `json(address)` | JSON text, such as `'["a","b"]'` |
+| `coalesce(tags, '[]')`, `max(tags)` | JSON text |
+| `json_object('a', address)` | JSON text in which `address` is a string. Write `json_object('a', json(address))` to put the object in. |
+
+Read JSON text with `JSON.parse`. Do not mix such a field with other text in one column of a `UNION`: the result can then fail with an error after the statement ran.
+
+### Compare complete values
+
+SQL compares, sorts and groups a list or an object as its stored text. `ko:app/data` always writes the same text for the same value: without spaces, and with the keys of each object in order. Thus these work for values that you wrote as parameters:
+
+```sql
+SELECT id FROM "contacts.Person" WHERE address = $1     -- $1 is { zip: "3000", city: "Bern" }
+SELECT DISTINCT address FROM "contacts.Person"
+```
+
+They do not find a value that has another text for the same content. That is the case for a value that SQL made, for example with `json_set`, or that you wrote as a string. To compare safely, compare the parts: `address ->> 'city' = $1 AND address ->> 'zip' = $2`.
+
+### A string in such a field
+
+If you write a string to a list or object field, the dashboard takes it as JSON text. It must be strict JSON of the right kind and fit the schema; else the statement fails with the kind `conflict`:
+
+```sql
+UPDATE "contacts.Person" SET tags = '["family"]' WHERE id = $1          -- correct
+UPDATE "contacts.Person" SET tags = json_insert(tags, '$[#]', $2) WHERE id = $1   -- correct: adds one item
+UPDATE "contacts.Person" SET tags = 'family' WHERE id = $1              -- fails: not a list
+```
+
+The same check applies to the result of an SQL function such as `json_insert` or `json_set`. The field keeps the text as it was written.
 
 ## Dates and times
 
@@ -232,14 +333,14 @@ for await (const rows of events) console.log(rows.length);
 
 ## What makes a live query fast
 
-After a commit, the dashboard updates most live queries from the rows that the commit changed. It does not read the tables again. This applies to joins, `GROUP BY` and aggregates, expressions and functions, subqueries, `WITH`, `EXISTS`, `IN`, `UNION` and window functions such as `row_number()`.
+After a commit, the dashboard updates most live queries from the rows that the commit changed. It does not read the tables again. This applies to joins, `GROUP BY` and aggregates, expressions and functions, a part of an object such as `address ->> 'city'`, subqueries, `WITH`, `EXISTS`, `IN`, `UNION` and window functions such as `row_number()`.
 
 Some forms are different. After each commit that changes one of its tables, the dashboard runs such a query again as a whole and compares the result. The result is correct, and you get a value only when it changed, but each change costs one full run of the query. The common ones are:
 
 - `WITH RECURSIVE`;
 - a window with a frame, such as `ROWS BETWEEN ...`;
 - `group_concat`, `json_group_array` and `json_group_object`;
-- `json_each` and `json_tree`;
+- `json_each` and `json_tree`, for example a search for one item of a list;
 - the time of now and `random()`;
 - `LIMIT` in a subquery in `FROM`;
 - `NATURAL JOIN`. Write `JOIN ... USING (...)` or `JOIN ... ON` in its place.

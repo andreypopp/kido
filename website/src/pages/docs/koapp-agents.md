@@ -43,6 +43,7 @@ They are the same operations that a page has in `ko:app/data`: `search`, `descri
 
 Some points are special for an agent:
 
+- A parameter of `data_query` can be a list or an object, for a [field of that kind](../koapp-tables/#lists-and-objects). The agent gets such a field back as a list or an object, also in the lines of `koapp watch`.
 - `data_query` shows the agent 2,000 rows and 50 KB at most, and tells it how many rows it left out.
 - If a tool of a service fails, the agent gets the message of the tool, and a warning that the tool can have saved changes before that.
 - koa does not repeat a call or a query. After a lost connection during a write, ask the agent to check the result before it writes again.

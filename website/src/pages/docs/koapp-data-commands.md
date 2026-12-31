@@ -98,6 +98,13 @@ $ koapp query 'SELECT id, title FROM "todo.Todo" WHERE done = $1 AND title = $2'
 {"id":"todo_06hcpjk1xgn7xnje0s8f","title":"Buy milk"}
 ```
 
+A field that holds a list or an object prints as a list or an object, inside the row:
+
+```sh
+$ koapp query 'SELECT name, tags, address FROM "contacts.Person"'
+{"name":"Ana","tags":["family","bern"],"address":{"city":"Bern","zip":"3000"}}
+```
+
 Put the statement in single quotes: it has double quotes around the table name, and `$1` must not reach the shell as a variable.
 
 ### Parameters are JSON
@@ -110,12 +117,13 @@ Each parameter after the statement is one JSON value. Thus the command can tell 
 | A boolean | `true` or `false` |
 | No value | `null` |
 | A text | `'"ana"'`: JSON quotes inside shell quotes |
+| A list or an object, for a [field of that kind](../koapp-sql/#lists-and-objects) | `'["family","bern"]'` or `'{"city":"Bern","zip":"3000"}'` |
 
 A bare word is an error, with the status 124:
 
 ```sh
 $ koapp query 'SELECT id FROM "todo.Todo" WHERE title = $1' ana
-koapp: The parameter ana is not a JSON string, safe number, boolean or null. Write text with JSON quotes inside shell quotes: '"ana"'.
+koapp: The parameter ana is not a JSON value with safe numbers. Write text with JSON quotes inside shell quotes: '"ana"'.
 ```
 
 In a script, let `jq` make the JSON text from a shell variable:
@@ -179,6 +187,7 @@ Some rules:
 
 - **Select the `id`.** If each row of the result has an `id`, the command follows a row by it, and an update is one `changed` line. Without an `id`, an update is a `removed` line and an `added` line, as in a query with `GROUP BY`.
 - Rows that only change their place in the order are no change.
+- The command compares a list or an object by its content. A write that only changes the order of the keys or the spaces of the stored text is no change.
 - The command keeps the complete result in memory and compares it at each change. Give it a query with a small result.
 - In a terminal, the command prints `watching, N rows` when it starts, as a message.
 - When the dashboard stops, the command prints `The connection to the dashboard is lost.` and ends with the status 1. It does not connect again. Start it again with `--initial` to see also what changed in between.

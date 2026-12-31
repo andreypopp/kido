@@ -56,7 +56,7 @@ A table name and a field name start with a letter or `_` and have only letters, 
 
 ## Field types
 
-The schema of a table is one `obj({ ... })`. Each key is a field, and each field holds one simple value:
+The schema of a table is one `obj({ ... })`. Each key is a field. A field holds one simple value, or a [list or an object](#lists-and-objects):
 
 | Schema | The field holds | Rules that you can add |
 | --- | --- | --- |
@@ -77,10 +77,95 @@ Some limits of the types:
 - An integer must be between -9007199254740991 and 9007199254740991, the integers that a JavaScript number holds exactly.
 - A number must be finite: no `NaN` and no `Infinity`.
 - `pattern` takes only `"\\S"`, which means "has a character that is not a space". Other regular expressions are not available in a table. They work in the `input` and `output` of a tool.
-- A field cannot hold an array or an object. Put a list in a second table with a reference to the first one.
-- A JSON column is not available.
 
 Each schema function also takes `title` and `description`. They are for people and agents and they are the only parts of a table that you can change later.
+
+## Lists and objects
+
+A field can also hold a list or an object, with `arr()` and `obj()`:
+
+```ts
+// .koapp/services/contacts.ts
+import { arr, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
+
+const person = obj({
+  id: id("Person"),
+  name: str({ minLength: 1 }),
+  tags: arr(str({ minLength: 1 }), { maxItems: 20 }),
+  address: nullable(obj({
+    city: str(),
+    zip: str(),
+    lines: opt(arr(str())),
+  })),
+  extra: opt(obj({}, { open: true })),
+});
+export type Person = Static<typeof person>;
+
+const tools = {
+  add: tool({
+    description: "Add a person.",
+    input: obj({ name: str({ minLength: 1 }), tags: arr(str({ minLength: 1 })) }),
+    output: person,
+    async run(args, ctx) {
+      const { rows } = await ctx.execute<Person>(
+        `INSERT INTO "contacts.Person" (name, tags) VALUES ($1, $2)
+           RETURNING id, name, tags, address, extra`,
+        [args.name, args.tags],
+      );
+      if (!rows[0]) throw new Error("The insert did not return a person.");
+      return rows[0];
+    },
+  }),
+};
+
+export default service("contacts", { tables: { Person: person }, tools });
+```
+
+- **`tags`** is a list of strings, with 20 items at most.
+- **`address`** is an object with the keys `city` and `zip`, and it can be `null`. The key `lines` can be absent.
+- **`extra`** is an object with free keys: `{ open: true }` permits keys that the schema does not name, with each JSON value.
+- Lists and objects can be inside each other, to 64 levels.
+
+You write such a field as a list or an object in a parameter, and you get it back as one. [SQL and live queries](../koapp-sql/#lists-and-objects) shows how to read and search it.
+
+### What the dashboard checks
+
+The dashboard checks the complete value at each `INSERT` and `UPDATE`, as for a simple field. Each value inside is a field of its own, with the rules of its type from the table above: `minLength`, `format`, `minimum`, `oneOf`, `id("Table")`, `nullable()`.
+
+For a list, you can add `minItems` and `maxItems`. In an object, each key without `opt()` must be there, and a key that the schema does not name is an error, unless the object is open.
+
+A value that breaks a rule fails the statement with the kind `conflict`. The message gives the table, the field and the path to the wrong part, and never the value:
+
+```text
+contacts.Person.address.city: expected a string, got a number
+contacts.Person.address.zip: is required
+contacts.Person.address: unknown property "street"
+contacts.Person.tags[1]: does not meet "minLength"
+contacts.Person.tags: has more items than "maxItems"
+```
+
+### What a list or an object cannot have
+
+The dashboard refuses these when it loads the service, and the **Services** view shows the error with the path, such as `Field "address.lines": keyword "uniqueItems" is not supported.`:
+
+- `uniqueItems` of `arr()`;
+- a `pattern` other than `"\\S"`, as in a simple field;
+- `union()` of different types. `oneOf` of fixed values and `nullable()` are possible.
+
+A value can be nested to 127 levels. The definition of one table can have 1 MiB.
+
+As with all fields, you cannot change the schema of a list or an object after the table exists. An open object, or `opt()` keys, give you room for later.
+
+### When a second table is better
+
+A list in a field is good for small values that belong to one row and that you read together with it: tags, the lines of an address, settings.
+
+Use a second table, with a [reference](#references) to the first one, in these cases:
+
+- **Other rows refer to the items.** An item of a list has no row id. An order line that a shipment names must be a row.
+- **You search the items often.** An [index](#indexes-and-unique-lists) names complete fields. No index helps a search inside a list or an object, so each such search reads all rows.
+- **The list grows without a limit.** Each change writes the complete value again, and each read gets all of it.
+- **Two writers change different items at the same time.** A write replaces the complete value.
 
 ## Optional and nullable
 
