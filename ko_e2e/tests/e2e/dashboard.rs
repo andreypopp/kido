@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use ko_sys::pid::{Pid, signal_descendant};
+use ko_sys::pid::{Exit, Pid, signal_descendant};
 use ko_sys::signal::Signal;
 use ko_sys::sock::peer_pid;
 use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
 use crate::harness::{
-    Dir, Headers, Server, Steady, Ws, chunk, ko, poll, poll_detailed, poll_for, quote, start,
-    start_in, start_with, text_of, which,
+    Child, Dir, Headers, Server, Steady, Ws, chunk, ko, poll, poll_detailed, poll_for, quote,
+    start, start_in, start_with, test_env, text_of, which,
 };
 
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
@@ -1844,6 +1844,44 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
     dashboard.stop();
 }
 
+/// A shell pane of the session which runs `koapp` with the given arguments.
+fn koapp_shell<'a>(
+    s: &'a Server,
+    session: &Value,
+    project: &'a Path,
+) -> impl Fn(&str) -> (bool, String) + 'a {
+    let shell = crate::panes::post(
+        s,
+        None,
+        "/panes",
+        &json!({"session": session, "cwd": project,
+            "command":{"type":"argv", "argv":["/bin/sh", "-c", "while IFS= read -r line; do eval \"$line\"; done"]},
+            "env":[{"name":"XDG_STATE_HOME", "value": s.dir.canonicalize().unwrap()}]}),
+    );
+    let shell = shell["pane"].as_str().unwrap().to_owned();
+    let launcher = dashboard_args().remove(0);
+    let step = std::cell::Cell::new(0);
+    move |args: &str| {
+        step.set(step.get() + 1);
+        let out = project.join(format!("out-{}", step.get()));
+        let done = project.join(format!("done-{}", step.get()));
+        s.text(
+            &shell,
+            &format!(
+                "'{}' {args} >'{}' 2>&1; echo $? >'{done}.tmp'; mv '{done}.tmp' '{done}'\n",
+                launcher.display(),
+                out.display(),
+                done = done.display(),
+            ),
+        );
+        poll(args, || done.exists());
+        (
+            fs::read_to_string(done).unwrap() == "0\n",
+            fs::read_to_string(out).unwrap(),
+        )
+    }
+}
+
 #[test]
 fn dashboard_edits_of_a_service_file_replace_its_tool_contracts() {
     let s = hosted_dashboard_server();
@@ -1900,36 +1938,7 @@ export default service("shop", {{ title: "{version}", tables: [table("item", {{ 
     };
     ready(&dashboard, "v1");
 
-    let shell = crate::panes::post(
-        &s,
-        None,
-        "/panes",
-        &json!({"session": dashboard.session, "cwd": project,
-            "command":{"type":"argv", "argv":["/bin/sh", "-c", "while IFS= read -r line; do eval \"$line\"; done"]},
-            "env":[{"name":"XDG_STATE_HOME", "value": s.dir.canonicalize().unwrap()}]}),
-    );
-    let shell = shell["pane"].as_str().unwrap().to_owned();
-    let launcher = dashboard_args().remove(0);
-    let step = std::cell::Cell::new(0);
-    let koapp = |args: &str| -> (bool, String) {
-        step.set(step.get() + 1);
-        let out = project.join(format!("out-{}", step.get()));
-        let done = project.join(format!("done-{}", step.get()));
-        s.text(
-            &shell,
-            &format!(
-                "'{}' {args} >'{}' 2>&1; echo $? >'{done}.tmp'; mv '{done}.tmp' '{done}'\n",
-                launcher.display(),
-                out.display(),
-                done = done.display(),
-            ),
-        );
-        poll(args, || done.exists());
-        (
-            fs::read_to_string(done).unwrap() == "0\n",
-            fs::read_to_string(out).unwrap(),
-        )
-    };
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
     let tools = || -> Vec<String> {
         let (ok, out) = koapp("search shop.");
         assert!(ok, "{out}");
@@ -2336,6 +2345,113 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let record = events.borrow_mut().read(|record| record["id"] == 1);
     assert_eq!(record["reply"]["type"], "called", "{record}");
     s.delete(&format!("/panes/{pane}")).ok();
+    dashboard.stop();
+}
+
+// The pages of the planner app, as a person uses them, in WebKit.
+#[test]
+fn dashboard_planner_pages_add_and_show_rows_in_webkit() {
+    if std::env::var_os("CI").is_some() {
+        eprintln!("skipped: CI installs no WebKit");
+        return;
+    }
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    macro_rules! planner {
+        ($($file:literal),*) => {
+            [$(($file, include_str!(concat!(
+                "../../../website/shots/dashboard/planner/.koapp/", $file
+            )))),*]
+        };
+    }
+    for (file, source) in planner!(
+        "apps/calendar.ts",
+        "apps/contacts.ts",
+        "apps/todos.ts",
+        "services/calendar.ts",
+        "services/contacts.ts",
+        "services/todo.ts"
+    ) {
+        let path = project.join(".koapp").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("the services of the planner are ready", || {
+        let rows = dashboard.services();
+        ["calendar", "contacts", "todo"].iter().all(|name| {
+            rows.iter()
+                .any(|row| row["name"] == *name && row["kind"] == "ready")
+        })
+    });
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let add = |name: &str, email: &str| {
+        let contact = json!({"name": name, "email": email});
+        let (ok, reply) = koapp(&format!("call contacts.add '{contact}'"));
+        assert!(ok, "{reply}");
+    };
+    add("Ada", "ada@example.com");
+    let panes = ["todos", "calendar", "contacts"].map(|name| {
+        let pane = dashboard.launched(&format!("{name}.ts"), "tab");
+        s.wait_row(&pane, "the app document", |row| {
+            row["surface"]["serving"] == true
+        });
+        (name, pane)
+    });
+
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut headers = dashboard.headers.clone();
+    headers.retain(|(name, _)| name != "X-App-Build" && name != "Content-Type");
+    let input = json!({
+        "koa": tests.join("../koa"),
+        "socket": s.dir.join("socket"),
+        "headers": headers,
+        "panes": panes.iter().cloned().collect::<std::collections::HashMap<_, _>>(),
+    })
+    .to_string();
+    let mut env = test_env(&s.dir);
+    // The child has a private HOME, which has no browsers.
+    if std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
+        let cache = if cfg!(target_os = "macos") {
+            "Library/Caches/ms-playwright"
+        } else {
+            ".cache/ms-playwright"
+        };
+        let browsers = Path::new(&std::env::var_os("HOME").unwrap()).join(cache);
+        env.push(format!("PLAYWRIGHT_BROWSERS_PATH={}", browsers.display()).into_bytes());
+    }
+    let (out, errors) = (s.scratch.join("pages.out"), s.scratch.join("pages.err"));
+    let (stdout, stderr) = (
+        fs::File::create(&out).unwrap(),
+        fs::File::create(&errors).unwrap(),
+    );
+    let script = tests.join("tests/e2e/dashboard_fixtures/planner-pages.mjs");
+    let mut pages = Child::spawn(
+        &which("node").unwrap(),
+        &[text_of(&script), &input],
+        &env,
+        &[(stdout.as_fd(), 1), (stderr.as_fd(), 2)],
+    );
+    let failure = || fs::read_to_string(&errors).unwrap();
+    poll_for(
+        "the contacts page",
+        (Duration::from_secs(70), Duration::from_millis(20)),
+        || {
+            let open = fs::read_to_string(&out).unwrap().contains("CONTACTS-OPEN");
+            assert!(
+                open || pages.wait(Duration::ZERO).is_none(),
+                "{}",
+                failure()
+            );
+            open
+        },
+    );
+    add("Grace", "grace@example.com");
+    let exit = pages.wait(Duration::from_secs(30));
+    assert_eq!(exit, Some(Exit::Exited(0)), "{}", failure());
+    for (_, pane) in panes {
+        s.delete(&format!("/panes/{pane}")).ok();
+    }
     dashboard.stop();
 }
 

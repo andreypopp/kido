@@ -126,7 +126,7 @@ test("Check arguments and the exact serialized result across VM contexts", async
   assert.deepEqual(outcomes, [
     { type: "failure", kind: "invalid_arguments", message: "Invalid tool arguments at /caller: unknown field" },
     { type: "success", result: JSON.stringify({ ...foreign, id: caller.id, createdBy: caller.name }) },
-    { type: "failure", kind: "invalid_result", message: "invalid invocation JSON" },
+    { type: "failure", kind: "invalid_result", message: "Invalid tool result at /toJSON: function is not a JSON value" },
     { type: "failure", kind: "invalid_result", message: "Invalid tool result at /: expected format date-time" },
     { type: "failure", kind: "failed", message: "private" },
     { type: "failure", kind: "invalid_arguments", message: "Invalid tool arguments at /id: expected format uuid" },
@@ -135,31 +135,97 @@ test("Check arguments and the exact serialized result across VM contexts", async
   await f.close();
 });
 
-test("Omit optional fields without accepting explicit undefined", async () => {
+test("Leave out an undefined property of arguments and results at every depth", async () => {
   const f = fixture();
-  const schema = obj({ tripId: opt(str()), nested: obj({ note: opt(str()) }) });
-  const omit = tool({ description: "Omit fields.", input: schema, output: schema,
-    async run() { return { nested: {} }; } });
-  const explicit = tool({ description: "Return undefined.", input: schema, output: schema,
-    async run(args) { return args.tripId ? { tripId: undefined, nested: {} } : { nested: { note: undefined } }; } });
-  await f.service.register({ omit, explicit });
-  const count = f.requests.length;
-  await assert.rejects(f.service.call("calendar.omit", { tripId: undefined, nested: {} } as never), /invocation JSON/);
-  await assert.rejects(f.service.call("calendar.omit", { nested: { note: undefined } } as never), /invocation JSON/);
-  assert.equal(f.requests.length, count);
-  await f.service.call("calendar.omit", { nested: {} });
-  assert.deepEqual(f.requests.at(-1), { type: "call", name: "calendar.omit", args: '{"nested":{}}' });
+  const schema = obj({ tripId: opt(str()), nested: obj({ note: opt(str()) }), list: opt(arr(obj({ note: opt(str()) }))) });
+  const echo = tool({ description: "Return undefined.", input: schema, output: schema,
+    async run(args) { return args.tripId ? { tripId: undefined, nested: {}, list: [{ note: undefined }] } : { nested: { note: undefined } }; } });
+  await f.service.register({ echo });
+  await f.service.call("calendar.echo", { tripId: undefined, nested: { note: undefined }, list: [{ note: undefined }] } as never);
+  assert.deepEqual(f.requests.at(-1), { type: "call", name: "calendar.echo", args: '{"nested":{},"list":[{}]}' });
   await f.ready(async () => {});
-  f.receive(invocation(1, "omit", { nested: {} }));
-  f.receive(invocation(2, "explicit", { tripId: "trip", nested: {} }));
-  f.receive(invocation(3, "explicit", { nested: {} }));
+  f.receive(invocation(1, "echo", { tripId: "trip", nested: {} }));
+  f.receive(invocation(2, "echo", { nested: {} }));
   await setImmediate();
   assert.deepEqual(f.returns().sort((a, b) => a.invocation.localeCompare(b.invocation)).map(op => op.outcome), [
+    { type: "success", result: '{"nested":{},"list":[{}]}' },
     { type: "success", result: '{"nested":{}}' },
-    { type: "failure", kind: "invalid_result", message: "invalid invocation JSON" },
-    { type: "failure", kind: "invalid_result", message: "invalid invocation JSON" },
   ]);
   await f.close();
+});
+
+test("A required field which is left out gets the error of the schema", async () => {
+  const f = fixture();
+  const schema = obj({ title: str() });
+  const input = tool({ description: "", input: schema, output: str(), async run(args) { return args.title; } });
+  const output = tool({ description: "", input: obj({}), output: schema,
+    async run() { return { title: undefined } as unknown as { title: string }; } });
+  await f.service.register({ input, output });
+  await f.service.call("calendar.input", { title: undefined } as never);
+  const sent = f.requests.at(-1);
+  assert(sent?.type === "call");
+  assert.equal(sent.args, "{}");
+  await f.ready(async () => {});
+  f.receive({ ...invocation(1, "input"), args: sent.args });
+  f.receive(invocation(2, "output"));
+  await setImmediate();
+  assert.deepEqual(f.returns().sort((a, b) => a.invocation.localeCompare(b.invocation)).map(op => op.outcome), [
+    { type: "failure", kind: "invalid_arguments", message: "Invalid tool arguments at /title: missing" },
+    { type: "failure", kind: "invalid_result", message: "Invalid tool result at /title: missing" },
+  ]);
+  await f.close();
+});
+
+test("A value which is not JSON says where and why", async () => {
+  const f = fixture();
+  const cycle: Record<string, unknown> = {};
+  cycle.self = cycle;
+  const cases: [unknown, string, string][] = [
+    [[undefined], "/tags/0", "undefined is not a JSON value"],
+    [[1, , 2], "/tags/1", "undefined is not a JSON value"],
+    [1n, "/tags", "bigint is not a JSON value"],
+    [() => 1, "/tags", "function is not a JSON value"],
+    [[Infinity], "/tags/0", "a number must be finite"],
+    ["\ud800", "/tags", "a text has a lone surrogate"],
+    [{ "\ud800": 1 }, "/tags", "a text has a lone surrogate"],
+    [new Date(0), "/tags", "only a plain object is a JSON object"],
+    [Object.assign([], { extra: 1 }), "/tags", "only a plain array is a JSON array"],
+    [{ get a() { return assert.fail("ran a getter"); } }, "/tags/a", "an accessor is not a JSON value"],
+    [{ [Symbol("a")]: 1 }, "/tags", "a symbol key is not a JSON value"],
+    [Object.defineProperty({}, "a", { value: 1 }), "/tags/a", "a hidden property is not a JSON value"],
+    [{ "a/b~c": 1n }, "/tags/a~1b~0c", "bigint is not a JSON value"],
+    [cycle, `/tags${"/self".repeat(63)}`, "deeper than 64 levels"],
+    ["x".repeat(1024 * 1024 + 1), "/tags", "more than 1 MiB"],
+    [Array(65_536).fill(1), "/tags/65534", "more than 65536 values"],
+    [Array(65_537), "/tags", "more than 65536 values"],
+    [Array(2).fill(Object.fromEntries(Array.from({ length: 40_000 }, (_, i) => [`k${i}`, undefined]))), "/tags/1", "more than 65536 values"],
+  ];
+  for (const [tags, path, reason] of cases) {
+    await assert.rejects(f.service.call("calendar.list", { tags } as never),
+      { name: "TypeError", message: `Invalid tool arguments at ${path}: ${reason}` });
+  }
+  assert.equal(f.requests.length, 0);
+  const nothing = tool({ description: "", input: obj({}), output: str(), async run() { return undefined as unknown as string; } });
+  const long = tool({ description: "", input: obj({}), output: str(), async run() { return { ["é".repeat(10_000)]: 1n } as unknown as string; } });
+  await f.service.register({ nothing, long });
+  await f.ready(async () => {});
+  f.receive(invocation(1, "nothing"));
+  f.receive(invocation(2, "long"));
+  await setImmediate();
+  const [first, second] = f.returns().sort((a, b) => a.invocation.localeCompare(b.invocation)).map(op => op.outcome);
+  assert.deepEqual(first, { type: "failure", kind: "invalid_result", message: "Invalid tool result at /: undefined is not a JSON value" });
+  assert(second?.type === "failure" && second.message.startsWith("Invalid tool result at /é"));
+  assert(second.message.endsWith("é…: bigint is not a JSON value"), second.message.slice(-80));
+  assert(Buffer.byteLength(second.message) <= 8192);
+  await f.close();
+});
+
+test("A schema of a tool keeps each undefined keyword as an error", () => {
+  const input = { type: "object", properties: { title: { type: "string", minLength: undefined } } };
+  assert.throws(() => tool({ description: "", input: input as never, output: str(), async run() { return ""; } }),
+    { message: "Invalid tool input schema at /properties/title/minLength: undefined is not a JSON value" });
+  assert.throws(() => tool({ description: "", input: obj({}), output: { type: "string", pattern: undefined } as unknown as ReturnType<typeof str>, async run() { return ""; } }),
+    { message: "Invalid tool output schema at /pattern: undefined is not a JSON value" });
 });
 
 test("Dispatched Call keeps the port's authoritative outcome", async () => {

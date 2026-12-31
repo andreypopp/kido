@@ -281,6 +281,13 @@ that adds `-F`. They never read the user's `~/.ssh`. CI sets the
 variable on both runners; its step "Set up localhost SSH" starts sshd
 and authorizes a key for localhost.
 
+**The pages of the planner.** One test of `dashboard.rs` drives the real
+apps of `website/shots/dashboard/planner` in Playwright's WebKit against a
+real dashboard, and presses their buttons. It needs the packages of `koa/`
+and the browser (`koa/node_modules/.bin/playwright install webkit`). CI
+installs no browser, so the test is skipped there; everywhere else a
+missing browser is a failure.
+
 The container test (`container.rs`) runs only with
 `KO_E2E_CONTAINER=1`, on a Mac where Apple's `container system
 status` succeeds and the image `debian:trixie` is present: it runs

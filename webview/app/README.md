@@ -350,7 +350,8 @@ export default service("todo", {
   transaction of the caller, the message is only `A statement in the
   transaction failed.` The error of the SQL is in the log of the service of
   the tool.
-- `opt()` accepts a missing key, not null. A tool drops a null under an
+- `opt()` accepts a missing key or `undefined`, not null: a call and a
+  result leave out a key that is `undefined`. A tool drops a null under an
   `opt()` key from its arguments and its result, so a row of a table with
   an optional field is a valid result. In other code the row has null. For
   a table field that can be empty, `nullable()` says it better.

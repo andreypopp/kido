@@ -128,7 +128,8 @@ if [ -f "$repo_root/.git" ]; then
 	git_args=(-v "$git_common:$git_common:ro")
 fi
 
-env_args=()
+# A test which needs what CI does not install skips when CI is set.
+env_args=(-e CI=1)
 for var in $(env | awk -F= '/^KO_/{print $1}'); do
 	case "$var" in
 	KO_STATE_DIR) continue ;; # always the container's own, below

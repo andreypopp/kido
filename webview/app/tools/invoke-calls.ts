@@ -46,7 +46,7 @@ export function invokeCalls(port: InvokePort, scope: AbortSignal, current?: () =
   const call: Operations["call"] = async (name, args, options) => {
     const signal = operationSignal(scope, options);
     signal.throwIfAborted();
-    const { result } = await requestInvoke(port, { type: "call", name, args: encodeJson(args) }, "called", signal, { current });
+    const { result } = await requestInvoke(port, { type: "call", name, args: encodeJson(args, "tool arguments") }, "called", signal, { current });
     return decodeJson(result) as Json;
   };
   return { call, client: <S extends ServiceDefinition | Tools>(service: string) => clientProxy<ClientOf<S>>(call, service) };

@@ -75,69 +75,96 @@ function builtinPrototype(prototype: object, name: "Array" | "Object"): boolean 
 export type JsonLimits = { readonly bytes: number; readonly values: number };
 const TOOL_LIMITS: JsonLimits = { bytes: JSON_BYTES, values: MAX_VALUES };
 
-function jsonBudget(limits: JsonLimits) {
+function jsonBudget(limits: JsonLimits, fail: (reason: string, path: string) => never) {
   let count = 0;
   let units = 0;
-  function string(value: string): void {
+  function string(value: string, path: string): void {
     units += value.length;
-    if (units > limits.bytes || !value.isWellFormed()) invalidJson();
+    if (units > limits.bytes) fail("more than 1 MiB", path);
+    if (!value.isWellFormed()) fail("a text has a lone surrogate", path);
   }
-  function container(value: unknown, depth: number): value is object {
-    if (++count > limits.values) invalidJson();
-    if (value === null || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) return false;
+  function container(value: unknown, depth: number, path: string): value is object {
+    if (++count > limits.values) fail(`more than ${limits.values} values`, path);
+    if (value === null || typeof value === "boolean") return false;
+    if (typeof value === "number") return Number.isFinite(value) ? false : fail("a number must be finite", path);
     if (typeof value === "string") {
-      string(value);
+      string(value, path);
       return false;
     }
-    if (depth >= MAX_DEPTH || typeof value !== "object") invalidJson();
+    if (typeof value !== "object") fail(`${typeof value} is not a JSON value`, path);
+    if (depth >= MAX_DEPTH) fail(`deeper than ${MAX_DEPTH} levels`, path);
     return true;
   }
   return { string, container };
 }
 
-function jsonSnapshot(value: unknown, limits: JsonLimits): unknown {
-  const budget = jsonBudget(limits);
-  function visit(value: unknown, depth: number): unknown {
-    if (!budget.container(value, depth)) return value;
+/** What `encodeJson` encodes, for its errors. */
+export type Encoded = "tool arguments" | "tool result" | "tool input schema" | "tool output schema" | "table schema";
+
+function refuse(what: Encoded, reason: string, path: string): never {
+  // The reason comes after the path, so a long path must not push it out of a message.
+  const shown = path.length > 512 ? `${path.slice(0, 511).toWellFormed()}…` : path || "/";
+  throw new TypeError(`Invalid ${what} at ${shown}: ${reason}`);
+}
+
+function jsonSnapshot(value: unknown, what: Encoded, limits: JsonLimits): unknown {
+  const fail: (reason: string, path: string) => never = (reason, path) => refuse(what, reason, path);
+  // An undefined keyword which disappears would weaken a stored schema.
+  const omits = what === "tool arguments" || what === "tool result";
+  const budget = jsonBudget(limits, fail);
+  let omitted = 0;
+  function property(value: object, key: string | number, path: string): unknown {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (!field) return fail("undefined is not a JSON value", path);
+    if (!Object.hasOwn(field, "value")) return fail("an accessor is not a JSON value", path);
+    return field.enumerable ? field.value : fail("a hidden property is not a JSON value", path);
+  }
+  function visit(value: unknown, depth: number, path: string): unknown {
+    if (!budget.container(value, depth, path)) return value;
     const prototype = Object.getPrototypeOf(value) as object | null;
     if (Array.isArray(value)) {
-      if (!prototype || !builtinPrototype(prototype, "Array") || "toJSON" in value
-        || value.length > limits.values || Reflect.ownKeys(value).length !== value.length + 1) invalidJson();
+      const plain = () => fail("only a plain array is a JSON array", path);
+      if (!prototype || !builtinPrototype(prototype, "Array") || "toJSON" in value) plain();
+      if (value.length > limits.values) fail(`more than ${limits.values} values`, path);
       const snapshot: unknown[] = [];
       for (let i = 0; i < value.length; i++) {
-        const descriptor = enumerableData(value, i);
-        if (!descriptor) invalidJson();
-        snapshot.push(visit(descriptor.value, depth + 1));
+        const at = `${path}/${i}`;
+        snapshot.push(visit(property(value, i, at), depth + 1, at));
       }
+      if (Reflect.ownKeys(value).length !== value.length + 1) plain();
       return Object.setPrototypeOf(snapshot, null);
     }
     if (prototype && (!builtinPrototype(prototype, "Object") || Object.getPrototypeOf(prototype) !== null
-      || Object.hasOwn(prototype, "toJSON"))) invalidJson();
+      || Object.hasOwn(prototype, "toJSON"))) fail("only a plain object is a JSON object", path);
     const snapshot = Object.create(null) as Record<string, unknown>;
     for (const key of Reflect.ownKeys(value)) {
-      if (typeof key !== "string") invalidJson();
-      budget.string(key);
-      const descriptor = enumerableData(value, key);
-      if (!descriptor) invalidJson();
-      snapshot[key] = visit(descriptor.value, depth + 1);
+      if (typeof key !== "string") fail("a symbol key is not a JSON value", path);
+      const at = `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;
+      const field = property(value, key, at);
+      if (field === undefined && omits) {
+        if (++omitted > limits.values) fail(`more than ${limits.values} values`, path);
+        continue;
+      }
+      budget.string(key, path);
+      snapshot[key] = visit(field, depth + 1, at);
     }
     return snapshot;
   }
-  return visit(value, 0);
+  return visit(value, 0, "");
 }
 
 function decodeJsonText(source: unknown, limits: JsonLimits): unknown {
   if (!text(source, limits.bytes)) invalidJson();
   const value: unknown = JSON.parse(source);
-  const budget = jsonBudget(limits);
+  const budget = jsonBudget(limits, invalidJson);
   let keys = 0;
   function visit(value: unknown, depth: number): void {
-    if (!budget.container(value, depth)) return;
+    if (!budget.container(value, depth, "")) return;
     if (Array.isArray(value)) {
       for (const item of value) visit(item, depth + 1);
     } else if (object(value)) {
       for (const key of Object.keys(value)) {
-        budget.string(key);
+        budget.string(key, "");
         keys++;
         visit(value[key], depth + 1);
       }
@@ -161,9 +188,9 @@ export function decodeJson(source: string, limits = TOOL_LIMITS): unknown {
   return decodeJsonText(source, limits);
 }
 
-export function encodeJson(value: unknown, limits = TOOL_LIMITS): string {
-  const source = JSON.stringify(jsonSnapshot(value, limits));
-  if (!text(source, limits.bytes)) invalidJson();
+export function encodeJson(value: unknown, what: Encoded, limits = TOOL_LIMITS): string {
+  const source = JSON.stringify(jsonSnapshot(value, what, limits));
+  if (!text(source, limits.bytes)) refuse(what, "more than 1 MiB", "");
   return source;
 }
 

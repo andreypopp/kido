@@ -26,24 +26,26 @@ test("shared invocation wire vectors", () => {
 test("opaque JSON round trip and VM objects", () => {
   const value: unknown = runInNewContext('({ z: [-0.125, true, null], ["__proto__"]: { x: "\\0" } })');
   const source = '{"z":[-0.125,true,null],"__proto__":{"x":"\\u0000"}}';
-  assert.equal(encodeJson(value), source);
+  assert.equal(encodeJson(value, "tool result"), source);
   const decoded = decodeJson(source) as Record<string, unknown>;
   assert.equal(Object.getPrototypeOf(decoded), Object.prototype);
   assert(Object.hasOwn(decoded, "__proto__"));
-  assert.equal(encodeJson(decoded), source);
+  assert.equal(encodeJson(decoded, "tool result"), source);
   for (const code of [
     '({get x() { throw new Error("ran getter"); }})',
     'Object.defineProperty([0], 0, {get() { throw new Error("ran getter"); }})',
     'new (class extends Array {})()', 'new (class {})()', 'Object.create({})',
     '({toJSON() { return 1; }})', 'Object.assign([], {toJSON() { return 1; }})',
     'Object.prototype.toJSON = () => 1; ({})', 'Array.prototype.toJSON = () => 1; []',
-  ]) assert.throws(() => encodeJson(runInNewContext(code)), TypeError, code);
-  for (const value of [undefined, [undefined], { a: undefined }, 1n, Infinity, NaN, "\ud800", [, 1]]) {
-    assert.throws(() => encodeJson(value), TypeError);
+  ]) assert.throws(() => encodeJson(runInNewContext(code), "tool result"), TypeError, code);
+  for (const value of [undefined, [undefined], 1n, Infinity, NaN, "\ud800", [, 1]]) {
+    assert.throws(() => encodeJson(value, "tool result"), TypeError);
   }
+  assert.equal(encodeJson(runInNewContext("({ a: undefined, b: [{ c: undefined }] })"), "tool result"), '{"b":[{}]}');
+  assert.throws(() => encodeJson({ a: undefined }, "table schema"), TypeError);
   assert(!isInvokeOperation({ type: "search", query: "\ud800" }));
   const reused = "a".repeat(1024 * 1024);
-  assert.throws(() => encodeJson(Array(65_535).fill(reused)), TypeError);
+  assert.throws(() => encodeJson(Array(65_535).fill(reused), "tool result"), TypeError);
 });
 
 const KiB = 1024;

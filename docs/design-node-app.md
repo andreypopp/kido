@@ -788,10 +788,20 @@ so the schema checks what the caller will receive. If the handler throws,
 the caller gets the message of the error, without the secrets of the host
 and without the stack.
 
-Omit optional fields that have no value. For example, call
-`calendar.schedule({ title, startsAt })` without `tripId`. The SDK
-rejects explicit `undefined` values, including those in nested objects,
-in arguments and results. Use `null` only if the schema permits it.
+An optional field that has no value can be absent or `undefined`: the SDK
+leaves out each object property that is `undefined`, at every depth, in the
+arguments and the results of tools, from pages and services alike. The
+types permit it, the page RPC and the JSON columns do the same, and the
+wire never carries it. A required field that is left out this way gets the
+error of the schema, which names the field. An `undefined` element of an
+array is an error, because leaving it out would move the others. Use `null`
+only if the schema permits it.
+
+A value that is not JSON gets an error with its path and the reason, in the
+form of the schema's errors: `Invalid tool arguments at /tags/0: undefined
+is not a JSON value`. The schemas of tools and tables are strict: an
+`undefined` keyword is an error there, because without it the stored
+contract would permit more than its author wrote.
 
 A successful registration adds all the handlers in its batch. It cannot
 replace an existing handler. Wait for registration to finish before
