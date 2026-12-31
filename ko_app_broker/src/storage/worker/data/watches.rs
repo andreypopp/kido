@@ -706,6 +706,10 @@ impl Child<'_> {
         } else {
             return Ok(true);
         };
+        #[cfg(test)]
+        if progress == Progress::Live {
+            hook::run(&hooked, hook::Phase::Live);
+        }
         match progress {
             Progress::Continue => {
                 if flight_has_work(self.watches.runs.get(&run)) {

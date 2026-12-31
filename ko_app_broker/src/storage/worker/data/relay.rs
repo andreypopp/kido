@@ -2562,7 +2562,13 @@ mod tests {
         let (send, may_send) = mpsc::channel::<()>();
         let (sending, sent) = mpsc::channel();
         let (mut pieces, mut done) = (0, 0);
+        // Each seed and each query of the statement has its own reader run.
+        let readers = Arc::new(AtomicUsize::new(0));
+        let started = Arc::clone(&readers);
         hook::set(&sql, move |phase| match phase {
+            Phase::Go => {
+                started.fetch_add(1, Ordering::Relaxed);
+            }
             Phase::Answer => {
                 let _ = answering.send(());
                 let _ = answered.recv_timeout(GUARD);
@@ -2582,7 +2588,20 @@ mod tests {
             }
             _ => (),
         });
-        let (finishing, finish) = hook::hold("storage 601", Phase::Finish);
+        let (finishing, finishes) = mpsc::channel();
+        let (finish, may_finish) = mpsc::channel::<()>();
+        let (taking_over, taken_over) = mpsc::channel();
+        let mut first = true;
+        hook::set("storage 601", move |phase| match phase {
+            Phase::Finish if std::mem::take(&mut first) => {
+                let _ = finishing.send(());
+                let _ = may_finish.recv_timeout(GUARD);
+            }
+            Phase::Live => {
+                let _ = taking_over.send(());
+            }
+            _ => (),
+        });
         worker.run(601, watched(&sql));
         answering_now.recv_timeout(GUARD).unwrap();
         assert!(matches!(
@@ -2602,7 +2621,7 @@ mod tests {
         let mut views = BTreeMap::new();
         open_view_of(&mut worker, &mut views, 601);
         held.recv_timeout(GUARD).unwrap();
-        finishing.recv_timeout(GUARD).unwrap();
+        finishes.recv_timeout(GUARD).unwrap();
         send.send(()).unwrap();
         sent.recv_timeout(GUARD).unwrap();
         finish.send(()).unwrap();
@@ -2629,13 +2648,16 @@ mod tests {
                 )),
             );
         };
-        // The rows of the commit, which can be from before the takeover. Then the reset of the
-        // takeover. A live plan sends patches from there.
+        // The calls of `finish` run between other jobs, so no number of replies
+        // says when the plan takes over.
+        taken_over
+            .recv_timeout(GUARD)
+            .expect("the watch is not live");
+        // The reset of the takeover. A live plan sends patches from there.
         next(&mut worker, &mut views);
         touch(&mut worker, "y");
-        next(&mut worker, &mut views);
-        touch(&mut worker, "z");
         assert!(next(&mut worker, &mut views), "the watch is not live");
+        assert_eq!(readers.load(Ordering::Relaxed), 1, "a second run");
         worker.close();
     }
 
@@ -2973,7 +2995,9 @@ mod tests {
                     Phase::Acknowledge => runs % 7 == 0,
                     Phase::Go => runs % 5 == 0,
                     Phase::Answer => runs % 4 == 0,
-                    Phase::Portion | Phase::Finish | Phase::Piece | Phase::Sent => false,
+                    Phase::Portion | Phase::Finish | Phase::Live | Phase::Piece | Phase::Sent => {
+                        false
+                    }
                 };
                 if slow {
                     std::thread::sleep(Duration::from_millis(120));

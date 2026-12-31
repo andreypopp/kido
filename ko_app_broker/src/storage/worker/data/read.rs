@@ -897,6 +897,8 @@ pub(in crate::storage) mod hook {
         Portion,
         /// On the storage thread, before a `finish` call.
         Finish,
+        /// On the storage thread, when the plan of a run takes over.
+        Live,
         /// Before the reader sends a portion.
         Piece,
         /// After it sent one.
