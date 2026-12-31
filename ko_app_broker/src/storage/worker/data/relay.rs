@@ -1411,10 +1411,21 @@ mod tests {
     const ITEMS: &str = r#"SELECT id FROM "example.item""#;
 
     #[test]
-    fn writers_wait_for_the_lock_in_arrival_order_and_reads_do_not() {
+    fn writes_of_a_known_text_wait_for_the_lock_in_arrival_order_and_reads_do_not() {
         let mut worker = Worker::open();
+        // Order holds over connections only for a known text: an unknown one is classified first.
+        let insert = |n: u32| Operation::Execute {
+            statement: Statement {
+                sql: r#"INSERT INTO "example.item" VALUES (?)"#.to_owned(),
+                params: vec![Cell::Text {
+                    value: format!("item_00000000{n:012}"),
+                }],
+            },
+        };
+        let known = worker.run(1, insert(99));
+        assert!(worker.result(known).is_ok());
         worker.tx(1, BEGIN).unwrap();
-        assert_eq!(worker.tx(1, worker.sql(ITEMS)), Ok(Some(0)));
+        assert_eq!(worker.tx(1, worker.sql(ITEMS)), Ok(Some(1)));
         let second = worker.send_tx(2, BEGIN);
         let writes: Vec<_> = (0..20)
             .map(|n| worker.run(2 + u64::from(n), insert(n)))
@@ -1431,14 +1442,14 @@ mod tests {
                 description: None,
             },
         );
-        assert_eq!(worker.rows(), 0);
+        assert_eq!(worker.rows(), 1);
         worker.send(&Request::Cancel { target: dropped });
         assert_eq!(worker.expect(dropped), Err(Failure::Cancelled));
         assert_eq!(worker.tx(1, worker.sql(&insert_sql(100))), Ok(Some(0)));
         worker.tx(1, TxOp::Commit).unwrap();
         worker.expect(second).unwrap();
         // The second read and write starts after the first, so it is not busy.
-        assert_eq!(worker.tx(2, worker.sql(ITEMS)), Ok(Some(1)));
+        assert_eq!(worker.tx(2, worker.sql(ITEMS)), Ok(Some(2)));
         assert_eq!(worker.tx(2, worker.sql(&insert_sql(101))), Ok(Some(0)));
         worker.tx(2, TxOp::Commit).unwrap();
         for sequence in writes.into_iter().chain([last]) {
@@ -1448,7 +1459,7 @@ mod tests {
             read::<worker::Reply>(&mut worker.control),
             worker::Reply::Accepted { .. }
         ));
-        assert_eq!(worker.rows(), 23);
+        assert_eq!(worker.rows(), 24);
         worker.close();
     }
 
