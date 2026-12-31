@@ -35,6 +35,7 @@ mod data;
 mod expr;
 mod heavy;
 mod limits;
+mod nested;
 mod query;
 mod reader;
 mod reduce;
@@ -58,6 +59,7 @@ const OTHER: u64 = 3;
 /// The seeds of expression queries, and of the statements written by hand.
 const EXPRESSIONS: u64 = 1 << 34;
 const WRITTEN: u64 = 1 << 35;
+const NESTED: u64 = 1 << 36;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,13 +199,22 @@ fn columns_of(sql: &str) -> Vec<usize> {
 }
 
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
-    let query = if seed >= WRITTEN {
+    let query = if seed >= NESTED {
+        // Few rows, for subqueries of each row.
+        rng.1 = IDS;
+        Watched::Nested(Box::new(nested::generate(rng)))
+    } else if seed >= WRITTEN {
         let count = written::WRITTEN.len() as u64;
         let at = usize::try_from((seed - WRITTEN) % count).unwrap();
         rng.2 = written::WRITTEN[at].domain;
-        Watched::Written(&written::WRITTEN[at])
+        Watched::Written(written::WRITTEN[at])
     } else {
-        Watched::Expr(Box::new(expr::generate::generate(rng)))
+        let query = expr::generate::generate(rng);
+        // Joins without a condition stay cheap with few rows.
+        if query.joins.len() > 1 {
+            rng.1 = IDS;
+        }
+        Watched::Expr(Box::new(query))
     };
     let mut model = Model::default();
     let mut setup = model.seed(rng);
@@ -213,7 +224,7 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     }
     // No row, and so no padded row, before the commits.
     if let Watched::Expr(expr) = &query {
-        let percent = if expr.joins.iter().any(|join| join.left) {
+        let percent = if expr.joins.iter().any(|join| join.kind.outer()) {
             35
         } else {
             5
@@ -501,6 +512,16 @@ fn unplanned(expected: Expected, plan: WatchPlan, opened: bool, value_error: boo
     });
 }
 
+fn decided_plan(query: &Watched, plan: WatchPlan) -> Result<(), Failure> {
+    if query.strict() && plan == WatchPlan::Incremental {
+        return Err(failure(
+            Kind::Rows,
+            "a plan for a column that no group key decides".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
     let query = &case.query;
     let project = Project::new();
@@ -598,6 +619,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         }
         let client = Client::new(watch);
         let plan = registry.plan(peer(who), client.watch).unwrap();
+        decided_plan(query, plan)?;
         rows_match(&client, &full, query)?;
         // The third profile takes each plan.
         let first = if limited || either || unsure {
@@ -615,6 +637,7 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             unplanned(expected, plan, true, registry.stats().value_errors > 0);
         }
         if who == LEADER {
+            heavy::seen(|seen| seen.opened = plan == WatchPlan::Incremental);
             held = remember(&client, &full, query);
             if plan == WatchPlan::Sqlite {
                 history.record(&Shown::new(&client, Vec::new(), query));
@@ -773,6 +796,8 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         leader.apply(next).map_err(here)?;
         // One view serves both watches.
         let plan = registry.plan(peer(LEADER), leader.watch).unwrap();
+        decided_plan(query, plan).map_err(here)?;
+        heavy::seen(|seen| seen.lost |= seen.opened && plan == WatchPlan::Sqlite);
         rows_match(&leader, &full, query).map_err(here)?;
         if let Some(next) = lagger_next {
             let next = next.map_err(|e| here(failure(Kind::Watch, format!("next: {e:?}"))))?;
@@ -992,6 +1017,30 @@ struct HeavyCount {
     slowest: Duration,
 }
 
+/// The cases of one form or join kind, by the plans that the registry gave.
+#[derive(Debug, Default)]
+struct PlanCount {
+    cases: u64,
+    /// The cases for which the rules give a plan.
+    expected: u64,
+    at_open: u64,
+    /// Of those with a plan at the open: it stayed over all commits, or not.
+    kept: u64,
+    lost: u64,
+    changed: u64,
+}
+
+impl PlanCount {
+    fn add(&mut self, expected: bool, seen: heavy::Seen) {
+        self.cases += 1;
+        self.expected += u64::from(expected);
+        self.at_open += u64::from(seen.opened);
+        self.kept += u64::from(seen.opened && !seen.lost);
+        self.lost += u64::from(seen.lost);
+        self.changed += u64::from(seen.changed);
+    }
+}
+
 #[derive(Debug, Default)]
 struct Counts {
     cases: u64,
@@ -1001,9 +1050,12 @@ struct Counts {
     heavy: BTreeMap<heavy::Kind, HeavyCount>,
     errored: u64,
     errored_rows: u64,
-    /// Cases, incremental ones and ones with a changed result, for each form
-    /// of expressions.
-    forms: BTreeMap<Option<Feature>, [u64; 3]>,
+    /// For each form of expressions.
+    forms: BTreeMap<Option<Feature>, PlanCount>,
+    /// For each kind of join in a case.
+    joins: BTreeMap<String, PlanCount>,
+    /// All cases, by the measured plan.
+    plans: PlanCount,
     /// Groups of a distinct aggregate that went to no value and returned, and
     /// the cases with one.
     zero_returns: [u64; 2],
@@ -1011,7 +1063,7 @@ struct Counts {
     kinds: [u64; 2],
     /// Runs without the plan of the rules, by how they differ.
     unplanned: BTreeMap<String, u64>,
-    incremental: u64,
+    expected_incremental: u64,
     reasons: BTreeMap<Reason, u64>,
     failures: u64,
 }
@@ -1029,7 +1081,7 @@ fn check(
         let mut case = generate(seed);
         counts.cases += 1;
         match case.query.expected() {
-            Expected::Incremental => counts.incremental += 1,
+            Expected::Incremental => counts.expected_incremental += 1,
             Expected::Sqlite(reason) => *counts.reasons.entry(reason).or_default() += 1,
         }
         for path in [Path::Images, Path::Probes] {
@@ -1050,20 +1102,41 @@ fn check(
                 };
                 let incremental = case.query.expected() == Expected::Incremental;
                 for form in forms {
-                    let count = counts.forms.entry(form).or_default();
-                    count[0] += 1;
-                    count[1] += u64::from(incremental);
-                    count[2] += u64::from(seen.changed);
+                    counts.forms.entry(form).or_default().add(incremental, seen);
                 }
-                if incremental {
+                let kinds: BTreeSet<String> = match &case.query {
+                    Watched::Nested(query) => query.forms(),
+                    Watched::Expr(query) if query.joins.is_empty() => ["none".to_owned()].into(),
+                    Watched::Expr(query) => query
+                        .joins
+                        .iter()
+                        .map(|join| format!("{:?}", join.kind))
+                        .collect(),
+                    _ => ["written".to_owned()].into(),
+                };
+                for kind in kinds {
+                    counts.joins.entry(kind).or_default().add(incremental, seen);
+                }
+                if seen.opened {
                     counts.zero_returns[0] += seen.zero_returns;
                     counts.zero_returns[1] += u64::from(seen.zero_returns > 0);
                 }
             }
             if path == Path::Images {
                 let seen = heavy::SEEN.get();
+                let expected = case.query.expected() == Expected::Incremental;
+                counts.plans.add(expected, seen);
                 counts.kinds[0] += seen.kind_cells;
                 counts.kinds[1] += u64::from(seen.kind_cells > 0);
+            }
+            if let Some((
+                expected @ Expected::Sqlite(Reason::Never(_)),
+                WatchPlan::Incremental,
+                ..,
+            )) = heavy::SEEN.get().unplanned
+            {
+                let sql = case.query.statement().sql;
+                println!("PLAN for {expected:?}, seed {seed}: {sql}");
             }
             if let Some((expected, plan, opened, value_error)) = heavy::SEEN.get().unplanned {
                 let when = if opened { "at the open" } else { "later" };
@@ -1152,7 +1225,7 @@ fn check(
 fn random_watches_match_sqlite() {
     let (counts, reports) = check(0..18, false, None);
     assert!(reports.is_empty(), "{counts:?}\n{}", reports.join("\n"));
-    assert!(counts.incremental > counts.cases / 3, "{counts:?}");
+    assert!(counts.expected_incremental > counts.cases / 3, "{counts:?}");
 }
 
 #[test]
@@ -1183,9 +1256,17 @@ fn random_watches_of_seeds() {
     println!("seeds with few ids\n{}", small.report());
     println!("seeds with many ids\n{}", big.report());
     println!("{counts:?}");
+    let percent = |count: u64| count as f64 * 100.0 / counts.cases as f64;
     println!(
-        "incremental: {:.1}%",
-        counts.incremental as f64 * 100.0 / counts.cases as f64
+        "plan at the open: {:.1}%, expected: {:.1}%",
+        percent(counts.plans.at_open),
+        percent(counts.expected_incremental)
     );
+    for (form, count) in &counts.forms {
+        println!("form {form:?}: {count:?}");
+    }
+    for (kind, count) in &counts.joins {
+        println!("join {kind}: {count:?}");
+    }
     assert!(reports.is_empty(), "{} failures", counts.failures);
 }

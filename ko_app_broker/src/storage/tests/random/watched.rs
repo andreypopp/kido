@@ -2,9 +2,10 @@
 //! statement written by hand.
 
 use super::expr::ExprQuery;
-use super::query::{Expected, Query};
+use super::nested::Nested;
+use super::query::{Expected, Query, Reason};
 use super::reduce;
-use super::written::Written;
+use super::written::{UNDECIDED, Written};
 use crate::storage::sql::{Scalar, Statement};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -12,6 +13,7 @@ pub(super) enum Watched {
     Tree(Box<Query>),
     Expr(Box<ExprQuery>),
     Written(&'static Written),
+    Nested(Box<Nested>),
 }
 
 impl Watched {
@@ -27,6 +29,7 @@ impl Watched {
             Watched::Tree(query) => query.statement(),
             Watched::Expr(query) => query.statement(),
             Watched::Written(query) => query.statement(),
+            Watched::Nested(query) => query.statement(),
         }
     }
 
@@ -36,6 +39,7 @@ impl Watched {
             Watched::Tree(query) => query.full(),
             Watched::Expr(query) => query.full(),
             Watched::Written(query) => query.full(),
+            Watched::Nested(query) => query.full(),
         }
     }
 
@@ -45,6 +49,7 @@ impl Watched {
             Watched::Tree(query) => query.identity(),
             Watched::Expr(query) => query.identity(),
             Watched::Written(query) => query.full(),
+            Watched::Nested(query) => query.identity(),
         }
     }
 
@@ -54,6 +59,7 @@ impl Watched {
             Watched::Tree(query) => query.hidden().len(),
             Watched::Expr(query) => query.hidden().len(),
             Watched::Written(_) => 0,
+            Watched::Nested(query) => query.hidden().len(),
         }
     }
 
@@ -63,6 +69,7 @@ impl Watched {
             Watched::Tree(query) => query.order.len(),
             Watched::Expr(query) => query.order.len(),
             Watched::Written(query) => query.sorted(),
+            Watched::Nested(query) => query.sorted(),
         }
     }
 
@@ -84,6 +91,7 @@ impl Watched {
                 query.window.map(|w| w.0),
             ),
             Watched::Written(query) => (query.window.map_or(0, |w| w.1), query.window.map(|w| w.0)),
+            Watched::Nested(query) => query.window(),
         }
     }
 
@@ -92,6 +100,7 @@ impl Watched {
             Watched::Tree(query) => query.total(),
             Watched::Expr(query) => query.total(),
             Watched::Written(_) => true,
+            Watched::Nested(query) => query.total(),
         }
     }
 
@@ -101,7 +110,7 @@ impl Watched {
             // The order of texts with a NUL differs, and the plan is left.
             Watched::Expr(query) => nul && query.order.iter().any(|o| o.nocase),
             Watched::Written(query) => query.either(),
-            Watched::Tree(_) => false,
+            Watched::Tree(_) | Watched::Nested(_) => false,
         }
     }
 
@@ -110,7 +119,25 @@ impl Watched {
             Watched::Tree(query) => query.expected(),
             Watched::Expr(query) => query.expected(),
             Watched::Written(query) => query.expected(),
+            Watched::Nested(query) => query.expected(),
         }
+    }
+
+    /// The outputs of which SQL does not decide the value, on SQLite.
+    pub(super) fn skipped(&self) -> u64 {
+        match self {
+            Watched::Written(query) => query.skipped,
+            Watched::Expr(query) => query.undecided_outputs(),
+            Watched::Tree(_) | Watched::Nested(_) => 0,
+        }
+    }
+
+    /// Whether a plan would give wrong rows, so that it is a failure.
+    pub(super) fn strict(&self) -> bool {
+        matches!(
+            self.expected(),
+            Expected::Sqlite(Reason::Undecided | Reason::Never(UNDECIDED))
+        )
     }
 
     pub(super) fn reads(&self) -> Vec<usize> {
@@ -118,6 +145,7 @@ impl Watched {
             Watched::Tree(query) => query.reads(),
             Watched::Expr(query) => query.reads(),
             Watched::Written(query) => query.reads(),
+            Watched::Nested(query) => query.reads(),
         }
     }
 
@@ -133,6 +161,11 @@ impl Watched {
                 .map(|q| Watched::Expr(Box::new(q)))
                 .collect(),
             Watched::Written(_) => Vec::new(),
+            Watched::Nested(query) => query
+                .simpler()
+                .into_iter()
+                .map(|q| Watched::Nested(Box::new(q)))
+                .collect(),
         }
     }
 }

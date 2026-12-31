@@ -40,6 +40,10 @@ pub(super) struct Seen {
     pub value_errors: u64,
     /// The longest refresh of a view.
     pub slowest: std::time::Duration,
+    /// Whether the view had a plan at the open, and whether a commit took it
+    /// to SQLite after that.
+    pub opened: bool,
+    pub lost: bool,
     /// Cells equal in number and of another kind.
     pub kind_cells: u64,
     /// The expected plan, the plan of the view, whether at the open, and

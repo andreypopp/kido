@@ -191,6 +191,8 @@ pub(super) enum Reason {
     Parentheses,
     DistinctAggregate,
     CastKey,
+    /// A column of a source that no group key decides.
+    Undecided,
     /// An `ON` that is more than one equality of columns, or a second `LEFT JOIN`.
     On,
     SameKey,
@@ -334,7 +336,11 @@ impl Query {
         } else if self.distinct {
             Vec::new()
         } else {
-            (0..=self.joins.len())
+            let outer = self
+                .form
+                .as_ref()
+                .is_some_and(|f| f.shape == Shape::OuterJoin);
+            (0..=self.joins.len() + usize::from(outer))
                 .map(|input| Column { input, field: ID })
                 .collect()
         }

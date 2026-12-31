@@ -16,8 +16,8 @@ pub(super) use tree::Expr;
 use tree::{COMPARISONS, constant_term, folded, plain_aggregate, plain_condition};
 
 /// The stage of `plans/koapp-ivm-next.md` whose SQL has incremental plans: 0
-/// for none. With stage 11, "expressions in each clause", set this to 1.
-pub(super) const STAGE: u8 = 1;
+/// for none, 1 for "expressions in each clause", 2 for joins too.
+pub(super) const STAGE: u8 = 2;
 
 /// The use of a computed value, which decides which kinds it may mix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,16 +44,32 @@ pub(super) enum Feature {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Join {
-    pub left: bool,
+    pub kind: JoinKind,
     pub table: usize,
-    pub on: Expr,
+    pub on: Option<Expr>,
     pub parens: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum JoinKind {
+    Comma,
+    Cross,
+    Inner,
+    Left,
+    Right,
+    Full,
+}
+
+impl JoinKind {
+    pub(super) fn outer(self) -> bool {
+        matches!(self, Self::Left | Self::Right | Self::Full)
+    }
 }
 
 impl Join {
     /// One equality of two columns of one kind, which is all that stage 1 runs.
     fn equality(&self) -> bool {
-        matches!(&self.on, Expr::Binary(a, "=", b) if match (&**a, &**b) {
+        matches!(&self.on, Some(Expr::Binary(a, "=", b)) if match (&**a, &**b) {
             (Expr::Column(a), Expr::Column(b)) =>
                 FIELDS[a.field].ty.kind() == FIELDS[b.field].ty.kind(),
             _ => false,
@@ -106,6 +122,27 @@ enum Text {
 }
 
 impl ExprQuery {
+    /// A query of these sources and no other clause.
+    pub(super) fn shape(from: usize, joins: Vec<Join>) -> Self {
+        ExprQuery {
+            distinct: false,
+            with_as: true,
+            numbered: false,
+            bare: false,
+            quoted: false,
+            renamed: false,
+            dollars: false,
+            items: Vec::new(),
+            from,
+            joins,
+            filter: None,
+            group: Vec::new(),
+            having: None,
+            order: Vec::new(),
+            window: None,
+        }
+    }
+
     /// The name of output `at`.
     fn alias(&self, at: usize) -> String {
         if self.renamed && at < FIELDS.len() {
@@ -113,6 +150,15 @@ impl ExprQuery {
         } else {
             format!("x{at}")
         }
+    }
+
+    /// Whether a join can give the columns of `input` as NULL for no row.
+    pub(super) fn padded(&self, input: usize) -> bool {
+        let own = |join: &Join| matches!(join.kind, JoinKind::Left | JoinKind::Full);
+        input > 0 && own(&self.joins[input - 1])
+            || self.joins[input..]
+                .iter()
+                .any(|join| matches!(join.kind, JoinKind::Right | JoinKind::Full))
     }
 
     pub(super) fn grouped(&self) -> bool {
@@ -149,11 +195,12 @@ impl ExprQuery {
             return self.items.iter().all(ordered);
         }
         if let [join] = self.joins.as_slice()
-            && let Expr::Binary(prior, "=", new) = &join.on
+            && !matches!(join.kind, JoinKind::Right | JoinKind::Full)
+            && let Some(Expr::Binary(prior, "=", new)) = &join.on
         {
             let (left, right) = (Self::key(0), Self::key(1));
-            if ordered(&left) && **new == right || !join.left && ordered(&right) && **prior == left
-            {
+            let inner = join.kind != JoinKind::Left;
+            if ordered(&left) && **new == right || inner && ordered(&right) && **prior == left {
                 return true;
             }
         }
@@ -179,7 +226,7 @@ impl ExprQuery {
     fn exprs(&self) -> impl Iterator<Item = &Expr> {
         self.items
             .iter()
-            .chain(self.joins.iter().map(|join| &join.on))
+            .chain(self.joins.iter().filter_map(|join| join.on.as_ref()))
             .chain(&self.filter)
             .chain(&self.group)
             .chain(&self.having)
@@ -229,7 +276,7 @@ impl ExprQuery {
         out.sql.push_str("SELECT ");
         out.expr(expr);
         match inputs.as_slice() {
-            &[input] if input == 0 || !self.joins[input - 1].left => {
+            &[input] if !self.padded(input) => {
                 let table = self.reads()[input];
                 write!(out.sql, " FROM \"s{table}.t\" AS a{input}").unwrap();
             }
@@ -279,10 +326,24 @@ impl ExprQuery {
     fn from(&self, out: &mut Out) {
         write!(out.sql, " FROM \"s{}.t\" AS a0", self.from).unwrap();
         for (at, join) in self.joins.iter().enumerate() {
-            let word = if join.left { " LEFT JOIN" } else { " JOIN" };
-            write!(out.sql, "{word} \"s{}.t\" AS a{} ON ", join.table, at + 1).unwrap();
-            // The documented ON has no parentheses.
-            match &join.on {
+            let word = match join.kind {
+                JoinKind::Comma => ",",
+                JoinKind::Cross => " CROSS JOIN",
+                JoinKind::Inner if join.parens => " INNER JOIN",
+                JoinKind::Inner => " JOIN",
+                JoinKind::Left if join.parens => " LEFT OUTER JOIN",
+                JoinKind::Left => " LEFT JOIN",
+                JoinKind::Right => " RIGHT JOIN",
+                JoinKind::Full if join.parens => " FULL OUTER JOIN",
+                JoinKind::Full => " FULL JOIN",
+            };
+            write!(out.sql, "{word} \"s{}.t\" AS a{}", join.table, at + 1).unwrap();
+            let Some(on) = &join.on else {
+                continue;
+            };
+            out.sql.push_str(" ON ");
+            // Often without parentheses around the whole condition.
+            match on {
                 Expr::Binary(a, op, b) if !join.parens => {
                     out.expr(a);
                     out.part(&format!(" {op} "), b);
@@ -430,6 +491,10 @@ impl ExprQuery {
         edit(&|q| {
             q.joins.pop();
         });
+        for at in 0..self.joins.len() {
+            edit(&|q| q.joins[at].on = None);
+            edit(&|q| q.joins[at].kind = JoinKind::Inner);
+        }
         for at in 0..self.order.len() {
             edit(&|q| {
                 q.order.remove(at);
@@ -460,7 +525,7 @@ impl ExprQuery {
         let slots = self
             .items
             .iter_mut()
-            .chain(self.joins.iter_mut().map(|join| &mut join.on))
+            .chain(self.joins.iter_mut().filter_map(|join| join.on.as_mut()))
             .chain(&mut self.filter)
             .chain(&mut self.group)
             .chain(&mut self.having)

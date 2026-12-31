@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use super::{ID, Predicate, Query, Text};
+use crate::storage::tests::random::expr::STAGE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::storage::tests::random) enum Shape {
@@ -80,6 +81,7 @@ impl Form {
             Shape::Expression | Shape::Case | Shape::Date => true,
             // The first is `COUNT(DISTINCT)`.
             Shape::DistinctAggregate => self.variant.is_multiple_of(3),
+            Shape::OuterJoin => STAGE >= 2,
             _ => false,
         }
     }
@@ -174,7 +176,9 @@ impl Text<'_> {
             format!(" NATURAL{left} JOIN (SELECT id FROM \"s{table}.t\") AS u")
         } else if let Some((table, variant, _)) = self.form(Shape::OuterJoin) {
             let side = if variant % 2 == 0 { "RIGHT" } else { "FULL" };
-            format!(" {side} JOIN \"s{table}.t\" AS u ON u.k = a{}.id", ID)
+            // Under the name of an input, for its key in the identity.
+            let u = self.query.joins.len() + 1;
+            format!(" {side} JOIN \"s{table}.t\" AS a{u} ON a{u}.k = a{}.id", ID)
         } else if let Some((_, variant, n)) = self.form(Shape::JsonEach)
             && variant % 2 == 0
         {

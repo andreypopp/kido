@@ -22,6 +22,54 @@ fn focus(rng: &mut Rng) -> (Option<Feature>, Domain) {
     (focus, domain)
 }
 
+/// `GROUP BY` the reference of a joined source to an earlier one, with columns
+/// of the earlier one: only an inner join or `WHERE` decides those.
+fn left_keys(g: &mut Generator<'_>, from: usize, mut joins: Vec<Join>) -> ExprQuery {
+    let column = |input, name| {
+        Expr::Column(Column {
+            input,
+            field: FIELDS.iter().position(|f| f.name == name).unwrap(),
+        })
+    };
+    // Each join refers to the one before it.
+    for (at, join) in joins.iter_mut().enumerate() {
+        join.kind = JoinKind::Left;
+        join.on = Some(binary(column(at + 1, "k"), "=", ExprQuery::key(at)));
+    }
+    let last = joins.len();
+    let key = column(last, "k");
+    let mut filter = None;
+    match g.rng.below(5) {
+        // These decide the earlier source.
+        0 => filter = Some(binary(ExprQuery::key(last - 1), "=", key.clone())),
+        1 => joins[last - 1].kind = JoinKind::Inner,
+        _ => {}
+    }
+    let input = g.rng.below(last);
+    let items = vec![
+        key.clone(),
+        column(input, ["i", "s", "k"][g.rng.below(3)]),
+        Expr::Aggregate {
+            name: "COUNT",
+            distinct: false,
+            arg: Some(boxed(ExprQuery::key(last))),
+            filter: None,
+        },
+    ];
+    let mut query = ExprQuery::shape(from, joins);
+    query.items = items;
+    query.filter = filter;
+    query.order = vec![Order {
+        expr: key.clone(),
+        descending: g.rng.chance(35),
+        nulls_first: None,
+        by_alias: false,
+        nocase: false,
+    }];
+    query.group = vec![key];
+    query
+}
+
 /// Also sets the domain of the texts of the case.
 pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> ExprQuery {
     let (focus, domain) = focus(rng);
@@ -34,9 +82,27 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> ExprQuery {
         fixed: false,
     };
     let from = g.rng.below(TABLES);
-    let count = [0, 0, 0, 1, 1, 2][g.rng.below(6)];
-    let joins: Vec<Join> = (1..=count).map(|at| g.join(at)).collect();
-    let filter = g.rng.chance(35).then(|| g.term(T::Bool));
+    let count = [0, 0, 1, 1, 1, 2, 2, 2, 3, 3][g.rng.below(10)];
+    let joins: Vec<Join> = (1..=count).map(|at| g.join(at, from)).collect();
+    if count > 0 && g.rng.chance(12) {
+        return left_keys(&mut g, from, joins);
+    }
+    let mut filter = g.rng.chance(35).then(|| g.term(T::Bool));
+    // The same term in ON and in WHERE.
+    if let Some(on) = joins.iter().find_map(|join| join.on.clone())
+        && g.rng.chance(12)
+    {
+        filter = Some(match on {
+            Expr::Binary(a, "AND", b) if g.rng.chance(50) => {
+                if g.rng.chance(50) {
+                    *a
+                } else {
+                    *b
+                }
+            }
+            on => on,
+        });
+    }
     let shape = match focus {
         Some(Feature::Filtered | Feature::DistinctAggregate) => 0,
         _ => g.rng.below(100),
@@ -73,14 +139,18 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> ExprQuery {
     if grouped {
         let mut leaves = group.clone();
         if keyed {
-            leaves.extend(FIELDS.iter().enumerate().skip(1).map(|(field, f)| {
-                let t = match f.ty {
-                    Ty::Int => T::Int,
-                    Ty::Real => T::Real,
-                    Ty::Bool => T::Bool,
-                    Ty::Text | Ty::Ref => T::Text,
-                };
-                (Expr::Column(Column { input: 0, field }), t)
+            let decided = decided(&joins, filter.as_ref(), &[ExprQuery::key(0)]);
+            let inputs = (0..=count).filter(|&input| decided[input]);
+            leaves.extend(inputs.flat_map(|input| {
+                FIELDS.iter().enumerate().skip(1).map(move |(field, f)| {
+                    let t = match f.ty {
+                        Ty::Int => T::Int,
+                        Ty::Real => T::Real,
+                        Ty::Bool => T::Bool,
+                        Ty::Text | Ty::Ref => T::Text,
+                    };
+                    (Expr::Column(Column { input, field }), t)
+                })
             }));
             for _ in 0..1 + g.rng.below(2) {
                 items.push(leaves[g.rng.below(leaves.len())].0.clone());
@@ -116,7 +186,9 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> ExprQuery {
         items.push(g.fixed_term().0);
     }
     // A value that a padded row does not give as NULL.
-    if let Some(input) = joins.iter().position(|join| join.left).map(|at| at + 1)
+    let sources = ExprQuery::shape(from, joins.clone());
+    if let Some(input) = (0..=count).find(|&input| sources.padded(input))
+        && !keyed
         && g.rng.chance(50)
     {
         let (name, other) =

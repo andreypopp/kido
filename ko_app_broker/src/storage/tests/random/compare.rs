@@ -221,10 +221,7 @@ impl Client {
 }
 
 pub(super) fn rows_match(client: &Client, full: &[Keyed], query: &Watched) -> Result<(), Failure> {
-    let skipped = match query {
-        Watched::Written(written) => written.skipped,
-        _ => 0,
-    };
+    let skipped = query.skipped();
     // A column of which SQL does not decide the value counts as `NULL`.
     let decided = |row: &Row| -> Row {
         row.iter()

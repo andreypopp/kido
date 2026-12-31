@@ -1,7 +1,7 @@
 //! The random choices of an expression query. Each case leans on one form, and
 //! its text columns hold the values of one domain.
 
-use super::{COMPARISONS, Expr, ExprQuery, Feature, Join, Order};
+use super::{COMPARISONS, Expr, ExprQuery, Feature, Join, JoinKind, Order};
 use crate::storage::sql::Scalar;
 use crate::storage::tests::random::data::{Domain, Rng, value};
 use crate::storage::tests::random::query::{Column, FIELDS, ID, Operand, TABLES, Ty};
@@ -17,6 +17,8 @@ enum T {
 }
 
 mod assemble;
+
+use super::rules::decided;
 mod forms;
 
 pub(in crate::storage::tests::random) use assemble::generate;
@@ -425,25 +427,43 @@ impl Generator<'_> {
         }
     }
 
-    fn join(&mut self, at: usize) -> Join {
-        let table = self.rng.below(TABLES);
-        self.inputs = at + 1;
+    fn join(&mut self, at: usize, from: usize) -> Join {
+        // Often one table two or three times.
+        let table = if self.rng.chance(35) {
+            from
+        } else {
+            self.rng.below(TABLES)
+        };
         let new = |field: &str| {
             Expr::Column(Column {
                 input: at,
                 field: FIELDS.iter().position(|f| f.name == field).unwrap(),
             })
         };
+        let kind = match self.rng.below(100) {
+            0..=29 => JoinKind::Inner,
+            30..=61 => JoinKind::Left,
+            62..=71 => JoinKind::Right,
+            72..=83 => JoinKind::Full,
+            84..=92 => JoinKind::Comma,
+            _ => JoinKind::Cross,
+        };
+        let bare = match kind {
+            JoinKind::Comma | JoinKind::Cross => 70,
+            _ => 6,
+        };
         self.inputs = at;
-        let mut on = match self.rng.below(12) {
-            0..=6 => binary(self.column(&["k", "ko"]), "=", new("id")),
-            7..=9 => {
+        let mut on = match self.rng.below(14) {
+            0..=5 => binary(self.column(&["k", "ko"]), "=", new("id")),
+            6..=8 => {
                 let prior = Expr::Column(Column {
                     input: self.rng.below(at),
                     field: ID,
                 });
                 binary(prior, "=", new("k"))
             }
+            // NULL keys on both sides.
+            9 => binary(self.column(&["ko"]), "=", new("ko")),
             10 => {
                 let prior = self.column(&["s", "so"]);
                 binary(
@@ -452,21 +472,44 @@ impl Generator<'_> {
                     call("lower", vec![new("s")]),
                 )
             }
+            11 => {
+                let op = self.pick(&["<", ">=", "!="]);
+                let prior = self.column(&["i", "io"]);
+                binary(prior, op, new("i"))
+            }
+            12 => lit(Scalar::Boolean(self.rng.chance(70))),
             _ => {
                 let prior = self.term(T::Num);
                 let field = self.pick(&["i", "r"]);
                 binary(prior, "=", new(field))
             }
         };
-        self.inputs = at + 1;
-        if self.rng.chance(5) {
-            on = binary(on, "AND", self.expr(T::Bool, 1));
+        // A term of one side, or of both.
+        if self.rng.chance(30) {
+            let more = match self.rng.below(3) {
+                0 => self.term(T::Bool),
+                1 => {
+                    self.inputs = at + 1;
+                    let flag = new(["b", "bo"][self.rng.below(2)]);
+                    self.inputs = at;
+                    flag
+                }
+                _ => {
+                    self.inputs = at + 1;
+                    let term = self.term(T::Bool);
+                    self.inputs = at;
+                    term
+                }
+            };
+            let op = self.pick(&["AND", "AND", "AND", "OR"]);
+            on = binary(on, op, more);
         }
+        self.inputs = at + 1;
         Join {
+            kind,
             parens: self.rng.chance(30),
-            left: self.rng.chance(30),
             table,
-            on,
+            on: (!self.rng.chance(bare)).then_some(on),
         }
     }
 }

@@ -45,8 +45,8 @@ impl ExprQuery {
                 .chain(&self.having)
                 .chain(self.order.iter().map(|o| &o.expr))
         };
-        after().any(|e| !replaced(e) && e.any(&replaced))
-            && after().any(|e| json_beside(e, &replaced))
+        // Each expression counts apart.
+        after().any(|e| !replaced(e) && e.any(&replaced) && json_beside(e, &replaced))
     }
 
     /// Whether a computed key is repeated with other parentheses inside: the
@@ -68,6 +68,34 @@ impl ExprQuery {
                     self.items.iter().any(holds)
                 }
             })
+    }
+
+    /// Whether a column outside of the aggregates and group keys is of a
+    /// source that no group key decides.
+    fn undecided(&self) -> bool {
+        if !self.grouped() {
+            return false;
+        }
+        let decided = decided(&self.joins, self.filter.as_ref(), &self.group);
+        self.items
+            .iter()
+            .chain(&self.having)
+            .chain(self.order.iter().map(|o| self.sorted_by(o)))
+            .any(|e| loose(e, &self.group, &decided))
+    }
+
+    /// A bit for each output that reads a column which SQLite takes from any row
+    /// of its group.
+    pub(in crate::storage::tests::random) fn undecided_outputs(&self) -> u64 {
+        if !self.grouped() {
+            return 0;
+        }
+        let decided = decided(&self.joins, self.filter.as_ref(), &self.group);
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(at, item)| *at < 64 && loose(item, &self.group, &decided))
+            .fold(0, |bits, (at, _)| bits | 1 << at)
     }
 
     /// Whether the query is one of the subset without expressions.
@@ -128,10 +156,17 @@ impl ExprQuery {
             Expected::Sqlite(Reason::ConstantTerm)
         } else if repeated {
             Expected::Sqlite(Reason::SameKey)
-        } else if !self.joins.iter().all(Join::equality)
-            || self.joins.iter().filter(|join| join.left).count() > 1
+        } else if STAGE < 2
+            && (!self.joins.iter().all(Join::equality)
+                || self.joins.iter().filter(|join| join.kind.outer()).count() > 1
+                || self
+                    .joins
+                    .iter()
+                    .any(|join| !matches!(join.kind, JoinKind::Inner | JoinKind::Left)))
         {
             Expected::Sqlite(Reason::On)
+        } else if self.undecided() {
+            Expected::Sqlite(Reason::Undecided)
         } else if cast {
             Expected::Sqlite(Reason::CastKey)
         } else if STAGE == 0 && !self.plain() {
@@ -189,6 +224,76 @@ impl ExprQuery {
             }
         }
         all
+    }
+}
+
+/// Whether `expr` has a column, outside of aggregates and group keys, of an
+/// input that is not decided.
+fn loose(expr: &Expr, group: &[Expr], decided: &[bool]) -> bool {
+    !group.contains(expr)
+        && match expr {
+            Expr::Column(column) => !decided[column.input],
+            Expr::Aggregate { .. } => false,
+            _ => expr.children().iter().any(|e| loose(e, group, decided)),
+        }
+}
+
+/// The inputs that the group keys decide, as "With grouping" says.
+pub(super) fn decided(joins: &[Join], filter: Option<&Expr>, group: &[Expr]) -> Vec<bool> {
+    let mut decided: Vec<bool> = (0..=joins.len())
+        .map(|input| group.contains(&ExprQuery::key(input)))
+        .collect();
+    if joins
+        .iter()
+        .any(|join| matches!(join.kind, JoinKind::Right | JoinKind::Full))
+    {
+        return decided;
+    }
+    // Each equality, with the one input that it can decide.
+    let mut equal: Vec<(&Expr, &Expr, Option<usize>)> = Vec::new();
+    for (at, join) in joins.iter().enumerate() {
+        match (&join.on, join.kind) {
+            (Some(Expr::Binary(a, "=", b)), JoinKind::Left) => equal.push((a, b, Some(at + 1))),
+            (Some(on), JoinKind::Comma | JoinKind::Cross | JoinKind::Inner) => {
+                equalities(on, &mut equal);
+            }
+            _ => {}
+        }
+    }
+    if let Some(filter) = filter {
+        equalities(filter, &mut equal);
+    }
+    let mut more = true;
+    while more {
+        more = false;
+        for &(a, b, only) in &equal {
+            for (key, other) in [(a, b), (b, a)] {
+                let (Expr::Column(c), Expr::Column(o)) = (key, other) else {
+                    continue;
+                };
+                if c.field == ID
+                    && !decided[c.input]
+                    && only.is_none_or(|input| input == c.input)
+                    && (group.contains(other) || decided[o.input])
+                {
+                    decided[c.input] = true;
+                    more = true;
+                }
+            }
+        }
+    }
+    decided
+}
+
+/// The equalities that each row of `expr` meets.
+fn equalities<'a>(expr: &'a Expr, out: &mut Vec<(&'a Expr, &'a Expr, Option<usize>)>) {
+    match expr {
+        Expr::Binary(a, "AND", b) => {
+            equalities(a, out);
+            equalities(b, out);
+        }
+        Expr::Binary(a, "=" | "==", b) => out.push((a, b, None)),
+        _ => {}
     }
 }
 
