@@ -591,6 +591,8 @@ mod injected {
         /// `SQLITE_FULL` after a rollback.
         FullRolledBack,
         Io,
+        /// The `COMMIT` is done, and then `SQLITE_FULL`.
+        FullCommitted,
     }
 
     static COMMITS: Mutex<BTreeMap<PathBuf, Commit>> = Mutex::new(BTreeMap::new());
@@ -612,9 +614,12 @@ mod injected {
         if matches!(commit, Commit::FullRolledBack) {
             db.execute_batch("ROLLBACK").unwrap();
         }
+        if matches!(commit, Commit::FullCommitted) {
+            db.execute_batch("COMMIT").unwrap();
+        }
         let code = match commit {
             Commit::Io => ffi::SQLITE_IOERR_WRITE,
-            Commit::FullOpen | Commit::FullRolledBack => ffi::SQLITE_FULL,
+            Commit::FullOpen | Commit::FullRolledBack | Commit::FullCommitted => ffi::SQLITE_FULL,
         };
         Some(Err(Error::SqliteFailure(ffi::Error::new(code), None)))
     }

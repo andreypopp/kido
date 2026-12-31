@@ -67,6 +67,13 @@ function checkExternal(expected: Directory | undefined, target: Directory | unde
   }
 }
 
+/** For a command which runs the code of the project of its own directory, without a question. */
+export function approveProject(root: string): Approved {
+  const { id } = directory(root);
+  const external = externalServices(id, id.root);
+  return { type: "approved", ...id, ...(external && { external }) };
+}
+
 export function checkProject(project: Approved): void {
   checkExternal(project.external, externalServices(project));
 }

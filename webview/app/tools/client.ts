@@ -117,10 +117,15 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
   return authenticated;
 }
 
+type ServiceModule = Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "map" | "nullable" | "union" | "oneOf" | "id" | "newId">
+  & { service: typeof defineService; table: typeof table };
+
+/** What a service module gets as ko:app/data. */
+export const serviceModule: ServiceModule = { tool, obj, str, int, num, bool, arr, opt, lit, map, nullable, union, oneOf, id, newId, service: defineService, table };
+
 export function hostTools(binding: Readonly<Binding>, scope: Scope): {
   /** What a service module gets as ko:app/data. */
-  module: Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "map" | "nullable" | "union" | "oneOf" | "id" | "newId">
-    & { service: typeof defineService; table: typeof table };
+  module: ServiceModule;
   connect: Connect;
 } {
   const { socket, stateHome, instance, session, database, grant } = binding;
@@ -148,7 +153,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope): {
   }
 
   return {
-    module: { tool, obj, str, int, num, bool, arr, opt, lit, map, nullable, union, oneOf, id, newId, service: defineService, table },
+    module: serviceModule,
     async connect(name, { title, description, signal, onSecret, onToolFailure }) {
       refuseInside(guard, "Do this before transact().");
       if (disposing || lifetime.aborted) throw new Error("Service host scope closed.");

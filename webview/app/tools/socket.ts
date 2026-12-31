@@ -53,7 +53,7 @@ type TransactionRequest = Framed<TransactionContext>;
 type Operation = { type: SimpleOperation } | DataRequest | InvokeRequest | TransactionRequest;
 type InvokeContext = { type: "invoke"; op: "describe"; name: string }
   | { type: "invoke"; op: Exclude<InvokeOperation["type"], "describe">; tx?: TxHandle };
-type DataContext = { type: "define" | "watch" | "tables" } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
+type DataContext = { type: "define" | "migrate" | "watch" | "tables" } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
   | { type: "execute_batch"; count: number } | { type: "next" | "unwatch"; watch: string };
 type Context = { type: SimpleOperation } | { type: "data"; op: DataContext } | InvokeContext | TransactionContext;
 type Root = { ending: boolean };

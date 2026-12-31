@@ -1,5 +1,5 @@
 import { compareIndex, compareText, compiles, FORMATS, type Field, type FieldType, type Index, type TableSchema } from "./table-schema.ts";
-import { isService } from "./invoke-wire.ts";
+import { isService, serviceName } from "./invoke-wire.ts";
 import { isTableName, isTableSummaries, type TableSummary } from "./table-wire.ts";
 import type { Service } from "./wire.ts";
 
@@ -16,13 +16,17 @@ export type DataOperation = { type: "define"; definition: Definition }
   | { type: "execute"; statement: Statement } | { type: "watch"; statement: Statement }
   | { type: "execute_batch"; statements: Statement[] }
   | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string }
-  | { type: "tables"; query: string } | { type: "describe_table"; name: string };
+  | { type: "tables"; query: string } | { type: "describe_table"; name: string }
+  | { type: "migrate"; root: string; sql: string; services: { name: string; tables: Definition[] }[];
+    drop: string[]; empty: string[]; check: boolean; backup: boolean };
 export type DataResult = { type: "defined" } | { type: "executed"; result: Query }
   | { type: "batch"; results: Query[] }
   | { type: "reset"; watch: string; version: string; columns: string[]; items: Item[] }
   | { type: "patch"; watch: string; from: string; to: string; remove: string[]; put: Put[] }
   | { type: "idle"; watch: string; version: string } | { type: "unwatched"; watch: string }
-  | { type: "tables"; tables: TableSummary[] } | { type: "table"; table: TableDescription };
+  | { type: "tables"; tables: TableSummary[] } | { type: "table"; table: TableDescription }
+  | { type: "migrated"; tables: MigratedTable[]; backup?: string };
+export type MigratedTable = { name: string; old: string; new: string; kept: string; kind: "rebuilt" | "created" | "dropped" };
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -206,6 +210,13 @@ const item = (value: unknown): value is Item => record(value) && shape(value, ["
 const put = (value: unknown): value is Put => record(value) && shape(value, ["key", "row"], ["after"])
   && isDataToken(value.key) && row(value.row) && (!Object.hasOwn(value, "after") || isDataToken(value.after));
 
+const serviceTables = (value: unknown): value is { name: string; tables: Definition[] } => record(value)
+  && shape(value, ["name", "tables"]) && serviceName(value.name) && array(value.tables, Infinity, definition);
+const migratedTable = (value: unknown): value is MigratedTable => record(value)
+  && shape(value, ["name", "old", "new", "kept", "kind"]) && isTableName(value.name) && count(value.old) && count(value.new)
+  && count(value.kept)
+  && (value.kind === "rebuilt" || value.kind === "created" || value.kind === "dropped");
+
 function operationShape(value: unknown): value is DataOperation {
   if (!record(value)) return false;
   switch (value.type) {
@@ -217,6 +228,10 @@ function operationShape(value: unknown): value is DataOperation {
     case "unwatch": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
     case "tables": return shape(value, ["type", "query"]) && text(value.query) && bytes(value.query) <= QUERY_BYTES;
     case "describe_table": return shape(value, ["type", "name"]) && isTableName(value.name);
+    case "migrate": return shape(value, ["type", "root", "sql", "services", "drop", "empty", "check", "backup"])
+      && text(value.root) && text(value.sql) && array(value.services, Infinity, serviceTables)
+      && array(value.drop, Infinity, isTableName) && array(value.empty, Infinity, isTableName)
+      && typeof value.check === "boolean" && typeof value.backup === "boolean";
     default: return false;
   }
 }
@@ -257,6 +272,8 @@ function resultShape(value: unknown): value is DataResult {
     case "unwatched": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
     case "tables": return shape(value, ["type", "tables"]) && isTableSummaries(value.tables);
     case "table": return shape(value, ["type", "table"]) && isTableDescription(value.table);
+    case "migrated": return shape(value, ["type", "tables"], ["backup"]) && array(value.tables, Infinity, migratedTable)
+      && (!Object.hasOwn(value, "backup") || text(value.backup));
     default: return false;
   }
 }
@@ -280,6 +297,7 @@ export function matchesData(operation: Sent, result: DataResult): boolean {
     case "next": return result.type === "reset" || result.type === "patch" || result.type === "idle";
     case "unwatch": return result.type === "unwatched";
     case "tables": return result.type === "tables";
+    case "migrate": return result.type === "migrated";
     // Table names are ASCII.
     case "describe_table": return result.type === "table" && result.table.name.toLowerCase() === operation.name.toLowerCase();
   }

@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::time::Instant;
 
 use ko_wire::protocol::tools::{
     ErrorKind, Message, Service, ToolName,
-    data::{Operation, Outcome},
+    data::{Change, MigratedTable, Operation, Outcome},
     invoke::Definitions,
 };
 
@@ -15,7 +16,10 @@ use crate::storage::data::{ToolOp, ToolResult};
 pub(crate) type DataReply = Result<Outcome, Refused>;
 pub(crate) type Refused = (ErrorKind, Option<Message>);
 
-use super::{TURN_FRAMES, Ticket, Tools, peer::Peer};
+use super::{
+    TURN_FRAMES, Ticket, Tools,
+    peer::{Peer, Phase},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PeerKey(pub(super) Ticket);
@@ -43,6 +47,9 @@ impl Tools {
         let index = self.peers.iter().position(Peer::data_ready)?;
         let ticket = self.ticket().ok()?;
         let call = self.peers.get_mut(index)?.take_data(ticket)?;
+        if let DataOp::Data(Operation::Migrate { check: false, .. }) = &call.op {
+            self.migrating.insert(ticket, call.peer);
+        }
         let peer = self.peers.remove(index);
         self.peers.push(peer);
         Some(call)
@@ -126,6 +133,22 @@ impl Tools {
         Ok(Ok(held))
     }
 
+    /// A service which failed on the old definitions stays connected and is not ready. The end
+    /// of its connection makes the host start it again.
+    fn end_failed(&mut self, caller: PeerKey, tables: &[MigratedTable]) {
+        let changed: BTreeSet<_> = tables
+            .iter()
+            .filter(|table| table.kind != Change::Dropped)
+            .filter_map(|table| table.name.as_ref().split_once('.'))
+            .map(|(service, _)| service)
+            .collect();
+        self.prune(|peer| {
+            peer.key == Some(caller)
+                || !matches!(&peer.phase, Phase::Live(row)
+                    if !row.ready && changed.contains(row.name.as_ref().as_str()))
+        });
+    }
+
     pub(crate) fn complete_tool(
         &mut self,
         ticket: Ticket,
@@ -176,6 +199,12 @@ impl Tools {
             (peer.key.is_none() || peer.mux())
                 && peer.next_deadline().is_none_or(|deadline| now < deadline)
         });
+        // Also when the caller is gone: the migration can be committed.
+        if let Some(caller) = self.migrating.remove(&ticket)
+            && let Ok(Outcome::Migrated { tables, .. }) = &result
+        {
+            self.end_failed(caller, tables);
+        }
         let Some(index) = self.peers.iter().position(|peer| peer.has_data(ticket)) else {
             return Ok(false);
         };

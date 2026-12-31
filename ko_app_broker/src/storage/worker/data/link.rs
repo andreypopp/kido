@@ -908,6 +908,7 @@ impl TxExpected {
 #[derive(Debug)]
 enum Expected {
     Define,
+    Migrate,
     Execute,
     Batch(usize),
     Watch,
@@ -923,6 +924,7 @@ impl Expected {
     fn of(op: &Operation) -> Option<Self> {
         Some(match op {
             Operation::Define { .. } => Self::Define,
+            Operation::Migrate { .. } => Self::Migrate,
             Operation::Execute { .. } => Self::Execute,
             Operation::ExecuteBatch { statements } => Self::Batch(statements.len()),
             Operation::Watch { .. } => Self::Watch,
@@ -938,6 +940,7 @@ impl Expected {
     fn matches(&self, outcome: &Outcome) -> bool {
         match (self, outcome) {
             (Self::Define, Outcome::Defined {})
+            | (Self::Migrate, Outcome::Migrated { .. })
             | (Self::Execute, Outcome::Executed { .. })
             | (Self::Watch, Outcome::Reset { .. }) => true,
             (Self::Batch(count), Outcome::Batch { results }) => *count == results.len(),

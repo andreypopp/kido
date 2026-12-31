@@ -2441,11 +2441,213 @@ mod tests {
         worker.close();
     }
 
+    const WIDE: &str = r#"{"name":"Reading","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"label":{"type":"string"}},"required":["id"]}}"#;
+
+    /// Replaces the column `tag` of `example.Reading` with `label`.
+    fn relabel(worker: &Worker) -> Operation {
+        Operation::Migrate {
+            root: worker.project.target().root.to_str().unwrap().to_owned(),
+            sql: r#"INSERT INTO new."example.reading" (id, label) SELECT id, tag FROM "example.reading""#
+                .to_owned(),
+            services: vec![protocol::tools::data::ServiceTables {
+                name: "example".to_owned().try_into().unwrap(),
+                tables: vec![protocol::decode(WIDE.as_bytes()).unwrap()],
+            }],
+            drop: Vec::new(),
+            empty: Vec::new(),
+            check: false,
+            backup: true,
+        }
+    }
+
+    fn tx(worker: &mut Worker, key: NonZeroU64, op: TxOp) {
+        worker.sequence += 1;
+        let sequence = number(worker.sequence);
+        worker.send(&Request::PrepareTx { sequence, key, op });
+        worker.send(&Request::Go { sequence });
+        let reply = read::<Reply>(&mut worker.data);
+        assert!(matches!(reply, Reply::TxResult { .. }), "{reply:?}");
+    }
+
+    fn write_in_tx(worker: &mut Worker, key: NonZeroU64, sql: &str) {
+        tx(worker, key, TxOp::Begin { read_only: false });
+        let Operation::Execute { statement } = statement(sql) else {
+            panic!("expected a statement")
+        };
+        let actor = worker.actor.clone();
+        tx(worker, key, TxOp::Execute { actor, statement });
+    }
+
+    #[test]
+    fn a_migration_waits_for_a_transaction_and_holds_back_writes_but_no_read() {
+        use crate::storage::sql::{Step, planted};
+
+        let mut worker = Worker::open();
+        define_readings(&mut worker);
+        worker.done(1, readings(0, 3));
+        let key = NonZeroU64::MIN;
+        let touch = r#"UPDATE "example.reading" SET tag = tag"#;
+        let count = r#"SELECT count(*) FROM "example.reading""#;
+        worker.done(3, statement(count));
+        write_in_tx(&mut worker, key, touch);
+        let (copying, reached) = std::sync::mpsc::channel();
+        let (go, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        planted::set(&worker.project.state(), Step::Copy, move || {
+            copying.send(()).unwrap();
+            released.lock().unwrap().recv_timeout(GUARD).unwrap();
+            Ok(())
+        });
+        let migrate = relabel(&worker);
+        let migrate = worker.run(9, migrate);
+        worker.ping();
+        // It did not start: the transaction is still open.
+        assert!(reached.try_recv().is_err());
+        tx(&mut worker, key, TxOp::Commit);
+        reached.recv_timeout(GUARD).unwrap();
+        let write = worker.run(4, statement(r#"DELETE FROM "example.reading""#));
+        let read = worker.run(3, statement(count));
+        let Ok(Outcome::Executed { result }) = worker.result(read) else {
+            panic!("expected rows")
+        };
+        assert_eq!(result.rows.len(), 1);
+        go.send(()).unwrap();
+        assert!(matches!(
+            worker.result(migrate),
+            Ok(Outcome::Migrated { .. })
+        ));
+        assert!(worker.result(write).is_ok());
+        planted::clear(&worker.project.state());
+        worker.close();
+    }
+
+    #[test]
+    fn a_migration_resets_the_watches_and_the_write_connection() {
+        let mut worker = Worker::open();
+        define_readings(&mut worker);
+        worker.done(1, readings(0, 3));
+        let mut views = BTreeMap::new();
+        for (peer, sql) in [
+            (1, r#"SELECT id FROM "example.reading""#),
+            (2, r#"SELECT id, tag FROM "example.reading""#),
+        ] {
+            worker.run(peer, watched(sql));
+            open_view_of(&mut worker, &mut views, peer);
+        }
+        let key = NonZeroU64::MIN;
+        let touch = r#"UPDATE "example.reading" SET id = id"#;
+        write_in_tx(&mut worker, key, touch);
+        tx(&mut worker, key, TxOp::Commit);
+        let migrate = relabel(&worker);
+        worker.done(9, migrate);
+        // At once, before any watch is reset.
+        write_in_tx(&mut worker, key, touch);
+        tx(&mut worker, key, TxOp::Commit);
+        worker.done(8, statement(touch));
+        worker.done(8, batch(&[touch, touch]));
+        worker.done(
+            8,
+            statement(r#"INSERT INTO "example.reading" (label) VALUES ('new')"#),
+        );
+        let (watch, version, ..) = views[&1];
+        let after = Some(version);
+        let next = worker.run(1, Operation::Next { watch, after });
+        let mut pending = BTreeMap::from([(next, 1)]);
+        settle(&mut worker, &mut views, &mut pending, &[next]);
+        assert_eq!(views[&1].2.len(), 4);
+        let (watch, version, ..) = views[&2];
+        let after = Some(version);
+        let next = worker.run(2, Operation::Next { watch, after });
+        let Reply::Error {
+            sequence,
+            message: Some(message),
+            ..
+        } = worker.unparked()
+        else {
+            panic!("expected an error")
+        };
+        assert_eq!(sequence, next);
+        assert!(
+            message.as_ref().contains("no such column: tag"),
+            "{message:?}"
+        );
+        worker.run(3, watched(r#"SELECT label FROM "example.reading""#));
+        assert_eq!(views.len(), 2);
+        open_view_of(&mut worker, &mut views, 3);
+        assert_eq!(views[&3].2.len(), 4);
+        worker.close();
+    }
+
+    #[test]
+    fn a_start_of_a_watch_which_spans_a_migration_is_not_stale() {
+        use hook::Phase;
+
+        for (peer, sql) in [
+            (601, r#"SELECT id FROM "example.reading" /* spans 601 */"#),
+            (
+                602,
+                r#"SELECT id, tag FROM "example.reading" /* spans 602 */"#,
+            ),
+        ] {
+            let mut worker = Worker::open();
+            define_readings(&mut worker);
+            worker.done(1, readings(0, 3));
+            let (held, release) = hook::hold(sql, Phase::Answer);
+            let watch = worker.run(peer, watched(sql));
+            held.recv_timeout(GUARD).unwrap();
+            let migrate = relabel(&worker);
+            let migrate = worker.run(9, migrate);
+            let mut waited = BTreeSet::from([migrate]);
+            let mut views = BTreeMap::new();
+            let mut refused = false;
+            let mut opened = false;
+            while !waited.is_empty() || !opened {
+                let reply = worker.unparked();
+                let (Reply::Result { sequence, .. } | Reply::Error { sequence, .. }) = &reply
+                else {
+                    panic!("unexpected: {reply:?}")
+                };
+                if *sequence == watch {
+                    opened = true;
+                    match reply {
+                        Reply::Error { .. } => refused = true,
+                        reply => reset_view(reply, &mut views, peer),
+                    }
+                } else {
+                    assert!(waited.remove(sequence), "{reply:?}");
+                    assert!(matches!(reply, Reply::Result { .. }), "{reply:?}");
+                    if *sequence == migrate {
+                        let sql = r#"INSERT INTO "example.reading" (label) VALUES ('new')"#;
+                        waited.insert(worker.run(8, statement(sql)));
+                    }
+                }
+                // The held reader goes on only after the migration and a write.
+                if waited.is_empty() {
+                    let _ = release.send(());
+                }
+            }
+            assert_eq!(refused, peer == 602, "{peer}");
+            if !refused {
+                let end = Instant::now() + GUARD;
+                while views[&peer].2.len() != 4 {
+                    assert!(Instant::now() < end, "the watch is stale");
+                    let (watch, version, ..) = views[&peer];
+                    let after = Some(version);
+                    let next = worker.run(peer, Operation::Next { watch, after });
+                    let mut pending = BTreeMap::from([(next, peer)]);
+                    settle(&mut worker, &mut views, &mut pending, &[next]);
+                }
+            }
+            worker.done(8, statement("SELECT 1"));
+            worker.close();
+        }
+    }
+
     #[test]
     fn a_define_during_the_start_of_a_watch_leaves_it_with_the_right_rows() {
         use hook::Phase;
         const ROWS: u32 = 9_000;
-        // A change of columns is not supported, so the define of the table adds an index.
+        // A define of the table cannot change its columns, so it adds an index.
         const INDEXED: &str = r#"{"name":"Reading","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"tag":{"type":"string"}},"required":["id","tag"]},"indexes":[{"unique":false,"on":[{"field":"tag","desc":false}]}]}"#;
         const OTHER: &str = r#"{"name":"Extra","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^extra_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#;
         let row = statement(&format!(

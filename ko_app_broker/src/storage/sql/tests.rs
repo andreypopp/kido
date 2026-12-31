@@ -710,8 +710,8 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
                 define(tx, &service, &bound.unwrap())
                     .unwrap_err()
                     .to_string(),
-                "table \"sales.rule\" exists: field \"size\" has another type or constraint; \
-                 a change of columns is not supported yet"
+                "table \"sales.rule\" exists: field \"size\" has another type or constraint. \
+                 Write the SQL and run koapp migrate."
             );
             Ok(())
         })
@@ -3286,7 +3286,7 @@ fn the_index_list_is_the_complete_set_of_a_table() {
         try_define(&mut db, &service, &other_columns).unwrap_err(),
         format!(
             "{conflict}: table \"sales.todo\" exists: field \"title\" differs in whether it is \
-             required; a change of columns is not supported yet"
+             required. Write the SQL and run koapp migrate."
         )
     );
 
@@ -3534,7 +3534,7 @@ fn each_refusal_of_a_define_says_what_is_wrong() {
         (
             changed,
             conflict,
-            r#"table "sales.todo" exists: field "title" is missing; a change of columns is not supported yet"#,
+            r#"table "sales.todo" exists: field "title" is missing. Write the SQL and run koapp migrate."#,
         ),
         (
             indexed(plain.clone(), vec![index(false, &[("nope", false)], None)]),

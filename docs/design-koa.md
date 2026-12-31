@@ -580,7 +580,8 @@ examples are the only ones.
   scripted model and storage in memory, with the same `host.ts` as koa.
 
 `koa/koa-skills.ts` writes the skills to the state directory at each
-start, with a `tsconfig.json` that has the paths of the running build. It
+start, and removes from there what the running build does not ship. It
+writes them with a `tsconfig.json` that has the paths of that build. It
 writes one into the `extensions/` of the configuration directory only when
 that directory has none.
 
@@ -4950,7 +4951,7 @@ since a starting root can be absent from status.
 koa's skills are files beside the bundle; koa writes them to `skills/` in
 its state directory, because the prompt names the path and a session can
 continue in another process. An agent whose tools work in a runtime gets
-none of them, because it cannot read the host's files. The ko and ko-app
+none of them, because it cannot read the host's files. The ko and koapp
 skills are offered only inside ko, and the koa-extension skill also
 outside it. A skill adds guidance, not a new tool or server route.
 

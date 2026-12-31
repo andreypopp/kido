@@ -21,7 +21,7 @@ export function pageOperation(input: unknown): PageOperation | undefined {
   if (Object.keys(input).length !== (tx === undefined ? 2 : 3) || tx !== undefined && !isTxHandle(tx)) return;
   switch (lane) {
     case "data":
-      if (isDataOperation(op) && op.type !== "define" && op.type !== "next" && (tx === undefined || op.type === "execute")) return { lane, op, tx };
+      if (isDataOperation(op) && op.type !== "define" && op.type !== "migrate" && op.type !== "next" && (tx === undefined || op.type === "execute")) return { lane, op, tx };
       break;
     case "invoke":
       if (isInvokeOperation(op) && op.type !== "register" && op.type !== "return" && (tx === undefined || op.type === "call")) return { lane, op, tx };

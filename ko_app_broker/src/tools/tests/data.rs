@@ -585,3 +585,85 @@ fn data_mux_bounds_aggregate_output_and_retires_an_expired_slow_reader() {
     assert_eq!(h.tools.take_retired(), Some(call.peer));
     assert_eq!(h.tools.take_retired(), None);
 }
+
+#[test]
+fn a_migration_ends_the_connections_of_the_failed_services() {
+    use ko_wire::protocol::tools::data::{Change, MigratedTable};
+
+    let mut h = Harness::new();
+    let connect = |h: &mut Harness, name: &str, number: u8, ready: bool| {
+        let peer = h.direct();
+        h.welcome(&peer);
+        h.authenticate(&peer, &metadata(name, number, name));
+        if ready {
+            send(&peer, Request::Ready { id: id(2) });
+            assert_eq!(h.reply(&peer), Reply::Ready { id: id(2) });
+        }
+        peer
+    };
+    let caller = connect(&mut h, "todo", 1, false);
+    let failed = connect(&mut h, "todo", 1, false);
+    let running = connect(&mut h, "todo", 1, true);
+    let other = connect(&mut h, "other", 2, false);
+    let table = |kind| MigratedTable {
+        name: "todo.Todo".to_owned().try_into().unwrap(),
+        old: "1".to_owned().try_into().unwrap(),
+        new: "1".to_owned().try_into().unwrap(),
+        kept: "1".to_owned().try_into().unwrap(),
+        kind,
+    };
+    let migrate = |value, check| Request::Data {
+        tx: None,
+        id: id(value),
+        op: Operation::Migrate {
+            root: "/project".into(),
+            sql: String::new(),
+            services: Vec::new(),
+            drop: Vec::new(),
+            empty: Vec::new(),
+            check,
+            backup: false,
+        },
+    };
+    // A check and a drop end no connection.
+    for (value, check, kind, left) in [
+        (3, true, Change::Rebuilt, 4),
+        (4, false, Change::Dropped, 4),
+        (5, false, Change::Rebuilt, 3),
+    ] {
+        send(&caller, migrate(value, check));
+        let call = h.take_data(value);
+        let outcome = Outcome::Migrated {
+            tables: vec![table(kind)],
+            backup: None,
+        };
+        assert!(h.complete_data(call.ticket, Ok(outcome.clone())));
+        assert_eq!(
+            h.reply(&caller),
+            Reply::Data {
+                id: id(value),
+                outcome
+            }
+        );
+        assert_eq!(h.tools.peers.len(), left, "{value}");
+    }
+    let mut end = String::new();
+    BufReader::new(&failed).read_line(&mut end).unwrap();
+    assert_eq!(end, "");
+    // The caller can be gone when the migration ends.
+    let late = connect(&mut h, "todo", 1, false);
+    send(&caller, migrate(6, false));
+    let call = h.take_data(6);
+    disconnect(caller);
+    h.until(|tools| tools.peers.len() == 3);
+    let outcome = Outcome::Migrated {
+        tables: vec![table(Change::Rebuilt)],
+        backup: None,
+    };
+    assert!(!h.complete_data(call.ticket, Ok(outcome)));
+    assert_eq!(h.tools.peers.len(), 2);
+    end.clear();
+    BufReader::new(&late).read_line(&mut end).unwrap();
+    assert_eq!(end, "");
+    drop((running, other));
+}

@@ -327,8 +327,10 @@ export default service("todo", {
   description. The tools in the file replace the earlier tools of the
   service, and a tool that you remove goes away. A caller that still sends
   the old arguments gets an error of the kind `invalid`.
-- You cannot change the fields of a table that exists. The service then
-  does not start, and its error names the table and the field.
+- A change of the fields of a table that exists needs `koapp migrate`
+  ([Change the fields of a table](#change-the-fields-of-a-table)). Until
+  then the service does not start, and its error names the table and the
+  field.
 - `start(service, signal)` is optional. It runs after the tables exist
   and before other code can call the tools. It has 60 seconds. For longer
   work, begin the work, do not await it, and return a function that ends
@@ -423,6 +425,9 @@ koapp call todo.add '{"title":"Buy paint"}'
 koapp query 'SELECT id, title FROM "todo.Todo" WHERE done = $1' false
 koapp watch 'SELECT id, title FROM "todo.Todo" WHERE done = 0'
 ```
+
+`koapp migrate` changes stored tables:
+[Change the fields of a table](#change-the-fields-of-a-table).
 
 - **`koapp search [TEXT]`** prints one JSON object for each tool and table
   that matches, with its `kind`. Without a text it prints all. A tool has
@@ -589,6 +594,87 @@ An error has a `kind` (the type `ErrorKind`). For a call of a tool:
   a write only because of this kind.
 - `unknown_outcome`: the reply was lost. Do not assume that the call had
   no effect. The runtime does not repeat it.
+
+## Change the fields of a table
+
+A service whose table differs from the stored one does not start. It
+waits, and the other services run. To change the table:
+
+1. Change the fields in the service file and save it. The service fails
+   with a text that names the table and the field.
+2. Write the SQL that fills the new table from the old one, as
+   `todo.sql`. The old table has its usual name. The new one is
+   `new."todo.Todo"`, and only tables of `new` can be written.
+
+   ```sql
+   INSERT INTO new."todo.Todo" (id, title, priority)
+   SELECT id, title, 2 FROM "todo.Todo";
+   ```
+
+3. `koapp migrate todo.sql --check` does the complete migration and then
+   takes it back.
+4. `koapp migrate todo.sql` commits it. The services start again by
+   themselves, and pages get the new rows.
+
+```text
+koapp migrate [FILE.sql | -] [--drop NAME]... [--empty NAME]... [--check] [--no-backup]
+```
+
+Run it in a pane of the ko session of the dashboard, in the project. It
+runs the code of each service file to read the definitions, not their
+`start()`. All changed tables of all services go in one command. It is one
+transaction: after a failure all is as before. Other writes wait while it
+runs, and all live queries run again after it. The SQL, with the table
+names in it, is read as written: nothing remembers earlier migrations.
+
+Name the columns in each `INSERT`: the columns of a table are in the order
+of their names, not of the file.
+
+- **Add a column:** give its value in the `SELECT`, as above. An `opt()`
+  or `nullable()` field can stay out of the list.
+- **Remove a column:** leave it out of both lists.
+- **Rename a column:**
+  `INSERT INTO new."todo.Todo" (id, name) SELECT id, title FROM "todo.Todo"`.
+- **Another type or rule:** convert in the `SELECT`, for example
+  `iif(done, 'done', 'open')`, `CAST(count AS TEXT)` or `ifnull(note, '')`.
+  Each new row is checked against the new schema.
+- **Split a table:** declare the new table and insert into each of the two.
+- **Rename a table:** ids start with the name of their table, so change
+  the prefix, here `todo_` to `task_`, also in the columns of other tables
+  that refer to these rows. The old table stays until you `--drop` it:
+
+  ```sql
+  INSERT INTO new."todo.Task" (id, title)
+  SELECT 'task_' || substr(id, 6), title FROM "todo.Todo";
+  ```
+
+- **Drop a table:** remove it from the service file, then
+  `koapp migrate --drop todo.Todo`. A table that no file declares stays
+  with its rows, and can be read, until you drop it.
+
+Copy each row with its `id`, so that the references to it stay. A changed
+table that had rows and keeps none of their ids is refused, so that a
+forgotten `INSERT` or `id` loses nothing. If that is what you want, add
+`--empty todo.Todo`. `WHERE` can leave rows out; the output says how many
+rows are not copied, and how many are added.
+
+Before the change, `migrate` copies the database to `.koapp/backups/` and
+prints its path. The last five copies stay. `--no-backup` skips the copy,
+which needs as much free space as the database has. To go back, put the
+earlier service files back, stop the dashboard, and run in the project:
+
+```sh
+rm -f .koapp/db .koapp/db-wal .koapp/db-shm
+cp .koapp/backups/NAME.sqlite .koapp/db && chmod 600 .koapp/db
+```
+
+All writes made after the migration are lost then.
+
+Before you remove or rename a column or a table, find its users: search
+`.koapp` for the name of the table, and for the name of its service, as in
+`client<typeof todo>("todo")` and the calls of its tools. After the change
+run `koapp check` for each app. Queries of other programs and agents are
+not in these files.
 
 ## Server functions
 

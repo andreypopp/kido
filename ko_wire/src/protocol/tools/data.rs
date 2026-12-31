@@ -10,7 +10,7 @@ use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    MAX_FRAME_BYTES,
+    MAX_FRAME_BYTES, ServiceName,
     invoke::Query as TableQuery,
     present,
     tables::{TableDescription, TableName, TableSummaries},
@@ -907,6 +907,33 @@ pub struct Put {
     pub row: Row,
 }
 
+/// The table definitions of one service file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceTables {
+    pub name: ServiceName,
+    pub tables: Vec<Definition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Rebuilt,
+    Created,
+    Dropped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MigratedTable {
+    pub name: TableName,
+    pub old: RowCount,
+    pub new: RowCount,
+    /// The old rows whose id is in the new table.
+    pub kept: RowCount,
+    pub kind: Change,
+}
+
 macro_rules! data_enum {
     ($name:ident, $remote:literal { $($variant:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }),* $(,)? }) => {
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -952,6 +979,15 @@ data_enum!(Operation, "Operation" {
     Unwatch { watch: Watch },
     Tables { query: TableQuery },
     DescribeTable { name: TableName },
+    Migrate {
+        root: String,
+        sql: String,
+        services: Vec<ServiceTables>,
+        drop: Vec<TableName>,
+        empty: Vec<TableName>,
+        check: bool,
+        backup: bool,
+    },
 });
 
 impl Operation {
@@ -962,6 +998,9 @@ impl Operation {
             Self::ExecuteBatch { statements } => {
                 batch_fits(statements, BATCH_INPUT_BYTES, Statement::charge)
             }
+            Self::Migrate { services, .. } => services
+                .iter()
+                .all(|service| service.tables.iter().all(Definition::valid)),
             Self::Next { .. }
             | Self::Unwatch { .. }
             | Self::Tables { .. }
@@ -981,6 +1020,7 @@ impl Operation {
             ),
             Self::Unwatch { .. } => matches!(outcome, Outcome::Unwatched { .. }),
             Self::Tables { .. } => matches!(outcome, Outcome::Tables { .. }),
+            Self::Migrate { .. } => matches!(outcome, Outcome::Migrated { .. }),
             Self::DescribeTable { name } => matches!(
                 outcome,
                 Outcome::Table { table } if name.as_ref().eq_ignore_ascii_case(table.name.as_ref())
@@ -1016,6 +1056,12 @@ data_enum!(Outcome, "Outcome" {
     Unwatched { watch: Watch },
     Tables { tables: TableSummaries },
     Table { table: Box<TableDescription> },
+    Migrated {
+        tables: Vec<MigratedTable>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        backup: Option<String>,
+    },
 });
 
 impl Outcome {
@@ -1025,7 +1071,8 @@ impl Outcome {
             | Self::Idle { .. }
             | Self::Unwatched { .. }
             | Self::Tables { .. }
-            | Self::Table { .. } => true,
+            | Self::Table { .. }
+            | Self::Migrated { .. } => true,
             Self::Executed { result } => result.charge().is_some(),
             Self::Batch { results } => batch_fits(results, RESULT_BYTES, Query::charge),
             Self::Reset { columns, items, .. } => {

@@ -335,6 +335,9 @@ impl<'pool> Child<'pool> {
                 self.open_watch(database, (sequence, peer), actor, statement)
             }
             op => {
+                if matches!(op, Operation::Migrate { .. }) {
+                    self.slots.release_capture(database)?;
+                }
                 let output = job::execute(database, &mut self.registry, sequence, &actor, op)?;
                 self.queue(output)
             }

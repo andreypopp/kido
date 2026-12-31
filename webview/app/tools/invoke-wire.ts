@@ -38,7 +38,7 @@ function pattern(regex: RegExp): Check<string> {
   return (value): value is string => typeof value === "string" && regex.test(value);
 }
 
-const serviceName = pattern(/^[a-z][a-z0-9_]{0,47}(?::[A-Za-z0-9._-]+)?(?![\s\S])/);
+export const serviceName = pattern(/^[a-z][a-z0-9_]{0,47}(?::[A-Za-z0-9._-]+)?(?![\s\S])/);
 export const isLocalName = pattern(/^[A-Za-z][A-Za-z0-9_]{0,47}(?![\s\S])/);
 export function isToolName(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 305) return false;

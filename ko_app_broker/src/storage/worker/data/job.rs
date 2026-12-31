@@ -20,7 +20,7 @@ use super::frame::Output;
 use super::{Failure, Reply, TABLES_TOO_LARGE, ToolOp, invalid};
 
 /// Only cancel and stop end such a statement. A century, as the budget is not optional.
-const UNLIMITED: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+pub(super) const UNLIMITED: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
 pub(in crate::storage) enum Rejection {
     Job(Failure),
@@ -127,7 +127,7 @@ fn kind_of(error: Error) -> Rejection {
     }
 }
 
-fn definition_error(error: Error) -> Rejection {
+pub(super) fn definition_error(error: Error) -> Rejection {
     let kind = |kind: sql::Rejection| match kind {
         sql::Rejection::Invalid => Failure::Invalid,
         sql::Rejection::Conflict => Failure::Conflict,
@@ -176,7 +176,7 @@ pub(super) fn watch_error(error: WatchError) -> Rejection {
     })
 }
 
-fn finish<T>(
+pub(super) fn finish<T>(
     registry: &mut Registry,
     interrupted: bool,
     result: Result<T, TxnFailure<Rejection>>,
@@ -362,6 +362,9 @@ pub(super) fn execute(
                 commands.as_deref().map(sql::Write::Batch),
                 batch,
             );
+        }
+        op @ Operation::Migrate { .. } => {
+            return super::migrate::execute(database, registry, sequence, actor, op);
         }
         op => op,
     };

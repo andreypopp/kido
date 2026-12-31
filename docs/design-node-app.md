@@ -960,7 +960,7 @@ wait for the socket and any credential writes to finish.
 
 ## Data commands
 
-`koapp query`, `watch`, `search`, `describe` and `call`
+`koapp query`, `watch`, `search`, `describe`, `call` and `migrate`
 (`webview/app/data-commands.ts`) use the running dashboard from a host
 pane. Each makes one `paneClient` with the environment of its pane, does
 one operation and ends the process. The guide describes their use.
@@ -1124,7 +1124,11 @@ on after `start()`. It returns a function that ends this work. The signal
 aborts when the service stops or loses its connection, and then the host
 calls that function. The connection is closed by then.
 
-Each step can fail, and each failure closes the connection. The host
+Each step can fail, and each failure closes the connection, with one
+exception. If a table definition fails with a conflict, the connection
+stays open and the service is not ready. `koapp migrate` ends it, and the
+host then starts the service again
+(design-ivm-data.md, "Migration"). The host
 reports it by the path of the module, with the name of the table or tool
 in the text. A failure in one module does not prevent other modules from
 starting. Only the broker can report that a service has a connection or
@@ -1253,7 +1257,8 @@ are open. The supervisor and the broker do not take part. One very
 talkative service can push the entries of the others out of this range.
 
 At its start the service host also writes `.koapp/.gitignore` for the
-database and the logs, only if that file does not exist. The approval of
+database, the logs and the backups, only if that file does not exist or
+has the text of an earlier koapp. The approval of
 a project does not depend on the log or on this file.
 
 ### Scans, heartbeats and the end

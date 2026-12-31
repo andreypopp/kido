@@ -133,6 +133,7 @@ export const dataCommands = {
   search: { usage: "[TEXT]", help: "Find tools and tables." },
   describe: { usage: "NAME", help: "Show a tool or a table." },
   call: { usage: "TOOL [JSON]", help: "Call a tool. JSON is an object, or - for stdin." },
+  migrate: { usage: "[FILE.sql | -] [--drop NAME]... [--empty NAME]... [--check] [--no-backup]", help: "Change stored tables to the definitions of the service files." },
 };
 export type DataCommandName = keyof typeof dataCommands;
 export type SqlParam = SqlValue;
@@ -141,7 +142,8 @@ export type DataCommand =
   | { name: "watch"; sql: string; params: SqlParam[]; initial: boolean; removed: boolean }
   | { name: "search"; text: string }
   | { name: "describe"; target: string }
-  | { name: "call"; tool: string; args: Record<string, unknown> | "-" };
+  | { name: "call"; tool: string; args: Record<string, unknown> | "-" }
+  | { name: "migrate"; file?: string; drop: string[]; empty: string[]; check: boolean; backup: boolean };
 
 export const MAX_SQL_BYTES = 64 * 1024;
 export const MAX_JSON_BYTES = 1024 * 1024;
@@ -180,7 +182,27 @@ export function parseJsonObject(text: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function parseMigrate(argv: readonly string[]): DataCommand {
+  const tables = { "--drop": [] as string[], "--empty": [] as string[] };
+  const files: string[] = [], flags = new Set<string>();
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    const [option, inline] = arg.split(/=(.*)/s, 2) as [string, string?];
+    if (option === "--drop" || option === "--empty") {
+      const table = inline ?? argv[++i];
+      if (!table || table.startsWith("-")) throw usageError("migrate", `${option} needs the name of a table.`);
+      tables[option].push(table);
+    } else if (arg === "--check" || arg === "--no-backup") flags.add(arg);
+    else if (arg.startsWith("--")) throw usageError("migrate", `Unknown option: ${arg}`);
+    else files.push(arg);
+  }
+  if (files.length > 1) throw usageError("migrate", "Give one SQL file.");
+  return { name: "migrate", file: files[0], drop: tables["--drop"], empty: tables["--empty"],
+    check: flags.has("--check"), backup: !flags.has("--no-backup") };
+}
+
 export function parseDataCommand(name: DataCommandName, argv: readonly string[]): DataCommand {
+  if (name === "migrate") return parseMigrate(argv);
   const words: string[] = [], flags = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;

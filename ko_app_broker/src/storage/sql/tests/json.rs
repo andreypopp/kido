@@ -198,7 +198,7 @@ fn a_nested_type_is_part_of_the_definition() {
     assert!(unchanged(&mut db, &titled));
     assert_eq!(
         try_define(&mut db, &service, &other(r#""zip":{"type":"string"}"#, r#""zip":{"type":"integer"}"#)),
-        Err(r#"SQL request conflicts with stored data: table "sales.todo" exists: field "address" has another type or constraint; a change of columns is not supported yet"#.into())
+        Err(r#"SQL request conflicts with stored data: table "sales.todo" exists: field "address" has another type or constraint. Write the SQL and run koapp migrate."#.into())
     );
     // More than 32 KiB, with quotes, which the SQL doubles.
     let values = vec![format!("\"{}\"", "'".repeat(100)); 4000].join(",");

@@ -2014,6 +2014,220 @@ export default service("shop", {{ title: "{version}", tables: [table("item", {{ 
 }
 
 #[test]
+fn dashboard_migrates_the_tables_of_a_changed_service() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    let apps = project.join(".koapp/apps");
+    fs::create_dir_all(&services).unwrap();
+    fs::create_dir_all(&apps).unwrap();
+    let todo = |tables: &str| {
+        let replacement = project.join("replacement.ts");
+        let source = format!(
+            r#"import {{ int, service, str, table }} from "ko:app/data";
+export default service("todo", {{ tables: [{tables}] }});
+"#
+        );
+        fs::write(&replacement, source).unwrap();
+        fs::rename(replacement, services.join("todo.ts")).unwrap();
+    };
+    todo(r#"table("Todo", { title: str() }), table("Old", { note: str() })"#);
+    fs::write(
+        services.join("sales.ts"),
+        include_str!("dashboard_fixtures/sales.ts"),
+    )
+    .unwrap();
+    fs::write(
+        apps.join("list.ts"),
+        "import { watch } from 'ko:app/data'; document.body.onclick = () => { void watch; };",
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    let ready = |name: &str| {
+        poll(name, || {
+            dashboard
+                .services()
+                .iter()
+                .any(|row| row["name"] == name && row["kind"] == "ready")
+        });
+    };
+    ready("todo");
+    ready("sales");
+
+    let shell = crate::panes::post(
+        &s,
+        None,
+        "/panes",
+        &json!({"session": dashboard.session, "cwd": project,
+            "command":{"type":"argv", "argv":["/bin/sh", "-c", "while IFS= read -r line; do eval \"$line\"; done"]},
+            "env":[{"name":"XDG_STATE_HOME", "value": s.dir.canonicalize().unwrap()}]}),
+    );
+    let shell = shell["pane"].as_str().unwrap().to_owned();
+    let launcher = dashboard_args().remove(0);
+    let step = std::cell::Cell::new(0);
+    let koapp = |args: &str| -> (bool, String) {
+        step.set(step.get() + 1);
+        let out = project.join(format!("out-{}", step.get()));
+        let done = project.join(format!("done-{}", step.get()));
+        s.text(
+            &shell,
+            &format!(
+                "'{}' {args} >'{}' 2>&1; echo $? >'{done}.tmp'; mv '{done}.tmp' '{done}'\n",
+                launcher.display(),
+                out.display(),
+                done = done.display(),
+            ),
+        );
+        poll(args, || done.exists());
+        let out = fs::read_to_string(out).unwrap();
+        eprintln!("$ koapp {args}\n{out}");
+        (fs::read_to_string(done).unwrap() == "0\n", out)
+    };
+    let (ok, out) = koapp(
+        r#"query 'INSERT INTO "todo.Todo" (id, title) VALUES ($1, $2), ($3, $4)' '"todo_00000000000000000001"' '"Paint"' '"todo_00000000000000000002"' '"Sand"'"#,
+    );
+    assert!(ok, "{out}");
+
+    let mut opening = s.send_request(
+        "POST",
+        &format!("{}@rpc/dashboard/open", dashboard.base),
+        &dashboard.headers,
+        br#"["list.ts","tab"]"#,
+    );
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 200);
+    let child = s
+        .rows()
+        .into_iter()
+        .find(|row| row["parent"] == dashboard.owner)
+        .unwrap();
+    let pane = child["id"].as_str().unwrap();
+    s.wait_row(pane, "private app document", |row| {
+        row["surface"]["serving"] == true
+    });
+    let base = format!("/panes/{pane}/webview/");
+    let mut headers: Headers = dashboard
+        .headers
+        .iter()
+        .filter(|(name, _)| name != "X-App-Build" && name != "Content-Type")
+        .cloned()
+        .collect();
+    let (status, html) = s.exchange("GET", &base, &headers, b"");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(html).unwrap();
+    let field = |name: &str| {
+        html.split_once(&format!("const {name} = \""))
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let (build, owner) = (field("__APP_BUILD__"), field("__APP_TOOLS_OWNER__"));
+    headers.push(("Origin".into(), format!("ko://{pane}")));
+    let target = format!("{base}@rpc/@tools?o={owner}&b={build}");
+    let mut stream = s.send_request("GET", &target, &headers, b"");
+    let mut buffer = Vec::new();
+    let head = s.read_head(&mut stream, &mut buffer);
+    assert_eq!(head.status, 200);
+    let mut events = PageStream {
+        stream,
+        raw: buffer.split_off(head.size),
+        text: String::new(),
+        records: Vec::new(),
+    };
+    events.read(|record| record.get("watches").is_some());
+    headers.extend([
+        ("X-App-Build".into(), build),
+        ("X-App-Tools-Owner".into(), owner),
+        ("Content-Type".into(), "application/json".into()),
+    ]);
+    let watch = json!([{"id":1,"lane":"data","op":{"type":"watch",
+        "statement":{"sql":"SELECT * FROM \"todo.Todo\" ORDER BY title", "params":[]}}}]);
+    let (status, _) = s.exchange(
+        "POST",
+        &format!("{base}@rpc/@tools"),
+        &headers,
+        watch.to_string().as_bytes(),
+    );
+    assert_eq!(status, 200);
+    let watch = events.read(|record| record["id"] == 1)["reply"].clone();
+    assert_eq!(watch["columns"], json!(["id", "title"]), "{watch}");
+
+    todo(r#"table("Todo", { title: str(), priority: int() })"#);
+    let mut error = String::new();
+    poll("the refused definition", || {
+        let rows = dashboard.services();
+        let failed = rows.iter().find(|row| row["kind"] == "failed");
+        failed.is_some_and(|row| {
+            error = row["error"].as_str().unwrap().to_owned();
+            true
+        })
+    });
+    eprintln!("failure row: {error}");
+    assert!(
+        error.contains("Write the SQL and run koapp migrate"),
+        "{error}"
+    );
+    ready("sales");
+
+    let count = |sql: &str| {
+        let (ok, out) = koapp(&format!("query '{sql}'"));
+        assert!(ok, "{out}");
+        out
+    };
+    let old = count(r#"SELECT * FROM "todo.Todo" ORDER BY title"#);
+    fs::write(
+        project.join("wrong.sql"),
+        r#"INSERT INTO new."todo.Todo" (id, title) SELECT id, title FROM "todo.Todo""#,
+    )
+    .unwrap();
+    fs::write(
+        project.join("right.sql"),
+        r#"INSERT INTO new."todo.Todo" (id, title, priority) SELECT id, title, 2 FROM "todo.Todo""#,
+    )
+    .unwrap();
+    let (ok, out) = koapp("migrate wrong.sql");
+    assert!(!ok && out.contains("todo.Todo.priority"), "{out}");
+    assert_eq!(count(r#"SELECT * FROM "todo.Todo" ORDER BY title"#), old);
+    let (ok, out) = koapp("migrate right.sql --check");
+    assert!(
+        ok && out.starts_with("Check only: nothing was changed.")
+            && out.contains("todo.Todo: 2 rows, 2 copied\n")
+            && !out.contains("Backup:"),
+        "{out}"
+    );
+    assert_eq!(count(r#"SELECT * FROM "todo.Todo" ORDER BY title"#), old);
+
+    let (ok, out) = koapp("migrate right.sql");
+    assert!(
+        ok && out.starts_with("todo.Todo: 2 rows, 2 copied\nBackup: "),
+        "{out}"
+    );
+    // A patch, or a reset: the page shows the new column without a reload.
+    loop {
+        let record = events.read(|record| record["watch"] == watch["watch"]);
+        let update = &record["update"];
+        if update["columns"] == json!(["id", "priority", "title"]) {
+            assert_eq!(update["items"].as_array().unwrap().len(), 2, "{update}");
+            break;
+        }
+    }
+    ready("todo");
+
+    let (ok, out) = koapp("migrate --drop todo.Old");
+    assert!(
+        ok && out.starts_with("todo.Old: dropped, 0 rows\n"),
+        "{out}"
+    );
+    let (ok, out) = koapp(r#"query 'SELECT * FROM "todo.Old"'"#);
+    assert!(!ok && out.contains("no such table"), "{out}");
+    ready("todo");
+    s.delete(&format!("/panes/{pane}")).ok();
+    dashboard.stop();
+}
+
+#[test]
 fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let s = hosted_dashboard_server();
     let project = s.scratch.join("project");
@@ -2650,7 +2864,7 @@ fn dashboard_services_view_reads_the_output_of_a_service() {
     assert!(entries(r#"{"name":"other"}"#).is_empty());
     assert_eq!(
         fs::read_to_string(project.join(".koapp/.gitignore")).unwrap(),
-        "/db\n/db-wal\n/db-shm\n/logs/\n"
+        "/db\n/db-wal\n/db-shm\n/logs/\n/backups/\n"
     );
     dashboard.stop();
 }

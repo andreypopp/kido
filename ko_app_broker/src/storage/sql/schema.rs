@@ -35,9 +35,9 @@ pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definit
     service_id TEXT NOT NULL,
     definition TEXT NOT NULL
 ) STRICT";
-const MAX_DEFINITIONS: usize = 256;
+pub(super) const MAX_DEFINITIONS: usize = 256;
 const MAX_FIELDS: usize = 128;
-const MAX_DEFINITION_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_DEFINITION_BYTES: usize = 1024 * 1024;
 // The SQL holds the rule of each field once, with each quote twice.
 const MAX_DDL_BYTES: usize = 4 * 1024 * 1024;
 
@@ -48,17 +48,17 @@ pub use ko_wire::protocol::tools::data::{
 
 #[derive(Debug)]
 pub(super) struct Table {
-    owner: Service,
+    pub(super) owner: Service,
     pub(super) definition: Definition,
-    schema: BTreeSet<Entry>,
+    pub(super) schema: BTreeSet<Entry>,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Entry {
-    kind: String,
-    name: String,
+pub(super) struct Entry {
+    pub(super) kind: String,
+    pub(super) name: String,
     table: String,
-    ddl: Option<String>,
+    pub(super) ddl: Option<String>,
 }
 
 pub(super) fn identifier(name: &str) -> bool {
@@ -129,7 +129,10 @@ impl Table {
     }
 
     /// The error says which part of the definition is refused.
-    fn compile(owner: Service, mut definition: Definition) -> Result<(String, Self), String> {
+    pub(super) fn compile(
+        owner: Service,
+        mut definition: Definition,
+    ) -> Result<(String, Self), String> {
         const NAME: &str = "must be a letter or _, then letters, digits and _, at most 63";
         if !identifier(&definition.name) {
             return Err(format!("table name \"{}\" {NAME}", definition.name));
@@ -494,14 +497,13 @@ fn difference(
             );
             return Err(refused(Rejection::Conflict, &text));
         }
-        let changed = if existing.owner != table.owner {
-            Some("it belongs to another service".into())
-        } else {
-            changed_field(&existing.definition.schema, &bare.schema)
-        };
-        if let Some(changed) = changed {
+        if existing.owner != table.owner {
+            let text = format!("table \"{source}\" exists: it belongs to another service");
+            return Err(refused(Rejection::Conflict, &text));
+        }
+        if let Some(changed) = changed_field(&existing.definition.schema, &bare.schema) {
             let text = format!(
-                "table \"{source}\" exists: {changed}; a change of columns is not supported yet"
+                "table \"{source}\" exists: {changed}. Write the SQL and run koapp migrate."
             );
             return Err(refused(Rejection::Conflict, &text));
         }
@@ -533,7 +535,7 @@ fn difference(
 }
 
 /// The first field by name in which two schemas differ.
-fn changed_field(old: &ObjectSchema, new: &ObjectSchema) -> Option<String> {
+pub(super) fn changed_field(old: &ObjectSchema, new: &ObjectSchema) -> Option<String> {
     let names: BTreeSet<_> = old.properties.keys().chain(new.properties.keys()).collect();
     names.into_iter().find_map(|name| {
         let how = match (old.properties.get(name), new.properties.get(name)) {
@@ -643,7 +645,11 @@ pub(in crate::storage) fn define_in(
 }
 
 /// Creates a secondary index. Its condition is SQL of the app.
-fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite::Result<()> {
+pub(super) fn create_index(
+    tx: &Transaction<'_>,
+    table: &Table,
+    entry: &Entry,
+) -> rusqlite::Result<()> {
     // The index of the primary key has no DDL of its own.
     let Some(ddl) = &entry.ddl else {
         return Ok(());

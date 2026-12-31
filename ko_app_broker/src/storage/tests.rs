@@ -38,6 +38,11 @@ impl Project {
         Self(path)
     }
 
+    /// The project of another process, which also removes it: forget this one.
+    pub(super) fn adopted(root: &str) -> Self {
+        Self(PathBuf::from(root))
+    }
+
     pub(super) fn target(&self) -> Target {
         let metadata = self.0.metadata().unwrap();
         Target {

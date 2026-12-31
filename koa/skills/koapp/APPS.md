@@ -1,48 +1,7 @@
----
-name: ko-app
-description: Write, run, debug and look at a webview app in ko - a `ko:app` program that `koapp` runs, or the page of a page pane with `ko page` (picture, console, eval, debugger, network). Use when the user wants to write, run, debug or look at a webview app or a page pane, or wants a screenshot of a page.
----
+# Apps and page panes
 
-# A webview app of ko
-
-An app is a small TypeScript program with a page. The page shows in a pane
-of Kido.app, or in a browser. A module whose first statement is
-`"use server"` runs in Node; the page imports its functions and calls them
-as async functions. `koapp` builds, checks and starts the app, and
-`ko:app` is the module that only `koapp` resolves. No configuration file
-and no `package.json` are necessary.
-
-## Where `koapp` is
-
-Try `command -v koapp`. ko and Kido.app do not install it: else ask the
-user if you may run `brew install andreypopp/tap/koapp`. It needs Node 24
-or later. A checkout of <https://github.com/andreypopp/kido> has it as
-`webview/app/bin/koapp`, after one `npm ci` in `webview/app`.
-
-`koapp watch` prints the changes of a dashboard's rows; if a `koapp` does not
-know the command, use the one of the checkout that runs the dashboard.
-`koapp --help` prints the path of its guide, `README.md`, with the whole
-API. Read it before you write more than the app below. `examples/shelf/`
-beside it uses every form of the API.
-
-## The smallest app
-
-```ts
-// hello/clock.ts
-"use server";
-
-export async function greet(from: string): Promise<{ text: string }> {
-  return { text: `Hello, ${from}, from Node ${process.version}` };
-}
-```
-
-```ts
-// hello/page.ts
-import { greet } from "./clock.ts";
-
-document.body.innerHTML = `<main><h1>Hello</h1><p></p></main>`;
-document.querySelector("p")!.textContent = (await greet("page")).text;
-```
+The build, the look, the run and the debug of a `koapp` app, and `ko page`.
+What an app is and where `koapp` is: [SKILL.md](SKILL.md).
 
 ## The look
 

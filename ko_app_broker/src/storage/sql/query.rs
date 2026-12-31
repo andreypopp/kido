@@ -25,7 +25,7 @@ use super::{
     verdicts::{Tables, Verdicts},
 };
 
-const MAX_SQL: usize = 64 * 1024;
+pub(super) const MAX_SQL: usize = 64 * 1024;
 const MAX_PARAMS: usize = 256;
 const MAX_PARAM_BYTES: usize = 1024 * 1024;
 // Above what the largest permitted schema needs: 256 tables, each with as many indexes as
@@ -108,10 +108,18 @@ fn recorded(reads: Arc<Mutex<Reads>>) -> Result<Reads, QueryError> {
 #[derive(Debug)]
 struct Policy {
     schema: Arc<Schema>,
+    /// The new tables of a migration, the only ones which its statements write.
+    new: Option<New>,
     /// The table of each b-tree of `temp`, where only a capture of the tests has tables.
     /// An empty map refuses each open in `temp`.
     temp_roots: BTreeMap<i64, TableName>,
     capture: capture::Access,
+}
+
+#[derive(Debug)]
+struct New {
+    tables: Arc<BTreeMap<TableName, super::schema::Table>>,
+    roots: BTreeMap<i64, TableName>,
 }
 
 /// The table of each b-tree of `main`, by root page, with the name as declared.
@@ -457,7 +465,14 @@ fn authorize<'db>(
                 _ => false,
             }
         } else {
+            let new = policy
+                .new
+                .as_ref()
+                .filter(|_| database.is_some_and(|db| db.eq_ignore_ascii_case("new")));
             match ctx.action {
+                Read { table_name, .. } if new.is_some() => {
+                    new.is_some_and(|new| new.tables.contains_key(&table_name.into()))
+                }
                 Select | Recursive => true,
                 Function { function_name } => match counters.refusal(function_name) {
                     Some(text) => {
@@ -496,10 +511,17 @@ fn authorize<'db>(
                     }
                 }
                 Insert { table_name } | Delete { table_name } | Update { table_name, .. } => {
+                    let name = TableName::from(table_name);
+                    #[cfg(test)]
+                    if policy.new.is_some() && MIGRATE_GUARD_OFF.get() {
+                        return Authorization::Allow;
+                    }
                     mode == Mode::Execute
                         && policy.capture.allows_write()
-                        && main
-                        && policy.schema.tables.contains_key(&table_name.into())
+                        && match &policy.new {
+                            Some(_) => new.is_some_and(|new| new.tables.contains_key(&name)),
+                            None => main && policy.schema.tables.contains_key(&name),
+                        }
                 }
                 _ => false,
             }
@@ -510,10 +532,20 @@ fn authorize<'db>(
             // The text of a write does not depend on the table.
             let write = matches!(ctx.action, Insert { table_name } | Delete { table_name }
                 | Update { table_name, .. } if !table_name.starts_with("sqlite_"));
-            let _ = refused.set(if mode == Mode::Watch && write {
-                "a watch can only read".to_owned()
-            } else {
-                explain::denial(&ctx.action)
+            let target = match ctx.action {
+                Insert { table_name } | Delete { table_name } | Update { table_name, .. } => policy
+                    .new
+                    .as_ref()
+                    .and_then(|new| new.tables.get_key_value(&table_name.into())),
+                _ => None,
+            };
+            let _ = refused.set(match target {
+                _ if mode == Mode::Watch && write => "a watch can only read".to_owned(),
+                Some((name, _)) => format!(
+                    "a migration writes only the new tables: write new.\"{}\"",
+                    name.as_str()
+                ),
+                None => explain::denial(&ctx.action),
             });
             Authorization::Deny
         }
@@ -554,6 +586,8 @@ fn input(statement: &Statement) -> rusqlite::Result<usize> {
 }
 
 enum Lexeme<'sql> {
+    /// A `;` outside quotes and comments, at this byte.
+    End(usize),
     /// A `?` with a number.
     Numbered,
     /// A keyword, a name or a number outside quotes and comments.
@@ -787,10 +821,37 @@ fn lex<'sql>(
                 }
             }
             ch if ch.is_ascii_whitespace() || ch == '\u{feff}' => (),
+            ';' => {
+                after_operator = false;
+                each(Lexeme::End(start))?;
+            }
             ch => after_operator = matches!(ch, '=' | '<' | '>' | '|'),
         }
     }
     Ok(())
+}
+
+/// The statements of a text without triggers, in which each `;` ends one. A part without a
+/// statement is left out. A part which SQLite splits further is refused when it runs.
+pub(super) fn statements(sql: &str) -> rusqlite::Result<Vec<&str>> {
+    let mut ends = Vec::new();
+    lex(sql, |lexeme| {
+        if let Lexeme::End(at) = lexeme {
+            ends.push(at);
+        }
+        Ok(())
+    })?;
+    ends.push(sql.len());
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for end in ends {
+        let part = sql.get(start..end).map(first_statement).unwrap_or_default();
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        start = end.saturating_add(1);
+    }
+    Ok(parts)
 }
 
 fn table_function(name: &TableName) -> bool {
@@ -815,6 +876,7 @@ fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<Me
     lex(sql, |lexeme| {
         match lexeme {
             // A numbered question mark can alias a named parameter without changing its SQLite name.
+            Lexeme::End(_) => (),
             Lexeme::Numbered => return Err(function_error(PARAMETER_FORM)),
             Lexeme::Word(word) => {
                 using |= word.eq_ignore_ascii_case("using");
@@ -850,7 +912,7 @@ fn names(sql: &str) -> rusqlite::Result<BTreeSet<TableName>> {
     let mut names = BTreeSet::new();
     lex(sql, |lexeme| {
         match lexeme {
-            Lexeme::Numbered => (),
+            Lexeme::Numbered | Lexeme::End(_) => (),
             Lexeme::Word(word) => {
                 names.insert(word.into());
             }
@@ -876,6 +938,9 @@ thread_local! {
     /// The switches with which a test shows that each guard refuses alone.
     pub(super) static NAME_GUARD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static PROGRAM_GUARD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Lets the authorizer of a migration pass each write.
+    pub(in crate::storage) static MIGRATE_GUARD_OFF: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// `sql` without the empty statements in front, which `Batch` skips but which cannot
@@ -1176,14 +1241,21 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 _ if OPCODES.binary_search(&opcode).is_ok() => continue,
                 _ => return Err(denied(None)),
             };
-            let roots = match database {
-                0 => &self.policy.schema.roots,
-                1 => &self.policy.temp_roots,
+            let new = self.policy.new.as_ref();
+            // The authorizer refuses a write of `main` in a migration. This also does.
+            if new.is_some() && database == 0 && matches!(opcode, "OpenWrite" | "Clear") {
+                return Err(denied(None));
+            }
+            let roots = match (database, new) {
+                (0, _) => &self.policy.schema.roots,
+                (1, _) => &self.policy.temp_roots,
+                (2, Some(new)) => &new.roots,
                 _ => return Err(denied(None)),
             };
             let table = roots.get(&root).ok_or_else(|| denied(None))?;
             if database == 0 && self.policy.schema.tables.contains_key(table) {
                 tables.insert(table.clone());
+            } else if database == 2 && new.is_some_and(|new| new.tables.contains_key(table)) {
             } else if !(database == 1
                 && trigger
                 && self.policy.capture.allows_write()
@@ -1198,7 +1270,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     /// [`Self::opened`], which reads the program of a text once for each compiled
     /// schema.
     fn verdict(&self, sql: &str, params: &[Scalar], readonly: bool) -> rusqlite::Result<Tables> {
-        let stored = !self.policy.capture.has_temp_tables();
+        let stored = !self.policy.capture.has_temp_tables() && self.policy.new.is_none();
         #[cfg(test)]
         let stored = stored && !PROGRAM_GUARD_OFF.get();
         if !stored {
@@ -1266,6 +1338,45 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         Self::with_capture(tx, compiled, capture::Access::Reading)
     }
 
+    /// For the statements of a migration. `tables` are those of the attached database `new`.
+    pub(super) fn migrating(
+        tx: &'tx Transaction<'conn>,
+        compiled: &Compiled,
+        tables: Arc<BTreeMap<TableName, super::schema::Table>>,
+    ) -> rusqlite::Result<Self> {
+        Ok(Self {
+            tx,
+            policy: Arc::new(Policy {
+                schema: compiled.schema.clone(),
+                new: Some(New {
+                    tables,
+                    roots: schema_roots(tx, "new")?,
+                }),
+                temp_roots: BTreeMap::new(),
+                capture: capture::Access::Baseline(None),
+            }),
+        })
+    }
+
+    /// Runs one statement of a migration and drops its rows.
+    pub(super) fn migrate(&self, sql: &str) -> Result<(), QueryError> {
+        let statement = Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        input(&statement).map_err(QueryError::Statement)?;
+        let mut bytes = MAX_BYTES;
+        self.run_one(
+            &statement,
+            Mode::Execute,
+            &mut bytes,
+            Counters::Refused,
+            |_| Ok(()),
+            Some(&mut |_| ControlFlow::Continue(())),
+        )?;
+        Ok(())
+    }
+
     pub(super) fn with_capture(
         tx: &'tx Transaction<'conn>,
         compiled: &Compiled,
@@ -1283,6 +1394,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             tx,
             policy: Arc::new(Policy {
                 schema: compiled.schema.clone(),
+                new: None,
                 temp_roots,
                 capture,
             }),
@@ -1570,8 +1682,11 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             opened = Some(self.verdict(&statement.sql, &statement.params, readonly.get())?);
             Ok(())
         };
-        let result = run_statement(self, statement, mode, bytes, prepared, check, sink)
-            .map_err(|error| explain::refused_id(error, &self.policy.schema.tables));
+        let result =
+            run_statement(self, statement, mode, bytes, prepared, check, sink).map_err(|error| {
+                let tables = self.policy.new.as_ref().map(|new| new.tables.as_ref());
+                explain::refused_id(error, tables.unwrap_or(&self.policy.schema.tables))
+            });
         drop(guard);
         let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
         sources.extend(joined);
@@ -1711,7 +1826,7 @@ impl QueryContext<'_, '_> {
 
 /// A short statement ends before SQLite calls the progress handler, so each loop of
 /// statements asks this.
-fn running(cancel: &Cancel) -> rusqlite::Result<()> {
+pub(super) fn running(cancel: &Cancel) -> rusqlite::Result<()> {
     if cancel.stops() {
         let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT);
         return Err(rusqlite::Error::SqliteFailure(code, None));

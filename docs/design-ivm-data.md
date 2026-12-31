@@ -242,6 +242,57 @@ and check the compiled schema against the same snapshot first.
 A title or a description is a text of an app. A program that gives it to a
 model must keep it as data.
 
+## Migration
+
+`define` creates a table and changes its indexes and annotations. It
+refuses another change of columns. `koapp migrate` makes that change with
+SQL of the user (`storage/sql/migrate.rs`, `storage/worker/data/migrate.rs`,
+`webview/app/migrate.ts`).
+
+The command reads the definitions from the service files, not from the
+services. A service with a changed table cannot start, and its file is the
+definition that the SQL is written for. It sends them with the SQL in one
+request. The broker does not keep them.
+
+The new tables are in an attached database `new`, under their real names.
+So the SQL reads each old table by its name, and `new."service.Table"`
+cannot be confused with it. The statements pass the checks of service SQL.
+The only difference is that writes go to `new` and `main` is read-only. Two
+checks refuse a write of `main`: the authorizer and the check of the
+compiled program. Verdicts of this mode are not cached.
+
+The job runs on the storage thread as a writer, so no transaction is open:
+
+1. Read the stored definitions and compute the changes. A table is rebuilt
+   if its columns differ.
+2. Copy the database with the backup API to `.koapp/backups/`, as a
+   `.partial` file.
+3. Attach `new`. In one transaction: create the new tables, run the
+   statements, count the rows, replace each old table by its new one with
+   the exact DDL of a fresh table, create its indexes and store the
+   definitions.
+4. Give the backup its name, then commit. A commit thus always has its
+   backup. A failure before the commit leaves none. A kill between the two
+   leaves a named backup of the unchanged database.
+
+At `COMMIT` SQLite can still write `new`, after `main` is durable. So each
+error of the `COMMIT` of a migration is an unknown outcome, and the backup
+stays.
+
+A rebuilt table that had rows and keeps none of their ids is refused
+without `--empty`. An `INSERT` without `id` would give each row a new one.
+`--check` does all but the backup and the commit. `DETACH` follows every
+outcome; if it fails, storage ends.
+
+Each DDL is followed by `registry.invalidate()`, so all watches start
+again. A trigger of change capture cannot be dropped after its table is
+gone, so the write connection of transactions removes its triggers before
+the job.
+
+After a commit the broker ends the connections of the services with a
+changed table which are not ready. The service host starts a service again
+when such a connection ends.
+
 ## Transaction callbacks
 
 `webview/app/tools/transactions.ts` manages callback lifetimes. The

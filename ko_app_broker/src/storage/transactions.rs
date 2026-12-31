@@ -243,6 +243,26 @@ impl<'pool> Slots<'pool> {
         result
     }
 
+    /// Removes the capture triggers. Call it before a table goes away: SQLite cannot drop a
+    /// trigger of this connection whose table another connection dropped.
+    pub(super) fn release_capture(&mut self, database: &mut Database) -> io::Result<()> {
+        self.prepare(database)?;
+        if self.active.is_some() {
+            return Err(invalid("a write transaction is still active"));
+        }
+        let result = (|| {
+            let tx = Transaction::new_unchecked(self.connection, TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let mut capture = self.capture.transaction(&tx).map_err(sql_error)?;
+            capture.uninstall(&tx).map_err(sql_error)?;
+            capture.verify_commit(&tx).map_err(sql_error)?;
+            tx.commit().map_err(sql_error)?;
+            capture.complete(true).map_err(sql_error)
+        })();
+        *self.poisoned |= result.is_err();
+        result
+    }
+
     fn finish(
         &mut self,
         database: &mut Database,

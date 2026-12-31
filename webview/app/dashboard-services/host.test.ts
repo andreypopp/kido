@@ -739,6 +739,98 @@ test("a connection which ends during the start gives its reason and starts again
   assert.deepEqual(failed(f.failures()), ['Table "T": bad index']);
 });
 
+test("a definition conflict keeps the connection, and its end starts the service again", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const links: AbortController[] = [];
+  const events: string[] = [];
+  let time = 0, conflicts = 2;
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+    now: () => time,
+    progressMs: Infinity,
+    connect(_name, { onDispose }) {
+      const link = new AbortController();
+      links.push(link);
+      onDispose(() => { events.push("dispose"); });
+      return fakeService({
+        signal: link.signal,
+        define: async () => {
+          if (conflicts > 0) { conflicts--; throw Object.assign(new Error("Table: it differs"), { kind: "conflict" }); }
+        },
+        ready: async () => { events.push("ready"); },
+      });
+    },
+  });
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, `${record} import { table } from 'ko:app/data';
+    export default service('main', { tables: [table('T', {})], start() { record('start'); } });`);
+  const row = [{ kind: "failed" as const, path, error: 'Table "T": it differs' }];
+  const errors = () => readFileSync(join(f.root, ".koapp/logs/services.log"), "utf8").split(" error ").length - 1;
+  const rows = () => f.failures().map(({ kind, path }) => ({ kind, path }));
+  await host.started();
+  time += 60_000;
+  await host.started();
+  assert.equal(links.length, 1);
+  assert.deepEqual(events, []);
+  assert.deepEqual(rows(), [{ kind: "failed", path }]);
+  assert.deepEqual(failed(f.failures()), [row[0]!.error]);
+  for (const count of [2, 3]) {
+    gone(links.at(-1)!);
+    await host.idle();
+    assert.equal(events.at(-1), "dispose");
+    time += 1000;
+    await host.started();
+    assert.equal(links.length, count);
+  }
+  assert.deepEqual(f.failures(), []);
+  assert.deepEqual(events, ["dispose", "dispose", "start", "ready"]);
+  await host.close();
+  assert.equal(errors(), 1);
+});
+
+test("a conflict from start() or from the tools is an error like any other", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const conflict = () => Object.assign(new Error("taken"), { kind: "conflict" });
+  const host = f.host(() => ({ conflict: () => { throw conflict(); } }), {
+    progressMs: Infinity,
+    connect(name, { onDispose }) {
+      onDispose(() => { events.push(name); });
+      return fakeService({ register: async () => { if (name === "tools") throw conflict(); } });
+    },
+  });
+  writeFileSync(join(f.dir, "start.ts"), `import { service, conflict } from 'ko:app/data';
+    export default service('start', { start() { conflict(); } });`);
+  writeFileSync(join(f.dir, "tools.ts"), `import { service } from 'ko:app/data'; export default service('tools', {});`);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), ["start(): taken", "Tools: taken"]);
+  assert.deepEqual(events.sort(), ["start", "tools"]);
+});
+
+test("an edit and a stop end a service which holds a definition conflict", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const host = f.host(() => ({}), {
+    progressMs: Infinity,
+    connect(_name, { onDispose }) {
+      onDispose(() => { events.push("dispose"); });
+      return fakeService({ define: async () => { throw Object.assign(new Error("differs"), { kind: "conflict" }); } });
+    },
+  });
+  const path = join(f.dir, "main.ts");
+  const source = "import { service, table } from 'ko:app/data'; export default service('main', { tables: [table('T', {})] });";
+  writeFileSync(path, source);
+  await host.started();
+  assert.deepEqual(events, []);
+  replace(path, `${source} // changed`);
+  await host.started();
+  assert.deepEqual(events, ["dispose"]);
+  await host.close();
+  assert.deepEqual(events, ["dispose", "dispose"]);
+});
+
 test("a start() whose connection ends gets the short limit: it starts again, or it is quarantined", async t => {
   const f = await fixture(t);
   mkdirSync(f.dir);

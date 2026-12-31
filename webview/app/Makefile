@@ -33,7 +33,7 @@ build:
 	cp ../index.ts ../document.ts ../ko-api.d.ts ../package.json ../theme.css "$(OUT)/share/koapp"
 	cp $(filter-out %.test.ts app-fixture.ts capture-overlay.ts dashboard-host.ts,$(wildcard *.ts)) start.cjs base.css README.md package.json package-lock.json "$(APP)"
 	cp $(filter-out %.test.ts tools/table-schema-cases.ts,$(wildcard tools/*.ts)) "$(APP)/tools"
-	cp dashboard-services/errors.ts "$(APP)/dashboard-services"
+	cp dashboard-services/compiler.ts dashboard-services/errors.ts dashboard-services/log.ts "$(APP)/dashboard-services"
 	cp bin/koapp "$(APP)/bin"
 	cp -R examples/shelf "$(APP)/examples"
 	cd "$(APP)" && npm ci --silent --ignore-scripts --include=dev --os=$(OS) --cpu=$(CPU)

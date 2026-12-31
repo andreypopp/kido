@@ -18,6 +18,7 @@ mod child;
 mod frame;
 pub(in crate::storage) mod job;
 mod link;
+mod migrate;
 pub(in crate::storage) mod read;
 mod relay;
 mod watches;

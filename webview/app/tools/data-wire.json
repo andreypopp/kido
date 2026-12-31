@@ -1,5 +1,9 @@
 {
   "operations": [
+    {"label":"migrate","valid":true,"value":{"type":"migrate","root":"/p","sql":"","services":[{"name":"sales","tables":[{"name":"Order","schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}]}],"drop":["sales.item"],"empty":[],"check":false,"backup":true}},
+    {"label":"migrate requires check","valid":false,"value":{"type":"migrate","root":"/p","sql":"","services":[{"name":"sales","tables":[{"name":"Order","schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}]}],"drop":["sales.item"],"empty":[],"backup":true}},
+    {"label":"migrate rejects a bad definition","valid":false,"value":{"type":"migrate","root":"/p","sql":"","services":[{"name":"sales","tables":[{"name":"Order"}]}],"drop":["sales.item"],"empty":[],"check":false,"backup":true}},
+    {"label":"migrate rejects a bad table name","valid":false,"value":{"type":"migrate","root":"/p","sql":"","services":[{"name":"sales","tables":[{"name":"Order","schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}]}],"drop":["item"],"empty":[],"check":false,"backup":true}},
     {"label":"next without a version","valid":true,"value":{"type":"next","watch":"1"}},
     {"label":"next at the largest version","valid":true,"value":{"type":"next","watch":"1","after":"18446744073709551615"}},
     {"label":"next rejects null after","valid":false,"value":{"type":"next","watch":"1","after":null}},
@@ -95,6 +99,12 @@
     {"label":"statement rejects a json cell","valid":false,"value":{"type":"execute","statement":{"sql":"SELECT $1","params":[{"type":"json","value":"[]"}]}}}
   ],
   "results": [
+    {"label":"migrated","valid":true,"value":{"type":"migrated","tables":[{"name":"sales.Order","old":"1","new":"0","kept":"0","kind":"rebuilt"}],"backup":"/p/.koapp/backups/db.sqlite"}},
+    {"label":"migrated without a backup","valid":true,"value":{"type":"migrated","tables":[]}},
+    {"label":"migrated rejects a null backup","valid":false,"value":{"type":"migrated","tables":[],"backup":null}},
+    {"label":"migrated rejects a bad kind","valid":false,"value":{"type":"migrated","tables":[{"name":"sales.Order","old":"1","new":"0","kept":"0","kind":"altered"}],"backup":"/p/.koapp/backups/db.sqlite"}},
+    {"label":"migrated rejects a table without kept","valid":false,"value":{"type":"migrated","tables":[{"name":"sales.Order","old":"1","new":"0","kind":"rebuilt"}]}},
+    {"label":"migrated rejects a numeric count","valid":false,"value":{"type":"migrated","tables":[{"name":"sales.Order","old":1,"new":"0","kept":"0","kind":"rebuilt"}],"backup":"/p/.koapp/backups/db.sqlite"}},
     {"label":"defined without payload","valid":true,"value":{"type":"defined"}},
     {"label":"defined rejects extra fields","valid":false,"value":{"type":"defined","result":null}},
     {"label":"idle rejects a zero version","valid":false,"value":{"type":"idle","watch":"1","version":"0"}},
@@ -121,6 +131,8 @@
     {"label":"query accepts a json cell","valid":true,"value":{"type":"executed","result":{"columns":["v"],"rows":[[{"type":"json","value":"[1]"}]],"row_count":"1"}}}
   ],
   "matches": [
+    {"label":"migrate matches migrated","matches":true,"operation":{"type":"migrate","root":"/p","sql":"","services":[{"name":"sales","tables":[{"name":"Order","schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}]}],"drop":["sales.item"],"empty":[],"check":false,"backup":true},"result":{"type":"migrated","tables":[{"name":"sales.Order","old":"1","new":"0","kept":"0","kind":"rebuilt"}],"backup":"/p/.koapp/backups/db.sqlite"}},
+    {"label":"migrate rejects defined","matches":false,"operation":{"type":"migrate","root":"/p","sql":"","services":[{"name":"sales","tables":[{"name":"Order","schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}]}],"drop":["sales.item"],"empty":[],"check":false,"backup":true},"result":{"type":"defined"}},
     {"label":"unwatch matches unwatched kind, not token","matches":true,"operation":{"type":"unwatch","watch":"1"},"result":{"type":"unwatched","watch":"2"}},
     {"label":"unwatch rejects idle kind","matches":false,"operation":{"type":"unwatch","watch":"1"},"result":{"type":"idle","watch":"1","version":"2"}},
     {"label":"next can match idle kind","matches":true,"operation":{"type":"next","watch":"1","after":"2"},"result":{"type":"idle","watch":"1","version":"2"}},
