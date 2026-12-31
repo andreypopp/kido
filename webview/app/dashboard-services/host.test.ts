@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { authorize } from "../dashboard-trust.ts";
 import { tool } from "../tools/definitions.ts";
-import { service } from "../tools/service.ts";
+import { service, table } from "../tools/service.ts";
 import { serviceHost, type Row } from "./host.ts";
 
 type Edge = Parameters<typeof serviceHost>[1];
@@ -44,7 +44,7 @@ async function fixture(t: TestContext, external = false) {
     const made = serviceHost(approved, {
       timeoutMs: 30_000, ...options,
       tools: scope => ({
-        module: { service, tool, ...module(scope) },
+        module: { service, table, tool, ...module(scope) },
         connect: async (name, given) => await connect(name, scope, given) as Awaited<ReturnType<Connect>>,
       }),
       report(value) { rows = value; },
@@ -557,10 +557,10 @@ test("tables, tools and start() of a definition run in order, and each error nam
       ready: async () => { events.push("ready"); },
     }),
   });
-  writeFileSync(join(f.dir, "a.ts"), `${record} import { tool } from 'ko:app/data';
+  writeFileSync(join(f.dir, "a.ts"), `${record} import { table, tool } from 'ko:app/data';
     const run = tool({ description: '', input: { type: 'object' }, output: { type: 'null' }, async run() { return null; } });
     export default service('a', {
-      tables: { One: { type: 'object' }, Two: { schema: { type: 'object' }, unique: [['x']] } },
+      tables: [table('One', {}), table('Two', { x: { type: 'string' } }, { unique: [['x']] })],
       tools: { run },
       async start(self) { record(Object.keys(self)); await self.tables(); await self.describeTable('a.One'); },
     });`);
@@ -569,13 +569,16 @@ test("tables, tools and start() of a definition run in order, and each error nam
   assert.deepEqual(members.sort(), ["call", "client", "describe", "describeTable", "execute", "executeBatch", "identity", "listServices", "search", "tables", "transact", "watch"]);
   events.length = 0;
   for (const [name, body] of [
-    ["b", "tables: { Bad: { type: 'object' } }"],
+    ["b", "tables: [table('Bad', {})]"],
     ["c", "tools: { add: {} }"],
     ["d", "tabels: {}"],
     ["e", "start() { return 1; }"],
     ["f", "start: 1"],
-    ["g", "tables: { Todo: { schema: { type: 'object' }, indexs: [] } }"],
-  ]) writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { ${body} });`);
+    ["g", "tables: [table('Todo', {}, { indexs: [] })]"],
+    ["h", "tables: { Todo: { schema: { type: 'object' }, indexes: [] } }"],
+    ["i", "tables: [table('Todo', {}, { indexes: [['x']] })]"],
+    ["j", "tables: [table('Todo', {}, { unique: 'id' })]"],
+  ]) writeFileSync(join(f.dir, `${name}.ts`), `${record} import { table } from 'ko:app/data'; export default service('${name}', { ${body} });`);
   await host.started();
   assert.deepEqual(failed(f.failures()), [
     'Table "Bad": Index indexes[0]: "x" is not a field of the table.',
@@ -584,6 +587,9 @@ test("tables, tools and start() of a definition run in order, and each error nam
     "Expected start() to return a cleanup function or nothing.",
     'Service "f": Expected start to be a function.',
     'Table "Todo": Unknown option "indexs".',
+    'Service "h": Expected tables to be a list of table(name, fields, options).',
+    'Table "Todo": Index indexes[0]: "x" is not a field of the table.',
+    'Table "Todo": Option "unique" must be a list of indexes.',
   ]);
   assert.deepEqual(events, []);
 });
@@ -601,13 +607,13 @@ test("errors keep their text, show source positions and hide the secrets of the 
   writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/data';
 type Unused = { value: string };
 export default service('main', { start() {
-  throw new Error('${grant} ${credential} ${other}\\nsecond');
+  throw new Error('${grant} ${credential} ${other}\\nsec\\u200bond');
 } });
 `);
   await host.started();
   const [row] = f.failures();
   assert(row.kind === "failed");
-  assert.equal(row.error, `start(): [redacted] [redacted] ${other} second`);
+  assert.equal(row.error, `start(): [redacted] [redacted] ${other} sec ond`);
   assert.match(row.stack!, /\(\.koapp\/services\/main\.ts:4:\d+\)/);
   assert.equal(row.stack!.includes(grant) || row.stack!.includes(credential) || row.stack!.includes(f.root), false);
 });
@@ -690,7 +696,7 @@ test("a connection which ends during the start gives its reason and starts again
     },
   });
   for (const name of Object.keys(counts)) {
-    writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { tables: { T: { type: 'object' } } });`);
+    writeFileSync(join(f.dir, `${name}.ts`), `${record} import { table } from 'ko:app/data'; export default service('${name}', { tables: [table('T', {})] });`);
   }
   await host.started();
   assert.deepEqual(failed(f.failures()), [
@@ -779,17 +785,17 @@ test("the step of a row is cleaned like an error", async t => {
   const f = await fixture(t);
   mkdirSync(f.dir);
   const began = Promise.withResolvers<void>();
-  const secret = "e".repeat(64);
+  const secret = "e".repeat(40);
   const host = f.host(() => ({}), {
     progressMs: 0, secrets: [secret],
     connect: () => fakeService({ define: () => { began.resolve(); return new Promise<void>(() => {}); } }),
   });
-  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/data';
-    export default service('main', { tables: { 'a\\u0001b\\u200bc${secret}': { type: 'object' } } });`);
+  writeFileSync(join(f.dir, "main.ts"), `import { service, table } from 'ko:app/data';
+    export default service('main', { tables: [table('t_${secret}', {})] });`);
   await host.scan();
   await began.promise;
   await host.scan();
-  assert.deepEqual(failed(f.failures()), ['Define table "a b c[redacted]"']);
+  assert.deepEqual(failed(f.failures()), ['Define table "t_[redacted]"']);
 });
 
 test("start() which throws a value without text", async t => {

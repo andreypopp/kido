@@ -1050,9 +1050,7 @@ definition; it opens nothing. The host then does these steps:
 
 1. Build and evaluate the module.
 2. Connect with the name of the definition.
-3. Define the tables in their order. A table is a schema, or a schema
-   with `indexes` and `unique`. These lists are the complete set: a table
-   without them loses its earlier indexes.
+3. Define the tables in the order of the list ([Tables](#tables)).
 4. Register all tools in one batch.
 5. Run `start(service, signal)`, if there is one.
 6. Report readiness.
@@ -1109,6 +1107,22 @@ the broker still works on it. No code of the service runs in these steps,
 so a stop only closes the connection and never blocks the entry. The
 deadlines limit asynchronous work only. The supervisor must stop a service process
 that blocks its JavaScript thread.
+
+### Tables
+
+`table(name, fields, { title, description, indexes, unique })` gives the
+`obj()` schema of a row, with `id: id(name)` as its first field. A field
+`id` in `fields` is an error. The value is also what the tools of the
+service use as a schema, so the name and the indexes must not show in
+it: they are in a private map of the module `tools/service.ts`, with the
+schema as the key. A copy is a plain schema, and `service()` refuses it,
+because a copy that lost its indexes would drop them in the database.
+`service()` also refuses two tables whose names differ only in case,
+because SQL does not see the difference.
+
+`table()` checks the options and the fields of the indexes, so the error
+has the line of the table. `define` checks the schema later. The broker
+gets only `define`, and it does not know which form the module used.
 
 ## Service host process
 
@@ -2531,8 +2545,8 @@ ids of one table is the order of their creation, and new rows go to the
 end of the primary key index.
 
 Each table has the field `id`, and it is the row id of the table:
-`id: id("Todo")`, a string with the `pattern` of the table. `define`
-refuses every other form. The column gets `DEFAULT (new_id('todo'))`, so
+`id: id("Todo")`, a string with the `pattern` of the table. `table()`
+adds it, and `define` refuses every other form. The column gets `DEFAULT (new_id('todo'))`, so
 an `INSERT` needs no id. The field takes no other constraint than the
 pattern, because that could refuse every default id. Each other field can
 use the row id pattern of any table, also of one that does not exist. It
@@ -2553,10 +2567,10 @@ because SQLite replaces the NULL with the default.
 
 ### Indexes
 
-The third argument of `define` gives the secondary indexes of a table:
+The options of `table()` give the secondary indexes:
 
 ```ts
-await service.define("Order", order, {
+const order = table("Order", fields, {
   indexes: [["customerId", "dueAt desc"], { on: ["dueAt"], where: "done = 0" }],
   unique: [["number"], { on: ["number"], where: "deletedAt IS NULL" }],
 });
@@ -2565,7 +2579,7 @@ await service.define("Order", order, {
 An entry is a list of field names, each with an optional ` asc` or
 ` desc`, or `{ on, where }` for a partial index. The two lists are the
 complete set: `define` creates what is missing and drops all other
-secondary indexes, so a `define` without lists drops them all. The SDK
+secondary indexes, so a table without lists loses them all. The SDK
 refuses an unknown field, a repeated field in an entry and a repeated
 entry. The definition holds the indexes in one canonical order, so
 another order of the lists changes nothing. The name of an index is

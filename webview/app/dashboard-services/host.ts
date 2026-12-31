@@ -350,7 +350,7 @@ export function serviceHost(project: Approved, edge: Edge) {
       const { path } = gen.entry;
       if (gen.failure) rows.set(path, gen.failure);
       else if (gen.step !== undefined && now() - gen.since >= progressMs) {
-        // The step names a table, so it can hold any text.
+        // The step names a table, and a name can hold a secret.
         rows.set(path, { kind: "starting", path, step: errorText(gen.step, { root: project.root, secrets }).error });
       }
     }

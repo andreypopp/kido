@@ -211,9 +211,9 @@ A service is a file in `.koapp/services` with one default export:
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/data";
+import { arr, bool, obj, service, str, table, tool, type Static } from "ko:app/data";
 
-const todo = obj({ id: id("Todo"), title: str({ minLength: 1 }), done: bool() });
+const todo = table("Todo", { title: str({ minLength: 1 }), done: bool() }, { indexes: [["done"]] });
 type Todo = Static<typeof todo>;
 
 const list = tool({
@@ -228,14 +228,22 @@ const list = tool({
 export default service("todo", {
   title: "Todo",
   description: "List todo items.",
-  tables: { Todo: { schema: todo, indexes: [["done"]] } },
+  tables: [todo],
   tools: { list },
 });
 ```
 
-- The key in `tables` is the table name in `id("Todo")`. SQL uses
-  `"service.table"` with that name, in any case of its letters. A table
-  without indexes can be only its schema.
+- `table(name, fields, options)` makes a table. It adds the field `id`,
+  the row id of the table, so do not write it. The options are `title`,
+  `description`, `indexes` and `unique`.
+- The table is also the schema of its rows. Use it in a tool, in `arr()`,
+  in `nullable()` and in `Static`. A changed copy of it, such as
+  `{ ...todo }`, is only a schema: `service()` refuses it.
+- SQL uses `"service.table"` with the name of the table, in any case of
+  its letters. Another table refers to a row with `id("Todo")`.
+- An index is a list of field names, each with an optional ` desc`:
+  `["customerId", "dueAt desc"]`. `{ on: ["dueAt"], where: "done = 0" }`
+  is an index of some rows. `unique` takes the same entries.
 - `indexes` and `unique` are the complete set of the table. A table
   without them loses its earlier indexes.
 - `start(service, signal)` is optional. It runs after the tables exist
@@ -385,8 +393,8 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
 A table takes `arr()`, `obj()` and `map()` fields, nested and optional:
 
 ```ts
-const todo = obj({ id: id("Todo"), tags: arr(str()), address: opt(obj({ city: str(), zip: str() })) });
-await service.define("Todo", todo);
+const todo = table("Todo", { tags: arr(str()), address: opt(obj({ city: str(), zip: str() })) });
+// In start(service), with `tables: [todo]`:
 await service.execute('INSERT INTO "todo.Todo" (tags, address) VALUES ($1, $2)',
   [["home"], { city: "Bern", zip: "3000" }]);
 const { rows } = await service.execute(

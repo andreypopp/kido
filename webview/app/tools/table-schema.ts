@@ -305,7 +305,7 @@ export function compareIndex(a: Index, b: Index): number {
   return compareText(a.where, b.where);
 }
 
-export function tableIndexes(lists: IndexLists, table: TableSchema): Index[] {
+export function tableIndexes(lists: IndexLists, table: Pick<TableSchema, "properties">): Index[] {
   const all = (["indexes", "unique"] as const).flatMap(list => {
     const entries: unknown = lists[list] ?? [];
     if (!Array.isArray(entries)) throw new TypeError(`Option "${list}" must be a list of indexes.`);

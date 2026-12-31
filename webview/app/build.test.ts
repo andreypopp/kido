@@ -66,12 +66,12 @@ export type Inputs = [ClientOf<typeof service>, Options]; document.body.textCont
   await writeFile(page, `import type service from './todo.ts';
 import type { CallContext, CheckedTools, Cleanup, ClientOf, ConnectedService, Contract, ErrorKind, IndexEntry, Json, JsonObject,
   JsonSchema, Operations, Options, RunningService, Schema, ServiceDefinition, ServiceError, ServiceIdentity, SqlResult, SqlRow,
-  SqlScalar, SqlStatement, SqlValue, SqlWatch, Start, Static, Table, TableEntry, Tool, ToolName, ToolSummary, Tools, Transaction,
+  SqlScalar, SqlStatement, SqlValue, SqlWatch, Start, Static, Table, TableOptions, Tool, ToolName, ToolSummary, Tools, Transaction,
   TransactionContext, TransactOptions,
   Index, TableContract, TableOperations, TableSummary } from 'ko:app/data';
 export type Named = [CallContext, CheckedTools<Tools>, Cleanup, ClientOf<typeof service>, ConnectedService, Contract, ErrorKind,
   IndexEntry, Json, JsonObject, JsonSchema, Operations, Options, RunningService, Schema<Json>, ServiceDefinition, ServiceError,
-  ServiceIdentity, SqlResult, SqlRow, SqlScalar, SqlStatement, SqlValue, SqlWatch, Start, Static<Schema<Json>>, Table, TableEntry,
+  ServiceIdentity, SqlResult, SqlRow, SqlScalar, SqlStatement, SqlValue, SqlWatch, Start, Static<Schema<Json>>, Table, TableOptions,
   Tool<Schema<JsonObject>, Schema<Json>>, ToolName, ToolSummary, Tools, Transaction, TransactionContext, TransactOptions,
   Index, TableContract, TableOperations, TableSummary];
 export const kinds: ErrorKind[] = ['failed', 'invalid', 'expired'];

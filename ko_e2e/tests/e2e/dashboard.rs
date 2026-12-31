@@ -1467,8 +1467,8 @@ fn dashboard_storage_cleans_up_after_a_killed_broker() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { id, obj, service, str } from "ko:app/data";
-        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, async start(self) {
+        import { service, str, table } from "ko:app/data";
+        export default service("ledger", { tables: [table("entry", { note: str() })], async start(self) {
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           await self.execute(insert, ["committed"]);
           void self.transact(async tx => {
@@ -1531,7 +1531,7 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
         import assert from "node:assert/strict";
         import { writeFileSync } from "node:fs";
         import { setTimeout as delay } from "node:timers/promises";
-        import { id, obj, service, str, type RunningService } from "ko:app/data";
+        import { service, str, table, type RunningService } from "ko:app/data";
         async function run(self: RunningService) {
           while ((await self.listServices()).filter(row => row.ready).length < 2) await delay(10);
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
@@ -1561,7 +1561,7 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
           };
           return check();
         }
-        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, start(self) {
+        export default service("ledger", { tables: [table("entry", { note: str() })], start(self) {
           void run(self).then(rows => writeFileSync("done", JSON.stringify(rows)),
             error => writeFileSync("done", String(error.stack)));
         } });
@@ -1595,7 +1595,7 @@ fn dashboard_concurrent_requests_wait_in_the_service() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { id, obj, service, str, type RunningService } from "ko:app/data";
+        import { service, str, table, type RunningService } from "ko:app/data";
         function work(ledger: RunningService) {
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           const count = `SELECT count(*) AS n FROM "ledger.entry"`;
@@ -1611,7 +1611,7 @@ fn dashboard_concurrent_requests_wait_in_the_service() {
           void run().then(rows => writeFileSync("done", JSON.stringify(rows)),
             error => writeFileSync("done", String(error.stack)));
         }
-        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, start: work });
+        export default service("ledger", { tables: [table("entry", { note: str() })], start: work });
     "#,
     )
     .unwrap();

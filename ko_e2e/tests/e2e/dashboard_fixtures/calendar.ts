@@ -1,11 +1,12 @@
-import { arr, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
+import { arr, nullable, obj, opt, service, str, table, tool, type Static } from "ko:app/data";
 
 const fields = {
   title: str({ minLength: 1, pattern: "\\S" }),
   startsAt: str({ format: "date-time" }),
   tripId: opt(nullable(str())),
 };
-const event = obj({ ...fields, id: id("Event"), createdBy: str() });
+// The index is the order of the list of events.
+const event = table("Event", { ...fields, createdBy: str() }, { indexes: [["startsAt", "id"]] });
 type Event = Static<typeof event>;
 
 const schedule = tool({
@@ -32,7 +33,6 @@ const list = tool({
 export default service("calendar", {
   title: "Calendar",
   description: "Schedule and list workspace events.",
-  // The index is the order of the list of events.
-  tables: { Event: { schema: event, indexes: [["startsAt", "id"]] } },
+  tables: [event],
   tools: { schedule, list },
 });

@@ -9,7 +9,7 @@ import { arr, bool, id, int, lit, map, newId, nullable, union, oneOf, num, obj, 
 import { invocationClient, invokeCalls, type ToolFailure } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
 import { outerData, outerOperations, transactionClient } from "./transactions.ts";
-import { service as defineService } from "./service.ts";
+import { service as defineService, table } from "./service.ts";
 import { isServiceName, type Reply, type Service as Identity } from "./wire.ts";
 import type { Service } from "./service-types.ts";
 
@@ -120,7 +120,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
 export function hostTools(binding: Readonly<Binding>, scope: Scope): {
   /** What a service module gets as ko:app/data. */
   module: Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "map" | "nullable" | "union" | "oneOf" | "id" | "newId">
-    & { service: typeof defineService };
+    & { service: typeof defineService; table: typeof table };
   connect: Connect;
 } {
   const { socket, stateHome, instance, session, database, grant } = binding;
@@ -148,7 +148,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope): {
   }
 
   return {
-    module: { tool, obj, str, int, num, bool, arr, opt, lit, map, nullable, union, oneOf, id, newId, service: defineService },
+    module: { tool, obj, str, int, num, bool, arr, opt, lit, map, nullable, union, oneOf, id, newId, service: defineService, table },
     async connect(name, { title, description, signal, onSecret, onToolFailure }) {
       refuseInside(guard, "Do this before transact().");
       if (disposing || lifetime.aborted) throw new Error("Service host scope closed.");
