@@ -47,7 +47,7 @@ def ask(request):
 
 def open_todos(dash):
     """Click the app in the dashboard, then make the dashboard the narrow column. Gives the pane of the app."""
-    ask('click [data-entry="app:todos"]')
+    ask('click [data-entry="app:todos.ts"]')
     tree = lambda: api('/layout')['layout']['sessions'][0]['windows'][0]['tree']
     wait(lambda: len(tree().get('children', [])) == 2, 'the app beside the dashboard')
     doc = api('/layout'); left, right = doc['layout']['sessions'][0]['windows'][0]['tree']['children']
@@ -123,7 +123,7 @@ def guest():
                                  env=env, stdout=open(W / f'app-{look}.log', 'w'), stderr=subprocess.STDOUT)
             procs.append(p)
             time.sleep(4); log('open', run('open', APP).stderr)
-            shows(dash, 'Todos', '3 services run')
+            shows(dash, 'todos', '3 services run')
             app = open_todos(dash)
             shows(app, 'Dentist', 'Team lunch')
             # The sidebar shows the running time of the app: the same in both pictures.

@@ -250,7 +250,10 @@ const pageToolsServer = join(runtime, "tools/page-server.ts");
 const pageToolsTypes = join(runtime, "tools/page-types.d.ts");
 const runtimeModules = new Set([app, server, lifecycle, types, join(runtime, "voice.ts")]);
 const quote = JSON.stringify;
-const defaultHtml = '<!doctype html><html><head><meta charset="utf-8"><!-- style --></head><body><div id="root"></div><!-- script --></body></html>';
+const baseStyle = join(runtime, "base.css");
+// The base has its own element: an @import or @charset of the app's style must stay first in its element.
+export const defaultDocument = (body = '<div id="root"></div>') =>
+  `<!doctype html><html><head><meta charset="utf-8"><style>${readFileSync(baseStyle, "utf8")}</style><!-- style --></head><body>${body}<!-- script --></body></html>`;
 
 const defaults = { target: "ES2024", strict: true, jsx: "react-jsx", allowImportingTsExtensions: true, erasableSyntaxOnly: true };
 const moduleOptions = { module: "ESNext", moduleResolution: "bundler" };
@@ -269,7 +272,7 @@ function appConfig(root: string, api: Sync.API, track?: Set<string>) {
 }
 
 export const buildSources = [import.meta.filename, join(runtime, "control-d.ts"), join(runtime, "page-title.ts"), join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
-  fileURLToPath(new URL("../document.ts", import.meta.url)), join(runtime, "tools/page-entry.ts")];
+  fileURLToPath(new URL("../document.ts", import.meta.url)), join(runtime, "tools/page-entry.ts"), baseStyle];
 
 export type AppInput = Extract<BuildFlags, { pageOnly?: false }> & { root: string; entry: string; html?: string };
 export type PageOnlyInput = Extract<BuildFlags, { pageOnly: true }> & { root: string; entry: string; html?: never };
@@ -400,7 +403,7 @@ export function appDocument(source: string, style: string, script: string, build
 }
 
 export async function assemble(o: AppOptions, { script, style, code, serverMap, dir, pageTools }: AppBuild) {
-  const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultHtml;
+  const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultDocument();
   const path = schemaPath(o.root);
   const schema = await readFile(path, "utf8").catch(missing);
   const parts = [script, style, code, source, controlD.toString(), pageTitle.toString()];

@@ -1,38 +1,28 @@
+// .koapp/apps/todos.ts
 import { client, watch } from "ko:app/data";
-import type todo from "../../services/todo.ts";
-import "../../page.css";
+import type todo from "../services/todo.ts";
 
 type Row = { id: string; title: string; dueTo: string | null; done: boolean };
 
 const todos = client<typeof todo>("todo");
 
-const when = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-
-document.title = "Todos";
 document.body.innerHTML = `
   <main>
     <h1>Todos</h1>
     <form>
       <input name="title" placeholder="What to do" aria-label="What to do" required>
-      <label><input name="due" type="checkbox">Tomorrow, on the calendar</label>
+      <label><input name="due" type="checkbox"> Tomorrow, on the calendar</label>
       <button>Add</button>
     </form>
-    <p class="error" role="alert"></p>
-    <ul id="todos"></ul>
+    <p role="alert"></p>
+    <ul role="list" data-empty="Nothing to do."></ul>
     <h2>Calendar</h2>
-    <ul id="events"></ul>
+    <ol role="list" data-empty="No events."></ol>
   </main>`;
 const form = document.querySelector("form")!;
-const list = document.querySelector("#todos")!;
-const events = document.querySelector("#events")!;
-const error = document.querySelector(".error")!;
-
-function time(at: string) {
-  const node = document.createElement("time");
-  node.dateTime = at;
-  node.textContent = when.format(new Date(at));
-  return node;
-}
+const list = document.querySelector("ul")!;
+const events = document.querySelector("ol")!;
+const error = document.querySelector("[role=alert]")!;
 
 async function attempt(work: () => Promise<unknown>) {
   error.textContent = "";
@@ -53,6 +43,12 @@ form.onsubmit = event => {
   });
 };
 
+function time(at: string) {
+  const node = document.createElement("time");
+  node.textContent = new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return node;
+}
+
 async function show() {
   const rows = watch<Row>(
     `SELECT id, title, "dueTo", done FROM "todo.Todo" ORDER BY done, "dueTo" NULLS LAST, id`,
@@ -66,8 +62,9 @@ async function show() {
       box.checked = row.done;
       box.disabled = row.done;
       box.onchange = () => void attempt(() => todos.complete({ id: row.id }));
-      label.className = row.done ? "done" : "";
-      label.append(box, row.title);
+      const title = document.createElement(row.done ? "s" : "span");
+      title.textContent = row.title;
+      label.append(box, title);
       item.append(label);
       if (row.dueTo) item.append(time(row.dueTo));
       return item;

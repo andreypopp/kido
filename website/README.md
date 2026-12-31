@@ -176,6 +176,5 @@ and dark. It builds what it needs, opens no window on the Mac, and writes
 after the run. It needs no helper and no Screen Recording permission:
 `shots/dashboard/capture.m` is inserted into KidoDev, and the app takes
 the picture of its own window. The planner's services `todo`
-and `calendar` are the complete files of the page `koapp-data-tutorial`.
-Its app `todos` does the same as the one there, with a description and
-a style.
+and `calendar` and its app `todos` are the complete files of the page
+`koapp-data-tutorial`: change them in both places.

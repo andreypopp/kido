@@ -471,7 +471,8 @@ pin of esbuild, the same version as koa's.
    module, so server modules share state.
 5. **The document.** One HTML response with the script and the
    styles inline (`webview/document.ts`), from the app's HTML file or
-   a default one. The proxy's CSP permits it
+   the default one, which has the look of `base.css` ("The base
+   look"). The proxy's CSP permits it
    (docs/design-webview.md, "Sandbox boundary").
 6. **The build identity.** The hash of both bundles and the document
    source, written into both bundles after the hash, so it does not
@@ -1421,7 +1422,7 @@ build uses the default document. It does not look for a companion
 HTML file or track one in the cache. If the browser graph reaches a
 koapp server module, even through another import or with no exports,
 the build stops before it generates RPC stubs for that module. Only the built-in
-runtime serves the page. This mode does not accept watch, plugin,
+runtime serves the page. This mode does not accept plugin,
 shared host or external package options. The mode is part of the
 cache key and the restart command, so a start cannot reuse a build
 from the other mode.
@@ -3531,6 +3532,41 @@ apart without state, so the client drops the repeat.
 `koapp schema` describes the two paths when a source of the app's
 server graph calls the runtime's `onVoice`; it finds the call through
 the checker, so an alias counts and an equal name does not.
+
+## The base look
+
+An app with no HTML file gets the default document, and only this document
+has `webview/app/base.css`: Kido's look for plain HTML. An app with its own
+HTML, koa, kodiff and the dashboard get nothing. The rules for authors are
+in `webview/app/README.md`, "The look of an app"; these are the reasons:
+
+- **The app always wins.** All rules are in `@layer ko-base`. A rule of the
+  app outside a layer wins, and so does a layer of the app, because
+  `ko-base` is the first one of the document. The selectors are in
+  `:where()`, so that the order in the file decides between two rules of the
+  look. The look has a `style` element of its own before the app's, so that
+  an `@import` stays the first rule of the app's styles. Font, text colour
+  and background are on `:root`, so that a font or colour of the app on
+  `:root` or on `body` wins, also by inheritance. A background of the app on
+  `body` alone does not fill the pane, because `:root` has one.
+- **Nothing to undo.** `body` has no margin. `main` and plain block elements
+  directly in `body` have the side margin; a `div`, a `canvas` or a
+  framework's root there has none.
+- **The theme.** Colours and sizes come from the `--ko-*` values of
+  Kido.app and fall back to system colours and 13px in a browser. The names
+  for authors (`--secondary`, `--line-color` and so on) are those of
+  `webview/ui/tokens.css`.
+- **A build input.** The file is in the document source, so it is part of
+  the build identity, and it is an input of the cached build of `run`: a new
+  koapp gives an app the new look at its next start.
+- **The error overlay** of the watch is in a shadow root and starts with
+  `all: initial`. Custom properties still come in, so it sets each one that
+  it uses on `:host`. The page that stands in for a failed first build has
+  the look too, for its background.
+
+`webview/app/base.test.ts` proves these points in Playwright's WebKit. The
+stage `kodiff-page` runs it, because that stage installs the browser and is
+the one for `webview/app/`; CI does not run it.
 
 ## Watch
 

@@ -3,6 +3,7 @@
 - [Setup](#setup)
 - [What an app is](#what-an-app-is)
 - [A walkthrough](#a-walkthrough)
+- [The look of an app](#the-look-of-an-app)
 - [Server functions](#server-functions)
 - [The lifecycle](#the-lifecycle)
 - [The sidebar](#the-sidebar)
@@ -49,8 +50,9 @@ An app is a directory with these files:
   page's name: `page.html` for `page.ts`. It contains the two
   comments `<!-- style -->` and `<!-- script -->`; the build puts the
   styles and the script there. Without the file, the build uses a
-  default document with one element, `<div id="root">` (`defaultHtml`
-  in `build.ts`). The page imports its CSS: `import "./page.css"`.
+  default document with one element, `<div id="root">`, and
+  [Kido's look](#the-look-of-an-app), so a page needs no CSS. A page
+  imports CSS of its own: `import "./page.css"`.
 
 No configuration file exists, and an app needs no `package.json`.
 
@@ -100,8 +102,7 @@ This section makes an app from nothing. Each step was checked with
 
 ```ts
 // hello/page.ts
-const root = document.querySelector<HTMLDivElement>("#root")!;
-root.textContent = "Hello from the page";
+document.body.innerHTML = `<main><h1>Hello</h1><p>Hello from the page</p></main>`;
 ```
 
 Start it in watch mode:
@@ -131,8 +132,8 @@ Call it from the page:
 // hello/page.ts
 import { greet } from "./clock.ts";
 
-const root = document.querySelector<HTMLDivElement>("#root")!;
-root.textContent = (await greet("page")).text;
+document.body.innerHTML = `<main><h1>Hello</h1><p></p></main>`;
+document.querySelector("p")!.textContent = (await greet("page")).text;
 ```
 
 When you save, the watch restarts the server, because the server
@@ -163,15 +164,15 @@ the stream:
 // hello/page.ts
 import { greet, ticks } from "./clock.ts";
 
-const root = document.querySelector<HTMLDivElement>("#root")!;
-root.textContent = (await greet("page")).text;
+document.body.innerHTML = `<main><h1>Hello</h1><p></p></main>`;
+document.querySelector("p")!.textContent = (await greet("page")).text;
 
 const stop = new AbortController();
 const clock = document.createElement("p");
 const button = document.createElement("button");
 button.textContent = "Stop";
 button.onclick = () => stop.abort();
-root.after(clock, button);
+document.querySelector("main")!.append(clock, button);
 for await (const { time } of ticks(1000, stop.signal)) clock.textContent = time;
 clock.textContent += " (stopped)";
 ```
@@ -204,6 +205,82 @@ hello --owner Ada
 ```
 
 The last line needs `~/.local/bin` on `PATH`.
+
+## The look of an app
+
+An app with no HTML file of its own gets Kido's look: the colours and the
+font size of the user's Kido.app theme, light and dark, and in a browser
+the system colours. Write plain HTML and no CSS:
+
+```ts
+// notes/page.ts
+document.body.innerHTML = `
+  <main>
+    <h1>Notes</h1>
+    <form>
+      <label>Title<input name="title" required></label>
+      <button>Add</button>
+      <button type="button">Clear</button>
+    </form>
+    <p role="alert"></p>
+    <h2>Today</h2>
+    <ul role="list" data-empty="No notes yet.">
+      <li><span>Buy coffee beans</span><time>10:30</time></li>
+    </ul>
+  </main>`;
+```
+
+- Put the page in `<main>`: it has the side margin and a maximum width.
+  Start with one `<h1>`: it is the title line.
+- Use `<h2>` for a part, `<p>` for text, `<small>` or `<time>` for
+  secondary text, `<s>` for something done.
+- For a list of rows, write `<ul role="list">`. In a row, the first
+  element takes the room and the next elements stand at the end. A list
+  whose items start with `<label>` (a checkbox and a text) is a list of
+  rows without the attribute. Another `<ul>` or `<ol>` is a text list.
+- `data-empty="No items yet."` on an element shows the text while the
+  element is empty: no child, and no space or line break either.
+- In a form, write `<label>Name<input></label>`: the text stands above
+  the field. The submit button is the main button; the other buttons are
+  quiet.
+- For numbers in a table, add `data-num` to the cell. A `<dl>` is two
+  columns: the name, then the value.
+- For an error, use `<p role="alert">`. It takes no room while it is
+  empty.
+
+### Your own CSS
+
+Your CSS always wins over a rule of the look, also with a plain element
+selector and without `!important`, because all its rules are in the layer
+`ko-base`. Import a CSS file, or use a `style` attribute. Set the background
+of the page on `:root`: on `body` it ends where the text ends.
+
+Use these variables, so that your colours follow the theme. To change one
+for the whole page, set it on `:root`:
+
+| Variable | Use |
+| --- | --- |
+| `--bg`, `--fg` | The background and the text. |
+| `--secondary` | Secondary text. |
+| `--faint-text` | Fainter text, such as a placeholder. |
+| `--line-color` | Lines and edges. |
+| `--accent` | A filled button, a mark, the focus. |
+| `--action` | Text that you can click. |
+| `--error` | Text of an error. |
+| `--code` | The font of code. |
+| `--side` | The side margin of the page. |
+
+A plain block element directly in `body`, such as `<h1>`, `<p>` or
+`<form>`, gets the side margin too. A `div`, a `canvas` or the root element
+of a framework in `body` gets no margin, so an app that fills its pane has
+nothing to undo. With React, render a `<main>` into `#root`.
+
+### No look
+
+An app with its own HTML file (`page.html` for `page.ts`) gets none of
+this: no rules and none of these variables. The page still gets the
+`--ko-*` variables of the theme in Kido.app. `base.css`, beside this guide,
+is the complete look.
 
 ## Write a dashboard service
 
@@ -410,7 +487,12 @@ import type todo from "../services/todo.ts";
 
 const todos = client<typeof todo>("todo");
 const rows = await todos.list();
-document.querySelector("#root")!.textContent = rows.map(row => row.title).join(", ");
+document.body.innerHTML = `<main><h1>Today</h1><ul role="list" data-empty="Nothing to do."></ul></main>`;
+document.querySelector("ul")!.append(...rows.map(row => {
+  const item = document.createElement("li");
+  item.textContent = row.title;
+  return item;
+}));
 ```
 
 - Use `search`, `describe` and `call` for tools whose names you get at

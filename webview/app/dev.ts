@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { documentHash } from "../document.ts";
-import { appDocument, assemble, buildApp, checkApp, schemaPath, writeApp } from "./build.ts";
+import { appDocument, assemble, buildApp, checkApp, defaultDocument, schemaPath, writeApp } from "./build.ts";
 import { prepareAppRestart, start } from "./lifecycle.ts";
 import type { PageOnlyInput } from "./build.ts";
 import type { RunInput } from "./run.ts";
@@ -181,7 +181,7 @@ export async function watchRun(o: RunInput | PageOnlyInput, args: string[],
       register(bundle.modules, { type: "watch", server: bundle.server, watching }, pathToFileURL(html), bundle.pageTools);
     } else {
       const build = documentHash([script]);
-      const document = appDocument('<!doctype html><html><head><meta charset="utf-8"><!-- style --></head><body><!-- script --></body></html>',
+      const document = appDocument(defaultDocument(""),
         "", script, build);
       await mkdir(dir, { recursive: true });
       await writeFile(html, document);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { cp, mkdir, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
@@ -10,12 +10,12 @@ import { browserChild, buildId, scratch } from "./app-fixture.ts";
 
 const cli = join(import.meta.dirname, "cli.ts");
 
-function pageOnlyFixture(cwd: string) {
+function pageOnlyFixture(cwd: string, command = cli) {
   const cache = join(cwd, "cache");
   const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cache };
   delete env.KO_PANE;
   delete env.KO_PANE_TOKEN;
-  const invoke = (...args: string[]) => promisify(execFile)(process.execPath, [cli, ...args], { cwd, env, timeout: 8000 });
+  const invoke = (...args: string[]) => promisify(execFile)(process.execPath, [command, ...args], { cwd, env, timeout: 8000 });
   return { cache, invoke };
 }
 
@@ -111,9 +111,7 @@ test("page-only run rejects incompatible options before loading plugins", { time
   await assert.rejects(stat(cache), { code: "ENOENT" });
 });
 
-// More than 20 starts in sequence, each with its own limit, so only the limit of the suite applies.
-test("run publishes and reuses a source install", async t => {
-  const cwd = await scratch(t);
+async function copyTooling(cwd: string) {
   const tooling = join(cwd, "tooling/app");
   await mkdir(tooling, { recursive: true });
   // Everything, so that an import from another directory needs no change here.
@@ -123,6 +121,31 @@ test("run publishes and reuses a source install", async t => {
   await cp(join(import.meta.dirname, "../document.ts"), join(tooling, "../document.ts"));
   await cp(join(import.meta.dirname, "../index.ts"), join(tooling, "../index.ts"));
   await symlink(join(import.meta.dirname, "node_modules"), join(tooling, "node_modules"));
+  return tooling;
+}
+
+test("the base look is a build input and a part of the build id", { timeout: 20000 }, async t => {
+  const cwd = await scratch(t), tooling = await copyTooling(cwd);
+  const { cache, invoke } = pageOnlyFixture(cwd, join(tooling, "cli.ts"));
+  await Promise.all([writeFile(join(cwd, "package.json"), "{}"), writeFile(join(cwd, "page.ts"), "export {};")]);
+  const published = async () => {
+    await invoke("run", "page.ts", "--help");
+    const slots = join(cache, "koapp"), [key] = await readdir(slots);
+    const slot = join(slots, key!);
+    const { tree } = JSON.parse(await readFile(join(slot, "current"), "utf8"));
+    return readFile(join(slot, "trees", tree, "index.html"), "utf8");
+  };
+  const before = await published();
+  await appendFile(join(tooling, "base.css"), "/* changed */");
+  const after = await published();
+  assert.match(after, /\/\* changed \*\//);
+  assert.notEqual(buildId(after), buildId(before));
+});
+
+// More than 20 starts in sequence, each with its own limit, so only the limit of the suite applies.
+test("run publishes and reuses a source install", async t => {
+  const cwd = await scratch(t);
+  const tooling = await copyTooling(cwd);
   const cli = join(tooling, "cli.ts");
   const root = join(cwd, "app"), pages = join(root, "pages");
   const page = join(pages, "page.ts"), html = join(pages, "page.html");

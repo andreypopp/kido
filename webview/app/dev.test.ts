@@ -322,6 +322,7 @@ test("koapp run --ko-watch serves a first-build error until the app builds", asy
   const placeholder = await (await get(firstUrl)).text();
   assert.match(placeholder, /data-koapp-errors/);
   assert.doesNotMatch(placeholder, /id="root"/);
+  assert.match(placeholder, /<style>[^]*@layer ko-base/);
   const stream = sse(await get(`${firstUrl}@rpc/@dev?b=${buildId(placeholder)}`));
   assert.deepEqual(await diagnostics(stream), { source: "build", items: [{ location: "page.ts:1",
     message: 'Expected identifier but found "="', excerpt: "export const = ;" }] });

@@ -553,3 +553,22 @@ test("koapp checks shared sources with both environments", async t => {
   await writeFile(shared, 'import type { Item } from "./notes.ts";\nexport const value: Item = { size: 3 };\n');
   await cli(args);
 });
+
+test("the default document has the base look before the app's style, and an app's own HTML has none", async t => {
+  const dir = await scratch(t), page = join(dir, "page.ts");
+  const base = `<style>${await readFile(join(root, "base.css"), "utf8")}</style>`;
+  await Promise.all([
+    writeFile(join(dir, "package.json"), "{}"),
+    writeFile(page, 'import "./page.css";'),
+    writeFile(join(dir, "page.css"), "body { color: red; }"),
+    writeFile(join(dir, "own.html"), "<!doctype html><!-- style --><!-- script -->"),
+  ]);
+  const options = { root: dir, entry: page, dir: join(dir, "slot"), pageOnly: false as const, plugins: [] as string[], external: [] as string[], inputs: new Set<string>(), runtime: "source" as const };
+  const document = async (input: AppOptions) => (await assemble(input, await buildApp(input))).document;
+  for (const input of [options, { ...options, pageOnly: true, plugins: undefined, external: undefined } as const]) {
+    const built = await document(input);
+    const at = built.indexOf(base);
+    assert.ok(at > 0 && built.indexOf("color: red") > at + base.length, "base first");
+  }
+  assert.doesNotMatch(await document({ ...options, html: join(dir, "own.html") }), /ko-base/);
+});
