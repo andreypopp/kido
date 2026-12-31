@@ -49,8 +49,8 @@ export function buildFlags(o: BuildFlags) {
 
 export const cacheDirectory = () => resolve(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "koapp");
 
-export function slot(o: BuildFlags & { root: string; entry: string }) {
-  const key = createHash("sha256").update(JSON.stringify([resolve(o.root, o.entry), buildFlags(o)])).digest("hex");
+export function slot(o: BuildFlags & { root: string; entry: string }, flags = buildFlags(o)) {
+  const key = createHash("sha256").update(JSON.stringify([resolve(o.root, o.entry), flags])).digest("hex");
   return join(cacheDirectory(), key);
 }
 

@@ -1385,12 +1385,20 @@ and parent do not show that it is safe to replace.
 Every app starts in its own tab, and one layout edit then puts it in
 its place. Creation thus keeps its rules, and the edit moves only
 panes that exist. The first app moves at once. A replacement stays in
-its tab until it serves its page. Then the two panes change places and
-the old app, now in the tab, is closed. An app that fails to start
-ends in its tab, and the old one has not moved. An app that does not
-serve within 60 seconds stays in its tab, and the page says so. An app
-whose first build fails does serve: its page shows the error ("Watch").
-It takes the place, and the next good edit starts it there.
+its tab until it serves its page. Then the two panes change places, and
+the page gets its answer and moves the focus. The old app, now in the
+tab, closes after that; if it cannot, the page shows the reason. An app
+that fails to start ends in its tab, and the old one has not moved. An
+app that does not serve within 60 seconds stays in its tab, and the page
+says so. An app whose first build fails does serve: its page shows the
+error ("Watch"). It takes the place, and the next good edit starts it
+there.
+
+An app serves its page before its `onInit` runs, so it can still fail
+after it took the place. The old app thus closes only 500 ms after the
+exchange, and only while the new one serves; the user waits for none of
+this. If the new app ends, the old one comes back and the page shows
+the reason.
 
 The dashboard does not end an app that can ask its user something. A
 root record with `closeable` means that the program takes its own
@@ -1460,9 +1468,10 @@ The build of a start is cached, not stored: it can be made again
 from the source, so it lives under `$XDG_CACHE_HOME/koapp` on macOS
 and Linux, not in the app's tree. A slot's key is the page's
 absolute path and the build flags, so two checkouts never share a
-slot. A slot holds immutable trees, each under the hash of all of
-its bytes, and one file `current`, which names the newest tree and
-records the inputs of its build with their sizes, times and hashes.
+slot. A watch has a slot of its own ("Watch"). A slot holds immutable
+trees, each under the hash of all of its bytes, and one file `current`,
+which names the newest tree and records the inputs of its build with
+their sizes, times and hashes.
 A warm start reads `current`, compares the stats, and runs the tree
 without reading a source or loading esbuild or TypeScript; a
 changed stat with equal content is still a hit. A miss builds
@@ -3629,10 +3638,38 @@ diagnostics at once.
   with only the overlay, watches the inputs that the failed build
   named, and starts the app in place with the first good build.
 
-Each watch writes its build into its own directory in the page's
-cache slot and removes it at its stop; it publishes no tree and
-never replaces `current`, so two watches and a plain run of one page
-do not meet. A built app refuses `--ko-watch` (124).
+A watch uses the cache of `koapp run` ("Run and the cache"). Its build
+is another one than that of a plain run: the runtime is outside the
+server bundle and the page has the overlay. So `--ko-watch` is one of
+the flags of its slot's key, and the two never meet. Each watch runs
+from its own directory in its slot, which it removes at its stop.
+
+- Each good build is published as a tree, also a rebuild, so the next
+  start after an edit finds it. A build with an input that changed
+  during the build is not published; the next build is.
+- A start whose inputs are all unchanged copies the tree into its
+  directory and serves it. It loads neither esbuild nor TypeScript
+  before that. From there it is a start from a prepared build, as
+  after a restart. When it watches, it compares the times of the
+  inputs with the time before the check of the cache and checks the
+  cache again, so an edit or a removal between the two gives a build.
+  The limits of the cache apply: a file that a plugin imports and a
+  package directory without npm's lock file are not inputs, so such a
+  change shows with the next build.
+- No process runs from a tree of a watch, so a publication removes the
+  one that it replaces. A start that loses its tree during the copy
+  builds.
+- The first type check starts 1 s after the app serves: TypeScript's
+  API is synchronous, and its calls would hold the server while the
+  page loads.
+- A file event can come late or not at all: on macOS `fs.watch` returns
+  before its event stream runs. So the watch compares the times of the
+  inputs with the start of its build again before the first type check,
+  and after each check before its report. An edit without an event thus
+  still gives a build, and a check of files newer than the build reports
+  nothing.
+
+A built app refuses `--ko-watch` (124).
 
 The limits: a restart loses the server's state; an app that must
 keep it reads it from its own files, as koa reads its session. In the

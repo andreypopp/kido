@@ -277,7 +277,7 @@ export const buildSources = [import.meta.filename, join(runtime, "control-d.ts")
 export type AppInput = Extract<BuildFlags, { pageOnly?: false }> & { root: string; entry: string; html?: string };
 export type PageOnlyInput = Extract<BuildFlags, { pageOnly: true }> & { root: string; entry: string; html?: never };
 type SourceOptions = { runtime: "source"; dir: string; inputs: Set<string> };
-type ExternalOptions = { runtime: "external"; dir: string };
+type ExternalOptions = { runtime: "external"; dir: string; inputs: Set<string> };
 export type AppOptions = (AppInput & ({ runtime: "bundled" } | ExternalOptions | SourceOptions)) | (PageOnlyInput & (ExternalOptions | SourceOptions));
 type AppGraph = { appSources: string[]; pageTools: boolean; modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
 type AppBuild = AppGraph & { script: string; style: string; code: string; serverMap: string; dir: string };
@@ -297,14 +297,14 @@ export async function buildApp(o: AppOptions, esbuild?: Pick<typeof Esbuild, "bu
   const plugins: Plugin[] = [];
   for (const path of o.plugins ?? []) plugins.push((await import(pathToFileURL(path).href)).default);
   const entry = resolve(root, o.entry);
-  const source = o.runtime === "source" ? o : undefined;
   const dir = o.runtime === "bundled" ? checkDir(o) : o.dir;
-  const tracked = source?.inputs;
+  const tracked = o.runtime === "bundled" ? undefined : o.inputs;
   const output = o.runtime === "external" ? join(dir, "app") : dir;
   await mkdir(dir, { recursive: true });
   const tsconfig = join(dir, `graph-${randomUUID()}.json`);
+  const listing = join(dir, `sources-${randomUUID()}.json`);
   const compiler = openCompiler(typescript.API, { cwd: root, fs: tracked && { readFile(path) {
-    if (path !== tsconfig && !/\.[cm]?[jt]sx?$/.test(path) && existsSync(path)) tracked.add(path);
+    if (path !== tsconfig && path !== listing && !/\.[cm]?[jt]sx?$/.test(path) && existsSync(path)) tracked.add(path);
     return undefined;
   } } });
   const { api } = compiler;
@@ -368,7 +368,6 @@ export async function buildApp(o: AppOptions, esbuild?: Pick<typeof Esbuild, "bu
     const appSources: string[] = [];
     if (o.runtime === "external") {
       // Names need no standard library, and its parse costs most of a rebuild.
-      const listing = join(dir, `sources-${randomUUID()}.json`);
       await writeFile(listing, quote({ extends: base, compilerOptions: { ...compilerOptions, noLib: true, types: [], paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/data": [pageToolsTypes] } },
         files: [entry, ...declarations], include: [], exclude: [] }));
       const snapshot = api.updateSnapshot({ openProjects: [listing] });
@@ -411,7 +410,7 @@ export async function assemble(o: AppOptions, { script, style, code, serverMap, 
   if (schema !== undefined) {
     const version: unknown = JSON.parse(schema)?.info?.version;
     if (typeof version !== "string") throw new Error(`Missing or invalid info.version in ${path}`);
-    if (o.runtime === "source") o.inputs.add(path);
+    if (o.runtime !== "bundled") o.inputs.add(path);
     parts.push(schema);
     declaration = `const __APP_SCHEMA__ = ${quote(version)};\n`;
   }
