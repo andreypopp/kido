@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::logical::{
-    Cell, Fold, Guard, Metric, Nested, Node, Plan, Program, Relation as PlanSource, Sink,
-    SortColumn, WindowFunction, Windowing,
+    Cell, Fold, Guard, ListKind, Listing, Metric, Nested, Node, Plan, Program,
+    Relation as PlanSource, Separator, Sink, SortColumn, WindowFunction, Windowing,
 };
-use super::scalar::{ALIAS, Affinity, Input};
+use super::scalar::{ALIAS, Affinity, Input, Subtype};
 use super::syntax::{
-    self, Bounds, Id, Item, Kind as Syntax, Literal, Name, Query, Relation, Token,
+    self, Arguments, Bounds, Id, Item, Kind as Syntax, Literal, Name, Query, Relation, Token,
 };
 use super::{
     Atom, Column, Comparison, Extreme, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
@@ -118,6 +118,15 @@ enum Function {
     Average,
     Total,
     Extreme(Extreme),
+    /// Its position in [`Resolver::lists`].
+    List(usize),
+}
+
+/// The aggregate of a call.
+#[derive(Clone, Copy, Debug)]
+enum Called {
+    Value(Function),
+    List(ListKind),
 }
 
 /// Where the program of an expression runs.
@@ -208,7 +217,10 @@ type Condition = Predicate<Atom<Expr, Operand>>;
 #[derive(Clone, Debug)]
 enum Piece {
     Text(String),
-    Column(Column),
+    Column(Column, Subtype),
+    /// The start of a query without a table, which `)` ends. SQLite drops the
+    /// subtype of JSON at its boundary, as at the one that it stands for.
+    Query,
 }
 
 type Value = Vec<Piece>;
@@ -423,6 +435,52 @@ fn hidden(name: &str) -> bool {
 struct Scopes<'a>(Vec<Scope<'a>>);
 
 impl<'a> Scopes<'a> {
+    /// The columns that are different in each two rows of the joins.
+    fn keys(&self) -> Vec<Expr> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, scope)| !scope.subquery)
+            .flat_map(|(source, scope)| {
+                scope
+                    .key
+                    .iter()
+                    .map(move |&index| Expr::Column(Column { source, index }))
+            })
+            .collect()
+    }
+
+    /// The name of a column in SQL, if it has one.
+    fn named(&self, expr: Expr) -> Option<String> {
+        let Expr::Column(column) = expr else {
+            return None;
+        };
+        let scope = self.0.get(column.source)?;
+        let visible = scope.fields.get(..scope.visible)?;
+        // The ids of the elements of a list are in the order of the list.
+        let ordinal = matches!(scope.from, From::Each { .. }) && column.index == ORDINAL;
+        let index = if ordinal {
+            visible.iter().position(|field| field.name == "id")?
+        } else {
+            column.index
+        };
+        let name = &visible.get(index)?.name;
+        let same = |field: &&Field| field.name.eq_ignore_ascii_case(name);
+        if name.is_empty() || visible.iter().filter(same).count() != 1 {
+            return None;
+        }
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let namesake = |other: &&Scope<'_>| other.name.eq_ignore_ascii_case(scope.name);
+        if !scope.name.is_empty() {
+            if self.0.iter().filter(namesake).count() != 1 {
+                return None;
+            }
+            Some(format!("{}.{}", quoted(scope.name), quoted(name)))
+        } else {
+            (self.0.len() == 1).then(|| quoted(name))
+        }
+    }
+
     fn push(&mut self, scope: Scope<'a>) -> Option<()> {
         // Derived tables without an alias have no name to share.
         if !scope.name.is_empty()
@@ -716,12 +774,64 @@ fn any(query: &Query<'_>, id: Id, test: &impl Fn(&syntax::Node<'_>) -> bool) -> 
         .is_some_and(|node| test(node) || node.args.iter().any(|&arg| any(query, arg, test)))
 }
 
+/// Where the expression that reads an aggregate is computed. A list in a call
+/// of a window, or in its terms, has no certain subtype: with two different
+/// windows SQLite drops it for all but the last.
+#[derive(Clone, Copy, Debug)]
+enum Reads {
+    Above,
+    Having,
+    Window,
+}
+
+/// The nodes at and under these.
+fn under(query: &Query<'_>, roots: impl IntoIterator<Item = Id>) -> BTreeSet<Id> {
+    let mut stack: Vec<Id> = roots.into_iter().collect();
+    let mut found = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if found.insert(id)
+            && let Some(node) = query.nodes.get(id)
+        {
+            stack.extend_from_slice(&node.args);
+        }
+    }
+    found
+}
+
+/// Whether the query has a window.
+fn windowed(query: &Query<'_>) -> bool {
+    query
+        .nodes
+        .iter()
+        .any(|node| matches!(node.kind, Syntax::Over { .. }))
+}
+
 fn windows(query: &Query<'_>, id: Id) -> bool {
     any(query, id, &|node| matches!(node.kind, Syntax::Over { .. }))
 }
 
+/// Whether the value can have a collation. An aggregate takes none from its
+/// ORDER BY.
 fn collated(query: &Query<'_>, id: Id) -> bool {
-    any(query, id, &|node| matches!(node.kind, Syntax::Collate(_)))
+    query.nodes.get(id).is_some_and(|node| {
+        let order = match node.kind {
+            Syntax::Call {
+                tail: Some(at),
+                filter,
+                ..
+            } => query.calls.get(at).map_or(0..0, |tail| {
+                let end = node.args.len().saturating_sub(usize::from(filter));
+                end.saturating_sub(tail.order.len())..end
+            }),
+            _ => 0..0,
+        };
+        matches!(node.kind, Syntax::Collate(_))
+            || node
+                .args
+                .iter()
+                .enumerate()
+                .any(|(at, &arg)| !order.contains(&at) && collated(query, arg))
+    })
 }
 
 fn aggregates(query: &Query<'_>, id: Id) -> bool {
@@ -731,22 +841,30 @@ fn aggregates(query: &Query<'_>, id: Id) -> bool {
 }
 
 /// The aggregate of a call, if it is one.
-fn function(name: &str, arguments: usize) -> Option<Function> {
+fn function(name: &str, arguments: usize) -> Option<Called> {
     let is = |other: &str| name.eq_ignore_ascii_case(other);
-    Some(if is("count") {
-        Function::Count
-    } else if is("sum") {
-        Function::Sum
-    } else if is("avg") {
-        Function::Average
-    } else if is("total") {
-        Function::Total
-    } else if is("min") && arguments == 1 {
-        Function::Extreme(Extreme::Min)
-    } else if is("max") && arguments == 1 {
-        Function::Extreme(Extreme::Max)
+    Some(if is("group_concat") || is("string_agg") {
+        Called::List(ListKind::Concat)
+    } else if is("json_group_array") {
+        Called::List(ListKind::Array)
+    } else if is("json_group_object") {
+        Called::List(ListKind::Object)
     } else {
-        return None;
+        Called::Value(if is("count") {
+            Function::Count
+        } else if is("sum") {
+            Function::Sum
+        } else if is("avg") {
+            Function::Average
+        } else if is("total") {
+            Function::Total
+        } else if is("min") && arguments == 1 {
+            Function::Extreme(Extreme::Min)
+        } else if is("max") && arguments == 1 {
+            Function::Extreme(Extreme::Max)
+        } else {
+            return None;
+        })
     })
 }
 
@@ -791,6 +909,9 @@ struct Resolver<'a, 'q> {
     /// Which sources have one row for each group.
     decided: Vec<bool>,
     aggregates: Vec<(Function, Expr)>,
+    lists: Vec<Listing<Expr, Order>>,
+    /// As [`Plan::inserts`].
+    inserts: Vec<(usize, String, bool)>,
     computed: Vec<Computed>,
     /// The filter of each program.
     filters: BTreeMap<Place, Text>,
@@ -798,6 +919,7 @@ struct Resolver<'a, 'q> {
     overs: Vec<Occurrence>,
     /// Only the output and ORDER BY can have a window.
     windowable: bool,
+    reads: Reads,
 }
 
 impl<'a> Resolver<'a, '_> {
@@ -835,14 +957,18 @@ impl<'a> Resolver<'a, '_> {
 
     /// What reads the value of a query in an expression: one column, or a
     /// text over several.
-    fn value(&mut self, id: Id, grouped: bool) -> Option<(Expr, Option<Text>)> {
+    fn value(&mut self, id: Id, grouped: bool) -> Option<(Expr, bool, Text)> {
         let pieces = self.values.get(&id)?.clone();
         let mut text = Text::default();
         let mut only = None;
         for piece in &pieces {
             match piece {
                 Piece::Text(part) => text.text.push_str(part),
-                &Piece::Column(column) => {
+                Piece::Query => {
+                    text.text.push_str("(SELECT ");
+                    text.queries = text.queries.saturating_add(1);
+                }
+                &Piece::Column(column, subtype) => {
                     self.scopes.require(column)?;
                     let expr = if grouped {
                         self.keyed(column)?
@@ -850,15 +976,21 @@ impl<'a> Resolver<'a, '_> {
                         Expr::Column(column)
                     };
                     only = Some(expr);
-                    text.push(self.input(expr)?);
+                    let mut input = self.input(expr)?;
+                    for (input, _) in &mut input.inputs {
+                        input.subtype = subtype;
+                    }
+                    if subtype == Subtype::Json {
+                        input = wrapped(&["json(", ")"], &[&input]);
+                    }
+                    text.push(input);
                 }
             }
         }
-        match only {
-            Some(expr) if pieces.len() == 1 => Some((expr, None)),
-            // A text without a column does not occur.
-            expr => Some((expr?, Some(text))),
-        }
+        // A text without a column does not occur.
+        let expr = only?;
+        let alone = matches!(pieces.as_slice(), [Piece::Column(..)]);
+        Some((expr, alone, text))
     }
 
     /// The column of this query and that of the query around which a term
@@ -1042,6 +1174,23 @@ impl<'a> Resolver<'a, '_> {
     }
 
     fn input(&mut self, expr: Expr) -> Option<Text> {
+        let subtype = match expr {
+            Expr::Metric(at) => match self.aggregates.get(at)?.0 {
+                Function::List(list) => {
+                    let concat = self.lists.get(list)?.kind == ListKind::Concat;
+                    match self.reads {
+                        Reads::Window => Subtype::Unknown,
+                        _ if concat => Subtype::Plain,
+                        // SQLite reads the aggregates of a query with a window
+                        // from a query below, which drops the subtype.
+                        Reads::Above if windowed(self.query) => Subtype::Plain,
+                        Reads::Above | Reads::Having => Subtype::Json,
+                    }
+                }
+                _ => Subtype::Unknown,
+            },
+            _ => Subtype::Unknown,
+        };
         let (alias, name, affinity) = match expr {
             Expr::Column(column) => {
                 let field = self.scopes.field(column)?;
@@ -1063,8 +1212,14 @@ impl<'a> Resolver<'a, '_> {
                 (ALIAS.to_owned(), format!("v{at}"), Affinity::None)
             }
         };
+        let mut text = format!("{}.{}", quote(&alias), quote(&name));
+        // The input lost the subtype, which SQLite drops in the FROM of a
+        // program too.
+        if subtype == Subtype::Json {
+            text = format!("json({text})");
+        }
         Some(Text {
-            text: format!("{}.{}", quote(&alias), quote(&name)),
+            text,
             marks: Vec::new(),
             queries: 0,
             inputs: vec![(
@@ -1072,6 +1227,7 @@ impl<'a> Resolver<'a, '_> {
                     alias,
                     name,
                     affinity,
+                    subtype,
                 },
                 expr,
             )],
@@ -1091,10 +1247,7 @@ impl<'a> Resolver<'a, '_> {
             return self.input(expr);
         }
         if self.values.contains_key(&id) {
-            return match self.value(id, grouped)? {
-                (expr, None) => self.input(expr),
-                (_, text) => text,
-            };
+            return Some(self.value(id, grouped)?.2);
         }
         match kind {
             Syntax::Column(name) => {
@@ -1210,13 +1363,27 @@ impl<'a> Resolver<'a, '_> {
             distinct,
             star,
             filter,
+            tail,
         } = &node.kind
         else {
             return None;
         };
         let mut args = node.args.clone();
         let filter = if filter { Some(args.pop()?) } else { None };
-        let mut function = function(name, args.len().saturating_add(usize::from(star)))?;
+        let tail = match tail {
+            Some(at) => Some(self.query.calls.get(at)?.clone()),
+            None => None,
+        };
+        let terms = tail.as_ref().map_or(0, |tail| tail.order.len());
+        args.truncate(args.len().checked_sub(terms)?);
+        let mut function = match function(name, args.len().saturating_add(usize::from(star)))? {
+            Called::Value(function) if terms == 0 => function,
+            Called::Value(_) => return None,
+            Called::List(kind) => {
+                let call = (kind, distinct, filter);
+                return self.list(name, call, &args, &tail?);
+            }
+        };
         if distinct {
             (function == Function::Count && !star).then_some(())?;
             function = Function::Distinct;
@@ -1250,16 +1417,8 @@ impl<'a> Resolver<'a, '_> {
                 Some(argument) => self.render(argument, false, true)?,
                 None => return None,
             };
-            let mut condition = self.render(filter, false, true)?;
-            let mut text = Text {
-                text: format!("CASE WHEN ({}) THEN (", condition.text),
-                ..Text::default()
-            };
-            condition.text.clear();
-            text.push(condition);
-            text.push(value);
-            text.text.push_str(") END");
-            Some(self.scan(text))
+            let condition = self.render(filter, false, true)?;
+            Some(self.scan(filtered(condition, value)))
         } else if rows {
             None
         } else {
@@ -1292,11 +1451,15 @@ impl<'a> Resolver<'a, '_> {
                         self.guard(argument, |guard| guard.extreme = true);
                     }
                     Function::Distinct => self.guard(argument, |guard| guard.equal = true),
-                    Function::Count => {}
+                    Function::Count | Function::List(_) => {}
                 }
                 (function, argument)
             }
         };
+        Some(self.metric(expr))
+    }
+
+    fn metric(&mut self, expr: (Function, Expr)) -> Expr {
         let at = self
             .aggregates
             .iter()
@@ -1305,7 +1468,185 @@ impl<'a> Resolver<'a, '_> {
                 self.aggregates.push(expr);
                 self.aggregates.len().saturating_sub(1)
             });
-        Some(Expr::Metric(at))
+        Expr::Metric(at)
+    }
+
+    /// An aggregate that joins values. SQLite computes the text of each member,
+    /// and the engine only joins the texts.
+    fn list(
+        &mut self,
+        name: &str,
+        (kind, distinct, filter): (ListKind, bool, Option<Id>),
+        args: &[Id],
+        tail: &Arguments,
+    ) -> Option<Expr> {
+        let arguments = match kind {
+            ListKind::Concat if name.eq_ignore_ascii_case("string_agg") => 2..=2,
+            ListKind::Concat => 1..=2,
+            ListKind::Array => 1..=1,
+            ListKind::Object => 2..=2,
+        };
+        if !arguments.contains(&args.len()) || distinct && args.len() != 1 {
+            return None;
+        }
+        if args.iter().any(|&arg| collated(self.query, arg)) {
+            return None;
+        }
+        let mut texts = Vec::new();
+        for &arg in args {
+            texts.push(self.render(arg, false, true)?);
+        }
+        let mut texts = texts.into_iter();
+        let (first, second) = (texts.next()?, texts.next());
+        let mut separator = Separator::Constant(",".into());
+        let mut member = match kind {
+            ListKind::Concat => {
+                if let Some(text) = second {
+                    separator = match self.node(*args.get(1)?)?.kind {
+                        Syntax::Literal(Literal::Null) => Separator::Constant("".into()),
+                        Syntax::Literal(Literal::Text(text)) => {
+                            Separator::Constant(text.replace("''", "'").into())
+                        }
+                        _ => Separator::Value({
+                            let text = wrapped(&["CAST((", ") AS TEXT)"], &[&text]);
+                            self.scan(text)
+                        }),
+                    };
+                }
+                wrapped(&["CAST((", ") AS TEXT)"], &[&first])
+            }
+            ListKind::Array => wrapped(&["json_quote(", ")"], &[&first]),
+            // A NULL name leaves the member out. SQLite cuts a name at a NUL,
+            // so such a name is an evaluation error. `||` drops a subtype.
+            ListKind::Object => wrapped(
+                &[
+                    "CASE WHEN (",
+                    ") IS NULL THEN NULL WHEN instr(CAST((",
+                    ") AS TEXT), char(0)) THEN x'' ELSE json_quote(CAST((",
+                    ") AS TEXT) || '') || ':' || json_quote(",
+                    ") END",
+                ],
+                &[&first, &first, &first, &second?],
+            ),
+        };
+        if let Some(filter) = filter {
+            member = filtered(self.render(filter, false, true)?, member);
+        }
+        let member = self.scan(member);
+        let mut order = Vec::new();
+        for term in &tail.order {
+            order.push(Order {
+                expr: self.sorted(term.expr, false)?,
+                descending: term.descending,
+                nulls_first: term.nulls_first,
+            });
+        }
+        let ascending = |expr| Order {
+            expr,
+            descending: false,
+            nulls_first: true,
+        };
+        let insert = if distinct {
+            let argument = *args.first()?;
+            let value = self.term(argument, false, true)?;
+            // 1 and 1.0 are one value.
+            self.guard(value, |guard| guard.equal = true);
+            if order.len() > 1 || order.first().is_some_and(|term| term.expr != value) {
+                return None;
+            }
+            let span = self.node(argument)?.outer;
+            // A copy of a parameter would move the ones after it.
+            let copy = order.is_empty() && self.marks.range(span.start..span.end).next().is_none();
+            if order.is_empty() {
+                order.push(ascending(value));
+            }
+            copy.then(|| {
+                let text = self.sql.get(span.start..span.end)?;
+                Some(format!(" ORDER BY {text} "))
+            })
+            .flatten()
+        } else {
+            let keys = self.scopes.keys();
+            for &key in &keys {
+                if let Expr::Column(column) = key {
+                    self.scopes.require(column)?;
+                }
+                order.push(ascending(key));
+            }
+            let names = keys
+                .iter()
+                .map(|&key| Some(format!("{} ASC NULLS FIRST", self.scopes.named(key)?)))
+                .collect::<Option<Vec<_>>>();
+            let start = if tail.order.is_empty() {
+                " ORDER BY "
+            } else {
+                ", "
+            };
+            names
+                .filter(|names| !names.is_empty())
+                .map(|names| format!("{start}{} ", names.join(", ")))
+        };
+        self.inserts
+            .extend(insert.map(|text| (tail.end, text, false)));
+        let list = Listing {
+            kind,
+            distinct,
+            separator,
+            order,
+        };
+        // Each aggregate has its own members.
+        let found = self.aggregates.iter().position(|&old| {
+            matches!(old, (Function::List(at), of)
+                if of == member && self.lists.get(at) == Some(&list))
+        });
+        Some(match found {
+            Some(at) => Expr::Metric(at),
+            None => {
+                self.lists.push(list);
+                let at = self.lists.len().saturating_sub(1);
+                self.metric((Function::List(at), member))
+            }
+        })
+    }
+
+    /// The value that a term of ORDER BY compares.
+    fn sorted(&mut self, id: Id, grouped: bool) -> Option<Expr> {
+        let (bare, collations) = uncollated(self.query, id)?;
+        if collated(self.query, bare) {
+            return None;
+        }
+        let expr = self.term(bare, grouped, true)?;
+        self.folded(expr, &collations, grouped)
+    }
+
+    /// The value that compares as `expr` with these collations.
+    fn folded(&mut self, expr: Expr, collations: &[&str], grouped: bool) -> Option<Expr> {
+        if collations.is_empty() {
+            return Some(expr);
+        }
+        // SQLite folds only ASCII for both.
+        let Expr::Column(column) = expr else {
+            return None;
+        };
+        if self.scopes.kind(column)? != Kind::Text
+            || !collations
+                .iter()
+                .all(|name| name.eq_ignore_ascii_case("nocase"))
+        {
+            return None;
+        }
+        let mut text = self.input(expr)?;
+        // NOCASE stops at a NUL and lower() does not. The blob is an
+        // evaluation error, so SQLite answers.
+        text.text = format!(
+            "CASE WHEN instr({0}, char(0)) THEN x'' ELSE lower({0}) END",
+            text.text
+        );
+        Some(if grouped {
+            Expr::Computed(self.intern(Place::Grouped, text))
+        } else {
+            self.scan(text)
+        })
     }
 
     /// A computed expression of the rows.
@@ -1351,11 +1692,11 @@ impl<'a> Resolver<'a, '_> {
             return Some(Expr::Computed(self.intern(Place::Windowed, text)));
         }
         if self.values.contains_key(&id) {
-            let (expr, text) = self.value(id, grouped)?;
-            return Some(match text {
-                None => expr,
-                Some(text) if grouped => Expr::Computed(self.intern(Place::Grouped, text)),
-                Some(text) => self.scan(text),
+            let (expr, alone, text) = self.value(id, grouped)?;
+            return Some(match alone {
+                true => expr,
+                false if grouped => Expr::Computed(self.intern(Place::Grouped, text)),
+                false => self.scan(text),
             });
         }
         if aggregate_call(&kind, arguments) {
@@ -1468,7 +1809,9 @@ impl<'a> Resolver<'a, '_> {
             return None;
         }
         self.windowable = false;
+        let reads = std::mem::replace(&mut self.reads, Reads::Window);
         let expr = self.term(id, grouped, false);
+        self.reads = reads;
         self.windowable = true;
         expr
     }
@@ -1481,6 +1824,7 @@ impl<'a> Resolver<'a, '_> {
             Expr::Metric(at) => match self.aggregates.get(at)? {
                 (Function::Extreme(_), Expr::Column(column)) => self.scopes.kind(*column),
                 (Function::Extreme(_), _) => None,
+                (Function::List(_), _) => Some(Kind::Text),
                 _ => Some(INTEGER),
             },
             Expr::Computed(_) | Expr::Window(_) => None,
@@ -1839,12 +2183,46 @@ impl<'a> Resolver<'a, '_> {
     }
 }
 
+/// The texts between the `parts`.
+fn wrapped(parts: &[&str], texts: &[&Text]) -> Text {
+    let mut wrapped = Text::default();
+    let mut texts = texts.iter();
+    for part in parts {
+        wrapped.text.push_str(part);
+        if let Some(&text) = texts.next() {
+            wrapped.push(Text {
+                text: text.text.clone(),
+                marks: text.marks.clone(),
+                inputs: text.inputs.clone(),
+                queries: text.queries,
+            });
+        }
+    }
+    wrapped
+}
+
+/// The value of the rows that FILTER takes, and NULL for the others.
+fn filtered(condition: Text, value: Text) -> Text {
+    wrapped(&["CASE WHEN (", ") THEN (", ") END"], &[&condition, &value])
+}
+
 /// The output of a correlated aggregate: its text, and for each name in it the
 /// column of the block and the value without a row.
 #[derive(Debug)]
 struct Template {
     text: String,
-    parts: Vec<(String, usize, Option<&'static str>)>,
+    parts: Vec<(String, usize, Option<&'static str>, Subtype)>,
+}
+
+/// The subtype of a value that a query in an expression gives. SQLite drops the
+/// one of JSON there, so a list is a text like any other.
+fn leaving(aggregates: &[(Function, Expr)], expr: Expr) -> Subtype {
+    match expr {
+        Expr::Metric(at) if matches!(aggregates.get(at), Some((Function::List(_), _))) => {
+            Subtype::Plain
+        }
+        _ => Subtype::Unknown,
+    }
 }
 
 impl Template {
@@ -1858,11 +2236,11 @@ impl Template {
                 .iter()
                 .filter_map(|part| Some((rest.find(&part.0)?, part)))
                 .min_by_key(|found| found.0);
-            let Some((at, (name, column, empty))) = next else {
+            let Some((at, (name, column, empty, subtype))) = next else {
                 break;
             };
             value.push(Piece::Text(rest.get(..at)?.to_owned()));
-            let column = Piece::Column(*columns.get(*column)?);
+            let column = Piece::Column(*columns.get(*column)?, *subtype);
             match empty {
                 Some(empty) => value.extend([
                     Piece::Text("coalesce(".to_owned()),
@@ -1875,9 +2253,8 @@ impl Template {
         }
         value.push(Piece::Text(rest.to_owned()));
         value.retain(|piece| !matches!(piece, Piece::Text(text) if text.is_empty()));
-        // The expression around takes the text as one operand.
-        if !matches!(value.as_slice(), [Piece::Column(_)]) {
-            value.insert(0, Piece::Text("(".to_owned()));
+        if !matches!(value.as_slice(), [Piece::Column(..)]) {
+            value.insert(0, Piece::Query);
             value.push(Piece::Text(")".to_owned()));
         }
         Some(value)
@@ -1973,7 +2350,7 @@ fn outputs(resolver: &mut Resolver<'_, '_>) -> Option<Vec<Output>> {
     Some(outputs)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Order {
     expr: Expr,
     descending: bool,
@@ -2002,6 +2379,7 @@ struct Block<'a> {
     /// The group keys of the statement; the keys after them only follow.
     written: usize,
     aggregates: Vec<(Function, Expr)>,
+    lists: Vec<Listing<Expr, Order>>,
     computed: Vec<Computed>,
     programs: BTreeMap<Place, Text>,
     calls: Vec<Call>,
@@ -2012,59 +2390,12 @@ struct Block<'a> {
 }
 
 impl Block<'_> {
-    /// The columns that are different in each two rows of the joins.
-    fn keys(&self) -> Vec<Expr> {
-        self.scopes
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, scope)| !scope.subquery)
-            .flat_map(|(source, scope)| {
-                scope
-                    .key
-                    .iter()
-                    .map(move |&index| Expr::Column(Column { source, index }))
-            })
-            .collect()
-    }
-
     /// What tells the rows that a window reads apart.
     fn identity(&self) -> Vec<Expr> {
         if self.grouped {
             self.group.iter().take(self.written).copied().collect()
         } else {
-            self.keys()
-        }
-    }
-
-    /// The name of a column in SQL, if it has one.
-    fn named(&self, expr: Expr) -> Option<String> {
-        let Expr::Column(column) = expr else {
-            return None;
-        };
-        let scope = self.scopes.0.get(column.source)?;
-        let visible = scope.fields.get(..scope.visible)?;
-        // The ids of the elements of a list are in the order of the list.
-        let ordinal = matches!(scope.from, From::Each { .. }) && column.index == ORDINAL;
-        let index = if ordinal {
-            visible.iter().position(|field| field.name == "id")?
-        } else {
-            column.index
-        };
-        let name = &visible.get(index)?.name;
-        let same = |field: &&Field| field.name.eq_ignore_ascii_case(name);
-        if name.is_empty() || visible.iter().filter(same).count() != 1 {
-            return None;
-        }
-        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-        let namesake = |other: &&Scope<'_>| other.name.eq_ignore_ascii_case(scope.name);
-        if !scope.name.is_empty() {
-            if self.scopes.0.iter().filter(namesake).count() != 1 {
-                return None;
-            }
-            Some(format!("{}.{}", quoted(scope.name), quoted(name)))
-        } else {
-            (self.scopes.0.len() == 1).then(|| quoted(name))
+            self.scopes.keys()
         }
     }
 
@@ -2075,7 +2406,7 @@ impl Block<'_> {
         let identity = self.identity();
         let Some(names) = identity
             .iter()
-            .map(|&expr| Some(format!("{} ASC NULLS FIRST", self.named(expr)?)))
+            .map(|&expr| Some(format!("{} ASC NULLS FIRST", self.scopes.named(expr)?)))
             .collect::<Option<Vec<_>>>()
         else {
             return Vec::new();
@@ -2165,7 +2496,7 @@ impl Block<'_> {
             keys.copied().map(ascending).collect()
         } else {
             let mut terms = self.source_order();
-            terms.extend(self.keys().into_iter().map(ascending));
+            terms.extend(self.scopes.keys().into_iter().map(ascending));
             terms
         };
         let mut hidden: Vec<Order> = Vec::new();
@@ -2194,6 +2525,7 @@ impl Block<'_> {
                 let name = match shown.into_iter().position(|&old| old == term.expr) {
                     Some(at) => at.saturating_add(1).to_string(),
                     None => self
+                        .scopes
                         .named(term.expr)
                         .filter(|name| name.contains("\".\""))?,
                 };
@@ -2228,22 +2560,33 @@ impl Block<'_> {
                         (
                             format!("{}.{}", quote(&input.alias), quote(&input.name)),
                             *expr,
+                            input.subtype,
                         )
                     })
                     .collect();
                 (computed.text.text.clone(), read)
             }
-            expr => ("?".to_owned(), vec![("?".to_owned(), expr)]),
+            expr => (
+                "?".to_owned(),
+                vec![("?".to_owned(), expr, leaving(&self.aggregates, expr))],
+            ),
         };
         let mut outputs: Vec<Expr> = Vec::new();
         let mut parts = Vec::new();
-        for (name, expr) in read {
+        for (name, expr, subtype) in read {
             // What a count and a total give for no rows.
             let empty = match expr {
                 Expr::Rows => Some("0"),
                 Expr::Metric(at) => match self.aggregates.get(at)?.0 {
                     Function::Count | Function::Distinct => Some("0"),
                     Function::Total => Some("0.0"),
+                    Function::List(list) => match self.lists.get(list)?.kind {
+                        ListKind::Concat => None,
+                        ListKind::Array if subtype == Subtype::Json => Some("json('[]')"),
+                        ListKind::Array => Some("'[]'"),
+                        ListKind::Object if subtype == Subtype::Json => Some("json('{}')"),
+                        ListKind::Object => Some("'{}'"),
+                    },
                     _ => None,
                 },
                 _ => return None,
@@ -2255,7 +2598,7 @@ impl Block<'_> {
                     outputs.push(expr);
                     outputs.len().saturating_sub(1)
                 });
-            parts.push((name, at, empty));
+            parts.push((name, at, empty, subtype));
         }
         // An expression without an aggregate is none of the groups.
         if outputs.is_empty() {
@@ -2283,6 +2626,7 @@ impl Block<'_> {
                     Affinity::None,
                 ),
                 (Function::Extreme(_), Expr::Column(at)) => (column(at)?.0, Affinity::None),
+                (Function::List(_), _) => (Some(Kind::Text), Affinity::None),
                 _ => (None, Affinity::None),
             },
             Expr::Computed(at) => {
@@ -2383,6 +2727,12 @@ impl Block<'_> {
         }
         let mut used = self.group.clone();
         used.extend(self.aggregates.iter().map(|aggregate| aggregate.1));
+        for list in &self.lists {
+            used.extend(list.order.iter().map(|order| order.expr));
+            if let Separator::Value(expr) = list.separator {
+                used.push(expr);
+            }
+        }
         used.extend(self.order.iter().map(|order| order.expr));
         if self.distinct {
             used.extend_from_slice(&self.outputs);
@@ -2609,7 +2959,7 @@ impl<'a> Statement<'a> {
         } else if block.grouped {
             block.group.iter().take(block.written).copied().collect()
         } else {
-            block.keys()
+            block.scopes.keys()
         };
         self.finish(query, block, identity, name, guarded)
     }
@@ -3023,6 +3373,9 @@ impl<'a> Statement<'a> {
             block.written = inner.len();
             block.group.clone_from(&inner);
         }
+        let of = block.outputs.first().map_or(Subtype::Unknown, |&output| {
+            leaving(&block.aggregates, output)
+        });
         let (join, columns) = self.joined(query, block, inner.clone(), &compared, outer)?;
         let text = |part: &str| Piece::Text(part.to_owned());
         let value = if exists {
@@ -3031,11 +3384,15 @@ impl<'a> Statement<'a> {
             } else {
                 " IS NOT NULL)"
             };
-            vec![text("("), Piece::Column(*columns.first()?), text(test)]
+            vec![
+                text("("),
+                Piece::Column(*columns.first()?, Subtype::Unknown),
+                text(test),
+            ]
         } else if let Some(template) = template {
             template.value(&columns)?
         } else {
-            vec![Piece::Column(*columns.first()?)]
+            vec![Piece::Column(*columns.first()?, of)]
         };
         Some((join, value))
     }
@@ -3081,7 +3438,7 @@ impl<'a> Statement<'a> {
         compared.pop();
         let mut joins = vec![join];
         let text = |part: &str| Piece::Text(part.to_owned());
-        let found = Piece::Column(*columns.first()?);
+        let found = Piece::Column(*columns.first()?, Subtype::Unknown);
         if only {
             return Some((joins, vec![text("("), found, text(" IS NOT NULL)")]));
         }
@@ -3095,6 +3452,7 @@ impl<'a> Statement<'a> {
                 alias: ALIAS.to_owned(),
                 name: name.to_owned(),
                 affinity: Affinity::None,
+                subtype: Subtype::Unknown,
             };
             (input, expr)
         };
@@ -3120,14 +3478,14 @@ impl<'a> Statement<'a> {
         block.written = inner.len();
         let (join, columns) = self.joined(query, block, inner, &compared, outer)?;
         joins.push(join);
-        let state = Piece::Column(*columns.first()?);
+        let state = Piece::Column(*columns.first()?, Subtype::Unknown);
         let value = vec![
             text("(CASE WHEN "),
             found,
             text(" IS NOT NULL THEN 1 WHEN coalesce("),
             state.clone(),
             text(", 0) = 0 THEN 0 WHEN "),
-            Piece::Column(left),
+            Piece::Column(left, Subtype::Unknown),
             text(" IS NULL OR "),
             state,
             text(" = 2 THEN NULL ELSE 0 END)"),
@@ -3269,8 +3627,31 @@ fn split<'a, 'q>(
     inner.items = Vec::new();
     let mut texts: Vec<&str> = Vec::new();
     let mut values = BTreeMap::new();
+    let over = query
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, Syntax::Over { .. }));
+    let in_window = under(query, over.flat_map(|node| node.args.iter().copied()));
+    let in_having = under(query, query.having);
     for &id in calls {
-        let span = query.nodes.get(id)?.span;
+        let node = query.nodes.get(id)?;
+        let Syntax::Call { name, filter, .. } = node.kind else {
+            return None;
+        };
+        // Only a minimum or a maximum can keep the subtype of its argument.
+        let arguments = node.args.len().saturating_sub(usize::from(filter));
+        let subtype = match function(name, arguments)? {
+            Called::List(_) if in_window.contains(&id) => Subtype::Unknown,
+            Called::List(ListKind::Array | ListKind::Object)
+                if !windowed(query) || in_having.contains(&id) =>
+            {
+                Subtype::Json
+            }
+            Called::List(_) => Subtype::Plain,
+            Called::Value(Function::Extreme(_)) => Subtype::Unknown,
+            Called::Value(_) => Subtype::Plain,
+        };
+        let span = node.span;
         let text = statement.sql.get(span.start..span.end)?;
         // Equal texts are one value, but each `?` is another parameter.
         let found = texts
@@ -3284,7 +3665,10 @@ fn split<'a, 'q>(
             });
             texts.len().saturating_sub(1)
         });
-        values.insert(id, vec![Piece::Column(Column { source: 0, index })]);
+        values.insert(
+            id,
+            vec![Piece::Column(Column { source: 0, index }, subtype)],
+        );
     }
     let block = block(statement, &inner, with, None, None)?;
     let columns: BTreeSet<String> = block
@@ -3800,11 +4184,14 @@ fn block<'a, 'q>(
         shadowed,
         group: Vec::new(),
         aggregates: Vec::new(),
+        lists: Vec::new(),
+        inserts: Vec::new(),
         computed: Vec::new(),
         filters: BTreeMap::new(),
         calls: Vec::new(),
         overs: Vec::new(),
         windowable: false,
+        reads: Reads::Above,
     };
     resolver.arguments()?;
     let outputs = outputs(&mut resolver)?;
@@ -3863,7 +4250,10 @@ fn block<'a, 'q>(
         }
     }
     resolver.windowable = false;
-    let having = resolver.having(query.having, grouped)?;
+    resolver.reads = Reads::Having;
+    let having = resolver.having(query.having, grouped);
+    resolver.reads = Reads::Above;
+    let having = having?;
     resolver.windowable = true;
     let (window, terms) = if query.compound.is_empty() {
         (
@@ -3881,7 +4271,7 @@ fn block<'a, 'q>(
             _ => None,
         };
         let number = resolver.numbered(bare, outputs.len())?;
-        let mut expr = if let Some(at) = number {
+        let expr = if let Some(at) = number {
             if outputs.get(at)?.of.is_err_and(|id| collated(query, id)) {
                 return None;
             }
@@ -3897,31 +4287,7 @@ fn block<'a, 'q>(
             }
             resolver.term(bare, grouped, true)?
         };
-        if !collations.is_empty() {
-            // SQLite folds only ASCII for both.
-            let Expr::Column(column) = expr else {
-                return None;
-            };
-            if resolver.scopes.kind(column)? != Kind::Text
-                || !collations
-                    .iter()
-                    .all(|name| name.eq_ignore_ascii_case("nocase"))
-            {
-                return None;
-            }
-            let mut text = resolver.input(expr)?;
-            // NOCASE stops at a NUL and lower() does not. The blob is an
-            // evaluation error, so SQLite answers.
-            text.text = format!(
-                "CASE WHEN instr({0}, char(0)) THEN x'' ELSE lower({0}) END",
-                text.text
-            );
-            expr = if grouped {
-                Expr::Computed(resolver.intern(Place::Grouped, text))
-            } else {
-                resolver.scan(text)
-            };
-        }
+        let expr = resolver.folded(expr, &collations, grouped)?;
         order.push(Order {
             expr,
             descending: term.descending,
@@ -3948,6 +4314,7 @@ fn block<'a, 'q>(
         group: resolver.group,
         written,
         aggregates: resolver.aggregates,
+        lists: resolver.lists,
         computed: resolver.computed,
         programs: resolver.filters,
         calls: resolver.calls,
@@ -3957,6 +4324,7 @@ fn block<'a, 'q>(
         window,
     };
     block.inserts = block.ties(&overs);
+    block.inserts.append(&mut resolver.inserts);
     Some(block)
 }
 
@@ -4207,6 +4575,12 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
         .chain(hidden.iter().map(|order| order.expr))
         .chain(identity.iter().copied())
         .chain(block.calls.iter().flat_map(Call::terms))
+        .chain(
+            block
+                .lists
+                .iter()
+                .flat_map(|list| list.order.iter().map(|order| order.expr)),
+        )
         .filter_map(|expr| match expr {
             Expr::Column(column) if block.scopes.kind(column).is_none() => Some(column),
             _ => None,
@@ -4333,6 +4707,20 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
     }
     let program = block.program(&layout, Place::Joined, numbered)?;
     top = compute(&mut plan, top, program);
+    // Whether the values of a term can be of any class.
+    let computed = |expr| match expr {
+        Expr::Computed(_) => true,
+        Expr::Metric(at) => matches!(
+            block.aggregates.get(at),
+            Some((
+                Function::Sum | Function::Average | Function::Total,
+                Expr::Computed(_)
+            ))
+        ),
+        Expr::Column(column) => loose.contains(&column),
+        Expr::Window(at) => kindless.get(at) == Some(&true),
+        Expr::Rows => false,
+    };
     if block.grouped {
         let keys = block
             .group
@@ -4359,6 +4747,33 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
                     Function::Average => sum(Fold::Average, Metric::Average),
                     Function::Total => sum(Fold::Total, Metric::Total),
                     Function::Extreme(end) => Metric::Extreme(end, at),
+                    Function::List(list) => Metric::List(at, list),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let lists = block
+            .lists
+            .iter()
+            .map(|list| {
+                Some(Listing {
+                    kind: list.kind,
+                    distinct: list.distinct,
+                    separator: match &list.separator {
+                        Separator::Constant(text) => Separator::Constant(text.clone()),
+                        &Separator::Value(expr) => Separator::Value(block.row(&layout, expr)?),
+                    },
+                    order: list
+                        .order
+                        .iter()
+                        .map(|order| {
+                            Some(SortColumn {
+                                column: block.row(&layout, order.expr)?,
+                                descending: order.descending,
+                                nulls_first: order.nulls_first,
+                                computed: computed(order.expr),
+                            })
+                        })
+                        .collect::<Option<_>>()?,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -4366,6 +4781,7 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
             input: top,
             keys,
             metrics,
+            lists,
         });
         for term in std::mem::take(&mut block.having) {
             top = filter(&mut plan, top, term, |expr| block.group(&layout, expr))?;
@@ -4379,20 +4795,6 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
         } else {
             block.row(&layout, expr)
         }
-    };
-    // Whether the values of a term can be of any class.
-    let computed = |expr| match expr {
-        Expr::Computed(_) => true,
-        Expr::Metric(at) => matches!(
-            block.aggregates.get(at),
-            Some((
-                Function::Sum | Function::Average | Function::Total,
-                Expr::Computed(_)
-            ))
-        ),
-        Expr::Column(column) => loose.contains(&column),
-        Expr::Window(at) => kindless.get(at) == Some(&true),
-        Expr::Rows => false,
     };
     let ordered: Vec<Expr> = block
         .order

@@ -156,6 +156,9 @@ pub(super) enum Kind<'a> {
         distinct: bool,
         star: bool,
         filter: bool,
+        /// Its place in [`Query::calls`], for an aggregate that can have an
+        /// ORDER BY. Its terms follow the arguments.
+        tail: Option<usize>,
     },
     Compare(Comparison),
     In {
@@ -252,6 +255,15 @@ pub(super) struct Query<'a> {
     pub windows: Vec<Window<'a>>,
     /// The names of the sources of each [`Kind::Each`].
     pub sources: Vec<Vec<&'a str>>,
+    pub calls: Vec<Arguments>,
+}
+
+/// The end of the arguments of a call.
+#[derive(Clone, Debug)]
+pub(super) struct Arguments {
+    pub order: Vec<Order>,
+    /// The byte of the closing parenthesis.
+    pub end: usize,
 }
 
 /// What `OVER` says. A frame that is not the default one has no plan.
@@ -353,6 +365,7 @@ enum List<'a> {
         name: &'a str,
         distinct: bool,
         star: bool,
+        tail: Option<usize>,
     },
 }
 
@@ -367,12 +380,25 @@ struct Parser<'a> {
     subqueries: Vec<Query<'a>>,
     windows: Vec<Window<'a>>,
     sources: Vec<Vec<&'a str>>,
+    calls: Vec<Arguments>,
     /// The parser reads the ORDER BY of a call.
     ordering: bool,
     /// How many queries are around the one that the parser reads.
     depth: usize,
     /// The parser reads the query of a [`Kind::Each`].
     in_each: bool,
+}
+
+/// Whether the name is that of an aggregate that joins the values of rows.
+fn listing(name: &str) -> bool {
+    [
+        "group_concat",
+        "string_agg",
+        "json_group_array",
+        "json_group_object",
+    ]
+    .iter()
+    .any(|other| name.eq_ignore_ascii_case(other))
 }
 
 /// How deep queries can nest, for the stack of the storage thread.
@@ -722,7 +748,8 @@ impl<'a> Parser<'a> {
             let star = self.take(Token::Star);
             if star || self.current() == Some(Token::Close) {
                 self.take(Token::Close).then_some(())?;
-                return self.called(stack, name, distinct, star, Vec::new(), start);
+                let call = (name, distinct, star, None);
+                return self.called(stack, call, Vec::new(), start);
             }
             stack.push(list(List::Call { name, distinct }));
             return Some(Next::Operand);
@@ -811,9 +838,7 @@ impl<'a> Parser<'a> {
     fn called(
         &mut self,
         stack: &mut Vec<Frame<'a>>,
-        name: &'a str,
-        distinct: bool,
-        star: bool,
+        (name, distinct, star, tail): (&'a str, bool, bool, Option<usize>),
         args: Vec<Id>,
         start: usize,
     ) -> Option<Next> {
@@ -825,6 +850,7 @@ impl<'a> Parser<'a> {
                     name,
                     distinct,
                     star,
+                    tail,
                 },
                 start,
                 args,
@@ -842,6 +868,7 @@ impl<'a> Parser<'a> {
             distinct,
             star,
             filter: false,
+            tail,
         };
         self.push(kind, args, start).map(Next::Operator)
     }
@@ -1051,16 +1078,26 @@ impl<'a> Parser<'a> {
                 Kind::In { negated }
             }
             List::Call { name, distinct } => {
+                let mut order = Vec::new();
                 if self.in_each && self.is_keyword("ORDER") {
                     self.ordered(&mut args, start)?;
+                } else if listing(name) {
+                    order = self.call_order()?;
+                    args.extend(order.iter().map(|order| order.expr));
                 }
+                let tail = (!self.in_each && listing(name)).then(|| {
+                    let end = self.start();
+                    self.calls.push(Arguments { order, end });
+                    self.calls.len().saturating_sub(1)
+                });
                 self.take(Token::Close).then_some(())?;
-                return self.called(stack, name, distinct, false, args, start);
+                return self.called(stack, (name, distinct, false, tail), args, start);
             }
             List::Filter {
                 name,
                 distinct,
                 star,
+                tail,
             } => {
                 self.take(Token::Close).then_some(())?;
                 if self.is_keyword("OVER") {
@@ -1071,6 +1108,7 @@ impl<'a> Parser<'a> {
                     distinct,
                     star,
                     filter: true,
+                    tail,
                 }
             }
         };
@@ -1079,17 +1117,27 @@ impl<'a> Parser<'a> {
 
     /// Reads the ORDER BY of an aggregate. Its terms go into the last argument.
     fn ordered(&mut self, args: &mut [Id], start: usize) -> Option<()> {
-        (!std::mem::replace(&mut self.ordering, true)).then_some(())?;
-        let chains = std::mem::take(&mut self.chains);
-        let order = self.by("ORDER", Parser::order)?;
-        self.chains = chains;
-        self.ordering = false;
+        let order = self.call_order()?;
         let last = args.last_mut()?;
         let terms = std::iter::once(*last)
             .chain(order.iter().map(|order| order.expr))
             .collect();
         *last = self.push(Kind::Other, terms, start)?;
         Some(())
+    }
+
+    /// The terms of the ORDER BY of a call, if there is one. They are not
+    /// nested, for the depth of the stack.
+    fn call_order(&mut self) -> Option<Vec<Order>> {
+        if !self.is_keyword("ORDER") {
+            return Some(Vec::new());
+        }
+        (!std::mem::replace(&mut self.ordering, true)).then_some(())?;
+        let chains = std::mem::take(&mut self.chains);
+        let order = self.by("ORDER", Parser::order)?;
+        self.chains = chains;
+        self.ordering = false;
+        Some(order)
     }
 
     /// The operator at the current token, after `value`. The inner `None` is no
@@ -1320,6 +1368,7 @@ impl<'a> Parser<'a> {
         let subqueries = std::mem::take(&mut self.subqueries);
         let windows = std::mem::take(&mut self.windows);
         let sources = std::mem::take(&mut self.sources);
+        let calls = std::mem::take(&mut self.calls);
         let chains = std::mem::take(&mut self.chains);
         let with = if self.keyword("WITH") {
             self.list(Parser::cte)?
@@ -1342,8 +1391,10 @@ impl<'a> Parser<'a> {
             let subqueries = std::mem::take(&mut self.subqueries);
             let windows = std::mem::take(&mut self.windows);
             let sources = std::mem::take(&mut self.sources);
+            let calls = std::mem::take(&mut self.calls);
             let chains = std::mem::take(&mut self.chains);
             let mut arm = self.select()?;
+            arm.calls = std::mem::replace(&mut self.calls, calls);
             arm.sources = std::mem::replace(&mut self.sources, sources);
             arm.windows = std::mem::replace(&mut self.windows, windows);
             arm.later = true;
@@ -1371,6 +1422,7 @@ impl<'a> Parser<'a> {
         query.nodes = std::mem::replace(&mut self.nodes, nodes);
         query.windows = std::mem::replace(&mut self.windows, windows);
         query.sources = std::mem::replace(&mut self.sources, sources);
+        query.calls = std::mem::replace(&mut self.calls, calls);
         Some(query)
     }
 
@@ -1408,6 +1460,7 @@ impl<'a> Parser<'a> {
             nodes: Vec::new(),
             windows: Vec::new(),
             sources: Vec::new(),
+            calls: Vec::new(),
         })
     }
 
@@ -1535,30 +1588,43 @@ impl<'a> Parser<'a> {
             subqueries: Vec::new(),
             windows: Vec::new(),
             sources: Vec::new(),
+            calls: Vec::new(),
             ordering: false,
             depth: 0,
             in_each: false,
         }
     }
+}
 
-    /// Whether SQLite gives the node an affinity.
-    fn affinity(&self, id: Id) -> Option<bool> {
-        let node = self.nodes.get(id)?;
-        Some(match node.kind {
-            // Alone, or under one of the two below.
-            Kind::Column(_) | Kind::Cast => true,
-            Kind::Each { typed, .. } => typed,
-            Kind::Collate(_) => self.affinity(*node.args.first()?)?,
-            Kind::Call { name, .. }
-                if ["likely", "unlikely", "likelihood"]
-                    .iter()
-                    .any(|hint| name.eq_ignore_ascii_case(hint)) =>
-            {
-                self.affinity(*node.args.first()?)?
+/// Whether SQLite gives the node an affinity.
+fn affinity(nodes: &[Node<'_>], subqueries: &[Query<'_>], id: Id) -> Option<bool> {
+    let node = nodes.get(id)?;
+    let inner = |id: &Id| affinity(nodes, subqueries, *id);
+    Some(match node.kind {
+        // Alone, or under one of those below.
+        Kind::Column(_) | Kind::Cast => true,
+        Kind::Each { typed, .. } => typed,
+        Kind::Collate(_) => inner(node.args.first()?)?,
+        Kind::Call { name, .. }
+            if ["likely", "unlikely", "likelihood"]
+                .iter()
+                .any(|hint| name.eq_ignore_ascii_case(hint)) =>
+        {
+            inner(node.args.first()?)?
+        }
+        // A query takes that of its result. A value of a query around the
+        // aggregates of a query is one without a table.
+        Kind::Subquery(at) => {
+            let query = subqueries.get(at)?;
+            match query.items.as_slice() {
+                [Item::Term { expr, .. }] if query.from.is_none() => {
+                    affinity(&query.nodes, &query.subqueries, *expr)?
+                }
+                _ => false,
             }
-            _ => false,
-        })
-    }
+        }
+        _ => false,
+    })
 }
 
 /// Whether SQLite gives the value of an expression of a program an affinity,
@@ -1569,7 +1635,7 @@ pub(super) fn affine(text: &str) -> bool {
         let mut p = Parser::new(lex(text)?);
         let id = p.expr()?;
         p.current().is_none().then_some(())?;
-        p.affinity(id)
+        affinity(&p.nodes, &p.subqueries, id)
     };
     read().unwrap_or(true)
 }

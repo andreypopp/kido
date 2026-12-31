@@ -495,7 +495,8 @@ These forms use SQLite:
 
 - a frame other than the default one or the whole partition, `FILTER`,
   `DISTINCT` and `COLLATE` in a window
-- other functions, for example `ntile`, `nth_value` and `group_concat`
+- other functions, for example `ntile`, `nth_value`, and `group_concat` or a JSON
+  aggregate with `OVER`
 - an offset of `lag` or `lead` that is not a constant and at least zero, and
   a default of another type than the value
 - a window name that occurs two times. SQLite takes the last one
@@ -550,6 +551,69 @@ These forms use SQLite:
   under [Expressions](#expressions), because SQLite could see that the
   element was JSON
 - a compound query that puts a text column and an element in one column
+
+## Lists over groups
+
+`group_concat`, `string_agg`, `json_group_array` and `json_group_object` join
+the values of a group. The usual use is a row with its children:
+
+    SELECT t.id, (SELECT json_group_array(json_object('id', i.id, 'title', i.title)
+                         ORDER BY i.n)
+                  FROM "todo.Item" i WHERE i.todoId = t.id) AS items
+    FROM "todo.Todo" t
+
+They can be in each place where a plan can have another aggregate, with
+`ORDER BY`, `FILTER` and `DISTINCT` in the call.
+
+SQLite computes the text of each member in a program, and the engine only
+joins the texts (`execute/list.rs`). A group keeps its members in order and
+its joined text. A change of one member joins the text of its group again, and
+no other group does work. The first load joins the texts after it has all
+rows. A step or a first load that must join too many members stops by the
+rules of a large partition ([Window functions](#window-functions)), and SQLite
+answers. Each member counts with its texts as memory of the plan.
+
+SQL gives tied members, or all members of a call without `ORDER BY`, no order.
+The plan orders them by the primary keys of the joined rows, so the order is
+stable. The comparison of the first result adds the same terms to the `ORDER
+BY` of the call, as for [tied rows in a window](#ties-in-a-window). SQLite can
+show another order when it answers.
+
+**A list in a query in an expression is a text.** SQLite 3.55.0 drops the JSON
+subtype where a value leaves a query. Earlier versions kept it, thus also most
+`sqlite3` programs:
+
+| Expression | Result |
+| --- | --- |
+| `json_object('items', (SELECT json_group_array(n) ...))` | `{"items":"[1,2]"}` |
+| `json_object('items', json((SELECT json_group_array(n) ...)))` | `{"items":[1,2]}` |
+| `json_object('items', json_group_array(n))` | `{"items":[1,2]}` |
+
+Beside a window function a list in the output is a text too, because SQLite
+then computes the groups in an inner query: `json_array(json_group_array(n))`
+gives `["[1]"]` there. `HAVING` still sees JSON.
+
+The plan gives the same as SQLite for each. Without members,
+`json_group_array` gives `[]`, `json_group_object` gives `{}`, and the others
+give `NULL`. A `LEFT JOIN` without a match has one member, `[null]`.
+
+These forms use SQLite:
+
+- `jsonb_group_array` and `jsonb_group_object`
+- `DISTINCT` with an `ORDER BY` of another value than the argument
+- a JSON aggregate over an element of `json_each` or `json_tree` in `FROM`, if
+  SQLite could see that the element was JSON, as in `json_group_array(j.value)`
+- a list in a JSON function in the arguments or the `OVER` of a window
+  function. SQLite keeps the subtype there for only one of several windows
+- `group_concat` over a sum of reals
+- a list from a query in `FROM` in a JSON function, or a JSON function in a
+  query in `FROM` that a JSON aggregate reads
+- `json_object` around a query in an expression, in a `SELECT` without `FROM`
+
+These values discard the plan: with `DISTINCT`, an integer and a whole real
+that are equal, or a value that is JSON in one row and the same text in
+another, because SQLite keeps the text of one of them; a name in
+`json_group_object` with a NUL character; and a joined text over 16 MiB.
 
 ## Expressions
 

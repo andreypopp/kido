@@ -20,6 +20,7 @@ mod candidates;
 mod chain;
 mod compile;
 mod limit;
+mod list;
 mod multi_group;
 mod prefix;
 mod sort;
@@ -539,6 +540,8 @@ enum Aggregator {
     },
     Multi {
         metrics: Vec<(Column, multi_group::Aggregate)>,
+        /// The values that the lists read, which follow those of the metrics.
+        read: Vec<Column>,
         state: Groups,
     },
 }

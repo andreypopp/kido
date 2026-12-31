@@ -140,7 +140,15 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
                 input,
                 keys,
                 metrics,
-            } => format!("aggregate n{input} {keys:?} {metrics:?}"),
+                lists,
+            } => {
+                let lists = if lists.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {lists:?}")
+                };
+                format!("aggregate n{input} {keys:?} {metrics:?}{lists}")
+            }
             Node::Map { input, columns } => format!("map n{input} {columns:?}"),
             Node::Distinct { input } => format!("distinct n{input}"),
             Node::Limit {

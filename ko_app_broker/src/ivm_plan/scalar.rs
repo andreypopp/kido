@@ -38,6 +38,19 @@ pub struct Input {
     pub alias: String,
     pub name: String,
     pub affinity: Affinity,
+    pub subtype: Subtype,
+}
+
+/// What is known of the JSON subtype of a value that is read from a place that
+/// is no table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subtype {
+    /// It can have had one, which is now lost.
+    Unknown,
+    /// It never has one.
+    Plain,
+    /// It always has one. The text of the program reads it with `json()`.
+    Json,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

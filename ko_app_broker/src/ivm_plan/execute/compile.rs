@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use super::limit::Limit;
+use super::list;
 use super::multi_group::{self, Finish, Groups};
 use super::sort::Sort;
 use super::window::{Spec, Window};
@@ -11,7 +12,7 @@ use super::{
     bind_test, chain, label_charge, prefix, without_deadline,
 };
 use crate::ivm::{self, BatchMode, Distinct, Group, JoinIndex, Ordered};
-use crate::ivm_plan::logical::{self, Fold, Metric};
+use crate::ivm_plan::logical::{self, Fold, Metric, Separator};
 use crate::ivm_plan::scalar::{Parameters, Program, Scalars};
 use crate::ivm_plan::{
     Atom, Column, JoinKind, Kind, ParameterKind, Predicate, Source, SourceSpec, WindowValue,
@@ -67,6 +68,9 @@ fn sum(finish: Finish) -> multi_group::Aggregate {
 struct Grouping {
     keys: Vec<Column>,
     metrics: Vec<(Column, multi_group::Aggregate)>,
+    lists: Vec<list::Spec>,
+    /// As [`Aggregator::Multi::read`].
+    read: Vec<Column>,
 }
 
 /// The logical nodes, collected by what runs them.
@@ -493,6 +497,7 @@ fn parts(plan: &logical::Plan, params: &[Value], first: usize) -> Option<(Parts,
                 input,
                 keys,
                 metrics,
+                lists,
             } => {
                 let input = nodes.get(*input)?;
                 let column = |at: usize| input.get(at)?.column();
@@ -509,6 +514,9 @@ fn parts(plan: &logical::Plan, params: &[Value], first: usize) -> Option<(Parts,
                                 (column(at)?, multi_group::Aggregate::Extreme(end))
                             }
                             Metric::Distinct(at) => (column(at)?, multi_group::Aggregate::Distinct),
+                            Metric::List(at, list) => {
+                                (column(at)?, multi_group::Aggregate::List(list))
+                            }
                             Metric::Mixed(fold, at) => {
                                 let finish = match fold {
                                     Fold::Sum => Finish::Sum,
@@ -526,8 +534,44 @@ fn parts(plan: &logical::Plan, params: &[Value], first: usize) -> Option<(Parts,
                     .chain((0..metrics.len()).map(Field::Metric))
                     .map(Reads::Group)
                     .collect();
+                // The values of the lists follow those of the metrics.
+                let mut read = Vec::new();
+                let mut slot = |at: usize| {
+                    read.push(column(at)?);
+                    metrics.len().checked_add(read.len())?.checked_sub(1)
+                };
+                let lists = lists
+                    .iter()
+                    .map(|list| {
+                        Some(list::Spec {
+                            kind: list.kind,
+                            distinct: list.distinct,
+                            separator: match &list.separator {
+                                Separator::Constant(text) => Separator::Constant(text.clone()),
+                                &Separator::Value(at) => Separator::Value(slot(at)?),
+                            },
+                            order: list
+                                .order
+                                .iter()
+                                .map(|term| {
+                                    Some(Sort {
+                                        slot: slot(term.column)?,
+                                        descending: term.descending,
+                                        nulls_first: term.nulls_first,
+                                        computed: term.computed,
+                                    })
+                                })
+                                .collect::<Option<_>>()?,
+                        })
+                    })
+                    .collect::<Option<_>>()?;
                 origins.push(None);
-                parts.grouping = Some(Grouping { keys, metrics });
+                parts.grouping = Some(Grouping {
+                    keys,
+                    metrics,
+                    lists,
+                    read,
+                });
                 fields
             }
             logical::Node::Map { input, columns } => {
@@ -1025,8 +1069,17 @@ impl Graph<'_> {
             approximate = vec![false; windowed.len()];
         }
         let mut width = visible.len().checked_add(order.len())?;
-        if let Some(Grouping { keys, metrics }) = &grouping {
-            width = width.checked_add(keys.len())?.checked_add(metrics.len())?;
+        if let Some(Grouping {
+            keys,
+            metrics,
+            read,
+            ..
+        }) = &grouping
+        {
+            width = width
+                .checked_add(keys.len())?
+                .checked_add(metrics.len())?
+                .checked_add(read.len())?;
         }
         if !parts.joins.is_empty() && pair.is_none() {
             let mut elements = elements.into_iter();
@@ -1053,7 +1106,13 @@ impl Graph<'_> {
                 operator: Operator::ChainJoin { stages, width },
             }));
         }
-        let consumer = if let Some(Grouping { keys, metrics }) = grouping {
+        let consumer = if let Some(Grouping {
+            keys,
+            metrics,
+            lists,
+            read,
+        }) = grouping
+        {
             if parts.distinct {
                 return None;
             }
@@ -1061,7 +1120,7 @@ impl Graph<'_> {
                 .len()
                 .checked_mul(size_of::<Value>())?
                 .checked_add(192)?
-                .checked_add(metrics.len().checked_mul(64)?)?;
+                .checked_add(metrics.len().checked_add(read.len())?.checked_mul(64)?)?;
             let state_cost = metrics.len().checked_mul(128)?.checked_add(512)?;
             let global = keys.is_empty();
             let group = || {
@@ -1096,8 +1155,13 @@ impl Graph<'_> {
                     state: group(),
                 },
                 _ => Aggregator::Multi {
-                    state: Groups::new(global, metrics.iter().map(|&(_, kind)| kind).collect()),
+                    state: Groups::new(
+                        global,
+                        metrics.iter().map(|&(_, kind)| kind).collect(),
+                        lists,
+                    ),
                     metrics,
+                    read,
                 },
             };
             let aggregation = Box::new(Aggregation {
@@ -1554,6 +1618,11 @@ impl Seed {
                     && match &node.operator {
                         Operator::Window(window) => window.pending(),
                         Operator::Limit(limit) => limit.pending(),
+                        Operator::Aggregate(aggregation)
+                        | Operator::PairJoin {
+                            consumer: Consumer::Aggregate(aggregation),
+                            ..
+                        } => aggregation.pending(),
                         _ => false,
                     }
             })

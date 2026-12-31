@@ -21,7 +21,9 @@ use super::super::{configure_expressions, function_error};
 use super::query::{Class, FUNCTIONS, class};
 use crate::ivm_plan::{
     execute::{Real, Value},
-    scalar::{AGGREGATES, ALIAS, Affinity, Input, Parameters, Program, ScalarError, Scalars},
+    scalar::{
+        AGGREGATES, ALIAS, Affinity, Input, Parameters, Program, ScalarError, Scalars, Subtype,
+    },
 };
 
 const PROGRESS_OPS: i32 = 100;
@@ -553,7 +555,9 @@ fn loses(program: &Program, text: &str) -> bool {
     collation
         || subtype
             && program.inputs.iter().any(|input| {
-                matches!(input.affinity, Affinity::None | Affinity::Blob) && is(&input.name)
+                matches!(input.affinity, Affinity::None | Affinity::Blob)
+                    && input.subtype == Subtype::Unknown
+                    && is(&input.name)
             })
 }
 
@@ -737,6 +741,7 @@ mod tests {
                 let (path, affinity) = input.split_once(':').unwrap();
                 let (alias, name) = path.split_once('.').unwrap();
                 Input {
+                    subtype: Subtype::Unknown,
                     alias: alias.into(),
                     name: name.into(),
                     affinity: match affinity {
@@ -1311,6 +1316,7 @@ mod tests {
                 alias: "t".into(),
                 name: "score".into(),
                 affinity: Affinity::Real,
+                subtype: Subtype::Unknown,
             }],
             parameters: Parameters::Positional(Vec::new()),
             queries: 0,
@@ -2508,6 +2514,7 @@ mod tests {
                     alias: "t".into(),
                     name: "score".into(),
                     affinity,
+                    subtype: Subtype::Unknown,
                 }],
                 parameters: Parameters::Positional(Vec::new()),
                 queries: 0,

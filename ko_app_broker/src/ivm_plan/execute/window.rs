@@ -20,7 +20,7 @@ pub(super) const FLUSH_ROWS: usize = 4096;
 const MOST_ROWS: usize = 100_000;
 const LARGE_ROWS: usize = 10_000;
 
-fn heavy(rows: usize, all: usize) -> bool {
+pub(super) fn heavy(rows: usize, all: usize) -> bool {
     rows > MOST_ROWS || rows > LARGE_ROWS && rows > all / 3
 }
 

@@ -684,7 +684,7 @@ fn configure(db: &mut rusqlite::Connection, entropy: File) -> rusqlite::Result<(
 fn configure_expressions(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
-    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, crate::ivm_plan::MAX_TEXT as i32)?;
     db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     db.execute_batch("PRAGMA trusted_schema=OFF;")?;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;

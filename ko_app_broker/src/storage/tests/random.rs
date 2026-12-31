@@ -32,6 +32,7 @@ use crate::storage::{
 
 mod compare;
 mod compound;
+mod concat;
 mod count;
 mod data;
 mod expr;
@@ -80,6 +81,8 @@ const LIMITED: u64 = 1 << 42;
 const LISTS: u64 = 1 << 43;
 /// Queries with lists of earlier sources in FROM.
 const UNNEST: u64 = 1 << 44;
+/// `group_concat` and the JSON aggregates.
+const CONCAT: u64 = 1 << 45;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,7 +244,10 @@ fn out_of_order(setup: &mut Vec<Statement>, rng: &mut Rng) {
 
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     let limited = (LIMITED..LISTS).contains(&seed);
-    let query = if seed >= UNNEST {
+    let query = if seed >= CONCAT {
+        rng.1 = IDS;
+        Watched::Concat(Box::new(concat::generate(rng)))
+    } else if seed >= UNNEST {
         rng.1 = IDS;
         let query = unnest::generate(rng);
         rng.2 = if query.mixed {
@@ -308,6 +314,11 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     }
     // One row also over empty tables.
     if matches!(query, Watched::Single(_)) && rng.chance(35) {
+        (model, setup) = (Model::default(), Vec::new());
+    }
+    // A list in a call of a window keeps no plan over rows, so only empty tables
+    // at the open show a wrong one.
+    if matches!(&query, Watched::Concat(query) if query.starts_empty()) {
         (model, setup) = (Model::default(), Vec::new());
     }
     if matches!(&query, Watched::Written(query) if query.starts_empty()) {
@@ -1466,7 +1477,8 @@ fn random_expression_watches_match_sqlite() {
     let written = (WRITTEN..WRITTEN + written::WRITTEN.len() as u64).step_by(40);
     let expressions = (EXPRESSIONS..EXPRESSIONS + 4)
         .chain(LISTS..LISTS + 4)
-        .chain(UNNEST..UNNEST + 8);
+        .chain(UNNEST..UNNEST + 8)
+        .chain(CONCAT..CONCAT + 16);
     for seed in expressions.chain(written) {
         let (counts, reports) = check(seed..seed + 1, false, None);
         assert!(reports.is_empty(), "{counts:?}\n{}", reports.join("\n"));

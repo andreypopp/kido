@@ -20,6 +20,7 @@ use crate::ivm_plan::SourceSpec;
 use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 
 mod compound;
+mod concat;
 mod expressions;
 mod joins;
 mod json;

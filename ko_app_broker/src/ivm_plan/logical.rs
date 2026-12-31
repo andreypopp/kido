@@ -2,6 +2,7 @@
 //! row of its node.
 
 use crate::ivm::SetKind;
+use std::rc::Rc;
 
 use super::{Atom, Extreme, JoinKind, Kind, Operand, Predicate, Source, Window, scalar};
 
@@ -21,8 +22,35 @@ pub(super) enum Metric {
     Total(usize),
     Extreme(Extreme, usize),
     Distinct(usize),
+    /// The members at the column, joined as the list of the aggregate node says.
+    List(usize, usize),
     /// A sum of computed values, which can be integers and reals.
     Mixed(Fold, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListKind {
+    Concat,
+    Array,
+    Object,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Separator<T> {
+    Constant(Rc<str>),
+    Value(T),
+}
+
+/// An aggregate that joins the texts of its members in order. `T` names a value
+/// and `O` a term of the order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Listing<T, O> {
+    pub kind: ListKind,
+    /// The members with equal order are one.
+    pub distinct: bool,
+    pub separator: Separator<T>,
+    /// The terms of the aggregate, then those that tell each two rows apart.
+    pub order: Vec<O>,
 }
 
 /// The values that SQL takes for one and the engine for two.
@@ -91,6 +119,7 @@ pub(super) enum Node {
         input: usize,
         keys: Vec<usize>,
         metrics: Vec<Metric>,
+        lists: Vec<Listing<usize, SortColumn>>,
     },
     Map {
         input: usize,

@@ -6,7 +6,7 @@ use super::joins::{follow, same_rows, watch};
 use super::start::Fixture;
 use super::*;
 
-const TODO: &[u8] = br#"{"name":"todo","schema":{"type":"object","additionalProperties":false,"properties":{
+pub(super) const TODO: &[u8] = br#"{"name":"todo","schema":{"type":"object","additionalProperties":false,"properties":{
     "id":{"type":"string","pattern":"^todo_[0-9a-hjkmnp-tv-z]{20}$"},
     "title":{"type":"string"},
     "n":{"type":"integer"},

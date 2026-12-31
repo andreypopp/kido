@@ -263,6 +263,23 @@ impl Feed for Joined<'_> {
     }
 }
 
+fn phase(seed: bool, flush: bool) -> Phase {
+    match (seed, flush) {
+        (_, true) => Phase::Flush,
+        (true, false) => Phase::Seed,
+        (false, false) => Phase::Change,
+    }
+}
+
+/// What an aggregate does in a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Change,
+    Seed,
+    /// Gives the output of rows that a seed kept.
+    Flush,
+}
+
 impl Aggregation {
     fn step(
         &mut self,
@@ -270,6 +287,7 @@ impl Aggregation {
         ledger: &mut Ledger,
         sink_cost: usize,
         mode: BatchMode,
+        phase: Phase,
     ) -> Result<Batch<Sorted>, ivm::Error> {
         let Self {
             filters,
@@ -366,7 +384,28 @@ impl Aggregation {
                     emit(ledger, key, totals.count, &|_| Ok(sum.clone()), weight)?;
                 }
             }
-            Aggregator::Multi { metrics, state } => {
+            Aggregator::Multi { state, .. } if phase == Phase::Flush => {
+                let output = state.flush(&mut ledger.retained)?;
+                for _ in output.iter() {
+                    ledger.spend(sink_cost)?;
+                }
+                for ((key, totals), weight) in output.iter() {
+                    let metric = |index: usize| {
+                        let (count, value) = totals
+                            .metrics
+                            .get(index)
+                            .ok_or(ivm::Error::InvalidGroupKey)?;
+                        Ok(state.value(index, *count, value))
+                    };
+                    ledger.spend(state.list_bytes(totals))?;
+                    emit(ledger, key, totals.count, &metric, weight)?;
+                }
+            }
+            Aggregator::Multi {
+                metrics,
+                read,
+                state,
+            } => {
                 use super::multi_group::Aggregate;
                 let mut delta = BatchBuilder::new(mode, *input_cost)?;
                 input.each(ledger, |rows, weight, ledger| {
@@ -388,7 +427,9 @@ impl Aggregation {
                                 }
                                 Aggregate::Count if matches!(value, Value::Null) => Value::Null,
                                 Aggregate::Count => Value::Integer(0),
-                                Aggregate::Extreme(_) | Aggregate::Distinct => {
+                                Aggregate::Extreme(_)
+                                | Aggregate::Distinct
+                                | Aggregate::List(_) => {
                                     let work = text_len(value)
                                         .checked_mul(16)
                                         .ok_or(ivm::Error::Overflow)?;
@@ -397,7 +438,10 @@ impl Aggregation {
                                 }
                             })
                         })
+                        .chain(read.iter().map(|&column| rows.get(column).cloned()))
                         .collect::<Result<Vec<_>, ivm::Error>>()?;
+                    let listed = values.iter().skip(metrics.len());
+                    ledger.spend(listed.map(text_len).fold(0, usize::saturating_add))?;
                     delta.add((key, values), weight)
                 })?;
                 let delta = delta.finish()?;
@@ -408,28 +452,26 @@ impl Aggregation {
                     sink_cost,
                 )?;
                 let budget = (ledger.used, ledger.limits.retained_bytes);
-                let output = state.step(&delta, &mut ledger.retained, budget)?;
+                let seed = phase == Phase::Seed;
+                let output = state.step(&delta, seed, &mut ledger.retained, budget)?;
                 for ((key, totals), weight) in output.iter() {
                     let metric = |index: usize| {
                         let (count, value) = totals
                             .metrics
                             .get(index)
                             .ok_or(ivm::Error::InvalidGroupKey)?;
-                        let &(_, kind) = metrics.get(index).ok_or(ivm::Error::InvalidGroupKey)?;
-                        Ok(match kind {
-                            Aggregate::Count => Value::Integer(*count),
-                            Aggregate::Sum(_)
-                            | Aggregate::RealSum(_)
-                            | Aggregate::Mixed(_)
-                            | Aggregate::Extreme(_)
-                            | Aggregate::Distinct => value.clone().unwrap_or(Value::Null),
-                        })
+                        Ok(state.value(index, *count, value))
                     };
+                    ledger.spend(state.list_bytes(totals))?;
                     emit(ledger, key, totals.count, &metric, weight)?;
                 }
             }
         }
         projected.finish()
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        matches!(&self.aggregator, Aggregator::Multi { state, .. } if state.pending())
     }
 
     fn global(&self) -> bool {
@@ -961,7 +1003,8 @@ impl Live {
                     let input = take().unwrap_or_default();
                     // Not by the entries: an aggregate turns many tuples into
                     // few, which a tree does without a list of all of them.
-                    Stream::Sorted(aggregation.step(&input, ledger, sink_cost, mode)?)
+                    let phase = phase(seed, self.plan.flushing == Some(at));
+                    Stream::Sorted(aggregation.step(&input, ledger, sink_cost, mode, phase)?)
                 }
                 Operator::PairJoin {
                     left,
@@ -977,9 +1020,10 @@ impl Live {
                         deltas: keyed(&mut left_input, &mut right_input)?,
                         rows: join_deltas,
                     };
+                    let phase = phase(seed, self.plan.flushing == Some(at));
                     Stream::Sorted(match consumer {
                         Consumer::Aggregate(aggregation) => {
-                            aggregation.step(joined, ledger, sink_cost, mode)?
+                            aggregation.step(joined, ledger, sink_cost, mode, phase)?
                         }
                         // The number of pairs is not known before the join, and
                         // one changed key can give very many.

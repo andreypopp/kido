@@ -76,7 +76,8 @@ export default service("todo", {
   never text joined into the SQL.
 - Lists and objects are JSON text in their column and parameters are given
   as values. Read a part with `->>`, as `address ->> 'city'`, and the items
-  of a list with `json_each`.
+  of a list with `json_each`. In a JSON function, a list from a subquery needs
+  `json(…)` around it: `json_object('items', json((SELECT json_group_array(…) …)))`.
 - A write can end with `RETURNING`.
 - `executeBatch([{ sql, params }, …])` runs several statements in one
   transaction. `transact(async tx => …)` also takes tool calls, and code

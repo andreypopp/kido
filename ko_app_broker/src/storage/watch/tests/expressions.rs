@@ -82,13 +82,7 @@ const SQLITE: &[(&str, &[&str])] = &[
             "SELECT id, count(*) FILTER (WHERE done) OVER () FROM item ORDER BY id",
         ],
     ),
-    (
-        "other aggregates",
-        &[
-            "SELECT group_concat(title) FROM item",
-            "SELECT sum(DISTINCT qty) FROM item",
-        ],
-    ),
+    ("other aggregates", &["SELECT sum(DISTINCT qty) FROM item"]),
     (
         "the clock and chance",
         &[

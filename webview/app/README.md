@@ -570,6 +570,8 @@ await service.execute(
   `json(address)`, `address -> 'x'`, `max(tags)` and
   `coalesce(tags, '[]')` give JSON text. `json_object('a', address)` embeds
   a string; write `json(address)` in it to embed the object.
+  A list from a subquery is text there too: write
+  `json_object('items', json((SELECT json_group_array(…) …)))`.
 - A definition has at most 1 MiB, a schema at most 64 levels and a value
   at most 127 levels.
 
