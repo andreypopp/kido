@@ -533,11 +533,10 @@ aarch64-unknown-linux-musl'`.
    the position from a long error text.
 5. Done. Page stream and page queue. See `docs/design-node-app.md`,
    "Page tools".
-   Open: `/@rpc/`. A server function sends no response head until it
-   returns, and Kido.app waits at most 40 s for it. So a function that
-   waits longer, for example for the write lock, fails in the app. Long
-   `/@rpc/` calls or an upload can also take the last free fetch and thus
-   delay a transaction.
+   A server function can take longer than the 40 s for which Kido.app
+   waits for a response head (`docs/design-node-app.md`, "A call").
+   Open: byte calls keep this limit. Long `/@rpc/` calls or an upload can
+   take the last free fetch and thus delay a transaction.
 
 Move the lasting parts of this plan to `docs/` when a step lands.
 

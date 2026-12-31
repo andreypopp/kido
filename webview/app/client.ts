@@ -1,5 +1,5 @@
 import type { components } from "../ko-api.d.ts";
-import { RpcError } from "./types.ts";
+import { lateType, RpcError } from "./types.ts";
 
 export { RpcError, type Upload } from "./types.ts";
 
@@ -161,7 +161,12 @@ async function checkResponse(response: Response, expected: number, reload = true
 async function readResult(response: Response, reload?: boolean): Promise<unknown> {
   if (response.status === 204) return undefined;
   await checkResponse(response, 200, reload);
-  return response.json();
+  if (response.headers.get("content-type") !== lateType) return response.json();
+  const body: unknown = await response.json();
+  if (!body || typeof body !== "object") throw new TransportError("Invalid RPC response");
+  if ("error" in body) throw serverError(body.error, 500);
+  if ("status" in body) throw new TransportError("RPC request failed", { type: "failed", status: Number(body.status) });
+  return "value" in body ? body.value : undefined;
 }
 
 export function call(module: string, name: string, options?: { reload: false }): (...args: unknown[]) => Promise<unknown> {
@@ -223,7 +228,7 @@ export function upload(module: string, name: string, positions: number[]): (...a
       let response = await opening;
       await checkResponse(response, 200);
       while (true) {
-        const step: { next: number } | { done: true } = await response.json();
+        const step = await readResult(response) as { next: number } | { done: true };
         signal?.throwIfAborted();
         if ("done" in step) {
           const result = await post(`${root}/result`, signal);
