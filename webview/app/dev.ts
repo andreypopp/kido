@@ -1,5 +1,6 @@
 import { accessSync, constants } from "node:fs";
 import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { documentHash } from "../document.ts";
@@ -15,6 +16,18 @@ import { buildErrors, failedInputs, inputsChanged, watchApp } from "./watch.ts";
 
 type State = Parameters<typeof checkApp>[1] & { build: string; server: string; types: string };
 
+/** An instance for the watch alone: its stop() ends no build of the app's own code. */
+function privateEsbuild(): Pick<typeof import("esbuild"), "build" | "stop"> {
+  const require = createRequire(import.meta.url);
+  const path = require.resolve("esbuild");
+  const shared = require.cache[path];
+  delete require.cache[path];
+  const own = require(path);
+  delete require.cache[path];
+  if (shared) require.cache[path] = shared;
+  return own;
+}
+
 export async function watchRun(o: RunInput | PageOnlyInput, args: string[],
   prepared: string | undefined, report: (error: unknown) => string): Promise<void> {
   const appSlot = resolve(slot(o));
@@ -27,6 +40,7 @@ export async function watchRun(o: RunInput | PageOnlyInput, args: string[],
   const saved = join(work.path, "dev.json");
   const cli = resolve(process.argv[1]!);
   const runtime = devRuntime();
+  const esbuild = privateEsbuild();
   process.setSourceMapsEnabled(true);
   const script = `(${devOverlay.toString()})(__APP_BUILD__);\n`;
   let baseline = Date.now();
@@ -47,8 +61,8 @@ export async function watchRun(o: RunInput | PageOnlyInput, args: string[],
     const html = candidateHtml === undefined ? undefined : await stat(candidateHtml).then(() => candidateHtml, () => undefined);
     const app = o.pageOnly ? { ...o, runtime: "external" as const, dir: work.path } : { ...o, html, runtime: "external" as const, dir: work.path };
     // esbuild's idle service costs each watched app about 25 MiB; the next build starts it again.
-    const { script: page, style, code, serverMap, dir, ...graph } = await buildApp(app)
-      .finally(async () => (await import("esbuild")).stop());
+    const { script: page, style, code, serverMap, dir, ...graph } = await buildApp(app, esbuild)
+      .finally(() => esbuild.stop());
     const assembled = await assemble(app, { ...graph, style, code, serverMap, dir, script: script + page });
     const inBundle = new Set(bundled(graph));
     const types = JSON.stringify(await Promise.all(graph.appSources.filter(path => !inBundle.has(path))

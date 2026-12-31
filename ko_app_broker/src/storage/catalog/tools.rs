@@ -57,10 +57,17 @@ pub(super) fn validate_contents(db: &Connection) -> rusqlite::Result<()> {
 
 pub(in crate::storage) fn tool_operation(
     tx: &Transaction<'_>,
-    actor: &Service,
+    actor: Option<&Service>,
     op: ToolOp,
     deadline: Instant,
 ) -> rusqlite::Result<Result<ToolResult, Failure>> {
+    let Some(actor) = actor else {
+        return Ok(match op {
+            ToolOp::Tables { query } => super::tables::list(tx, &query, deadline)?
+                .map(|tables| ToolResult::Tables { tables }),
+            _ => Err(Failure::Refused),
+        });
+    };
     let result = match op {
         ToolOp::Register { tools } => {
             let mut existing = tx.prepare(&format!("{READ} WHERE tool.name = ?1"))?;

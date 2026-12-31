@@ -328,6 +328,46 @@ test("dashboard ends a partial reply within its deadline", async t => {
   await assert.rejects(opened, /authorization ended/);
 });
 
+test("the tables call shares one read, and a refusal does not end the authorization", async t => {
+  const { peer, edge } = await live(t);
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), name: () => "Todo", open: async () => "pane_2",
+  }, launches(edge));
+  const signal = new AbortController().signal;
+  let next = once(peer, "data");
+  const first = calls.tables.run(signal), second = calls.tables.run(signal);
+  assert.equal((await next)[0].toString(), line({ type: "tables" }));
+  // Larger than the bound of the other replies.
+  const tables = Array.from({ length: 2000 }, (_, i) => ({ service: "todo", name: `task_${i}` }));
+  peer.write(line({ type: "tables", tables }));
+  assert.deepEqual(await first, tables);
+  assert.deepEqual(await second, tables);
+  next = once(peer, "data");
+  const refused = calls.tables.run(signal);
+  await next;
+  peer.write(line({ type: "error" }));
+  await assert.rejects(refused, { message: "Cannot read the tables." });
+  assert.equal(edge.signal.aborted, false);
+});
+
+test("an invalid tables reply ends authorization", async t => {
+  const table = { service: "todo", name: "task" };
+  for (const [name, reply] of Object.entries({
+    extra: { type: "tables", tables: [], token: "token" },
+    extraField: { type: "tables", tables: [{ ...table, title: "Tasks" }] },
+    missing: { type: "tables", tables: [{ service: "todo" }] },
+    control: { type: "tables", tables: [{ ...table, name: "a\nb" }] },
+    empty: { type: "tables", tables: [{ ...table, name: "" }] },
+    services: feed,
+  })) await t.test(name, async t => {
+    const { peer, edge } = await live(t);
+    const reading = edge.tables();
+    peer.write(line(reply));
+    await assert.rejects(reading, /authorization ended/);
+    assert.equal(edge.signal.aborted, true);
+  });
+});
+
 test("the log call takes one target and reads one at a time", async t => {
   const { edge } = await live(t);
   const gate = Promise.withResolvers<[]>();

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::os::fd::AsFd;
 use std::time::Instant;
@@ -7,11 +7,12 @@ use ko_sys::event::{Events, Interest, Token};
 use ko_wire::protocol::tools::{
     ErrorKind, Message,
     data::{Operation, Outcome, Watch},
+    tables::TableSummaries,
 };
 
 use crate::admission::Grant;
 use crate::storage::data::{
-    DataLink, Dispatch, Failure, PeerHandle, Receipt, ToolOp, TxOp, TxResult,
+    DataLink, Dispatch, Failure, PeerHandle, Receipt, ToolOp, ToolResult, TxOp, TxResult,
 };
 use crate::tools::{DataOp, PeerKey, Ticket, Tools, TransactionCall, TransactionResult};
 use crate::transactions::{Job as TxJob, Operation as TxOperation};
@@ -46,6 +47,10 @@ pub(super) struct Data {
     rollback: Option<TxJob>,
     prefer_transaction: bool,
     loss: Option<Loss>,
+    /// The supervisor's peer and its reads of the tables, which no client sees.
+    own: Option<PeerHandle>,
+    own_jobs: BTreeSet<Receipt>,
+    tables: Option<(Receipt, Result<TableSummaries, Failure>)>,
 }
 
 impl Data {
@@ -61,6 +66,9 @@ impl Data {
             rollback: None,
             prefer_transaction: true,
             loss: None,
+            own: None,
+            own_jobs: BTreeSet::new(),
+            tables: None,
         }
     }
 
@@ -89,7 +97,40 @@ impl Data {
         for (_, peer) in std::mem::take(&mut self.peers) {
             self.link.retire_peer(peer)?;
         }
+        self.own_jobs.clear();
+        if let Some(peer) = self.own.take() {
+            self.link.retire_peer(peer)?;
+        }
         Ok(())
+    }
+
+    /// `None`: the link takes no read now.
+    pub(super) fn request_tables(&mut self) -> Option<Receipt> {
+        if self.failed() {
+            return None;
+        }
+        if self.own.is_none() {
+            self.own = self.link.open_own_peer().ok();
+        }
+        let query = String::new().try_into().ok()?;
+        let receipt = self
+            .link
+            .submit_tool(self.own?, ToolOp::Tables { query })
+            .ok()?;
+        self.own_jobs.insert(receipt);
+        Some(receipt)
+    }
+
+    pub(super) fn take_tables(
+        &mut self,
+        receipt: Receipt,
+    ) -> Option<Result<TableSummaries, Failure>> {
+        let (done, tables) = self.tables.take()?;
+        (done == receipt).then_some(tables)
+    }
+
+    pub(super) fn cancel_tables(&mut self, receipt: Receipt) -> io::Result<()> {
+        self.link.cancel(receipt)
     }
 
     fn retire(&mut self, key: PeerKey) -> io::Result<()> {
@@ -148,7 +189,9 @@ impl Data {
             let Some(lease) = grant.refresh()? else {
                 return Ok(Dispatch::Pending);
             };
-            let current = if let Some(job) = transaction {
+            let current = if self.own_jobs.contains(&receipt) {
+                true
+            } else if let Some(job) = transaction {
                 tools.transaction_current(job, lease)
             } else {
                 let job = self.jobs.get(&receipt).ok_or(io::ErrorKind::InvalidData)?;
@@ -211,6 +254,15 @@ impl Data {
                     }
                 };
                 if !held && let Some(completion) = self.link.take_tool_completion() {
+                    changed = true;
+                    if self.own_jobs.remove(&completion.receipt) {
+                        let tables = completion.result.and_then(|result| match result {
+                            ToolResult::Tables { tables } => Ok(tables),
+                            _ => Err(Failure::Refused),
+                        });
+                        self.tables = Some((completion.receipt, tables));
+                        continue;
+                    }
                     let job = self
                         .jobs
                         .remove(&completion.receipt)
@@ -225,7 +277,6 @@ impl Data {
                             .map_err(|failure| (error_kind(failure), text));
                         tools.complete_tool(ticket, result, lease)?;
                     }
-                    changed = true;
                     continue;
                 }
             }
@@ -656,7 +707,7 @@ mod tests {
         PrepareTool {
             sequence: u64,
             peer: u64,
-            actor: Service,
+            actor: Option<Service>,
             op: ToolOp,
         },
         PrepareTx {
@@ -901,6 +952,62 @@ mod tests {
             fs::remove_file(self.lock).unwrap();
             fs::remove_dir_all(self.root).unwrap();
         }
+    }
+
+    #[test]
+    fn the_supervisor_reads_tables_with_a_peer_of_its_own() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut harness = Harness::new();
+        let ask = |harness: &mut Harness| {
+            let receipt = harness.data.request_tables().unwrap();
+            harness.turn().unwrap();
+            let WorkerRequest::PrepareTool {
+                sequence,
+                actor,
+                op,
+                ..
+            } = read(&mut harness.worker)
+            else {
+                panic!("expected tool preparation")
+            };
+            assert_eq!(actor, None);
+            assert!(matches!(op, ToolOp::Tables { .. }));
+            (receipt, sequence)
+        };
+        let (receipt, sequence) = ask(&mut harness);
+        harness.go();
+        assert!(harness.data.take_tables(receipt).is_none());
+        send(
+            harness.worker.get_ref(),
+            &format!(
+                r#"{{"type":"tool_result","sequence":{sequence},"outcome":{{"type":"tables","tables":[]}}}}"#
+            ),
+        );
+        harness.turn().unwrap();
+        let tables = harness.data.take_tables(receipt).unwrap().unwrap();
+        assert!(tables.as_ref().is_empty());
+
+        let (receipt, sequence) = ask(&mut harness);
+        harness.go();
+        send(
+            harness.worker.get_ref(),
+            &format!(r#"{{"type":"error","sequence":{sequence},"kind":"busy"}}"#),
+        );
+        harness.turn().unwrap();
+        let busy = harness.data.take_tables(receipt).unwrap();
+        assert_eq!(busy.err(), Some(Failure::Busy));
+
+        let (receipt, sequence) = ask(&mut harness);
+        harness.go();
+        harness.data.cancel_tables(receipt).unwrap();
+        harness.turn().unwrap();
+        harness.discard();
+        send(
+            harness.worker.get_ref(),
+            &format!(r#"{{"type":"error","sequence":{sequence},"kind":"cancelled"}}"#),
+        );
+        harness.turn().unwrap();
+        harness.stop();
     }
 
     #[test]

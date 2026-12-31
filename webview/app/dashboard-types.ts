@@ -5,6 +5,9 @@ export type DashboardService = {
 } | { kind: "failed"; path: string; error: string; stack?: string }
   | { kind: "starting"; path: string; step: string };
 
+/** A table of the database, by the name of its service and its own name. */
+export type DashboardTable = { service: string; name: string };
+
 /** The rows of one file, or of the service of a connection. */
 export type LogTarget = { file: string } | { name: string };
 export type LogEntry = { time: number; level: "debug" | "info" | "warn" | "error"; file: string; text: string };

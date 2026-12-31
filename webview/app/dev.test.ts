@@ -403,3 +403,34 @@ test("a page-only watch keeps its checks over a restart and reloads for a type-o
   await stream.close();
   assert.equal(buildId(await document()), buildId(second));
 });
+test("a watch build leaves the esbuild of the app running", async t => {
+  const cwd = await scratch(t);
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), "{}"),
+    writeFile(join(cwd, "server.ts"), `"use server";
+import { createRequire } from "node:module";
+const esbuild = createRequire(import.meta.url)(${JSON.stringify(join(import.meta.dirname, "node_modules/esbuild"))});
+let context: { rebuild(): Promise<{ outputFiles: { text: string }[] }> };
+export async function compile() {
+  context ??= await esbuild.context({ stdin: { contents: "export const n = 1" }, write: false });
+  return (await context.rebuild()).outputFiles[0].text;
+}
+`),
+    writeFile(join(cwd, "page.ts"), 'import { compile } from "./server.ts"; void compile(); document.title = "first";'),
+  ]);
+  await using child = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
+    { cwd, env: { XDG_CACHE_HOME: cwd } });
+  const url = await child.address();
+  const request = (path: string, init?: RequestInit) => fetch(new URL(path, url), { ...init, signal: AbortSignal.timeout(5000) });
+  const compile = async () => {
+    const build = buildId(await (await request("/")).text());
+    const reply = await request("/@rpc/server/compile", { method: "POST", headers: { "X-App-Build": build, "Content-Type": "application/json" }, body: "[]" });
+    return [reply.status, await reply.text()];
+  };
+  const [status, first] = await compile();
+  assert.equal(status, 200, String(first));
+  const stream = await request(`/@rpc/@dev?b=${buildId(await (await request("/")).text())}`);
+  await writeFile(join(cwd, "page.ts"), 'import { compile } from "./server.ts"; void compile(); document.title = "second";');
+  assert.match(await stream.text(), /event: reload/);
+  assert.deepEqual(await compile(), [200, first]);
+});

@@ -1,5 +1,5 @@
 import { call, TransportError } from '../client.ts';
-import type { AppList, DashboardSnapshot, LogEntry, LogTarget, Opened, PlaceState } from '../dashboard-types.ts';
+import type { AppList, DashboardSnapshot, DashboardTable, LogEntry, LogTarget, Opened, PlaceState } from '../dashboard-types.ts';
 import { appsFeed } from './apps-feed.ts';
 import { mount } from './view.tsx';
 
@@ -11,6 +11,7 @@ const readPlace = call('dashboard', 'place', { reload: false });
 const readServices = call('dashboard', 'services', { reload: false });
 const readLogs = call('dashboard', 'logs', { reload: false });
 const readApps = call('dashboard', 'apps', { reload: false });
+const readTables = call('dashboard', 'tables', { reload: false });
 const life = new AbortController();
 const disconnected = { kind: 'disconnected', reason: 'The service feed is not available.' } satisfies Services;
 const reconnecting = { kind: 'reconnecting', reason: disconnected.reason } satisfies Services;
@@ -41,6 +42,7 @@ void snapshot(life.signal).then(value => {
       } finally { await updatePlace(); }
     },
     async logs(target: LogTarget, signal) { return await readLogs(target, AbortSignal.any([signal, life.signal])) as LogEntry[]; },
+    async tables(signal) { return await readTables(AbortSignal.any([signal, life.signal])) as DashboardTable[]; },
   });
   let current = initial.services;
   let inventory: Pick<DashboardSnapshot, 'apps' | 'issues'> = initial;

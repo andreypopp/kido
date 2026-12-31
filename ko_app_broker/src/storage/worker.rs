@@ -1500,6 +1500,19 @@ mod tests {
         let describe = |name: &str| ToolOp::DescribeTable {
             name: name.to_owned().try_into().unwrap(),
         };
+        // A read without an actor is for the names of the tables only.
+        let own = link.open_own_peer().unwrap();
+        let list = ToolOp::Tables {
+            query: String::new().try_into().unwrap(),
+        };
+        assert!(matches!(
+            execute_tool(&mut link, own, list).unwrap(),
+            ToolResult::Tables { .. }
+        ));
+        assert_eq!(
+            execute_tool(&mut link, own, describe("example.Item")).unwrap_err(),
+            Failure::Refused
+        );
         let ToolResult::Table { table } =
             execute_tool(&mut link, caller, describe("example.ITEM")).unwrap()
         else {

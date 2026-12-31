@@ -110,7 +110,8 @@ pub struct DataLink {
     epoch: NonZeroU64,
     sequence: u64,
     generation: u64,
-    peers: BTreeMap<PeerHandle, Service>,
+    /// `None` is the supervisor's own peer.
+    peers: BTreeMap<PeerHandle, Option<Service>>,
     jobs: BTreeMap<Receipt, Job>,
     writing: Option<Record>,
     control: VecDeque<Request>,
@@ -210,7 +211,17 @@ impl DataLink {
     }
 
     pub fn open_peer(&mut self, actor: Service) -> io::Result<PeerHandle> {
-        if self.failed || self.peers.len() >= PEERS {
+        self.insert_peer(Some(actor))
+    }
+
+    /// A peer without an actor: the worker takes only a read of the tables from it.
+    pub(crate) fn open_own_peer(&mut self) -> io::Result<PeerHandle> {
+        self.insert_peer(None)
+    }
+
+    fn insert_peer(&mut self, actor: Option<Service>) -> io::Result<PeerHandle> {
+        let clients = self.peers.values().filter(|actor| actor.is_some()).count();
+        if self.failed || actor.is_some() && clients >= PEERS {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let peer = PeerHandle(self.epoch, next(&mut self.generation)?);
@@ -240,7 +251,12 @@ impl DataLink {
     }
 
     pub fn submit(&mut self, peer: PeerHandle, op: Operation) -> io::Result<Receipt> {
-        let actor = self.peers.get(&peer).ok_or_else(invalid)?.clone();
+        let actor = self
+            .peers
+            .get(&peer)
+            .cloned()
+            .flatten()
+            .ok_or_else(invalid)?;
         op.validate().map_err(|_| invalid())?;
         let expected = Expected::of(&op).ok_or_else(invalid)?;
         self.stage(JobKind::Data(peer, expected), |sequence| Request::Prepare {

@@ -72,6 +72,9 @@ function paneTitle(env: NodeJS.ProcessEnv): Promise<string> {
 }
 
 const osc = (title: string) => `\x1b]0;${title}\x1b\\`;
+// A shell with integration shows the title of a root record, not the OSC title.
+const record = (title: string) => `\x1b]7501;state=idle:title=${Buffer.from(title).toString("base64")}\x1b\\`;
+const cleared = "\x1b]7501;state=clear\x1b\\";
 
 /**
  * The titles of one view: the status of a page pane, the OSC title of a terminal pane, nothing in
@@ -86,22 +89,30 @@ export function viewTitle({ view, name, env, write, saved, waits }: {
   let shell = saved === undefined ? undefined : Promise.resolve(saved);
   let resolved = saved;
   let wrote = false;
+  // The app's own status replaced the record.
+  let released = false;
+  const restored = (title: string) => osc(title) + (released ? "" : cleared);
   const writer = titleWriter(name, surface === "page" ? title => status({ state: "idle", title }) : async title => {
     await (shell ??= paneTitle(env).then(title => resolved = title));
     wrote = true;
-    write(osc(title));
+    write(osc(title) + record(title));
   }, waits);
   return {
     ...writer,
     shell: () => shell,
+    /** No more writes, and the record is the app's from now on. */
+    release() {
+      released = surface === "terminal";
+      return writer.stop();
+    },
     /** For a crash: writes the shell's title back at once, through `direct`. */
     restore(direct: (text: string) => void) {
       writer.stop();
-      if (wrote && resolved !== undefined) direct(osc(resolved));
+      if (wrote && resolved !== undefined) direct(restored(resolved));
     },
     async end() {
       await writer.stop();
-      if (wrote) write(osc(await shell!));
+      if (wrote) write(restored(await shell!));
     },
   };
 }

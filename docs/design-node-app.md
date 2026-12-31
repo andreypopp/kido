@@ -418,12 +418,18 @@ the text can go into an escape sequence. It sends only the latest
 title and has at most one write in work.
 
 A page pane gets the title in its root status record. A terminal pane
-gets OSC 0, because a record that the route writes there outlives the
-program (design-program-status.md, "The record set"). The runtime
-reads the shell's title before its first write and writes it back when
-the app ends, also after an uncaught error. A process that is killed
-cannot do this; the next title
-of the shell then replaces it. A restart in place gives the shell's
+gets the same record by OSC 7501, and OSC 0. The record is necessary: a
+shell with OSC 133 gives the row the running command line as its title,
+and only the title of a record comes before that
+(design-program-status.md, "`Terminal`"). OSC 0 is for a shell without
+it. The route does not write the record in a terminal, because there it
+would bind to no program. The runtime reads the shell's title before its
+first write. It writes that title back and clears the record when
+the app ends, also after an uncaught error. The clear has no ID, so it
+removes all records of the terminal. After the app's own `view.status()`
+the record is the app's, and the end does not clear it. A process that
+is killed cannot write at its end. The next prompt then clears the
+record, and the next title of the shell replaces the old one. A restart in place gives the shell's
 title to the next process, which would else read its own.
 
 An app that sets its own title says so with `title: false` in its
@@ -1197,7 +1203,7 @@ before it cuts it: 1024 bytes and one line for the error, 4096 bytes and
 20 lines for the stack. Node, the supervisor and the dashboard page host
 accept the same characters, which `report-cases.json` in that directory
 tests. A text that only one side accepts would end the service host. The
-text goes only to the Services view, not to other services or agents.
+text goes only to the dashboard page, not to other services or agents.
 
 An uncaught error of a service ends the whole host. The host sends one
 `fatal` message with the path of the service that caused it. It finds
@@ -1227,11 +1233,11 @@ The project directory can belong to someone else's repository. Each write
 and each read checks that `.koapp/logs` is a directory and the same one
 after the open. It does not follow a link at the name of the file, and it
 accepts only a regular file of this user with one name. If a check fails,
-the services run without the log, and the Services view shows the reason.
+the services run without the log, and the dashboard shows the reason.
 
-The page host reads the last 200 entries of the selected service from the
-file, at most 256 KiB from its end, once a second while the row is
-selected. The supervisor and the broker do not take part. One very
+The page host reads the last 200 entries of one service from the file, at
+most 256 KiB from its end, once a second while the details of the service
+are open. The supervisor and the broker do not take part. One very
 talkative service can push the entries of the others out of this range.
 
 At its start the service host also writes `.koapp/.gitignore` for the
@@ -1561,31 +1567,48 @@ return to the shell.
 
 ## Dashboard presentation
 
-`webview/app/dashboard/view.tsx` shows the apps and services of one
-project. The page starts on Apps. Each tile asks the host to open an
-app by ID beside the dashboard, or in a new tab with Command ("The
-place of an app"). The dashboard stays open, and usually has half of
-its window after a launch.
+`webview/app/dashboard/view.tsx` shows one list: the apps of the
+project, then one line for its services. Most of the time an app is
+beside the dashboard ("The place of an app"), so the page is a narrow
+column. It shows only what a person acts on. The connections, their IDs
+and their times are for the protocol, not for this page.
+
 The host must bind the launch action to the inventory of that view
 for the life of the mount. A directory can have a name that ends in
 `.ts`. A new directory must not take the place of a single file at
 launch.
 
-Each view keeps its filter when the user changes views. Services
-counts all connections and distinct tool names before it filters the
-rows. A load failure is not a connection. Its reason is searchable,
-but only the inspector of the selected failure shows it. If the feed
-stops, the page removes the rows and counts. It keeps the selection by
-connection identity for recovery. A live list with no rows clears the
-selection. Recovery does not move focus. The same view stays mounted
-while an app opens and while Services updates. A late launch error
-appears only in Apps.
+The view gets the place of an app as data and does not work it out: the
+app in the place, the one that starts, and the reason why an app stayed.
+The reason is a state of the host, so it shows also after the page loads
+again. It is not an error, and its row has no red mark. A failed launch
+is an error of its row. The next launch clears both.
 
-Tab follows the order of the controls. `/` puts focus in the filter.
-Escape clears it. From the filter, Down moves to the first match and
-Return activates it. Arrow keys move focus between tiles or service
-rows. Focus and selection are separate: Return or Space opens the app
-or selects the service. Back restores focus to the Services button.
+A connection that is not ready is a client, such as a page or an agent,
+or a service that does not accept calls yet. The page does not show or
+count it. The services are the ready connections, the files that start
+and the files that failed. The line says how many run. A failed service
+also has a row above the line, because the user must act on it. If the
+feed stops, the page removes the services and says that they do not run,
+or gives the reason why it has no list. It does not show old rows as
+live.
+
+The details of a service open under its row, one at a time. They show
+its tools, its tables and its log. A failure shows its position, its
+error and the log, which has the stack.
+
+The filter is for the apps only. It shows from nine apps, because a
+short list needs none. A letter that is typed anywhere goes to it, and
+`/` puts focus in it, so both show it in a short list too. It then stays
+until Escape or Clear, and does not go away under the caret. The arrow
+keys move through all rows as one list. The log of a service is not in
+that list: it is a stop of Tab while it can scroll, so that the arrow
+keys scroll it there. Return or Space opens an app or shows the details
+of a service.
+
+Focus and the open service follow the identity of a row, not its place.
+If the row goes away, the next one that is left gets the focus. An
+update never takes the focus from a field or from another pane.
 
 For the presentation checks, use the test dependencies of `webview/ui`,
 `webview/app` and `koa`. Run `webview/ui/node_modules/.bin/tsc -p
@@ -1678,7 +1701,8 @@ read terminal input or change terminal settings.
 
 The host uses a new private socket on descriptor 3. Each message is
 one JSON line. The limits in `webview/app/dashboard-host.ts` include
-the line feed. Only a Services reply can use the larger limit.
+the line feed. Only the replies to `services` and `tables` can use the
+larger limit.
 The supervisor sends `init` with the approved `project`, `owner`,
 `session` and `services: true`. The host rejects a missing or disabled
 feed. It can then send `open` with the `NewWindow` body. It must
@@ -1689,6 +1713,12 @@ lease, with no command. `place` docks a pane at the right of the
 owner, or exchanges it with the pane in the place. It runs `ko layout
 edit`, which applies the edit again when the layout has changed.
 `close` stops a pane that is not closeable and has no children.
+`tables` returns the names of the tables and of the services that own
+them, from the table catalog. The supervisor asks the storage worker
+itself. It has no service identity, and the worker accepts a request
+without one only for this list. After two seconds without an answer the
+supervisor refuses the request. The page asks when the details of a
+running service open, because the names seldom change.
 There is no general API proxy. The supervisor checks the
 launch and the lease before it sends the request ("Open a dashboard
 app"). A broken exchange ends the connection. An idle view has no
@@ -1697,8 +1727,8 @@ if the host sends only part of the record.
 
 The host requests `services` on the same socket. The supervisor
 returns the current connection rows and the latest load failures.
-The reply can use up to 4 MiB including the line feed. Other messages
-can use up to 65,536 bytes including the line feed. The host allows
+This reply and the one to `tables` can use up to 4 MiB including the
+line feed. Other messages can use up to 65,536 bytes including the line feed. The host allows
 five seconds for the reply and three seconds from its first byte to
 its last. A list that does not fit gets `services_unavailable`.
 A refusal removes the old list from the view but does not end the
@@ -3526,8 +3556,10 @@ diagnostics at once.
   server.
 - `--ko-page-only` holds for each rebuild and each restart. A server
   module is then a build error, and a companion HTML file is not read.
-- The watch stops esbuild's service after each build, because an idle
+- The watch stops its esbuild service after each build, because an idle
   one keeps about 25 MiB for each app. The next build starts it again.
+  The watch has its own instance of the module, so this does not stop a
+  build that the server code of the app runs.
 - A first build that fails does not end the watch: it serves a document
   with only the overlay, watches the inputs that the failed build
   named, and starts the app in place with the first good build.

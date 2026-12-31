@@ -1484,6 +1484,17 @@ fn dashboard_data_is_there_for_koa_in_the_same_session() {
     });
     s.text(pane, "go\n");
     screen("KOA-DONE=0");
+    let (status, body) = s.exchange(
+        "POST",
+        &format!("{}@rpc/dashboard/tables", dashboard.base),
+        &dashboard.headers,
+        b"[]",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!([{"service":"sales","name":"Order"}])
+    );
     dashboard.stop();
 }
 
@@ -2591,7 +2602,7 @@ fn dashboard_app_titles() {
     let shell = [
         "/bin/sh",
         "-c",
-        r#"printf '\033]0;SHELL-TITLE\007'; exec "$@""#,
+        r#"printf '\033]0;SHELL-TITLE\007\033]133;A\007\033]133;C;cmdline_url=the-command\007'; exec "$@""#,
         "sh",
     ]
     .into_iter()
@@ -2606,7 +2617,16 @@ fn dashboard_app_titles() {
     let status_title = |pane: &str, wanted: &str| {
         s.wait_row(pane, wanted, |row| row["status"]["title"] == wanted);
     };
-    title(owner, "title-project: dashboard");
+    // The row of a shell shows the title of a record, not the OSC title.
+    let shown = |pane: &str, wanted: &str| {
+        title(pane, wanted);
+        status_title(pane, wanted);
+    };
+    let gone = |pane: &str| {
+        title(pane, "SHELL-TITLE");
+        status_title(pane, "the-command");
+    };
+    shown(owner, "title-project: dashboard");
 
     let app = dashboard.launched("todo", "tab");
     status_title(&app, "Todo list");
@@ -2650,20 +2670,20 @@ fn dashboard_app_titles() {
     );
     assert_eq!(s.read_head(&mut stop, &mut Vec::new()).status, 204);
     s.screen_has(owner, "DASHBOARD-DONE-1=0");
-    title(owner, "SHELL-TITLE");
+    gone(owner);
 
     let notes = project.join("notes.ts");
     fs::write(&notes, "document.body.textContent = 'NOTES';").unwrap();
     let koapp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp");
-    let run = r#"printf '\033]0;SHELL-TITLE\007'; "$@"; exec cat"#;
+    let run = r#"printf '\033]0;SHELL-TITLE\007\033]133;A\007\033]133;C;cmdline_url=the-command\007'; "$@"; exec cat"#;
     let terminal = crate::panes::new_pane(
         s,
         &json!({"cwd": project, "command": {"type":"argv", "argv":
             ["/bin/sh", "-c", run, "sh", text_of(&koapp), "run", text_of(&notes)]}}),
     );
-    title(&terminal, "notes");
+    shown(&terminal, "notes");
     s.text(&terminal, "\u{3}");
-    title(&terminal, "SHELL-TITLE");
+    gone(&terminal);
 
     // A restart in place takes the shell's title along: its server part titles the pane, which must
     // not come back as the shell's title.
@@ -2681,7 +2701,7 @@ fn dashboard_app_titles() {
         &json!({"cwd": project, "command": {"type":"argv", "argv":
             ["/bin/sh", "-c", run, "sh", text_of(&koapp), "run", text_of(&diary.join("page.ts")), "--ko-watch"]}}),
     );
-    title(&terminal, "diary");
+    shown(&terminal, "diary");
     let restarted = format!("{module}process.stdout.write('\\x1b]0;RESTARTED\\x07');\n");
     fs::write(diary.join("server.ts"), restarted).unwrap();
     poll_detailed(
@@ -2726,9 +2746,9 @@ fn dashboard_app_titles() {
         b"\"Diary\"",
     );
     assert_eq!(s.read_head(&mut reply, &mut Vec::new()).status, 204);
-    title(&terminal, "Diary");
+    shown(&terminal, "Diary");
     s.text(&terminal, "\u{3}");
-    title(&terminal, "SHELL-TITLE");
+    gone(&terminal);
     fs::remove_file(&dashboard.lock).unwrap();
 }
 

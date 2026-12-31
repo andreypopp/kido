@@ -9,7 +9,7 @@ import type { components } from "../ko-api.d.ts";
 import { appView, wireId } from "./dashboard-launch.ts";
 import { appLauncher, NotStarted, type PaneFacts } from "./dashboard-place.ts";
 import type { Approved } from "./dashboard-trust.ts";
-import type { AppList, DashboardSnapshot, LaunchPlace, LogEntry, LogTarget, Opened, PlaceState } from "./dashboard-types.ts";
+import type { AppList, DashboardSnapshot, DashboardTable, LaunchPlace, LogEntry, LogTarget, Opened, PlaceState } from "./dashboard-types.ts";
 import { readLog } from "./dashboard-services/log.ts";
 import { renderDashboard } from "./dashboard/document.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
@@ -23,6 +23,7 @@ type Init = { type: "init"; project: Approved; owner: string; session: string; s
 type Services = DashboardSnapshot["services"];
 type Pending = { kind: "open"; reply: ReturnType<typeof Promise.withResolvers<Placement>> }
   | { kind: "services"; reply: ReturnType<typeof Promise.withResolvers<Services>> }
+  | { kind: "tables"; reply: ReturnType<typeof Promise.withResolvers<DashboardTable[]>> }
   | { kind: "panes"; reply: ReturnType<typeof Promise.withResolvers<PaneFacts[]>> }
   | { kind: "place" | "close"; reply: ReturnType<typeof Promise.withResolvers<boolean>> };
 type Canceled = Pick<AbortSignal, "throwIfAborted">;
@@ -100,6 +101,11 @@ function serviceSnapshot(value: Record<string, unknown>): Services | undefined {
   return { kind: "live", rows };
 }
 
+function tableName(value: unknown): value is DashboardTable {
+  return record(value) && fields(value, "service", "name") && [value.service, value.name].every(name =>
+    typeof name === "string" && !!name && name.isWellFormed() && !controls.test(name));
+}
+
 function paneFacts(value: unknown): value is PaneFacts {
   return record(value) && fields(value, "pane", "state", "beside", "serving", "closeable", "children")
     && wireId(value.pane, "pane_") && (value.state === "starting" || value.state === "live")
@@ -132,7 +138,7 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
   socket.on("data", (chunk: Buffer) => {
     if (life.signal.aborted) return;
     const lf = chunk.indexOf(10);
-    const frameLimit = pending?.kind === "services" ? servicesLimit : limit;
+    const frameLimit = pending?.kind === "services" || pending?.kind === "tables" ? servicesLimit : limit;
     if ((grant && !pending) || used + chunk.length > frameLimit || (lf !== -1 && lf !== chunk.length - 1)) { fail(); return; }
     chunk.copy(line, used);
     used += chunk.length;
@@ -163,6 +169,12 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
           pending.reply.resolve({ session: grant.session, window: placement.window, pane: placement.pane });
         } else if (value.type === "error" && fields(value, "type")) pending.reply.reject(refused);
         else { fail(); return; }
+      } else if (pending?.kind === "tables" && grant && record(value)) {
+        if (value.type === "tables" && fields(value, "type", "tables") && Array.isArray(value.tables) && value.tables.every(tableName)) {
+          pending.reply.resolve(value.tables);
+        } else if (value.type === "error" && fields(value, "type") && bytes.length < limit) {
+          pending.reply.reject(new Error("Cannot read the tables."));
+        } else { fail(); return; }
       } else if (pending?.kind === "panes" && record(value) && value.type === "panes" && fields(value, "type", "panes")
         && Array.isArray(value.panes) && value.panes.every(paneFacts)) {
         pending.reply.resolve(value.panes);
@@ -184,7 +196,7 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
       if (bytes.length > limit) throw refused;
       signal?.throwIfAborted();
       const reply = Promise.withResolvers<never>();
-      if (kind === "services" && line.length !== servicesLimit) line = Buffer.alloc(servicesLimit);
+      if ((kind === "services" || kind === "tables") && line.length !== servicesLimit) line = Buffer.alloc(servicesLimit);
       pending = { kind, reply } as unknown as Pending;
       timeout = setTimeout(fail, deadline);
       socket.write(bytes, error => { if (error) fail(); });
@@ -200,6 +212,9 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
     },
     services(signal?: Canceled) {
       return exchange("services", { type: "services" }, deadlines.services ?? 5000, signal) as Promise<Services>;
+    },
+    tables() {
+      return exchange("tables", { type: "tables" }, deadlines.services ?? 5000) as Promise<DashboardTable[]>;
     },
     panes(signal?: Canceled) {
       return exchange("panes", { type: "panes" }, deadlines.open, signal) as Promise<PaneFacts[]>;
@@ -225,6 +240,7 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
   let opening: Promise<Opened> | undefined;
   let reading: { reply: Promise<Services>; subscribe(signal: AbortSignal): void } | undefined;
   let listing: Promise<AppList> | undefined;
+  let tabling: Promise<DashboardTable[]> | undefined;
   // A page which loads again starts with the last good list.
   let current = snapshot;
   return {
@@ -253,6 +269,10 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
       }
       reading.subscribe(signal);
       return reading.reply;
+    } },
+    tables: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<DashboardTable[]> {
+      signal.throwIfAborted();
+      return tabling ??= edge.tables().finally(() => { tabling = undefined; });
     } },
     logs: { values: 1, uploads: false, async run(target: unknown, signal: AbortSignal): Promise<LogEntry[]> {
       if (!logTarget(target)) throw new Error("Cannot read the log.");

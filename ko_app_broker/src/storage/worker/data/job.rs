@@ -432,7 +432,7 @@ pub(super) fn tool(
     database: &mut Database,
     registry: &mut Registry,
     sequence: NonZeroU64,
-    actor: &Service,
+    actor: Option<&Service>,
     op: ToolOp,
 ) -> io::Result<Output> {
     let id = database.id();
@@ -448,7 +448,7 @@ pub(super) fn tool(
     };
     let schema = database.store.schema.transaction();
     let result = database.store.catalog_scoped(behavior, UNLIMITED, |tx| {
-        verify(tx, &schema, id, Some(actor))?;
+        verify(tx, &schema, id, actor)?;
         let deadline = crate::ipc::until(UNLIMITED).map_err(Rejection::Fatal)?;
         let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
             .map_err(verified)?
@@ -830,7 +830,7 @@ mod tests {
             );
             let register = |db: &mut Database, registry: &mut Registry| {
                 let op = protocol::decode(register.as_bytes()).unwrap();
-                reply(tool(db, registry, NonZeroU64::MIN, &actor, op).unwrap())
+                reply(tool(db, registry, NonZeroU64::MIN, Some(&actor), op).unwrap())
             };
             injected::set(&state, commit);
             busy(register(&mut db, &mut registry));
@@ -1487,7 +1487,7 @@ mod tests {
             br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}]}"#,
         )
         .unwrap();
-        tool(&mut db, &mut registry, NonZeroU64::MIN, &actor, tools).unwrap();
+        tool(&mut db, &mut registry, NonZeroU64::MIN, Some(&actor), tools).unwrap();
         assert!(!registry.needs_refresh(peer, watch, Some(version)).unwrap());
         let Next::Current(current) = next(
             &mut db,
@@ -1641,7 +1641,7 @@ mod tests {
             br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}]}"#,
         )
         .unwrap();
-        tool(&mut db, &mut registry, sequence, &actor, tools).unwrap();
+        tool(&mut db, &mut registry, sequence, Some(&actor), tools).unwrap();
         assert_eq!(check(&mut db, &mut registry, 4, "register"), unchanged);
         assert_eq!(view(&registry), before);
 

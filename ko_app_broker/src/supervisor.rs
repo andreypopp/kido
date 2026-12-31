@@ -61,6 +61,9 @@ enum Reply<'a> {
         failures: &'a [Notice],
     },
     ServicesUnavailable {},
+    Tables {
+        tables: Vec<TableName>,
+    },
     Opened {
         placement: Placement,
     },
@@ -76,9 +79,26 @@ enum Reply<'a> {
 enum Request {
     Open { body: Box<NewWindow> },
     Services {},
+    Tables {},
     Panes {},
     Place { pane: PaneId, over: Option<PaneId> },
     Close { pane: PaneId },
+}
+
+/// A table of the database, by the name of its service and its own name.
+#[derive(Debug, Serialize)]
+struct TableName {
+    service: String,
+    name: String,
+}
+
+fn tables_record(tables: Option<Vec<TableName>>) -> io::Result<Queue> {
+    if let Some(tables) = tables
+        && let Some(record) = limited_record(&Reply::Tables { tables }, SERVICES_LIMIT)?
+    {
+        return Ok(record);
+    }
+    record(&Reply::Error {})
 }
 
 #[derive(Debug, Serialize)]
@@ -854,6 +874,48 @@ impl Supervisor<'_> {
         }
     }
 
+    /// `None`: the broker has no list now.
+    fn tables(&mut self, peer: &Peer, deadline: Instant) -> io::Result<Option<Vec<TableName>>> {
+        let Some(receipt) = self.data.as_mut().and_then(data::Data::request_tables) else {
+            return Ok(None);
+        };
+        self.resume = true;
+        loop {
+            if let Some(tables) = self
+                .data
+                .as_mut()
+                .and_then(|data| data.take_tables(receipt))
+            {
+                return Ok(tables.ok().map(|tables| {
+                    tables
+                        .as_ref()
+                        .iter()
+                        .filter_map(|table| {
+                            let service = table.owner.name.as_ref();
+                            let name =
+                                table.name.as_ref().get(service.len().saturating_add(1)..)?;
+                            Some(TableName {
+                                service: service.to_owned(),
+                                name: name.to_owned(),
+                            })
+                        })
+                        .collect()
+                }));
+            }
+            peer.quiet()?;
+            match self.wait(Some(deadline), &[peer.child]) {
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    if let Some(data) = &mut self.data {
+                        data.cancel_tables(receipt)?;
+                        self.resume = true;
+                    }
+                    return Ok(None);
+                }
+                other => other?,
+            }
+        }
+    }
+
     fn close(&mut self, peer: &Peer, pane: PaneId, deadline: Instant) -> io::Result<bool> {
         self.leased(peer, deadline)?;
         let opened = self.opened.clone();
@@ -1037,6 +1099,13 @@ impl Supervisor<'_> {
                     let done = self.close(peer, pane, deadline)?;
                     self.send_done(peer, done)?;
                 }
+                Request::Tables {} => {
+                    // Below the page's limit of 3 s for a services read, which waits behind.
+                    let deadline = deadline.min(until(Duration::from_secs(2))?);
+                    let tables = self.tables(peer, deadline)?;
+                    // A read which used its whole time still gets the answer.
+                    self.send(peer, tables_record(tables)?, until(self.timeout)?)?;
+                }
                 Request::Services {} => {
                     let deadline = deadline.min(until(Duration::from_secs(3))?);
                     self.grant.poll().turn(Mode::Peek, &mut self.events)?;
@@ -1210,6 +1279,9 @@ mod tests {
     use crate::admission::tests::{SIGNAL_TEST, grant_fixture, tools_fixture};
     use ko_sys::pid::Waited;
     use ko_wire::ids::Instance;
+
+    use crate::ipc::GUARD;
+    use crate::storage::data::DataLink;
 
     #[test]
     fn observer_wake_and_stale_catalog_do_not_strand_queued_work() {
@@ -1672,6 +1744,62 @@ mod tests {
             assert!(supervisor.stop_storage().is_err());
             supervisor.grant.stop().unwrap();
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_read_of_tables_without_an_answer_ends_at_its_deadline() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let (mut grant, _keep, _observer) = grant_fixture(&root);
+        let (link, _silent_worker) = UnixStream::pair().unwrap();
+        link.set_nonblocking(true).unwrap();
+        let data = data::Data::new(DataLink::fixture(link).unwrap(), &mut grant);
+        let mut supervisor = Supervisor {
+            grant,
+            ko: Path::new("/bin/false"),
+            node: "/bin/sh".into(),
+            host_dir: &root,
+            timeout: GUARD,
+            cleanup: GUARD,
+            events: Events::default(),
+            storage: None,
+            tools: None,
+            services: Host::Off,
+            proofs: Vec::new(),
+            proved: Vec::new(),
+            opened: Vec::new(),
+            resume: false,
+            data: Some(data),
+        };
+        let (host, private) = UnixStream::pair().unwrap();
+        host.set_nonblocking(true).unwrap();
+        let child = spawn::grouped(
+            Path::new("/bin/sh"),
+            &["-c", "read line <&3"],
+            &[(private.as_fd(), 3)],
+            Env::Only(&[]),
+            None,
+        )
+        .unwrap();
+        drop(private);
+        let watch = supervisor.grant.poll().watch(host.as_fd(), Interest::Read);
+        let peer = Peer {
+            stream: host,
+            child: &child,
+            watch,
+        };
+        let deadline = until(Duration::from_millis(20)).unwrap();
+        assert!(supervisor.tables(&peer, deadline).unwrap().is_none());
+        assert!(Instant::now() >= deadline);
+        supervisor.grant.poll().unwatch(watch);
+        peer.stream.shutdown(Shutdown::Both).unwrap();
+        supervisor.teardown(child, None, GUARD).unwrap();
+        supervisor.grant.stop().unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 

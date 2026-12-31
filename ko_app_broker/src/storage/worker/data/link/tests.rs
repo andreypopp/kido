@@ -169,7 +169,7 @@ fn cancelled_prefix_finishes_inert_before_the_discard_byte() {
 #[test]
 fn a_retire_passes_a_prepared_job_that_waits_for_a_grant() {
     let (mut link, peer, mut child) = fixture();
-    let actor = link.peers.get(&peer).unwrap().clone();
+    let actor = link.peers.get(&peer).unwrap().clone().unwrap();
     let other = link.open_peer(actor.clone()).unwrap();
     for _ in 2..PEERS {
         link.open_peer(actor.clone()).unwrap();
@@ -178,6 +178,8 @@ fn a_retire_passes_a_prepared_job_that_waits_for_a_grant() {
         link.open_peer(actor).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+    // The supervisor's peer takes no place of a client.
+    link.open_own_peer().unwrap();
     let receipt = submit(&mut link, peer);
     link.turn(Instant::now(), |_| Ok(Dispatch::Pending))
         .unwrap();

@@ -393,7 +393,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
         if (tree.pageTitle !== undefined) title.page(tree.pageTitle);
         const status = view.status;
         view.status = report => {
-          const work = title.stop();
+          const work = title.release();
           return work ? work.then(() => status(report)) : status(report);
         };
       }

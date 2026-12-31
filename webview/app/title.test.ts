@@ -82,15 +82,38 @@ test("an app has the name of app.json, else of its directory or file", async t =
   assert.equal(entryName(page), "notes");
 });
 
-test("a crash writes the shell's title back at once, only after a title was written", async () => {
+const terminal = { surface: { type: "terminal" }, status: async () => {} } as unknown as Parameters<typeof viewTitle>[0]["view"];
+const named = `\x1b]0;Notes\x1b\\\x1b]7501;state=idle:title=${Buffer.from("Notes").toString("base64")}\x1b\\`;
+const shell = "\x1b]0;shell\x1b\\";
+const cleared = "\x1b]7501;state=clear\x1b\\";
+
+test("a terminal title is also the title of a root record, which the end and a crash clear", async () => {
+  for (const crash of [false, true]) {
+    const written: string[] = [];
+    const title = viewTitle({ view: terminal, name: "Notes", env: {}, saved: "shell", write: text => { written.push(text); } })!;
+    title.arm();
+    await new Promise(resolve => setImmediate(resolve));
+    if (crash) title.restore(text => written.push(text));
+    else await title.end();
+    assert.deepEqual(written, [named, shell + cleared]);
+  }
+});
+
+test("after the app takes the status the end and a crash leave its record", async () => {
+  for (const crash of [false, true]) {
+    const written: string[] = [];
+    const title = viewTitle({ view: terminal, name: "Notes", env: {}, saved: "shell", write: text => { written.push(text); } })!;
+    title.arm();
+    await new Promise(resolve => setImmediate(resolve));
+    await title.release();
+    if (crash) title.restore(text => written.push(text));
+    else await title.end();
+    assert.deepEqual(written, [named, shell]);
+  }
+});
+
+test("a crash before the first title writes nothing", () => {
   const written: string[] = [];
-  const view = { surface: { type: "terminal" }, status: async () => {} } as unknown as Parameters<typeof viewTitle>[0]["view"];
-  const title = viewTitle({ view, name: "Notes", env: {}, saved: "shell", write: () => {} })!;
-  title.restore(text => written.push(text));
-  assert.equal(written.length, 0);
-  const armed = viewTitle({ view, name: "Notes", env: {}, saved: "shell", write: () => {} })!;
-  armed.arm();
-  await new Promise(resolve => setImmediate(resolve));
-  armed.restore(text => written.push(text));
-  assert.deepEqual(written, ["\x1b]0;shell\x1b\\"]);
+  viewTitle({ view: terminal, name: "Notes", env: {}, saved: "shell", write: () => {} })!.restore(text => written.push(text));
+  assert.deepEqual(written, []);
 });

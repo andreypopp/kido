@@ -50,7 +50,7 @@ enum Request {
     PrepareTool {
         sequence: NonZeroU64,
         peer: NonZeroU64,
-        actor: Service,
+        actor: Option<Service>,
         op: ToolOp,
     },
     PrepareTx {

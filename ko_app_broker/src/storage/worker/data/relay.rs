@@ -523,9 +523,10 @@ impl<'a> Relay<'a> {
             .ok_or_else(invalid)?;
         self.order = order.get();
         let service = match &work {
-            Work::Job { actor, .. } | Work::Tool { actor, .. } | Work::Run { actor, .. } => {
-                actor.name.as_ref().to_owned()
-            }
+            Work::Job { actor, .. } | Work::Run { actor, .. } => actor.name.as_ref().to_owned(),
+            Work::Tool { actor, .. } => actor
+                .as_ref()
+                .map_or_else(String::new, |actor| actor.name.as_ref().to_owned()),
             // The storage thread has no turns, and a read transaction shares one.
             Work::Tx { .. } | Work::Expire { .. } | Work::Catalog(_) => String::new(),
         };

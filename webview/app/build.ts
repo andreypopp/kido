@@ -5,6 +5,7 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type * as Esbuild from "esbuild";
 import type { BuildResult, Plugin } from "esbuild";
 import type * as Ast from "typescript/unstable/ast";
 import type * as Sync from "typescript/unstable/sync";
@@ -284,11 +285,11 @@ async function updateFile(path: string, text: string) {
   }) !== text) await writeFile(path, text);
 }
 
-export async function buildApp(o: AppOptions): Promise<AppBuild> {
+export async function buildApp(o: AppOptions, esbuild?: Pick<typeof Esbuild, "build">): Promise<AppBuild> {
   if (o.pageOnly && (o.plugins || o.shared || o.external)) {
     throw new Error("Page-only builds take no plugins, shared mode, or externals");
   }
-  const [{ build: bundle }, typescript, ast] = await Promise.all([import("esbuild"), import("typescript/unstable/sync"), import("typescript/unstable/ast")]);
+  const [{ build: bundle }, typescript, ast] = await Promise.all([esbuild ?? import("esbuild"), import("typescript/unstable/sync"), import("typescript/unstable/ast")]);
   const { root } = o;
   const plugins: Plugin[] = [];
   for (const path of o.plugins ?? []) plugins.push((await import(pathToFileURL(path).href)).default);

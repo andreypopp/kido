@@ -255,14 +255,14 @@ export default service("todo", {
   the service cannot start again until you start the dashboard again.
 - Catch the errors of work that goes on. An uncaught one stops all
   services of the dashboard.
-- The Services view shows each error with its stack, and the output of
-  `console` with its time and level. The same text is in
+- The dashboard shows each error, and the output of `console` with its
+  time, in the details of the service. The same text is in
   `.koapp/logs/services.log`. Output of `process.stdout.write` and of
   child processes goes nowhere.
 - The dashboard creates `.koapp/.gitignore` for the database and the logs
   if there is none. Commit `.koapp/services` and `.koapp/apps`.
 - If a tool throws, its caller gets an error with the same message and the
-  kind `failed`. The stack is only in the Services view. Changes that the
+  kind `failed`. The stack is only in the log of the service. Changes that the
   tool committed before stay saved. If the SQL of the tool fails in a
   transaction of the caller, the message is only `A statement in the
   transaction failed.` The error of the SQL is in the log of the service of
@@ -315,6 +315,15 @@ app is open there already, the focus moves to it.
   does not start, the old one is still there.
 - An app that asks before it closes, or that has other panes open, is not
   replaced. The dashboard moves the focus to it and says why.
+
+### Services in the dashboard
+
+One line under the apps says how many services run. Click it to see
+them. A service that failed also has its own row above that line. Click a
+service to see its error or its tools and tables, and its output.
+
+With the keyboard: type to filter the apps, use Up and Down to move
+through the rows, and Return to open an app or a service.
 
 ### Use the data from a terminal
 
