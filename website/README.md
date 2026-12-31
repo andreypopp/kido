@@ -165,3 +165,15 @@ make it again, compile `shots/helper/main.swift` to
 bundle with `codesign -s - KidoShots.app`, and give it Screen
 Recording in System Settings, Privacy & Security. A new build is a
 new identity for macOS, so it needs the permission again.
+
+`shots/dashboard/run.py` makes a fifth pair in the same way, but in the
+visual-test VM (docs/build.md): `koapp dashboard` with the project
+`shots/dashboard/planner`, light and dark. It builds what it needs,
+opens no window on the Mac, and writes
+`/tmp/koapp-dashboard-shots/shot-koapp-dashboard-light.png` and
+`-dark.png`. The font of `shots/config.yaml` must be in
+`~/Library/Fonts`; the script copies it into the VM and removes it
+after the run. It needs no helper and no Screen Recording permission:
+`shots/dashboard/capture.m` is inserted into KidoDev, and the app takes
+the picture of its own window. The planner's services and its app
+`todos.ts` are the complete files of the page `koapp-data-tutorial`.
