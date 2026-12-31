@@ -93,20 +93,20 @@ pub(super) enum Literal<'a> {
     Text(&'a str),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Relation<'a> {
     /// A table or a CTE.
     Name(&'a str),
     Query(Box<Query<'a>>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Table<'a> {
     pub relation: Relation<'a>,
     pub alias: Option<&'a str>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Cte<'a> {
     pub name: &'a str,
     /// The names of the column list, or none.
@@ -114,7 +114,7 @@ pub(super) struct Cte<'a> {
     pub query: Query<'a>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Join<'a> {
     pub kind: JoinKind,
     pub table: Table<'a>,
@@ -164,7 +164,7 @@ pub(super) enum Kind<'a> {
     Other,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Node<'a> {
     pub kind: Kind<'a>,
     pub args: Vec<Id>,
@@ -174,28 +174,28 @@ pub(super) struct Node<'a> {
     pub height: usize,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Item<'a> {
     Wildcard(Option<&'a str>),
     Term { expr: Id, alias: Option<&'a str> },
 }
 
 /// The bounds in the order of the text, which is the order of their parameters.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Bounds<'a> {
     Limit(Literal<'a>),
     LimitOffset(Literal<'a>, Literal<'a>),
     OffsetLimit(Literal<'a>, Literal<'a>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Order {
     pub expr: Id,
     pub descending: bool,
     pub nulls_first: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Query<'a> {
     pub with: Vec<Cte<'a>>,
     pub subqueries: Vec<Query<'a>>,
@@ -206,7 +206,8 @@ pub(super) struct Query<'a> {
     pub later: bool,
     pub distinct: bool,
     pub items: Vec<Item<'a>>,
-    pub from: Table<'a>,
+    /// `None` without FROM.
+    pub from: Option<Table<'a>>,
     pub joins: Vec<Join<'a>>,
     pub filter: Option<Id>,
     pub group: Vec<Id>,
@@ -1069,9 +1070,12 @@ impl<'a> Parser<'a> {
         self.keyword("SELECT").then_some(())?;
         let distinct = self.keyword("DISTINCT");
         let items = self.list(Parser::item)?;
-        self.keyword("FROM").then_some(())?;
-        let from = self.table()?;
-        let joins = self.joins()?;
+        let mut from = None;
+        let mut joins = Vec::new();
+        if self.keyword("FROM") {
+            from = Some(self.table()?);
+            joins = self.joins()?;
+        }
         let filter = self.condition("WHERE")?;
         let group = self.by("GROUP", Parser::expr)?;
         let having = self.condition("HAVING")?;

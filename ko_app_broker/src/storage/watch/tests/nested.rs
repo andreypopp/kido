@@ -338,7 +338,6 @@ fn sums_of_reals_go_only_to_the_output() {
     check(
         &[
             "SELECT t.s FROM (SELECT sum(price) s FROM item) t WHERE t.s > 1",
-            "SELECT t.s + 1 FROM (SELECT sum(price) s FROM item) t",
             "SELECT DISTINCT t.s FROM (SELECT sum(price) s FROM item) t",
             "SELECT t.s, count(*) FROM (SELECT sum(price) s FROM item) t GROUP BY t.s",
             "SELECT max(t.s) FROM (SELECT sum(price) s FROM item GROUP BY done) t",
@@ -348,8 +347,6 @@ fn sums_of_reals_go_only_to_the_output() {
              ORDER BY 1",
             "SELECT c.id c_id FROM customer c WHERE (SELECT sum(price) FROM item i
              WHERE i.parent = c.id) > 1 ORDER BY c.id",
-            "SELECT c.id c_id, (SELECT total(price) FROM item i WHERE i.parent = c.id) s
-             FROM customer c ORDER BY c.id",
         ],
         WatchPlan::Sqlite,
     );
@@ -411,10 +408,7 @@ fn keys_that_groups_must_not_take() {
     check(
         &[
             // Without GROUP BY there is a row over no rows.
-            "SELECT count(*) + (SELECT count(*) FROM customer) n FROM item i",
-            "SELECT count(*) n, EXISTS (SELECT 1 FROM customer) e FROM item",
             "SELECT count(*) n, t.m FROM item, (SELECT count(*) m FROM customer) t",
-            "SELECT count(*) n FROM item HAVING EXISTS (SELECT 1 FROM customer)",
             // A join pads the rows of a nested query.
             "SELECT i.done, t.n, count(*) FROM item i LEFT JOIN (SELECT count(*) n FROM orders) t
              ON i.qty > 1 GROUP BY i.done ORDER BY i.done",
@@ -441,4 +435,174 @@ fn keys_that_groups_must_not_take() {
         ],
         WatchPlan::Incremental,
     );
+}
+
+#[test]
+fn queries_beside_an_aggregate_of_all_rows() {
+    check(
+        &[
+            "SELECT count(*) a, (SELECT count(*) FROM orders) b FROM item",
+            "SELECT count(*) + (SELECT count(*) FROM orders) n, max(qty) m, count(*) FROM item",
+            "SELECT count(*) a FROM item HAVING count(*) > (SELECT count(*) FROM orders)",
+            "SELECT sum(qty) s, EXISTS (SELECT 1 FROM orders) e FROM item WHERE done ORDER BY s",
+            "SELECT count(*) a, (SELECT name FROM customer ORDER BY name LIMIT 1) f FROM item",
+            "SELECT t.a, t.b FROM (SELECT count(*) a, (SELECT count(*) FROM orders) b FROM item) t",
+            // Without FROM.
+            "SELECT (SELECT count(*) FROM item) x, (SELECT sum(qty) FROM item) y",
+            "SELECT (SELECT name FROM customer ORDER BY name LIMIT 1) f,
+             EXISTS (SELECT 1 FROM orders) e, (SELECT max(amountCents) FROM orders) m",
+            "SELECT (SELECT coalesce(avg(price), 0) FROM item) a",
+            "SELECT count(*) + (SELECT count(*) FROM customer) n FROM item i",
+            "SELECT count(*) n, EXISTS (SELECT 1 FROM customer) e FROM item",
+            "SELECT count(*) n FROM item HAVING EXISTS (SELECT 1 FROM customer)",
+        ],
+        WatchPlan::Incremental,
+    );
+    check(
+        &[
+            "SELECT count(*) a, qty + (SELECT count(*) FROM orders) b FROM item",
+            "SELECT count(*) a, (SELECT count(*) FROM orders o WHERE o.customerId = i.parent) b
+             FROM item i",
+            "SELECT (SELECT name FROM customer ORDER BY name LIMIT 1) f",
+            "SELECT (SELECT count(*) FROM item) x WHERE 0",
+            "SELECT count(*) a, (SELECT count(*) FROM item) b",
+        ],
+        WatchPlan::Sqlite,
+    );
+}
+
+/// SQLite reads a name in HAVING as a column of FROM before an alias.
+#[test]
+fn a_name_of_a_column_beside_a_query_is_the_column() {
+    check(
+        &[
+            "SELECT count(*) AS qty, sum(qty) m, EXISTS (SELECT 1 FROM orders) e FROM item
+             HAVING qty > 1",
+            "SELECT (SELECT count(*) FROM orders) AS qty, sum(qty) m FROM item HAVING qty > 1",
+            "SELECT count(*) AS qty, sum(qty) m, EXISTS (SELECT 1 FROM orders) e FROM item
+             HAVING qty + 0 > 1",
+            "SELECT count(*) AS qty, sum(qty) m FROM item
+             HAVING EXISTS (SELECT 1 FROM orders o WHERE o.amountCents > qty)",
+            "SELECT count(*) AS qty, (SELECT count(*) FROM orders WHERE amountCents > qty) b
+             FROM item",
+            "SELECT count(*) AS qty, (SELECT count(*) FROM orders) o FROM item ORDER BY qty + 1",
+        ],
+        WatchPlan::Sqlite,
+    );
+    check(
+        &[
+            "SELECT count(*) AS n, (SELECT count(*) FROM orders) o FROM item HAVING n > 1",
+            "SELECT count(*) AS qty, (SELECT count(*) FROM orders) o FROM item ORDER BY qty",
+            "SELECT count(*) a, (SELECT count(*) FROM orders WHERE id > '') b FROM item",
+            "WITH w AS (SELECT amountCents qty FROM orders)
+             SELECT count(*) k, sum(qty) m, (SELECT max(qty) FROM w) e FROM item",
+        ],
+        WatchPlan::Incremental,
+    );
+}
+
+#[test]
+fn expressions_of_inexact_sums_in_the_output() {
+    check(
+        &[
+            "SELECT count(*) n, sum(price) s, round(avg(price), 2) r, (SELECT count(*) FROM orders) o
+             FROM item",
+            "SELECT c.id c_id, (SELECT round(avg(price), 2) FROM item i WHERE i.parent = c.id) a,
+             coalesce((SELECT sum(price) FROM item i WHERE i.parent = c.id), 0) s,
+             (SELECT total(price) FROM item i WHERE i.parent = c.id) t FROM customer c ORDER BY c.id",
+            "SELECT t.s * 2 d, t.s + t.n e FROM (SELECT sum(price) s, count(*) n FROM item) t",
+            "SELECT v.d FROM (SELECT u.s * 2 d FROM (SELECT sum(price) s FROM item) u) v",
+        ],
+        WatchPlan::Incremental,
+    );
+    check(
+        &[
+            "SELECT t.d FROM (SELECT u.s * 2 d FROM (SELECT sum(price) s FROM item) u) t
+             WHERE t.d > 1",
+            "SELECT c.id c_id, (SELECT round(avg(price)) FROM item i WHERE i.parent = c.id) a
+             FROM customer c ORDER BY a, c.id",
+            "SELECT round(avg(price), 2) a, (SELECT count(*) FROM orders) o FROM item
+             HAVING avg(price) > 1",
+        ],
+        WatchPlan::Sqlite,
+    );
+}
+
+#[test]
+fn groups_by_the_key_of_a_left_joined_query() {
+    check(
+        &["SELECT t.id t_id, t.name, count(*) n FROM item i
+           LEFT JOIN (SELECT id, name FROM customer WHERE name <> 'Bo') t ON t.id = i.parent
+           GROUP BY t.id ORDER BY t.id"],
+        WatchPlan::Incremental,
+    );
+    check(
+        &[
+            // The key of the query can be NULL.
+            "SELECT t.p, t.qty, count(*) FROM customer c
+             LEFT JOIN (SELECT DISTINCT parent p, qty FROM item) t ON t.p = c.id
+             GROUP BY t.p ORDER BY t.p",
+            "SELECT t.id, t.name, count(*) FROM item i
+             LEFT JOIN (SELECT c.id, c.name FROM customer c JOIN orders o ON o.customerId = c.id) t
+             ON t.id = i.parent GROUP BY t.id ORDER BY t.id",
+            // A grouped key that can be NULL.
+            "SELECT t.p, t.m, count(*) FROM customer c
+             LEFT JOIN (SELECT parent p, max(qty) m FROM item GROUP BY parent) t ON t.p = c.id
+             GROUP BY t.p ORDER BY t.p",
+            // A primary key that a join in the query pads.
+            "SELECT t.p, t.m, count(*) FROM item i
+             LEFT JOIN (SELECT c.id p, max(o.amountCents) m FROM customer c
+             RIGHT JOIN orders o ON c.id = o.customerId GROUP BY c.id) t
+             ON t.p IS NULL AND i.done
+             GROUP BY t.p ORDER BY t.p",
+        ],
+        WatchPlan::Sqlite,
+    );
+}
+
+/// `round(avg(price), 2)` and `avg(price) * 2` of a nested query carry their
+/// tolerance to each use, and only the output takes it.
+#[test]
+fn an_expression_of_an_inexact_value_goes_only_to_the_output() {
+    for value in ["round(avg(price), 2)", "avg(price) * 2"] {
+        let table = format!("(SELECT done d, {value} r FROM item GROUP BY done)");
+        let with = |texts: &[&str]| -> Vec<String> {
+            texts
+                .iter()
+                .map(|text| text.replace('@', &table).replace('$', value))
+                .collect()
+        };
+        let checked = |texts: Vec<String>, plan| {
+            check(&texts.iter().map(String::as_str).collect::<Vec<_>>(), plan);
+        };
+        checked(
+            with(&[
+                "SELECT t.r FROM @ t ORDER BY t.d",
+                "WITH t AS @ SELECT r FROM t ORDER BY d",
+                "SELECT v.r FROM (SELECT t.r, t.d FROM @ t) v ORDER BY v.d",
+                "SELECT t.r FROM @ t UNION ALL SELECT u.r FROM @ u",
+                "SELECT $ r FROM item UNION ALL SELECT price FROM item",
+            ]),
+            WatchPlan::Incremental,
+        );
+        checked(
+            with(&[
+                "SELECT t.r FROM @ t WHERE t.r > 1",
+                "SELECT t.r FROM @ t WHERE t.r + 1 > 1",
+                "SELECT c.id c_id, t.d FROM customer c LEFT JOIN @ t ON c.id <> '' AND t.r > 1",
+                "SELECT t.r, count(*) FROM @ t GROUP BY t.r",
+                "SELECT DISTINCT t.r FROM @ t",
+                "SELECT t.r FROM @ t ORDER BY t.r",
+                "SELECT sum(t.r) FROM @ t",
+                "SELECT max(t.r) FROM @ t",
+                "SELECT i.id i_id FROM item i WHERE i.price IN (SELECT t.r FROM @ t)",
+                "SELECT t.r FROM @ t UNION SELECT price FROM item",
+                "SELECT t.r FROM @ t INTERSECT SELECT price FROM item",
+                "SELECT $ r FROM item UNION SELECT price FROM item",
+                "SELECT v.r FROM (SELECT t.r FROM @ t) v WHERE v.r > 1",
+                "SELECT c.id c_id FROM customer c WHERE (SELECT $ FROM item) > 1",
+            ]),
+            WatchPlan::Sqlite,
+        );
+    }
 }

@@ -151,7 +151,8 @@ impl SetNode {
 
 #[derive(Debug)]
 struct Input {
-    pk: usize,
+    /// `None` for the rows of a nested query.
+    pk: Option<usize>,
     columns: Vec<(Kind, bool)>,
     filters: Vec<Atom<usize, Value>>,
     filter_cost: usize,
@@ -207,7 +208,7 @@ struct Computation<T> {
 impl Input {
     fn accepts(&self, id: &str, row: &Row) -> Result<bool, Error> {
         if row.len() != self.columns.len()
-            || !matches!(row.get(self.pk), Some(Value::Text(key)) if key.as_ref() == id)
+            || !matches!(self.pk.and_then(|at| row.get(at)), Some(Value::Text(key)) if key.as_ref() == id)
         {
             return Err(Error::InvalidValue);
         }

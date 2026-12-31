@@ -209,7 +209,10 @@ fn decided(
             // from each of its rows. The key of a nested query can be NULL.
             // The LEFT JOIN of a query in an expression without a correlation
             // has no condition: all rows have the same.
-            let told = !padded || scope.from.is_ok() || scope.subquery && scope.key.is_empty();
+            let told = !padded
+                || scope.from.is_ok()
+                || scope.solid
+                || scope.subquery && scope.key.is_empty();
             told && scope
                 .key
                 .iter()
@@ -288,6 +291,10 @@ struct Scope<'a> {
     from: Result<usize, Box<Plan>>,
     /// A query in an expression. It is no part of the identity of a row.
     subquery: bool,
+    /// No field of the key is NULL in a row of this source.
+    solid: bool,
+    /// A nested query with exactly one row.
+    always: bool,
     /// The fields that `USING` compares with a source before this one, and
     /// the kind of that join.
     merged: Vec<(usize, JoinKind)>,
@@ -344,6 +351,8 @@ impl<'a> Scopes<'a> {
             required: vec![spec.primary_key],
             from: Ok(schema),
             subquery: false,
+            solid: false,
+            always: false,
             merged: Vec::new(),
         })
     }
@@ -838,13 +847,13 @@ impl<'a> Resolver<'a, '_> {
             return None;
         }
         let (kind, span, args) = (node.kind, node.span, node.args.clone());
+        if self.values.contains_key(&id) {
+            return match self.value(id, grouped)? {
+                (expr, None) => self.input(expr),
+                (_, text) => text,
+            };
+        }
         match kind {
-            Syntax::Subquery(_) | Syntax::Exists(_) | Syntax::InQuery { .. } => {
-                return match self.value(id, grouped)? {
-                    (expr, None) => self.input(expr),
-                    (_, text) => text,
-                };
-            }
             Syntax::Column(name) => {
                 if let Some(columns) = self.scopes.coalesced(name) {
                     // A group key with this value has lost its affinity.
@@ -1067,10 +1076,7 @@ impl<'a> Resolver<'a, '_> {
                 Some(Expr::Column(column))
             };
         }
-        if matches!(
-            kind,
-            Syntax::Subquery(_) | Syntax::Exists(_) | Syntax::InQuery { .. }
-        ) {
+        if self.values.contains_key(&id) {
             let (expr, text) = self.value(id, grouped)?;
             return Some(match text {
                 None => expr,
@@ -1759,6 +1765,13 @@ impl Block<'_> {
                     if column(argument) || !matches!(argument, Expr::Column(at)
                         if self.scopes.kind(at) != Some(Kind::Real))
             ),
+            Expr::Computed(at) => self.computed.get(at).is_some_and(|computed| {
+                computed
+                    .text
+                    .inputs
+                    .iter()
+                    .any(|input| self.approximate(input.1, own))
+            }),
             expr => column(expr),
         }
     }
@@ -1783,8 +1796,7 @@ impl Block<'_> {
         if self.distinct {
             used.extend_from_slice(&self.outputs);
         }
-        let texts = self.computed.iter().map(|computed| &computed.text);
-        for text in texts.chain(self.programs.values()) {
+        for text in self.programs.values() {
             used.extend(text.inputs.iter().map(|input| input.1));
         }
         let mut columns: Vec<(Column, Column)> = [self.equal.as_slice(), &self.late].concat();
@@ -1964,7 +1976,7 @@ impl<'a> Statement<'a> {
         name: &'a str,
         guarded: bool,
     ) -> Option<Scope<'a>> {
-        let mut block = block(self, query, with, None)?;
+        let mut block = block(self, query, with, None, None)?;
         // The ORDER BY of a query without LIMIT decides nothing.
         block.order.clear();
         let identity: Vec<Expr> = if block.distinct {
@@ -2141,6 +2153,15 @@ impl<'a> Statement<'a> {
             return None;
         }
         let first = block.first;
+        let solid = block.scopes.0.len() == 1
+            && !key.is_empty()
+            && key.iter().all(|&at| {
+                matches!(block.outputs.get(at), Some(&Expr::Column(column))
+                if block.scopes.0.first().is_some_and(|scope| {
+                    scope.from.is_ok() && scope.key == [column.index]
+                }))
+            });
+        let always = block.grouped && block.group.is_empty();
         // The first row needs the whole order, so it is no nested query to
         // `build`.
         let mut plan = build(block, self.numbered, !first)?;
@@ -2159,6 +2180,8 @@ impl<'a> Statement<'a> {
             key,
             from: Err(Box::new(plan)),
             subquery: false,
+            solid,
+            always,
             merged: Vec::new(),
         })
     }
@@ -2178,7 +2201,7 @@ impl<'a> Statement<'a> {
         {
             return None;
         }
-        let mut block = block(self, query, with, Some(outer))?;
+        let mut block = block(self, query, with, Some(outer), None)?;
         block.window = None;
         let correlated = std::mem::take(&mut block.correlated);
         let mut inner: Vec<Expr> = Vec::new();
@@ -2265,7 +2288,7 @@ impl<'a> Statement<'a> {
             Some(_) => return None,
         };
         let (mut block, correlated, inner) = self.correlated(query, with, outer)?;
-        let mut compared: Vec<(Column, Expr)> = correlated
+        let compared: Vec<(Column, Expr)> = correlated
             .iter()
             .map(|&(outer, inner)| (outer, Expr::Column(inner)))
             .collect();
@@ -2291,7 +2314,10 @@ impl<'a> Statement<'a> {
                 return None;
             }
             block.order.clear();
-            if !inner.is_empty() {
+            // The template computes outside, where no guard refuses the 0 of
+            // `coalesce` beside a real value.
+            let inexact = block.outputs.iter().any(|&e| block.approximate(e, true));
+            if !inner.is_empty() || inexact {
                 template = Some(block.template()?);
             }
         } else if limited && !block.order.is_empty() {
@@ -2313,7 +2339,6 @@ impl<'a> Statement<'a> {
             block.group.clone_from(&inner);
         }
         let (join, columns) = self.joined(query, block, inner.clone(), &compared, outer)?;
-        compared.clear();
         let text = |part: &str| Piece::Text(part.to_owned());
         let value = if exists {
             let test = if inner.is_empty() {
@@ -2440,6 +2465,151 @@ fn find_cte<'a, 'q>(
             .position(|cte| cte.name.eq_ignore_ascii_case(name))?;
         Some((level, *list, at))
     })
+}
+
+/// The source and the values that the block around a split aggregate has.
+type Base<'a> = (Scope<'a>, BTreeMap<Id, Value>);
+
+/// The terms of the output, HAVING and ORDER BY.
+fn results<'q>(query: &'q Query<'_>) -> impl Iterator<Item = Id> + 'q {
+    query
+        .items
+        .iter()
+        .filter_map(|item| match *item {
+            Item::Term { expr, .. } => Some(expr),
+            Item::Wildcard(_) => None,
+        })
+        .chain(query.having)
+        .chain(query.order.iter().map(|order| order.expr))
+}
+
+/// The aggregate calls of the output, HAVING and ORDER BY, and whether these
+/// read a query outside them.
+fn calls(query: &Query<'_>) -> (Vec<Id>, bool) {
+    let mut stack: Vec<Id> = results(query).collect();
+    let (mut calls, mut asks) = (Vec::new(), false);
+    while let Some(id) = stack.pop() {
+        let Some(node) = query.nodes.get(id) else {
+            continue;
+        };
+        if aggregate_call(&node.kind, node.args.len()) {
+            calls.push(id);
+            continue;
+        }
+        asks |= matches!(
+            node.kind,
+            Syntax::Subquery(_) | Syntax::Exists(_) | Syntax::InQuery { .. }
+        );
+        stack.extend_from_slice(&node.args);
+    }
+    calls.sort_unstable();
+    calls.dedup();
+    (calls, asks)
+}
+
+/// The nodes that a clause of the query reads.
+fn reached(query: &Query<'_>) -> BTreeSet<Id> {
+    let mut stack: Vec<Id> = results(query)
+        .chain(query.joins.iter().filter_map(|join| join.on))
+        .chain(query.filter)
+        .chain(query.group.iter().copied())
+        .collect();
+    let mut reached = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if reached.insert(id)
+            && let Some(node) = query.nodes.get(id)
+        {
+            stack.extend_from_slice(&node.args);
+        }
+    }
+    reached
+}
+
+/// Whether the unqualified name can be a column of a source below the split.
+fn below(columns: &BTreeSet<String>, name: Name<'_>) -> bool {
+    name.qualifier.is_none()
+        && (hidden(name.name) || columns.contains(&name.name.to_ascii_lowercase()))
+}
+
+/// Whether HAVING, or a term of ORDER BY that is more than one name, names a
+/// column of the sources below a split aggregate outside its calls. SQLite
+/// reads that column, but the block around has only the aliases, and it gives
+/// its queries no names.
+fn reads_below(query: &Query<'_>, columns: &BTreeSet<String>) -> Option<bool> {
+    let mut stack: Vec<Id> = query.having.into_iter().collect();
+    for order in &query.order {
+        // A term that is one name is the alias first.
+        let (root, _) = uncollated(query, order.expr)?;
+        if !matches!(query.nodes.get(root)?.kind, Syntax::Column(_)) {
+            stack.push(root);
+        }
+    }
+    while let Some(id) = stack.pop() {
+        let node = query.nodes.get(id)?;
+        if aggregate_call(&node.kind, node.args.len()) {
+            continue;
+        }
+        if matches!(node.kind, Syntax::Column(name) if below(columns, name)) {
+            return Some(true);
+        }
+        stack.extend_from_slice(&node.args);
+    }
+    Some(false)
+}
+
+/// An aggregate over all rows beside queries in expressions: the aggregate
+/// without them is a nested query with one row, and the block around it joins
+/// the queries and computes the output. HAVING is its WHERE.
+fn split<'a, 'q>(
+    statement: &Statement<'a>,
+    query: &'q Query<'a>,
+    with: &With<'a, 'q>,
+    calls: &[Id],
+) -> Option<Block<'a>> {
+    let mut inner = query.clone();
+    inner.distinct = false;
+    inner.having = None;
+    inner.order = Vec::new();
+    inner.bounds = None;
+    inner.items = Vec::new();
+    let mut texts: Vec<&str> = Vec::new();
+    let mut values = BTreeMap::new();
+    for &id in calls {
+        let span = query.nodes.get(id)?.span;
+        let text = statement.sql.get(span.start..span.end)?;
+        // Equal texts are one value, but each `?` is another parameter.
+        let found = texts
+            .iter()
+            .position(|&old| old == text && !text.contains(['?', '$']));
+        let index = found.unwrap_or_else(|| {
+            texts.push(text);
+            inner.items.push(Item::Term {
+                expr: id,
+                alias: None,
+            });
+            texts.len().saturating_sub(1)
+        });
+        values.insert(id, vec![Piece::Column(Column { source: 0, index })]);
+    }
+    let block = block(statement, &inner, with, None, None)?;
+    let columns: BTreeSet<String> = block
+        .scopes
+        .0
+        .iter()
+        .flat_map(|scope| scope.fields.iter().take(scope.visible))
+        .map(|field| field.name.to_ascii_lowercase())
+        .collect();
+    if reads_below(query, &columns)? {
+        return None;
+    }
+    let mut scope = statement.finish(&inner, block, Vec::new(), "", true)?;
+    scope.visible = 0;
+    let mut around = query.clone();
+    around.from = None;
+    around.joins = Vec::new();
+    around.filter = query.having;
+    around.having = None;
+    self::block(statement, &around, with, None, Some((scope, values)))
 }
 
 /// How many blocks a statement can have.
@@ -2650,6 +2820,8 @@ impl Compound {
             key,
             from: Err(Box::new(plan)),
             subquery: false,
+            solid: false,
+            always: false,
             merged: Vec::new(),
         }
     }
@@ -2673,7 +2845,11 @@ fn bounded<'a, 'q>(
     if !query.with.is_empty() {
         with.push(&query.with);
     }
-    for table in std::iter::once(&query.from).chain(query.joins.iter().map(|join| &join.table)) {
+    for table in query
+        .from
+        .iter()
+        .chain(query.joins.iter().map(|join| &join.table))
+    {
         match &table.relation {
             Relation::Query(query) => bounded(query, &with, below, blocks)?,
             Relation::Name(name) => {
@@ -2704,7 +2880,9 @@ fn bounded<'a, 'q>(
 
 /// Whether a query names this table, in any of its parts.
 fn reads(query: &Query<'_>, name: &str) -> bool {
-    std::iter::once(&query.from)
+    query
+        .from
+        .iter()
         .chain(query.joins.iter().map(|join| &join.table))
         .any(|table| match &table.relation {
             Relation::Name(other) => other.eq_ignore_ascii_case(name),
@@ -2720,7 +2898,14 @@ fn block<'a, 'q>(
     query: &'q Query<'a>,
     with: &With<'a, 'q>,
     outer: Option<&mut Scopes<'a>>,
+    base: Option<Base<'a>>,
 ) -> Option<Block<'a>> {
+    if base.is_none() && outer.is_none() && query.from.is_some() && query.group.is_empty() {
+        let (calls, asks) = calls(query);
+        if asks && !calls.is_empty() {
+            return split(statement, query, with, &calls);
+        }
+    }
     let mut with = with.to_vec();
     if !query.with.is_empty() {
         with.push(&query.with);
@@ -2728,7 +2913,27 @@ fn block<'a, 'q>(
     let sql = statement.sql;
     let params = statement.params;
     let mut scopes = Scopes(Vec::new());
-    statement.source(&query.from, &with, &mut scopes)?;
+    let based = base.is_some();
+    let mut values = BTreeMap::new();
+    if let Some((scope, given)) = base {
+        scopes.push(scope)?;
+        values = given;
+    } else if let Some(from) = &query.from {
+        statement.source(from, &with, &mut scopes)?;
+    }
+    // Without a table, the only columns are those of the queries.
+    let bare = based || query.from.is_none();
+    if bare
+        && (query.filter.is_some() && !based
+            || query.having.is_some()
+            || !query.group.is_empty()
+            || query
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Wildcard(_))))
+    {
+        return None;
+    }
     let mut joins = Vec::new();
     for join in &query.joins {
         statement.source(&join.table, &with, &mut scopes)?;
@@ -2747,14 +2952,37 @@ fn block<'a, 'q>(
     if let Some(filter) = query.filter {
         conjuncts(query, filter, &mut terms)?;
     }
-    let mut values = BTreeMap::new();
-    for (id, node) in query.nodes.iter().enumerate() {
+    let reached = reached(query);
+    let mut order: Vec<(usize, &syntax::Node<'_>)> = query
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(id, _)| reached.contains(id))
+        .collect();
+    if scopes.0.is_empty() {
+        // The first query gives the rows that the others join.
+        order.sort_by_key(|(_, node)| match node.kind {
+            Syntax::Exists(_) => false,
+            Syntax::Subquery(at) => !query.subqueries.get(at).is_some_and(|nested| {
+                nested.items.iter().any(
+                    |item| matches!(*item, Item::Term { expr, .. } if aggregates(nested, expr)),
+                )
+            }),
+            _ => true,
+        });
+    }
+    for (id, node) in order {
         let value = match node.kind {
             Syntax::Subquery(at) | Syntax::Exists(at) => {
                 let exists = matches!(node.kind, Syntax::Exists(_));
                 let nested = query.subqueries.get(at)?;
+                let start = scopes.0.is_empty();
                 let (join, value) = statement.subquery(nested, exists, &with, &mut scopes)?;
-                joins.push(join);
+                if !start {
+                    joins.push(join);
+                } else if !scopes.0.first()?.always {
+                    return None;
+                }
                 value
             }
             Syntax::InQuery { negated, at } => {
@@ -2783,6 +3011,9 @@ fn block<'a, 'q>(
             _ => continue,
         };
         values.insert(id, value);
+    }
+    if scopes.0.is_empty() {
+        return None;
     }
     // No join and no group reads a query.
     let asks = |node: &syntax::Node<'_>| {
@@ -2841,10 +3072,15 @@ fn block<'a, 'q>(
     };
     let outputs = outputs(&mut resolver)?;
     let filters = resolver.joined()?;
-    let grouped = !query.group.is_empty()
-        || outputs
-            .iter()
-            .any(|output| output.of.is_err_and(|id| aggregates(query, id)));
+    // Over the queries alone, each aggregate call is a value of one of them.
+    let grouped = !based
+        && (!query.group.is_empty()
+            || outputs
+                .iter()
+                .any(|output| output.of.is_err_and(|id| aggregates(query, id))));
+    if grouped && query.from.is_none() {
+        return None;
+    }
     if !grouped && query.having.is_some() {
         return None;
     }
@@ -3405,7 +3641,7 @@ pub(super) fn resolve(sql: &str, params: &[ParameterKind], specs: &[SourceSpec])
         let chain = statement.compound(&query, &[], false)?;
         return Some(chain.plan(window));
     }
-    let block = block(&statement, &query, &[], None)?;
+    let block = block(&statement, &query, &[], None, None)?;
     if block.uses_approximate(false) {
         return None;
     }

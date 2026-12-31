@@ -354,6 +354,12 @@ touches all rows around it.
 | `(SELECT col ... WHERE id = outer.col)`, `id` is the primary key | The row |
 | `(SELECT col ... ORDER BY ... LIMIT 1)` | All rows in order. Ties go by the primary key. |
 
+A query can stand beside an aggregate without `GROUP BY`, as in `SELECT
+count(*), (SELECT count(*) FROM b) FROM a`. The aggregate then becomes a
+nested query with one row, the block around it joins the other queries, and
+`HAVING` is its `WHERE`. The queries in a `SELECT` without `FROM` are joined
+in the same way.
+
 The compiler follows the names of SQLite: a column of the nested query
 comes first, then its output alias, then a column around it. The names of
 a `WITH` list hide tables in all its members.
@@ -380,12 +386,15 @@ These forms use SQLite:
   `LIMIT` if several rows are possible
 - a correlated aggregate inside an expression with a parameter
 - `CAST` or `COLLATE` in an output column of a nested query, and other
-  uses of a sum of reals than the output, such as `round(avg(price))` for
-  each parent
-- an aggregate without `GROUP BY` beside a column of a source that is a
-  query, because it gives one row even if there are no rows
+  uses of a sum of reals than the output. The output can also be an
+  expression, such as `round(avg(price), 2)`, through several levels
+- a column outside the aggregates of a query without `GROUP BY`, and in its
+  `HAVING` a name that is a column and also an alias
+- a `SELECT` without `FROM` in which no query always has one row, and with
+  `WHERE`
 - in a query with groups, a column of a nested query that no group key
-  decides. Its own key does not decide it if a join can pad the query
+  decides. If a join can pad the nested query, its own key decides it only
+  if it is the primary key of the one table there
 - a string literal with the text `koapp_ivm`, the name that the compiler
   uses in its programs
 - more than 12 levels or 64 nested queries, with each member of `WITH`

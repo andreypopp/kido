@@ -602,7 +602,7 @@ impl Graph<'_> {
             .collect::<Option<Vec<_>>>()?;
         let kinds = columns.iter().map(|&(kind, _)| Some(kind)).collect();
         let input = Input {
-            pk,
+            pk: Some(pk),
             columns,
             filters: Vec::new(),
             filter_cost: 0,
@@ -724,7 +724,7 @@ impl Graph<'_> {
                 logical::Relation::Query(nested) => {
                     let top = self.build(&nested.plan)?;
                     let input = Input {
-                        pk: usize::MAX,
+                        pk: None,
                         // Only the number of the columns counts here.
                         columns: vec![(Kind::Text, true); nested.kinds.len()],
                         filters: Vec::new(),
@@ -775,6 +775,14 @@ impl Graph<'_> {
         }
         for (source, leaf) in leaves.iter_mut().enumerate() {
             leaf.input.program = parts.scans.remove(&source);
+            // What a program computes from a sum of reals is no more exact.
+            if let Some(program) = &leaf.input.program {
+                let flags = inexact.get_mut(source)?;
+                if program.args.iter().any(|&at| flags.get(at) == Some(&true)) {
+                    let outputs = self.programs.get(program.program)?.expressions.len();
+                    flags.resize(flags.len().checked_add(outputs)?, true);
+                }
+            }
         }
         let mut filters = parts.filters;
         filters.program = parts.joined;
@@ -923,12 +931,23 @@ impl Graph<'_> {
             });
             Consumer::Aggregate(aggregation)
         } else {
+            let exact = |column: &Column| {
+                inexact
+                    .get(column.source)
+                    .and_then(|columns: &Vec<bool>| columns.get(column.index))
+                    != Some(&true)
+            };
+            let joined = filters
+                .program
+                .as_ref()
+                .is_some_and(|program| !program.args.iter().all(exact));
             for (flag, reads) in approximate.iter_mut().zip(visible) {
                 *flag = reads.column().is_some_and(|column| {
-                    inexact
-                        .get(column.source)
-                        .and_then(|columns: &Vec<bool>| columns.get(column.index))
-                        == Some(&true)
+                    if column.source == JOINED {
+                        joined
+                    } else {
+                        !exact(&column)
+                    }
                 });
             }
             Consumer::Project(Projection {
@@ -1137,10 +1156,10 @@ impl Executable {
         };
         match form {
             Form::Rows => false,
-            Form::Keyed(at) => *at == input.pk,
+            Form::Keyed(at) => Some(*at) == input.pk,
             Form::Chain => self
                 .stage(source)
-                .is_some_and(|stage| stage.key() == Some(input.pk)),
+                .is_some_and(|stage| stage.key() == input.pk),
         }
     }
 
