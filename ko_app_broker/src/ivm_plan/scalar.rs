@@ -9,6 +9,20 @@ use super::execute::Value;
 /// has an [`Input`] with this alias and the name `vn`.
 pub const ALIAS: &str = "koapp_ivm";
 
+/// The aggregates that a subquery over `json_each` of a program can call.
+pub const AGGREGATES: [&str; 10] = [
+    "avg",
+    "count",
+    "group_concat",
+    "json_group_array",
+    "json_group_object",
+    "max",
+    "min",
+    "string_agg",
+    "sum",
+    "total",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Affinity {
     Integer,

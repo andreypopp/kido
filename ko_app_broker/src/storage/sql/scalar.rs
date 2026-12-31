@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -21,7 +21,7 @@ use super::super::{configure_expressions, function_error};
 use super::query::{Class, FUNCTIONS, class};
 use crate::ivm_plan::{
     execute::{Real, Value},
-    scalar::{ALIAS, Affinity, Input, Parameters, Program, ScalarError, Scalars},
+    scalar::{AGGREGATES, ALIAS, Affinity, Input, Parameters, Program, ScalarError, Scalars},
 };
 
 const PROGRESS_OPS: i32 = 100;
@@ -65,6 +65,7 @@ struct Prepared {
     binds: Vec<Bind>,
     /// The inputs with REAL affinity.
     reals: Vec<usize>,
+    queries: bool,
     constant_bytes: usize,
 }
 
@@ -72,6 +73,8 @@ struct Prepared {
 pub(in crate::storage) struct Evaluator {
     db: Connection,
     programs: Vec<Prepared>,
+    /// Whether the authorizer takes aggregates, for a program with a subquery.
+    aggregates: Arc<AtomicBool>,
     deadline: Instant,
     time: bool,
 }
@@ -85,10 +88,12 @@ impl Evaluator {
             return Err(PrepareError::Refused);
         }
         let time = programs.iter().any(uses_time);
-        let (db, selects) = open(programs.len(), time).map_err(storage)?;
+        let aggregates = Arc::new(AtomicBool::new(false));
+        let (db, selects) = open(programs.len(), time, aggregates.clone()).map_err(storage)?;
         let mut evaluator = Self {
             db,
             programs: Vec::with_capacity(programs.len()),
+            aggregates,
             deadline,
             time,
         };
@@ -107,6 +112,8 @@ impl Evaluator {
         // An equal text passed the checks already, and the cache does not compile it again.
         let checked = self.programs.iter().any(|other| other.sql == sql);
         selects.store(0, Ordering::Relaxed);
+        self.aggregates
+            .store(program.queries > 0, Ordering::Relaxed);
         let statement = self.db.prepare_cached(&sql).map_err(refused)?;
         if !checked {
             // Another subquery adds a SELECT, and so does a window.
@@ -183,6 +190,7 @@ impl Evaluator {
                 .filter(|(_, input)| input.affinity == Affinity::Real)
                 .map(|(index, _)| index)
                 .collect(),
+            queries: program.queries > 0,
             constant_bytes,
         })
     }
@@ -234,6 +242,8 @@ impl Scalars for Evaluator {
         {
             return Err(ScalarError::Evaluation);
         }
+        // SQLite can compile the statement again for a bound value.
+        self.aggregates.store(program.queries, Ordering::Relaxed);
         let mut statement = self.db.prepare_cached(&program.sql).map_err(failed)?;
         for (index, bind) in (1..).zip(&program.binds) {
             let value = match bind {
@@ -298,7 +308,11 @@ fn interrupt_at(db: &mut Connection, deadline: Instant) -> rusqlite::Result<()> 
 }
 
 /// The connection and the number of SELECTs that its authorizer has seen.
-fn open(programs: usize, time: bool) -> rusqlite::Result<(Connection, Arc<AtomicUsize>)> {
+fn open(
+    programs: usize,
+    time: bool,
+    aggregates: Arc<AtomicBool>,
+) -> rusqlite::Result<(Connection, Arc<AtomicUsize>)> {
     let mut db = Connection::open_in_memory()?;
     configure_expressions(&db)?;
     db.execute_batch("PRAGMA cache_size=1")?;
@@ -313,15 +327,20 @@ fn open(programs: usize, time: bool) -> rusqlite::Result<(Connection, Arc<Atomic
             seen.fetch_add(1, Ordering::Relaxed);
             Authorization::Allow
         }
+        AuthAction::Function { function_name }
+            if aggregates.load(Ordering::Relaxed) && AGGREGATES.contains(&function_name) =>
+        {
+            Authorization::Allow
+        }
         AuthAction::Function { function_name } => match class(function_name) {
             Class::Scalar => Authorization::Allow,
             // Only the guarded functions of `guard_time`, never the built-in ones.
             Class::Time if time => Authorization::Allow,
             _ => Authorization::Deny,
         },
-        // The one table: a function that reads only its arguments.
+        // The only tables: functions that read only their arguments.
         AuthAction::Read {
-            table_name: "json_each",
+            table_name: "json_each" | "json_tree",
             ..
         } if matches!(ctx.database_name, None | Some("main")) => Authorization::Allow,
         _ => Authorization::Deny,
@@ -453,11 +472,15 @@ fn loses(program: &Program, text: &str) -> bool {
     // A replaced aggregate or subquery has no collation, but an input column has BINARY.
     let collation = is("collate") && is(ALIAS);
     // An input column has no JSON subtype, but the value that it replaces can have one.
+    // `json_each` and `json_tree` read the same from a value with and without
+    // a subtype.
     let subtype = has(&|word| {
         word.eq_ignore_ascii_case("subtype")
             || word
                 .get(..4)
                 .is_some_and(|start| start.eq_ignore_ascii_case("json"))
+                && !word.eq_ignore_ascii_case("json_each")
+                && !word.eq_ignore_ascii_case("json_tree")
     });
     collation
         || subtype
@@ -529,7 +552,11 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
     if let Some(filter) = &program.filter {
         // SQLite makes a join of an `EXISTS` over a table that is a term of
         // WHERE, and then does not report its SELECT to the authorizer.
-        let each = has_word(program, |word| word.eq_ignore_ascii_case("json_each"));
+        let each = has_word(program, |word| {
+            ["json_each", "json_tree"]
+                .iter()
+                .any(|name| word.eq_ignore_ascii_case(name))
+        });
         let truth = if each { " IS TRUE" } else { "" };
         sql = format!("{sql} WHERE ({filter}\n){truth}");
     }
@@ -666,7 +693,6 @@ mod tests {
             each(&[], Some(has), 0),
             each(&[&two], None, 1),
             each(&[], Some(&two), 1),
-            each(&[&other("json_tree(\"t\".\"a\")")], None, 1),
             each(&[&other("jsonb_each(\"t\".\"a\")")], None, 1),
             each(&[&other("sqlite_schema")], None, 1),
             each(&[&other("pragma_function_list")], None, 1),
@@ -676,8 +702,100 @@ mod tests {
         }
     }
 
+    /// A computed input of a table function needs no subtype.
+    #[test]
+    fn a_function_over_a_list_reads_an_input_with_and_without_a_subtype_alike() {
+        let db = Connection::open_in_memory().unwrap();
+        for function in ["json_each", "json_tree"] {
+            let of = |list: &str| {
+                format!(
+                    "(SELECT group_concat(key || ':' || value || ':' || type) FROM {function}({list}))"
+                )
+            };
+            let computed = Program {
+                expressions: vec![of("\"koapp_ivm\".\"v0\"")],
+                queries: 1,
+                ..program(&[], None, &["koapp_ivm.v0:n"])
+            };
+            let mut evaluator = Evaluator::new(&[computed], later()).unwrap();
+            for list in ["[1,\"a\",[2]]", "{\"a\":{\"b\":null}}", "5", "\"a\""] {
+                let subtyped: Option<String> = db
+                    .query_row(&format!("SELECT {}", of("json(?1)")), [list], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                let read = run(&mut evaluator, &[text_value(list)]).unwrap().unwrap();
+                assert_eq!(
+                    read,
+                    [subtyped.map_or(Value::Null, |text| Value::Text(text.into()))],
+                    "{function} {list}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_subquery_takes_only_the_named_aggregates() {
+        let of = |output: &str| format!("(SELECT {output} FROM json_each(\"t\".\"a\"))");
+        for output in [
+            "count(*)",
+            "sum(value)",
+            "total(value)",
+            "avg(value)",
+            "min(value)",
+            "max(value)",
+            "group_concat(value, ',' ORDER BY value)",
+            "string_agg(value, ',')",
+            "json_group_array(value)",
+            "json_group_object(key, value)",
+        ] {
+            let program = each(&[&of(output)], None, 1);
+            let mut evaluator = Evaluator::new(&[program], later()).unwrap();
+            assert!(
+                run(&mut evaluator, &[text_value("[1,2]")])
+                    .unwrap()
+                    .is_some(),
+                "{output}"
+            );
+        }
+        let tree = "(SELECT count(*) FROM json_tree(\"t\".\"a\"))";
+        assert!(Evaluator::new(&[each(&[tree], None, 1)], later()).is_ok());
+        let joined = "(SELECT count(*) FROM json_each(\"t\".\"a\") x, json_each(\"t\".\"a\") y)";
+        assert!(Evaluator::new(&[each(&[], Some(joined), 1)], later()).is_ok());
+        for refused in [
+            // No subquery of the program.
+            each(&[&of("count(*)")], None, 0),
+            each(&["group_concat(\"t\".\"a\")"], None, 0),
+            // An aggregate outside of the subquery, also beside one.
+            each(&["count(*)", &of("count(*)")], None, 1),
+            each(&["group_concat(\"t\".\"a\")", &of("1")], None, 1),
+            each(&[&of("max(\"t\".\"a\")")], None, 1),
+            // Not named.
+            each(&[&of("jsonb_group_array(value)")], None, 1),
+            each(&[&of("median(value)")], None, 1),
+            each(&[&of("sum(value) OVER ()")], None, 1),
+        ] {
+            let result = Evaluator::new(std::slice::from_ref(&refused), later());
+            assert!(matches!(result, Err(PrepareError::Refused)), "{refused:?}");
+        }
+    }
+
     #[test]
     fn a_long_list_stops_at_the_deadline() {
+        let long = "(SELECT count(*) FROM json_each(\"t\".\"a\") x, json_each(\"t\".\"a\") y)";
+        let mut evaluator = Evaluator::new(&[each(&[long], None, 1)], later()).unwrap();
+        evaluator.set_deadline(Instant::now() + Duration::from_millis(5));
+        assert!(matches!(
+            run(
+                &mut evaluator,
+                &[text_value(&format!("[{}0]", "0,".repeat(100_000)))]
+            ),
+            Err(ScalarError::Deadline)
+        ));
+    }
+
+    #[test]
+    fn a_long_list_in_exists_stops_at_the_deadline() {
         let has = "EXISTS (SELECT 1 FROM json_each(\"t\".\"a\") WHERE value = 'x')";
         let mut evaluator = Evaluator::new(&[each(&[has], None, 1)], later()).unwrap();
         let list = text_value(&format!("[{}0]", "0,".repeat(2_000_000)));
@@ -1821,9 +1939,9 @@ mod tests {
     #[test]
     fn allows_a_time_function_only_with_its_guard() {
         let sql = "SELECT strftime('%Y', 'now')";
-        let (db, _) = open(1, false).unwrap();
+        let (db, _) = open(1, false, Arc::default()).unwrap();
         assert!(db.prepare(sql).is_err());
-        let (db, _) = open(1, true).unwrap();
+        let (db, _) = open(1, true, Arc::default()).unwrap();
         let mut statement = db.prepare(sql).unwrap();
         assert!(statement.raw_query().next().is_err());
     }
@@ -2003,7 +2121,7 @@ mod tests {
             let before = resident_bytes(&project.target().root);
             let connections = (0..512)
                 .map(|_| {
-                    let (db, _) = open(1, time).unwrap();
+                    let (db, _) = open(1, time, Arc::default()).unwrap();
                     if time {
                         db.query_row("SELECT date(1)", [], |_| Ok(())).unwrap();
                     } else {
@@ -2059,7 +2177,7 @@ mod tests {
             println!("eval {name}: {:.1} ns/row", seconds / 16_384.0 * 1e9);
         }
         let micros = |seconds: f64| seconds / 64.0 * 1e6;
-        let opened = median(|| (0..64).for_each(|_| drop(open(4, false).unwrap())));
+        let opened = median(|| (0..64).for_each(|_| drop(open(4, false, Arc::default()).unwrap())));
         println!("open with setup and authorizer: {:.1} us", micros(opened));
         for count in [1, 4] {
             let seconds = median(|| {

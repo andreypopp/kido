@@ -308,7 +308,23 @@ impl Query {
 
     /// The number of the columns that `identity` adds to `full`.
     pub(super) fn hidden_count(&self) -> usize {
-        self.hidden().len() + usize::from(self.compound_all() == Some(true))
+        self.source_order().len()
+            + self.hidden().len()
+            + usize::from(self.compound_all() == Some(true))
+    }
+
+    /// The columns of `ORDER BY` of a limited derived table, and whether each is
+    /// descending: a projection over it has them before the primary keys.
+    fn source_order(&self) -> &'static [(&'static str, bool)] {
+        let limited = self
+            .form
+            .as_ref()
+            .is_some_and(|f| f.shape == Shape::Derived && f.variant % 3 == 2);
+        if limited && !self.total() && !self.grouped() && !self.distinct {
+            &[("io", true), ("s", false)]
+        } else {
+            &[]
+        }
     }
 
     /// The statement of the watch.
@@ -524,7 +540,11 @@ impl<'a> Text<'a> {
             }
         }
         if self.hidden {
-            for (at, column) in query.hidden().into_iter().enumerate() {
+            let source = query.source_order();
+            for (at, (name, _)) in source.iter().enumerate() {
+                write!(self.sql, ", a0.{name} AS h{at}").unwrap();
+            }
+            for (at, column) in (source.len()..).zip(query.hidden()) {
                 self.sql.push_str(", ");
                 self.column(column);
                 write!(self.sql, " AS h{at}").unwrap();
@@ -589,8 +609,12 @@ impl<'a> Text<'a> {
                     .map(|at| at.to_string())
                     .collect()
             } else {
-                (0..query.hidden().len())
-                    .map(|at| format!("h{at}"))
+                let source = query.source_order();
+                (0..query.hidden_count())
+                    .map(|at| match source.get(at) {
+                        Some((_, true)) => format!("h{at} DESC"),
+                        _ => format!("h{at}"),
+                    })
                     .collect::<Vec<_>>()
             };
             for (at, name) in names.iter().enumerate() {

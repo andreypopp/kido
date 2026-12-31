@@ -588,3 +588,39 @@ fn a_query_over_json_each_has_the_limits_of_an_expression() {
     let resolved = thread.spawn(move || resolves(nested)).unwrap();
     assert!(!resolved.join().unwrap());
 }
+
+#[test]
+fn a_value_of_a_list_is_of_its_own_query() {
+    let resolves = |term: &str| {
+        let sql = format!("SELECT id, {term} AS v FROM \"sales.customer\" t");
+        resolve(&sql, &[], &specs()).is_some()
+    };
+    for term in [
+        "(SELECT count(*) FROM json_each(t.name))",
+        "(SELECT sum(1) FROM json_each(t.name))",
+        "(SELECT max(value) FROM json_each(t.name))",
+        "(SELECT count(t.id || value) FROM json_each(t.name))",
+        "(SELECT count(t.id) FILTER (WHERE value = 1) FROM json_each(t.name))",
+        "(SELECT group_concat(t.id ORDER BY value) FROM json_each(t.name))",
+        "(SELECT max(t.id, t.region) FROM json_each(t.name))",
+        "(SELECT upper(t.id) FROM json_each(t.name))",
+        "(SELECT t.id || '' FROM json_each(t.name))",
+    ] {
+        assert!(resolves(term), "{term}");
+    }
+    for term in [
+        // SQLite gives these aggregates to the query around.
+        "(SELECT max(t.name) FROM json_each(t.name))",
+        "(SELECT count(t.id) FILTER (WHERE t.id <> '') FROM json_each(t.name))",
+        "(SELECT group_concat(t.id ORDER BY t.id) FROM json_each(t.name))",
+        "(SELECT 1 FROM json_each(t.name) HAVING min(t.id) > '')",
+        // The value would have the type of the column of the row.
+        "(SELECT t.id FROM json_each(t.name))",
+        "(SELECT ((t.id)) FROM json_each(t.name))",
+        "(SELECT likely(t.id COLLATE NOCASE) FROM json_each(t.name))",
+        "(SELECT value, key FROM json_each(t.name))",
+        "(SELECT * FROM json_each(t.name))",
+    ] {
+        assert!(!resolves(term), "{term}");
+    }
+}

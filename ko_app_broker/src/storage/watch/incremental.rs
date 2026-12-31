@@ -647,10 +647,6 @@ fn seed_in_portions(
             }
         }
         let Some(source) = rows.first().map(|change| change.source) else {
-            // An error of a row ends the portion before it.
-            if let Some(change) = changes.next() {
-                change?;
-            }
             return seeding.finish();
         };
         while seeding.pending(Some(source)) {

@@ -137,9 +137,10 @@ impl ExprQuery {
                     if matches!(&**arg, Expr::Column(c) if !matches!(FIELDS[c.field].ty, Ty::Int | Ty::Real)))
             })
         });
-        // A CAST key is incremental alone, not inside of a larger expression.
+        // A key with an affinity is incremental alone, not inside of a larger
+        // expression.
         let cast = self.group.iter().any(|key| {
-            matches!(key, Expr::Cast(..))
+            typed(key)
                 && self
                     .exprs()
                     .any(|e| e != key && e.any(&|inner| inner == key))
@@ -309,5 +310,6 @@ fn repeats(expr: &Expr, key: &Expr) -> bool {
 fn json_beside(expr: &Expr, replaced: &dyn Fn(&Expr) -> bool) -> bool {
     !replaced(expr)
         && (matches!(expr, Expr::Call(name, _) if name.starts_with("json"))
+            || matches!(expr, Expr::List(..))
             || expr.children().iter().any(|e| json_beside(e, replaced)))
 }

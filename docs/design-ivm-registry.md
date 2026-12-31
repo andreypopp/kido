@@ -334,8 +334,8 @@ A nested query is a source of the query around it. It has its own scans,
 joins, filters and aggregate, and gives its changed rows to the join
 chain around it. No operator of the engine knows about subqueries.
 
-The queries over `json_each` in [Expressions](#expressions) are no nested
-queries.
+The queries over `json_each` and `json_tree` in
+[Expressions](#expressions) are no nested queries.
 
 | Form | How it joins |
 | --- | --- |
@@ -519,26 +519,55 @@ row that leaves. The result is the same, because each function of a
 program depends only on its arguments.
 
 `storage/sql/scalar.rs` runs the programs on a private connection in
-memory without tables, where only `json_each` can be read. Each plan with
+memory without tables, where only `json_each` and `json_tree` can be read,
+and only a program with such a query can call an aggregate. Each plan with
 programs has its own, about 100 KB to 200 KB, which counts as memory of the plan. Its errors in a value
 discard the plan. A failure of the connection itself ends the read with
 an error and is no reason to use SQLite.
 
-A query over `json_each` in `EXISTS` or `IN` is also a computed expression,
-if it reads only its own columns and columns of the row around it: `EXISTS
-(SELECT ... FROM json_each(t.tags) WHERE ...)` and `x IN (SELECT ... FROM
-json_each(t.tags))`, also with `NOT`, a path argument and an alias. It joins
-nothing and SQLite computes it with the row. The compiler reads names as
-SQLite does: a name of a column of `json_each`, such as `id`, means that
-column, not a column of the row. These queries use SQLite:
+A query that reads only `json_each` or `json_tree` of the row around it is
+also a computed expression, alone, in `EXISTS` or in `IN`: `(SELECT count(*)
+FROM json_each(t.tags))`, `EXISTS (SELECT ... FROM json_each(t.tags) WHERE
+...)` and `x IN (SELECT ... FROM json_each(t.tags))`. It joins nothing and
+SQLite computes it with the row. It can have:
 
-- an aggregate, `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, a compound
-  query, a second source or another query inside
-- in the arguments of `json_each`, the name of one of its columns, which
-  SQLite reads as that column
-- a source around it with the name of the source inside, and an alias inside
-  or in the output that takes the name of an outer column
-- `json_each` as a name of a table, of a `WITH` member or of a source
+- `WHERE`, `GROUP BY`, `HAVING`, `DISTINCT`, `ORDER BY`, `LIMIT` and `OFFSET`
+- the aggregates `count`, `sum`, `total`, `avg`, `min`, `max`,
+  `group_concat`, `string_agg`, `json_group_array` and `json_group_object`,
+  with `DISTINCT`, `FILTER` and `ORDER BY`
+- several lists of the row, with a comma, `JOIN`, `CROSS JOIN` or `LEFT
+  JOIN`. A list can read an element of an earlier one, as in
+  `json_each(t.items) a, json_each(a.value, '$.tags') b`
+
+Without `ORDER BY` the elements come in the order of the list, as in SQLite.
+A sum of reals is exact here, because each change of the row computes it
+again.
+
+The compiler (`ivm_plan/syntax/each.rs`) reads names as SQLite does: a name
+of a column of `json_each`, such as `id`, means that column, not a column of
+the row. These queries use SQLite:
+
+- an aggregate that reads columns of the row and none of a list, as in
+  `(SELECT max(t.n) FROM json_each(t.tags))`. SQLite gives it to the query
+  around
+- a query alone whose output is only a column of the row
+- another table, another query, a compound query, `WITH` or a window
+  function inside, and `USING`, `NATURAL`, `RIGHT` and `FULL`
+- in the arguments of `json_each`, the name of one of its columns without
+  its source, which SQLite reads as a column of that `json_each`, and with
+  several lists such a name in any place
+- a source around it with the name of a source inside, and an alias inside
+  or in the output that takes the name of an outer column. A whole term of
+  the inner `ORDER BY` can name an output of that query
+- `json_each` or `json_tree` as a name of a table, of a `WITH` member or of a
+  source
+- a query beside `x IN ()`, `TRUE OR` or `FALSE AND`, which SQLite removes
+  before it compiles the query
+
+An element of a list, as in `(SELECT value FROM json_each(t.tags) LIMIT 1)`,
+has an affinity, as a `CAST` has. The rules for a `CAST` hold for it: no plan
+as a group key inside a larger expression, or as an output column of a
+query in `FROM` or `WITH`. Aggregates have no affinity and no such limit.
 
 These forms use SQLite:
 
@@ -552,9 +581,11 @@ These forms use SQLite:
 - `COLLATE` in an output of `DISTINCT`, a group key or the argument of an
   aggregate, and in `ORDER BY` other than `NOCASE` on a text column
 - a column that no group key decides
-- a group key that is a `CAST`, inside a larger expression
+- a group key that is a `CAST` or an element of a list, inside a larger
+  expression
 - an expression that has an aggregate or a computed group key and also
-  `COLLATE`, `subtype` or a function whose name starts with `json`.
+  `COLLATE`, `subtype` or a function whose name starts with `json`, other
+  than the tables `json_each` and `json_tree`.
   SQLite does not see the collation of the replaced value or whether it
   was JSON. Another expression of the query can have them. `->` and `->>`
   read a text and JSON in the same way, so they have a plan

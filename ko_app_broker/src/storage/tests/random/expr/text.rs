@@ -163,6 +163,18 @@ impl Out {
                 self.part("CAST(", a);
                 write!(self.sql, " AS {ty})").unwrap();
             }
+            Expr::List(sql, args) => {
+                // A bare name would be one of the function.
+                let names = std::mem::take(&mut self.names);
+                let mut parts = sql.split('{');
+                self.sql.push_str(parts.next().unwrap_or_default());
+                for part in parts {
+                    let (at, rest) = part.split_once('}').unwrap();
+                    self.expr(&args[at.parse::<usize>().unwrap()]);
+                    self.sql.push_str(rest);
+                }
+                self.names = names;
+            }
             Expr::Call(name, args) => {
                 write!(self.sql, "{name}(").unwrap();
                 self.list(args);

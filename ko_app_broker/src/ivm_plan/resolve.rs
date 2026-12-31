@@ -680,7 +680,7 @@ fn function(name: &str, arguments: usize) -> Option<Function> {
     })
 }
 
-pub(super) fn aggregate_call(kind: &Syntax<'_>, arguments: usize) -> bool {
+fn aggregate_call(kind: &Syntax<'_>, arguments: usize) -> bool {
     let &Syntax::Call {
         name, filter, star, ..
     } = kind
@@ -1001,25 +1001,29 @@ impl<'a> Resolver<'a, '_> {
             && !matches!(kind, Syntax::Literal(_))
             && let Some(key) = self.computed_key(id, alias)
         {
-            // The key has the affinity of its cast, which an input does not.
-            if matches!(kind, Syntax::Cast) {
+            // The key can have an affinity, which an input does not.
+            if matches!(key, Expr::Computed(at)
+                if self.computed.get(at).is_none_or(|key| syntax::affine(&key.text.text)))
+            {
                 return None;
             }
             return self.input(key);
         }
         let mut text = Text::default();
-        if let Syntax::Each { name, left } = kind {
+        if let Syntax::Each { at, left, .. } = kind {
+            let sources = self.query.sources.get(at)?;
             for &arg in args.iter().skip(usize::from(left)) {
                 if let Syntax::Column(column) = self.node(arg)?.kind {
-                    // The replaced name must not mean the source of the subquery,
+                    // The replaced name must not mean a source of the subquery,
                     // and an alias of the output is not visible in each place.
                     let columns = self.scopes.matching(column);
                     if columns.is_empty()
                         || columns.iter().any(|column| {
-                            self.scopes
-                                .0
-                                .get(column.source)
-                                .is_none_or(|scope| scope.name.eq_ignore_ascii_case(name))
+                            self.scopes.0.get(column.source).is_none_or(|scope| {
+                                sources
+                                    .iter()
+                                    .any(|name| scope.name.eq_ignore_ascii_case(name))
+                            })
                         })
                     {
                         return None;
@@ -2131,17 +2135,8 @@ impl Block<'_> {
                 _ => (None, Affinity::None),
             },
             Expr::Computed(at) => {
-                // A CAST has an affinity, which an input does not give.
-                let text = self
-                    .computed
-                    .get(at)?
-                    .text
-                    .text
-                    .trim_start_matches(['(', ' ']);
-                if text
-                    .get(..4)
-                    .is_some_and(|head| head.eq_ignore_ascii_case("cast"))
-                {
+                // An input has no affinity.
+                if syntax::affine(&self.computed.get(at)?.text.text) {
                     return None;
                 }
                 (None, Affinity::None)
@@ -2397,6 +2392,7 @@ impl<'a> Statement<'a> {
                 }
                 (&cte.query, visible, cte.columns.as_slice(), alias)
             }
+            Relation::Each(..) => return None,
         };
         scopes.push(self.nested(query, &with, columns, name)?)
     }
@@ -3395,6 +3391,7 @@ fn bounded<'a, 'q>(
                     bounded(&list.get(at)?.query, &visible, below, blocks)?;
                 }
             }
+            Relation::Each(..) => return None,
         }
     }
     for (_, arm) in &query.compound {
@@ -3423,6 +3420,7 @@ fn reads(query: &Query<'_>, name: &str) -> bool {
         .any(|table| match &table.relation {
             Relation::Name(other) => other.eq_ignore_ascii_case(name),
             Relation::Query(query) => reads(query, name),
+            Relation::Each(..) => false,
         })
         || query.with.iter().any(|cte| reads(&cte.query, name))
         || query.subqueries.iter().any(|query| reads(query, name))
