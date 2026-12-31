@@ -11,7 +11,7 @@ type Api = components["schemas"];
 export type Inbox = { close(): void };
 
 type Dispatch = {
-  user(record: string, text: string, topic: string | undefined, id: string): Promise<"ack" | "refuse">;
+  user(record: string, text: string, topic: string | undefined, id: string, images: Api["PromptImage"][] | undefined): Promise<"ack" | "refuse">;
   message(target: string | undefined, message: InProcessMessage, id: string): Promise<"ack" | "refuse">;
   close(record: string): Promise<"ack" | "refuse">;
   stop(): void;
@@ -23,10 +23,12 @@ function isSender(value: unknown): value is Api["Sender"] {
 
 const MESSAGE_KINDS = ["message", "steer", "interrupt", "stop", "notice", "close", "user"];
 
+const isImages = (value: unknown): boolean => Array.isArray(value) && value.every(image => isRecord(image) && isString(image.data) && (image.name === undefined || isString(image.name)));
+
 function isMessage(value: unknown): value is Api["Message"] {
   if (!isRecord(value) || typeof value.seq !== "number" || !isString(value.id) || !isSender(value.from)) return false;
   if (value.from.type === "pane" && !isRelation(value.relation)) return false;
-  return isString(value.kind) && MESSAGE_KINDS.includes(value.kind) && isString(value.text) && (value.kind !== "user" || isString(value.record) && (value.topic === undefined || isString(value.topic)));
+  return isString(value.kind) && MESSAGE_KINDS.includes(value.kind) && isString(value.text) && (value.kind !== "user" || isString(value.record) && (value.topic === undefined || isString(value.topic)) && (value.images === undefined || isImages(value.images)));
 }
 
 type Data = { to?: string; from?: { session: string; name: string }; runtime?: string };
@@ -53,7 +55,7 @@ function senderOf(m: Api["Message"], data: Data): { agent: AgentRef; returnTo?: 
 }
 
 export async function handleMessage(m: Api["Message"], dispatch: Dispatch): Promise<"ack" | "refuse"> {
-  if (m.kind === "user") return typeof m.record === "string" ? dispatch.user(m.record, m.text, m.topic, m.id) : "refuse";
+  if (m.kind === "user") return typeof m.record === "string" ? dispatch.user(m.record, m.text, m.topic, m.id, m.images) : "refuse";
   const data = decodeData(m.data);
   if (!data) return "refuse";
   switch (m.kind) {
@@ -99,7 +101,7 @@ export function openInbox(ko: string, pane: string, env: NodeJS.ProcessEnv, disp
   const open = (): void => {
     timer = undefined;
     if (!active) return;
-    const next = openStream(ko, `/panes/${pane}/messages`, env);
+    const next = openStream(ko, `/panes/${pane}/messages?images=true`, env);
     child = next;
     next.stdout?.on("data", lineReader({ partial: Buffer.alloc(0) }, line => { backoff = 0; onLine(line); }));
     const exited = (): void => {

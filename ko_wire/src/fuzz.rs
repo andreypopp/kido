@@ -103,7 +103,7 @@ pub fn head(data: &[u8]) {
         "{whole:?} against {cut:?}"
     );
     if let Parsed::Complete { head, .. } = &whole {
-        let _ = head.framing();
+        let _ = head.framing(crate::http::MAX_BODY);
     }
     if bytes.len() <= 20000 {
         let every: Vec<usize> = (1..bytes.len()).collect();

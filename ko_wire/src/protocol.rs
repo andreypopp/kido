@@ -97,6 +97,7 @@ use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::api::DropName;
 use crate::api::WaitMs;
 pub const BUILD: &str = env!("KO_BUILD");
 use crate::http::Status;
@@ -2878,6 +2879,99 @@ pub struct SendPrompt {
     /// through the message stream, never as a paste.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<PromptTopic>,
+    /// The pictures of the prompt. Only /prompt/images takes them, and it needs at least one.
+    #[serde(default, skip_serializing_if = "PromptImages::is_empty")]
+    pub images: PromptImages,
+}
+
+/// A picture of a prompt: the bytes of a PNG, JPEG, GIF or WebP file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptImage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<DropName>,
+    pub data: Text,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<PromptImage>", into = "Vec<PromptImage>")]
+pub struct PromptImages(Vec<PromptImage>);
+
+impl PromptImages {
+    pub const MAX_COUNT: usize = 16;
+    /// The limit of the decoded bytes of all images together.
+    pub const MAX_BYTES: usize = 5 << 20;
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn as_slice(&self) -> &[PromptImage] {
+        &self.0
+    }
+}
+
+fn is_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+}
+
+impl TryFrom<Vec<PromptImage>> for PromptImages {
+    type Error = String;
+
+    fn try_from(images: Vec<PromptImage>) -> Result<PromptImages, String> {
+        if images.len() > Self::MAX_COUNT {
+            return Err(format!(
+                "{} images; the limit is {}",
+                images.len(),
+                Self::MAX_COUNT
+            ));
+        }
+        let total = images.iter().fold(0usize, |total, image| {
+            total.saturating_add(image.data.0.len())
+        });
+        if total > Self::MAX_BYTES {
+            return Err(format!(
+                "the images are {total} bytes together; the limit is {} bytes",
+                Self::MAX_BYTES
+            ));
+        }
+        for (number, image) in (1..).zip(&images) {
+            if !is_image(&image.data.0) {
+                let which = image
+                    .name
+                    .as_ref()
+                    .map_or_else(|| number.to_string(), |name| name.as_str().to_owned());
+                return Err(format!(
+                    "image {which} is not a PNG, JPEG, GIF or WebP file"
+                ));
+            }
+        }
+        Ok(PromptImages(images))
+    }
+}
+
+impl From<PromptImages> for Vec<PromptImage> {
+    fn from(images: PromptImages) -> Self {
+        images.0
+    }
+}
+
+impl JsonSchema for PromptImages {
+    fn schema_name() -> Cow<'static, str> {
+        "PromptImages".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "array",
+            "maxItems": PromptImages::MAX_COUNT,
+            "items": generator.subschema_for::<PromptImage>(),
+            "description": "PNG, JPEG, GIF or WebP files, at most 5 MiB (5242880 bytes) decoded together."
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3038,6 +3132,8 @@ pub struct UserPrompt {
     /// The topic of the koa agent to file the prompt in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<PromptTopic>,
+    #[serde(default, skip_serializing_if = "PromptImages::is_empty")]
+    pub images: PromptImages,
 }
 
 impl Content {
@@ -3108,11 +3204,8 @@ pub enum InputResult {
 pub struct VarValue(pub Value);
 
 impl Body for VarValue {
-    const OVERSIZED: &'static str = "variable too large";
-
-    fn decode(payload: Option<&[u8]>) -> Result<VarValue, Invalid> {
-        let bytes = payload.ok_or_else(|| Invalid::message(Self::OVERSIZED))?;
-        serde_json::from_slice(bytes).map_err(|error| Invalid::message(error.to_string()))
+    fn decode(payload: &[u8]) -> Result<VarValue, Invalid> {
+        serde_json::from_slice(payload).map_err(|error| Invalid::message(error.to_string()))
     }
 }
 
@@ -3121,6 +3214,47 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde::de::DeserializeOwned;
+
+    #[test]
+    fn prompt_images_are_limited_in_count_size_and_form() {
+        let image = |name: Option<&str>, head: &[u8], size: usize| {
+            let mut data = head.to_vec();
+            data.resize(size.max(head.len()), 0);
+            super::PromptImage {
+                name: name.map(|name| name.to_owned().try_into().unwrap()),
+                data: super::Text(data),
+            }
+        };
+        let png = |size| image(None, b"\x89PNG\r\n\x1a\n", size);
+        let check =
+            |images| super::PromptImages::try_from(images).map(|images| images.as_slice().len());
+        for head in [
+            &b"\xff\xd8\xff"[..],
+            b"GIF87a",
+            b"GIF89a",
+            b"RIFF\0\0\0\0WEBP",
+        ] {
+            assert_eq!(check(vec![image(None, head, 0)]), Ok(1));
+        }
+        assert_eq!(check(vec![png(8); 16]), Ok(16));
+        assert_eq!(
+            check(vec![png(8); 17]),
+            Err("17 images; the limit is 16".to_owned())
+        );
+        assert_eq!(check(vec![png(5 << 20)]), Ok(1));
+        assert_eq!(
+            check(vec![png(5 << 20), png(8)]),
+            Err("the images are 5242888 bytes together; the limit is 5242880 bytes".to_owned())
+        );
+        assert_eq!(
+            check(vec![png(8), image(None, b"RIFF", 0)]),
+            Err("image 2 is not a PNG, JPEG, GIF or WebP file".to_owned())
+        );
+        assert_eq!(
+            check(vec![image(Some("a.bmp"), b"BM", 0)]),
+            Err("image a.bmp is not a PNG, JPEG, GIF or WebP file".to_owned())
+        );
+    }
 
     #[test]
     fn session_float_geometry_and_membership_are_required() {

@@ -139,3 +139,17 @@ test("resume_from of a saved session with a task reports only the answer of the 
   await s.idle(s.agent("kid"));
   assert.deepEqual((await s.data(s.root, "koa.report")).map(({ text }) => text), ["new answer"]);
 });
+
+test("the files of a prompt with images stay when its submit fails after the commit, and go when nothing was stored", async t => {
+  const s = await agentFixture(t), session = open(s.root), submit = session.submit, data = Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01", "latin1").toString("base64");
+  const paths: string[] = [];
+  const receive = (id: string) => assert.rejects(Promise.resolve(s.root.extension?.receive({ kind: "user", text: "see", images: [{ data }] }, id)), /submit failed/);
+  const named = (input: Parameters<typeof submit>[0]) => { assert.ok(input.type === "user" && Array.isArray(input.attachments)); paths.push(String(get(input.attachments[0], "path"))); };
+  session.submit = async input => { named(input); throw Error("submit failed"); };
+  await receive("never-stored");
+  session.submit = async (input, options) => { named(input); await submit(input, options); throw Error("submit failed"); };
+  await receive("stored");
+  session.submit = submit;
+  assert.deepEqual(paths.map(path => existsSync(path)), [false, true]);
+  await s.idle(s.root);
+});

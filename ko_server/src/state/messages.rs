@@ -58,11 +58,11 @@ fn stamp(id: PaneId, pane: Option<&Pane>) -> Sender {
 }
 
 impl State {
-    pub(crate) fn open_stream(&mut self, id: PaneId, stream: Token) {
+    pub(crate) fn open_stream(&mut self, id: PaneId, stream: Token, images: bool) {
         if self
             .panes
             .find_mut(id)
-            .is_some_and(|pane| pane.inbox_mut().open(stream))
+            .is_some_and(|pane| pane.inbox_mut().open(stream, images))
         {
             self.broadcast(&ClientEvent::Inbox {
                 pane: id,

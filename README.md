@@ -192,7 +192,8 @@ text from stdin to the one other agent that shows with your pane
 (the tiled panes of its window and the session's floats; from a
 float, the whole session), over its message stream or as a paste for
 a native agent. Use `--target PANE` to send to another live agent
-pane in your session.
+pane in your session, and `--image FILE` to add pictures for a koa
+agent.
 
 In a ko pane, Neovim loads ko's plugin: `:KSend` sends a prompt, with
 the selected lines, to an agent, and `:KAdd` collects prompts for

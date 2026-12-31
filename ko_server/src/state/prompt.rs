@@ -6,7 +6,8 @@ use crate::pane::Pane;
 use crate::pane_kind::{self, Kind, LocalKind};
 use crate::server::Origin;
 use ko_wire::api::routes;
-use ko_wire::ids::StatusId;
+use ko_wire::http;
+use ko_wire::ids::{MessageId, StatusId};
 use ko_wire::protocol::{
     Candidate, Content, Error, ErrorKind, PromptTarget, SendPrompt, Sent, Spot, UserPrompt, Via,
 };
@@ -162,8 +163,18 @@ impl State {
         (caller, origin): (Option<PaneId>, &Origin),
         request: SendPrompt,
     ) -> Option<Result<Sent, Error>> {
-        if request.text.is_empty() {
+        if request.text.is_empty() && request.images.is_empty() {
             return Some(Err(Error::new(ErrorKind::Invalid, "no prompt given")));
+        }
+        if request.text.len() > http::MAX_BODY {
+            return Some(Err(Error::new(
+                ErrorKind::Invalid,
+                format!(
+                    "the text is {} bytes; the limit is {} bytes",
+                    request.text.len(),
+                    http::MAX_BODY
+                ),
+            )));
         }
         let target = match self.prompt_target(caller, &request) {
             Ok(target) => target,
@@ -190,7 +201,13 @@ impl State {
                 )));
             }
         }
+        if !request.images.is_empty()
+            && let Err(refused) = self.may_send_images(target.pane, &request.id)
+        {
+            return Some(Err(refused));
+        }
         let inbox = !target.record.is_root()
+            || !request.images.is_empty()
             || request.topic.is_some()
             || self.panes.find(target.pane).is_some_and(|pane| {
                 pane.inbox().stream().is_some() || pane.inbox().seen(&request.id).is_some()
@@ -204,6 +221,7 @@ impl State {
                     text: request.text,
                     record: target.record,
                     topic: request.topic,
+                    images: request.images,
                 }),
                 reply: Reply::Prompt,
             };
@@ -218,6 +236,29 @@ impl State {
             return Some(Err(refused));
         }
         self.paste_prompt(poll, index, target.pane, &request.text)
+    }
+
+    fn may_send_images(&self, target: PaneId, id: &MessageId) -> Result<(), Error> {
+        let Some((pane, kind)) = self.live_agent(target) else {
+            return Err(not_found(target));
+        };
+        if pane.inbox().seen(id).is_some() {
+            return Ok(());
+        }
+        let message = if !matches!(kind.local(), Some(LocalKind::KoaAgent { .. })) {
+            format!("{target} is not a koa agent, so it takes no images")
+        } else {
+            match pane.inbox().takes_images() {
+                Some(true) => return Ok(()),
+                Some(false) => {
+                    format!("the koa of {target} takes no images; restart it with a newer koa")
+                }
+                None => {
+                    format!("{target} is not receiving messages now; send the images again later")
+                }
+            }
+        };
+        Err(Error::new(ErrorKind::Refused, message))
     }
 
     // A paste is input to the target's terminal, so a runtime connection may paste only where it
