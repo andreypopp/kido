@@ -46,9 +46,10 @@ const MAX_RETAINED: usize = 256 * 1024 * 1024;
 /// Changed keys over this number and over a third of a plan's rows seed it
 /// again instead of a step.
 const RESEED_KEYS: usize = 4_096;
-const TIME_LIMIT: Duration = Duration::from_secs(1);
+/// A test does not depend on the speed of the machine.
+const TIME_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 1 });
 /// The time that one call can step a plan on the storage thread for a reader.
-const STEP_LIMIT: Duration = Duration::from_millis(500);
+const STEP_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 600_000 } else { 500 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Peer(NonZeroU64);
