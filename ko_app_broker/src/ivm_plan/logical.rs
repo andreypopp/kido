@@ -1,7 +1,7 @@
 //! A query as nodes in topological order. A column is its position in the output
 //! row of its node.
 
-use super::{Atom, Extreme, JoinKind, Operand, Predicate, Source, Window, scalar};
+use super::{Atom, Extreme, JoinKind, Kind, Operand, Predicate, Source, Window, scalar};
 
 /// What a sum gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +87,12 @@ pub(super) enum Node {
     Distinct {
         input: usize,
     },
+    /// The first row in the order of the sink for each value of the columns at
+    /// `keys`.
+    First {
+        input: usize,
+        keys: Vec<usize>,
+    },
     /// The output is the columns of the input, then the values of the program,
     /// whose filter can drop the row.
     Compute {
@@ -118,10 +124,37 @@ pub(super) struct Sink {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Plan {
-    pub sources: Vec<Source>,
+    pub sources: Vec<Relation>,
     pub nodes: Vec<Node>,
     pub programs: Vec<Program>,
     pub sink: Sink,
+}
+
+/// What gives the rows of a source.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Relation {
+    Table(Source),
+    Query(Box<Nested>),
+}
+
+impl Relation {
+    /// The number of its columns.
+    pub(super) fn width(&self) -> usize {
+        match self {
+            Self::Table(source) => source.required.len(),
+            Self::Query(nested) => nested.kinds.len(),
+        }
+    }
+}
+
+/// A query as a source. The last node of its plan gives its rows.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Nested {
+    /// The kind of each column, `None` if it can be of any class.
+    pub kinds: Vec<Option<Kind>>,
+    /// The columns that come from a sum of reals.
+    pub approximate: Vec<bool>,
+    pub plan: Plan,
 }
 
 impl Plan {

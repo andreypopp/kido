@@ -92,10 +92,25 @@ pub(super) enum Literal<'a> {
     Text(&'a str),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
+pub(super) enum Relation<'a> {
+    /// A table or a CTE.
+    Name(&'a str),
+    Query(Box<Query<'a>>),
+}
+
+#[derive(Debug)]
 pub(super) struct Table<'a> {
-    pub name: &'a str,
+    pub relation: Relation<'a>,
     pub alias: Option<&'a str>,
+}
+
+#[derive(Debug)]
+pub(super) struct Cte<'a> {
+    pub name: &'a str,
+    /// The names of the column list, or none.
+    pub columns: Vec<&'a str>,
+    pub query: Query<'a>,
 }
 
 #[derive(Debug)]
@@ -133,6 +148,15 @@ pub(super) enum Kind<'a> {
     Not,
     Cast,
     Collate(&'a str),
+    /// A query as a value, at this position in [`Query::subqueries`].
+    Subquery(usize),
+    /// `EXISTS` with such a query.
+    Exists(usize),
+    /// `IN` with such a query.
+    InQuery {
+        negated: bool,
+        at: usize,
+    },
     /// An operator that only SQLite computes.
     Other,
 }
@@ -170,6 +194,8 @@ pub(super) struct Order {
 
 #[derive(Debug)]
 pub(super) struct Query<'a> {
+    pub with: Vec<Cte<'a>>,
+    pub subqueries: Vec<Query<'a>>,
     pub distinct: bool,
     pub items: Vec<Item<'a>>,
     pub from: Table<'a>,
@@ -279,7 +305,13 @@ struct Parser<'a> {
     nodes: Vec<Node<'a>>,
     /// The `+` and `||` chains that can still take a term.
     chains: Vec<(Id, Chain)>,
+    subqueries: Vec<Query<'a>>,
+    /// How many queries are around the one that the parser reads.
+    depth: usize,
 }
+
+/// How deep queries can nest, for the stack of the storage thread.
+pub(super) const MAX_QUERIES: usize = 12;
 
 /// What the parser reads after an operand.
 enum Next {
@@ -541,6 +573,27 @@ impl<'a> Parser<'a> {
         {
             return None;
         }
+        let exists = matches!(self.tokens.as_slice(), [(Token::Word(word), _), (Token::Open, _), ..]
+            if word.eq_ignore_ascii_case("EXISTS"));
+        if exists
+            || matches!(self.tokens.as_slice(), [(Token::Open, _), (Token::Word(word), _), ..]
+                if word.eq_ignore_ascii_case("SELECT") || word.eq_ignore_ascii_case("WITH"))
+        {
+            if exists {
+                self.next();
+            }
+            self.next();
+            let query = self.query()?;
+            self.take(Token::Close).then_some(())?;
+            let at = self.subqueries.len();
+            self.subqueries.push(query);
+            let kind = if exists {
+                Kind::Exists(at)
+            } else {
+                Kind::Subquery(at)
+            };
+            return self.push(kind, Vec::new(), start).map(Next::Operator);
+        }
         if self.take(Token::Open) {
             stack.push(Frame::Group { start });
             return Some(Next::Operand);
@@ -726,6 +779,15 @@ impl<'a> Parser<'a> {
             }
             List::In { negated } => {
                 self.take(Token::Close).then_some(())?;
+                // `IN ((SELECT …))` is a list with the first value of the query.
+                let scalar = |&arg: &Id| {
+                    self.nodes
+                        .get(arg)
+                        .is_some_and(|node| matches!(node.kind, Kind::Subquery(_)))
+                };
+                if args.iter().skip(1).any(scalar) {
+                    return None;
+                }
                 Kind::In { negated }
             }
             List::Call { name, distinct } => {
@@ -834,6 +896,14 @@ impl<'a> Parser<'a> {
             let value = self.close(stack, value, EQUALITY)?;
             self.take(Token::Open).then_some(())?;
             let start = self.begin(value)?;
+            if self.is_keyword("SELECT") || self.is_keyword("WITH") {
+                let query = self.query()?;
+                self.take(Token::Close).then_some(())?;
+                let at = self.subqueries.len();
+                self.subqueries.push(query);
+                let id = self.push(Kind::InQuery { negated, at }, vec![value], start)?;
+                return Some(Some(Next::Operator(id)));
+            }
             if self.take(Token::Close) {
                 let id = self.push(Kind::In { negated }, vec![value], start)?;
                 return Some(Some(Next::Operator(id)));
@@ -897,9 +967,87 @@ impl<'a> Parser<'a> {
     }
 
     fn table(&mut self) -> Option<Table<'a>> {
+        let relation = if self.take(Token::Open) {
+            let query = self.query()?;
+            self.take(Token::Close).then_some(())?;
+            Relation::Query(Box::new(query))
+        } else {
+            Relation::Name(self.identifier(true)?)
+        };
         Some(Table {
-            name: self.identifier(true)?,
+            relation,
             alias: self.alias()?,
+        })
+    }
+
+    fn cte(&mut self) -> Option<Cte<'a>> {
+        let name = self.identifier(true)?;
+        let columns = if self.take(Token::Open) {
+            let columns = self.list(|p| p.identifier(false))?;
+            self.take(Token::Close).then_some(())?;
+            columns
+        } else {
+            Vec::new()
+        };
+        self.keyword("AS").then_some(())?;
+        // The hints of SQLite change no rows.
+        if self.keyword("NOT") {
+            self.keyword("MATERIALIZED").then_some(())?;
+        } else {
+            self.keyword("MATERIALIZED");
+        }
+        self.take(Token::Open).then_some(())?;
+        let query = self.query()?;
+        self.take(Token::Close).then_some(())?;
+        Some(Cte {
+            name,
+            columns,
+            query,
+        })
+    }
+
+    /// One query block, with its own nodes.
+    fn query(&mut self) -> Option<Query<'a>> {
+        self.depth = self.depth.checked_add(1)?;
+        if self.depth > MAX_QUERIES {
+            return None;
+        }
+        let nodes = std::mem::take(&mut self.nodes);
+        let subqueries = std::mem::take(&mut self.subqueries);
+        let chains = std::mem::take(&mut self.chains);
+        let with = if self.keyword("WITH") {
+            self.list(Parser::cte)?
+        } else {
+            Vec::new()
+        };
+        self.keyword("SELECT").then_some(())?;
+        let distinct = self.keyword("DISTINCT");
+        let items = self.list(Parser::item)?;
+        self.keyword("FROM").then_some(())?;
+        let from = self.table()?;
+        let joins = self.joins()?;
+        let filter = self.condition("WHERE")?;
+        let group = self.by("GROUP", Parser::expr)?;
+        let having = self.condition("HAVING")?;
+        let order = self.by("ORDER", Parser::order)?;
+        let mut bound_spans = Vec::new();
+        let bounds = self.bounds(&mut bound_spans)?;
+        self.chains = chains;
+        self.depth = self.depth.checked_sub(1)?;
+        Some(Query {
+            with,
+            subqueries: std::mem::replace(&mut self.subqueries, subqueries),
+            distinct,
+            items,
+            from,
+            joins,
+            filter,
+            group,
+            having,
+            order,
+            bounds,
+            bound_spans,
+            nodes: std::mem::replace(&mut self.nodes, nodes),
         })
     }
 
@@ -1009,11 +1157,14 @@ fn negate(literal: Literal<'_>) -> Option<Literal<'_>> {
 
 pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
     let tokens = lex(sql)?;
-    // These names are those of the values that a program reads.
-    let reserved = |(token, _): &(Token<'_>, Span)| {
-        matches!(token, Token::Word(name) | Token::Quoted(name) if name
+    // These names are those of the values that a program reads. A program
+    // finds them by a text search, so no literal may have one either.
+    let reserved = |(token, _): &(Token<'_>, Span)| match token {
+        Token::Word(name) | Token::Quoted(name) => name
             .get(..scalar::ALIAS.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(scalar::ALIAS)))
+            .is_some_and(|head| head.eq_ignore_ascii_case(scalar::ALIAS)),
+        Token::Text(text) => text.to_ascii_lowercase().contains(scalar::ALIAS),
+        _ => false,
     };
     if tokens.iter().any(reserved) {
         return None;
@@ -1023,33 +1174,12 @@ pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
         end: 0,
         nodes: Vec::new(),
         chains: Vec::new(),
+        subqueries: Vec::new(),
+        depth: 0,
     };
-    p.keyword("SELECT").then_some(())?;
-    let distinct = p.keyword("DISTINCT");
-    let items = p.list(Parser::item)?;
-    p.keyword("FROM").then_some(())?;
-    let from = p.table()?;
-    let joins = p.joins()?;
-    let filter = p.condition("WHERE")?;
-    let group = p.by("GROUP", Parser::expr)?;
-    let having = p.condition("HAVING")?;
-    let order = p.by("ORDER", Parser::order)?;
-    let mut bound_spans = Vec::new();
-    let bounds = p.bounds(&mut bound_spans)?;
+    let query = p.query()?;
     p.take(Token::Semicolon);
-    p.current().is_none().then_some(Query {
-        distinct,
-        items,
-        from,
-        joins,
-        filter,
-        group,
-        having,
-        order,
-        bounds,
-        bound_spans,
-        nodes: p.nodes,
-    })
+    p.current().is_none().then_some(query)
 }
 
 /// `sql` with the same parameters and a window that shows every row, or `None`

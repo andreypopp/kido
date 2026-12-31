@@ -723,3 +723,42 @@ fn the_limits_of_a_step_give_the_evaluator_its_deadline() {
     };
     assert!(live.step([Ok(change)]).is_ok());
 }
+
+/// Twelve levels and 64 blocks after each CTE stands for its name, on the stack
+/// of the storage thread. One more of either has no plan.
+#[test]
+fn nested_queries_are_bounded() {
+    let pair = |name: &str, of: &str| {
+        format!("{name} AS (SELECT x.id FROM {of} x JOIN {of} y ON x.id = y.id)")
+    };
+    let one = |name: &str, of: &str| format!("{name} AS (SELECT id FROM {of})");
+    let mut list = vec![one("c1", r#""sales.order""#)];
+    list.extend((2..=6).map(|n| one(&format!("c{n}"), &format!("c{}", n - 1))));
+    list.extend([
+        pair("d1", "c6"),
+        pair("d2", "d1"),
+        pair("d3", "d2"),
+        one("e1", "d3"),
+        one("e2", "e1"),
+        one("e3", "e2"),
+    ]);
+    let statement = move |last: &str, tables: usize| {
+        let tables: String = (0..tables)
+            .map(|n| format!(r#" JOIN (SELECT id FROM "sales.order") t{n} ON t{n}.id = a.id"#))
+            .collect();
+        format!("WITH {} SELECT a.id FROM {last} a{tables}", list.join(", "))
+    };
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let plans =
+                |sql: String| Executable::compile(&sql, &[], &sales(), Limits::default()).is_some();
+            assert!(plans(statement("e2", 6)));
+            // A 65th block, then a 13th level.
+            assert!(!plans(statement("e2", 7)));
+            assert!(!plans(statement("e3", 0)));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

@@ -3,12 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::logical::{Fold, Guard, Metric, Node, Plan, Program, Sink, SortColumn};
+use super::logical::{
+    Fold, Guard, Metric, Nested, Node, Plan, Program, Relation as PlanSource, Sink, SortColumn,
+};
 use super::scalar::{ALIAS, Affinity, Input};
-use super::syntax::{self, Bounds, Id, Item, Kind as Syntax, Literal, Name, Query, Token};
+use super::syntax::{
+    self, Bounds, Id, Item, Kind as Syntax, Literal, Name, Query, Relation, Token,
+};
 use super::{
-    Atom, Column, ColumnSpec, Comparison, Extreme, JoinKind, Kind, Operand, ParameterKind,
-    Predicate, Source, SourceSpec, Test, Window, WindowValue,
+    Atom, Column, Comparison, Extreme, JoinKind, Kind, Operand, ParameterKind, Predicate, Source,
+    SourceSpec, Test, Window, WindowValue,
 };
 
 /// What an output, order, group or HAVING term reads.
@@ -111,6 +115,16 @@ struct JoinSpec {
 
 type Condition = Predicate<Atom<Expr, Operand>>;
 
+/// A part of the text that gives the value of a query in an expression from the
+/// columns that its joins add.
+#[derive(Clone, Debug)]
+enum Piece {
+    Text(String),
+    Column(Column),
+}
+
+type Value = Vec<Piece>;
+
 /// A condition of WHERE, HAVING or ON.
 #[derive(Debug)]
 enum Term {
@@ -181,13 +195,24 @@ fn decided(
         scopes
             .0
             .get(column.source)
-            .is_some_and(|scope| scope.spec.primary_key == column.index)
+            .is_some_and(|scope| scope.key == [column.index])
     };
-    let mut decided: Vec<bool> = (0..scopes.0.len())
-        .map(|source| {
-            given
+    let padded = padding(joins.iter().map(|join| join.kind));
+    let mut decided: Vec<bool> = scopes
+        .0
+        .iter()
+        .zip(padded)
+        .enumerate()
+        .map(|(source, (scope, padded))| {
+            // A table has a key that is never NULL, so a padded row differs
+            // from each of its rows. The key of a nested query can be NULL.
+            // The LEFT JOIN of a query in an expression without a correlation
+            // has no condition: all rows have the same.
+            let told = !padded || scope.from.is_ok() || scope.subquery && scope.key.is_empty();
+            told && scope
+                .key
                 .iter()
-                .any(|&column| column.source == source && primary(column))
+                .all(|&index| given.contains(&Column { source, index }))
         })
         .collect();
     if full(joins) {
@@ -239,11 +264,29 @@ fn quote(name: &str) -> String {
 }
 
 #[derive(Debug)]
+struct Field {
+    name: String,
+    /// `None` if the values can be of any class.
+    kind: Option<Kind>,
+    affinity: Affinity,
+    /// It comes from a sum of reals, which is not exact. It goes to the output
+    /// only.
+    approximate: bool,
+}
+
+#[derive(Debug)]
 struct Scope<'a> {
     name: &'a str,
-    spec: &'a SourceSpec,
+    fields: Vec<Field>,
+    /// The fields that have a name. The others only tell rows apart.
+    visible: usize,
+    /// The fields that are different in each two rows.
+    key: Vec<usize>,
     required: Vec<usize>,
-    schema: usize,
+    /// The table, or the plan of a nested query.
+    from: Result<usize, Box<Plan>>,
+    /// A query in an expression. It is no part of the identity of a row.
+    subquery: bool,
 }
 
 fn hidden(name: &str) -> bool {
@@ -256,31 +299,48 @@ fn hidden(name: &str) -> bool {
 struct Scopes<'a>(Vec<Scope<'a>>);
 
 impl<'a> Scopes<'a> {
-    fn add(&mut self, table: syntax::Table<'a>, specs: &'a [SourceSpec]) -> Option<()> {
-        let mut matching = specs
-            .iter()
-            .enumerate()
-            .filter(|(_, spec)| spec.name.is(table.name));
-        let (schema, spec) = matching.next()?;
-        let key = spec.columns.get(spec.primary_key)?;
-        let name = table.alias.unwrap_or(table.name);
-        if matching.next().is_some()
-            || key.nullable
-            || hidden(&key.name)
-            || self
+    fn push(&mut self, scope: Scope<'a>) -> Option<()> {
+        // Derived tables without an alias have no name to share.
+        if !scope.name.is_empty()
+            && self
                 .0
                 .iter()
-                .any(|scope| scope.name.eq_ignore_ascii_case(name))
+                .any(|old| old.name.eq_ignore_ascii_case(scope.name))
         {
             return None;
         }
-        self.0.push(Scope {
-            name,
-            spec,
-            required: vec![spec.primary_key],
-            schema,
-        });
+        self.0.push(scope);
         Some(())
+    }
+
+    fn table(&mut self, table: &str, name: &'a str, specs: &[SourceSpec]) -> Option<()> {
+        let mut matching = specs
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| spec.name.is(table));
+        let (schema, spec) = matching.next()?;
+        let key = spec.columns.get(spec.primary_key)?;
+        if matching.next().is_some() || key.nullable || hidden(&key.name) {
+            return None;
+        }
+        self.push(Scope {
+            name,
+            fields: spec
+                .columns
+                .iter()
+                .map(|column| Field {
+                    name: column.name.clone(),
+                    kind: Some(column.kind),
+                    affinity: affinity(column.kind),
+                    approximate: false,
+                })
+                .collect(),
+            visible: spec.columns.len(),
+            key: vec![spec.primary_key],
+            required: vec![spec.primary_key],
+            from: Ok(schema),
+            subquery: false,
+        })
     }
 
     fn require(&mut self, column: Column) -> Option<()> {
@@ -301,8 +361,8 @@ impl<'a> Scopes<'a> {
                 .qualifier
                 .is_none_or(|qualifier| qualifier.eq_ignore_ascii_case(scope.name))
             {
-                for (index, spec) in scope.spec.columns.iter().enumerate() {
-                    if name.name.eq_ignore_ascii_case(&spec.name)
+                for (index, field) in scope.fields.iter().take(scope.visible).enumerate() {
+                    if name.name.eq_ignore_ascii_case(&field.name)
                         && found.replace(Column { source, index }).is_some()
                     {
                         return None;
@@ -315,14 +375,18 @@ impl<'a> Scopes<'a> {
         Some(column)
     }
 
-    fn spec(&self, column: Column) -> Option<&'a ColumnSpec> {
-        self.0.get(column.source)?.spec.columns.get(column.index)
+    fn field(&self, column: Column) -> Option<&Field> {
+        self.0.get(column.source)?.fields.get(column.index)
+    }
+
+    fn kind(&self, column: Column) -> Option<Kind> {
+        self.field(column)?.kind
     }
 
     fn has_column(&self, name: &str) -> bool {
         self.0
             .iter()
-            .flat_map(|scope| &scope.spec.columns)
+            .flat_map(|scope| scope.fields.iter().take(scope.visible))
             .any(|column| column.name.eq_ignore_ascii_case(name))
     }
 }
@@ -374,6 +438,19 @@ impl<'a> Binder<'a> {
     fn complete(self) -> bool {
         self.seen.into_iter().all(|used| used)
     }
+}
+
+/// The terms that AND joins at the top.
+fn conjuncts(query: &Query<'_>, root: Id, terms: &mut Vec<Id>) -> Option<()> {
+    let node = query.nodes.get(root)?;
+    if matches!(node.kind, Syntax::And) {
+        for &arg in &node.args {
+            conjuncts(query, arg, terms)?;
+        }
+    } else {
+        terms.push(root);
+    }
+    Some(())
 }
 
 /// The node without the collations around it, and their names.
@@ -440,6 +517,11 @@ fn aggregate_call(kind: &Syntax<'_>, arguments: usize) -> bool {
 
 #[derive(Debug)]
 struct Resolver<'a, 'q> {
+    /// The sources of the query around a query in an expression.
+    outer: Option<&'q mut Scopes<'a>>,
+    correlated: Vec<(Column, Column)>,
+    /// The values of the queries in expressions, by their node.
+    values: BTreeMap<Id, Value>,
     sql: &'a str,
     query: &'q Query<'a>,
     scopes: Scopes<'a>,
@@ -452,7 +534,7 @@ struct Resolver<'a, 'q> {
     /// The explicit aliases of the output.
     aliases: Vec<(&'a str, Id)>,
     /// The parameter of the mark at each byte.
-    marks: BTreeMap<usize, usize>,
+    marks: &'q BTreeMap<usize, usize>,
     params: &'a [ParameterKind],
     /// TRUE and FALSE name a column or an alias.
     shadowed: [bool; 2],
@@ -499,18 +581,82 @@ impl<'a> Resolver<'a, '_> {
         self.scopes.column(name)
     }
 
+    /// What reads the value of a query in an expression: one column, or a
+    /// text over several.
+    fn value(&mut self, id: Id, grouped: bool) -> Option<(Expr, Option<Text>)> {
+        let pieces = self.values.get(&id)?.clone();
+        let mut text = Text::default();
+        let mut only = None;
+        for piece in &pieces {
+            match piece {
+                Piece::Text(part) => text.text.push_str(part),
+                &Piece::Column(column) => {
+                    self.scopes.require(column)?;
+                    let expr = if grouped {
+                        self.keyed(column)?
+                    } else {
+                        Expr::Column(column)
+                    };
+                    only = Some(expr);
+                    text.push(self.input(expr)?);
+                }
+            }
+        }
+        match only {
+            Some(expr) if pieces.len() == 1 => Some((expr, None)),
+            // A text without a column does not occur.
+            expr => Some((expr?, Some(text))),
+        }
+    }
+
+    /// The column of this query and that of the query around which a term
+    /// compares, if it is such a term.
+    fn correlation(&mut self, id: Id) -> Option<(Column, Column)> {
+        let node = self.node(id)?;
+        let (Syntax::Compare(Comparison::Equal), &[left, right]) = (node.kind, &node.args[..])
+        else {
+            return None;
+        };
+        let around = |resolver: &mut Self, id: Id| {
+            let Syntax::Column(name) = resolver.node(id)?.kind else {
+                return None;
+            };
+            // A name of this query hides one of the query around.
+            let own = match name.qualifier {
+                Some(qualifier) => resolver
+                    .scopes
+                    .0
+                    .iter()
+                    .any(|scope| scope.name.eq_ignore_ascii_case(qualifier)),
+                None => resolver.scopes.has_column(name.name) || resolver.alias(name).is_some(),
+            };
+            if own {
+                return None;
+            }
+            resolver.outer.as_mut()?.column(name)
+        };
+        let (outer, inner) = match (around(self, left), around(self, right)) {
+            (Some(outer), None) => (outer, self.column(right)?),
+            (None, Some(outer)) => (outer, self.column(left)?),
+            _ => return None,
+        };
+        let kind = self.outer.as_ref()?.kind(outer)?;
+        (self.scopes.kind(inner)? == kind).then_some((outer, inner))
+    }
+
     fn primary_key(&self, column: Column) -> bool {
         self.scopes
             .0
             .get(column.source)
-            .is_some_and(|scope| scope.spec.primary_key == column.index)
+            .is_some_and(|scope| scope.key == [column.index])
     }
 
     /// Whether the column has one value in each group.
     fn keyed(&mut self, column: Column) -> Option<Expr> {
         let expr = Expr::Column(column);
         if !self.group.contains(&expr) {
-            if self.decided.get(column.source) != Some(&true) {
+            // Without GROUP BY, a key would take away the row over no rows.
+            if self.query.group.is_empty() || self.decided.get(column.source) != Some(&true) {
                 return None;
             }
             self.group.push(expr);
@@ -557,13 +703,14 @@ impl<'a> Resolver<'a, '_> {
     fn input(&mut self, expr: Expr) -> Option<Text> {
         let (alias, name, affinity) = match expr {
             Expr::Column(column) => {
-                let spec = self.scopes.spec(column)?;
+                let field = self.scopes.field(column)?;
                 let scope = self.scopes.0.get(column.source)?;
-                (
-                    scope.name.to_owned(),
-                    spec.name.clone(),
-                    affinity(spec.kind),
-                )
+                if field.affinity == Affinity::None || scope.subquery || scope.name.is_empty() {
+                    let name = format!("c{}_{}", column.source, column.index);
+                    (ALIAS.to_owned(), name, field.affinity)
+                } else {
+                    (scope.name.to_owned(), field.name.clone(), field.affinity)
+                }
             }
             expr => {
                 let at = match expr {
@@ -597,6 +744,12 @@ impl<'a> Resolver<'a, '_> {
         }
         let (kind, span, args) = (node.kind, node.span, node.args.clone());
         match kind {
+            Syntax::Subquery(_) | Syntax::Exists(_) | Syntax::InQuery { .. } => {
+                return match self.value(id, grouped)? {
+                    (expr, None) => self.input(expr),
+                    (_, text) => text,
+                };
+            }
             Syntax::Column(name) => {
                 if !self.names_column(name) {
                     let target = self.alias(name).filter(|_| alias)?;
@@ -737,11 +890,16 @@ impl<'a> Resolver<'a, '_> {
             None => return Some(Expr::Rows),
             Some(mut argument) => {
                 let kind = match argument {
-                    Expr::Column(column) => Some(self.scopes.spec(column)?.kind),
+                    Expr::Column(column) => self.scopes.kind(column),
                     _ => None,
                 };
                 match function {
                     Function::Sum | Function::Average | Function::Total => {
+                        // A sum of values of any class is a computed one.
+                        if kind.is_none() && matches!(argument, Expr::Column(_)) {
+                            let text = self.input(argument)?;
+                            argument = self.scan(text);
+                        }
                         if !kind.is_none_or(numeric) {
                             return None;
                         }
@@ -804,6 +962,17 @@ impl<'a> Resolver<'a, '_> {
                 Some(Expr::Column(column))
             };
         }
+        if matches!(
+            kind,
+            Syntax::Subquery(_) | Syntax::Exists(_) | Syntax::InQuery { .. }
+        ) {
+            let (expr, text) = self.value(id, grouped)?;
+            return Some(match text {
+                None => expr,
+                Some(text) if grouped => Expr::Computed(self.intern(Place::Grouped, text)),
+                Some(text) => self.scan(text),
+            });
+        }
         if aggregate_call(&kind, arguments) {
             return if grouped { self.aggregate(id) } else { None };
         }
@@ -821,12 +990,10 @@ impl<'a> Resolver<'a, '_> {
     /// The kind that a simple condition compares with.
     fn kind(&self, expr: Expr) -> Option<Kind> {
         match expr {
-            Expr::Column(column) => Some(self.scopes.spec(column)?.kind),
+            Expr::Column(column) => self.scopes.kind(column),
             Expr::Rows => Some(INTEGER),
             Expr::Metric(at) => match self.aggregates.get(at)? {
-                (Function::Extreme(_), Expr::Column(column)) => {
-                    Some(self.scopes.spec(*column)?.kind)
-                }
+                (Function::Extreme(_), Expr::Column(column)) => self.scopes.kind(*column),
                 (Function::Extreme(_), _) => None,
                 _ => Some(INTEGER),
             },
@@ -905,19 +1072,6 @@ impl<'a> Resolver<'a, '_> {
         Some(Predicate::Atom(Atom { column, test }))
     }
 
-    /// The terms that AND joins at the top.
-    fn conjuncts(&self, root: Id, terms: &mut Vec<Id>) -> Option<()> {
-        let node = self.node(root)?;
-        if matches!(node.kind, Syntax::And) {
-            for &arg in &node.args {
-                self.conjuncts(arg, terms)?;
-            }
-        } else {
-            terms.push(root);
-        }
-        Some(())
-    }
-
     fn condition(&mut self, id: Id, grouped: bool) -> Option<Term> {
         let simple = self.fast(id, &mut |resolver, id| {
             let expr = if let Some(column) = resolver.column(id) {
@@ -973,9 +1127,7 @@ impl<'a> Resolver<'a, '_> {
             return None;
         };
         let (left, right) = (self.column(left)?, self.column(right)?);
-        if left.source == right.source
-            || self.scopes.spec(left)?.kind != self.scopes.spec(right)?.kind
-        {
+        if left.source == right.source || self.scopes.kind(left)? != self.scopes.kind(right)? {
             return None;
         }
         Some(if left.source < right.source {
@@ -1008,7 +1160,7 @@ impl<'a> Resolver<'a, '_> {
                 return None;
             }
             let mut terms = Vec::new();
-            self.conjuncts(on, &mut terms)?;
+            conjuncts(self.query, on, &mut terms)?;
             if join.kind == JoinKind::Inner && !full {
                 pool.extend(terms);
                 continue;
@@ -1016,12 +1168,16 @@ impl<'a> Resolver<'a, '_> {
             self.outer(new, join.kind, &terms)?;
         }
         if let Some(filter) = self.query.filter {
-            self.conjuncts(filter, &mut pool)?;
+            conjuncts(self.query, filter, &mut pool)?;
         }
         let mut late = Vec::new();
         // The equalities of each join, from which one is its key.
         let mut equalities = vec![Vec::new(); self.joins.len()];
         for id in pool {
+            if let Some(pair) = self.correlation(id) {
+                self.correlated.push(pair);
+                continue;
+            }
             if !full && let Some(pair) = self.equality(id) {
                 self.equal.push(pair);
                 let join = pair.1.source.checked_sub(1)?;
@@ -1120,7 +1276,7 @@ impl<'a> Resolver<'a, '_> {
             return Some(Vec::new());
         };
         let mut terms = Vec::new();
-        self.conjuncts(root, &mut terms)?;
+        conjuncts(self.query, root, &mut terms)?;
         let mut fast = Vec::new();
         for id in terms {
             match self.condition(id, grouped)? {
@@ -1135,7 +1291,14 @@ impl<'a> Resolver<'a, '_> {
     /// is no number.
     fn numbered(&self, id: Id, outputs: usize) -> Option<Option<usize>> {
         let constant = !any(self.query, id, &|node| {
-            matches!(node.kind, Syntax::Column(_) | Syntax::Call { .. })
+            matches!(
+                node.kind,
+                Syntax::Column(_)
+                    | Syntax::Call { .. }
+                    | Syntax::Subquery(_)
+                    | Syntax::Exists(_)
+                    | Syntax::InQuery { .. }
+            )
         });
         let kind = self.node(id)?.kind;
         // SQLite looks through these calls for a number and for an alias.
@@ -1160,6 +1323,51 @@ impl<'a> Resolver<'a, '_> {
             _ if constant => return None,
             _ => None,
         })
+    }
+}
+
+/// The output of a correlated aggregate: its text, and for each name in it the
+/// column of the block and the value without a row.
+#[derive(Debug)]
+struct Template {
+    text: String,
+    parts: Vec<(String, usize, Option<&'static str>)>,
+}
+
+impl Template {
+    fn value(&self, columns: &[Column]) -> Option<Value> {
+        let mut value = Vec::new();
+        let mut rest = self.text.as_str();
+        loop {
+            // The next name in the text.
+            let next = self
+                .parts
+                .iter()
+                .filter_map(|part| Some((rest.find(&part.0)?, part)))
+                .min_by_key(|found| found.0);
+            let Some((at, (name, column, empty))) = next else {
+                break;
+            };
+            value.push(Piece::Text(rest.get(..at)?.to_owned()));
+            let column = Piece::Column(*columns.get(*column)?);
+            match empty {
+                Some(empty) => value.extend([
+                    Piece::Text("coalesce(".to_owned()),
+                    column,
+                    Piece::Text(format!(", {empty})")),
+                ]),
+                None => value.push(column),
+            }
+            rest = rest.get(at.checked_add(name.len())?..)?;
+        }
+        value.push(Piece::Text(rest.to_owned()));
+        value.retain(|piece| !matches!(piece, Piece::Text(text) if text.is_empty()));
+        // The expression around takes the text as one operand.
+        if !matches!(value.as_slice(), [Piece::Column(_)]) {
+            value.insert(0, Piece::Text("(".to_owned()));
+            value.push(Piece::Text(")".to_owned()));
+        }
+        Some(value)
     }
 }
 
@@ -1199,11 +1407,11 @@ fn outputs(resolver: &mut Resolver<'_, '_>) -> Option<Vec<Output>> {
                     found = true;
                     columns.extend(
                         scope
-                            .spec
-                            .columns
+                            .fields
                             .iter()
+                            .take(scope.visible)
                             .enumerate()
-                            .map(|(index, spec)| (Column { source, index }, &spec.name)),
+                            .map(|(index, field)| (Column { source, index }, field.name.clone())),
                     );
                 }
                 if !found {
@@ -1211,7 +1419,7 @@ fn outputs(resolver: &mut Resolver<'_, '_>) -> Option<Vec<Output>> {
                 }
                 for (column, name) in columns {
                     resolver.scopes.require(column)?;
-                    push(name, Ok(column))?;
+                    push(&name, Ok(column))?;
                 }
             }
             Item::Term { expr, alias } => {
@@ -1220,7 +1428,7 @@ fn outputs(resolver: &mut Resolver<'_, '_>) -> Option<Vec<Output>> {
                     (Some(alias), _) => alias,
                     (None, Syntax::Column(name)) => {
                         let column = resolver.scopes.column(name)?;
-                        &resolver.scopes.spec(column)?.name
+                        &resolver.scopes.field(column)?.name
                     }
                     (None, _) => resolver.sql.get(node.outer.start..node.outer.end)?,
                 };
@@ -1240,6 +1448,10 @@ struct Order {
 
 #[derive(Debug)]
 struct Block<'a> {
+    /// The columns of the query around and of this one that must be equal.
+    correlated: Vec<(Column, Column)>,
+    /// The query takes the first row in its order for each key.
+    first: bool,
     scopes: Scopes<'a>,
     joins: Vec<JoinSpec>,
     /// The equalities of columns that hold in every row.
@@ -1263,6 +1475,190 @@ struct Block<'a> {
 }
 
 impl Block<'_> {
+    /// The columns that are different in each two rows of the joins.
+    fn keys(&self) -> Vec<Expr> {
+        self.scopes
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, scope)| !scope.subquery)
+            .flat_map(|(source, scope)| {
+                scope
+                    .key
+                    .iter()
+                    .map(move |&index| Expr::Column(Column { source, index }))
+            })
+            .collect()
+    }
+
+    /// Takes the output of a correlated aggregate apart: the block gives the
+    /// aggregates that it reads, and the query around computes the rest, also
+    /// for a key without a row.
+    fn template(&mut self) -> Option<Template> {
+        let &[output] = self.outputs.as_slice() else {
+            return None;
+        };
+        let (text, read) = match output {
+            Expr::Computed(at) => {
+                let computed = self.computed.get_mut(at)?;
+                if computed.place != Place::Grouped || !computed.text.marks.is_empty() {
+                    return None;
+                }
+                // No program of the block computes it: no join has this place.
+                computed.place = Place::On(0);
+                let read = computed
+                    .text
+                    .inputs
+                    .iter()
+                    .map(|(input, expr)| {
+                        (
+                            format!("{}.{}", quote(&input.alias), quote(&input.name)),
+                            *expr,
+                        )
+                    })
+                    .collect();
+                (computed.text.text.clone(), read)
+            }
+            expr => ("?".to_owned(), vec![("?".to_owned(), expr)]),
+        };
+        let mut outputs: Vec<Expr> = Vec::new();
+        let mut parts = Vec::new();
+        for (name, expr) in read {
+            // What a count and a total give for no rows.
+            let empty = match expr {
+                Expr::Rows => Some("0"),
+                Expr::Metric(at) => match self.aggregates.get(at)?.0 {
+                    Function::Count | Function::Distinct => Some("0"),
+                    Function::Total => Some("0.0"),
+                    _ => None,
+                },
+                _ => return None,
+            };
+            let at = outputs
+                .iter()
+                .position(|&old| old == expr)
+                .unwrap_or_else(|| {
+                    outputs.push(expr);
+                    outputs.len().saturating_sub(1)
+                });
+            parts.push((name, at, empty));
+        }
+        // An expression without an aggregate is none of the groups.
+        if outputs.is_empty() {
+            return None;
+        }
+        self.names = (0..outputs.len()).map(|at| format!("a{at}")).collect();
+        self.outputs = outputs;
+        Some(Template { text, parts })
+    }
+
+    /// The column that a query around this one reads for an expression.
+    fn field(&self, name: &str, expr: Expr) -> Option<Field> {
+        let column = |column| {
+            let field = self.scopes.field(column)?;
+            Some((field.kind, field.affinity))
+        };
+        let (kind, affinity) = match expr {
+            Expr::Column(at) => column(at)?,
+            Expr::Rows => (Some(INTEGER), Affinity::None),
+            Expr::Metric(at) => match *self.aggregates.get(at)? {
+                (Function::Count | Function::Distinct, _) => (Some(INTEGER), Affinity::None),
+                (Function::Sum, Expr::Column(at)) => (
+                    column(at)?.0.filter(|&kind| kind == INTEGER),
+                    Affinity::None,
+                ),
+                (Function::Extreme(_), Expr::Column(at)) => (column(at)?.0, Affinity::None),
+                _ => (None, Affinity::None),
+            },
+            Expr::Computed(at) => {
+                // A CAST has an affinity, which an input does not give.
+                let text = self
+                    .computed
+                    .get(at)?
+                    .text
+                    .text
+                    .trim_start_matches(['(', ' ']);
+                if text
+                    .get(..4)
+                    .is_some_and(|head| head.eq_ignore_ascii_case("cast"))
+                {
+                    return None;
+                }
+                (None, Affinity::None)
+            }
+        };
+        Some(Field {
+            name: name.to_owned(),
+            kind,
+            affinity,
+            approximate: self.approximate(expr, true),
+        })
+    }
+
+    /// Whether the value is from a sum of reals: of a nested query, or of this
+    /// block if `own`.
+    fn approximate(&self, expr: Expr, own: bool) -> bool {
+        let column = |expr| match expr {
+            Expr::Column(column) => self
+                .scopes
+                .field(column)
+                .is_some_and(|field| field.approximate),
+            _ => false,
+        };
+        match expr {
+            Expr::Metric(at) if own => matches!(
+                self.aggregates.get(at),
+                Some(&(Function::Sum | Function::Average | Function::Total, argument))
+                    if column(argument) || !matches!(argument, Expr::Column(at)
+                        if self.scopes.kind(at) != Some(Kind::Real))
+            ),
+            expr => column(expr),
+        }
+    }
+
+    /// Whether such a value goes anywhere but to the output. A query around a
+    /// nested one can not tell that its sums are not exact, so `own` ones count
+    /// too.
+    fn uses_approximate(&self, own: bool) -> bool {
+        fn atoms(condition: &Condition, used: &mut Vec<Expr>) {
+            match condition {
+                Predicate::Atom(atom) => used.push(atom.column),
+                Predicate::And(terms) | Predicate::Or(terms) => {
+                    for term in terms {
+                        atoms(term, used);
+                    }
+                }
+            }
+        }
+        let mut used = self.group.clone();
+        used.extend(self.aggregates.iter().map(|aggregate| aggregate.1));
+        used.extend(self.order.iter().map(|order| order.expr));
+        if self.distinct {
+            used.extend_from_slice(&self.outputs);
+        }
+        let texts = self.computed.iter().map(|computed| &computed.text);
+        for text in texts.chain(self.programs.values()) {
+            used.extend(text.inputs.iter().map(|input| input.1));
+        }
+        let mut columns: Vec<(Column, Column)> = [self.equal.as_slice(), &self.late].concat();
+        for join in &self.joins {
+            columns.extend(join.key);
+            columns.extend_from_slice(&join.equal);
+            for condition in join.terms.iter().chain(&join.inputs) {
+                atoms(condition, &mut used);
+            }
+        }
+        for condition in self.filters.iter().chain(&self.having) {
+            atoms(condition, &mut used);
+        }
+        used.extend(
+            columns
+                .into_iter()
+                .flat_map(|(a, b)| [Expr::Column(a), Expr::Column(b)]),
+        );
+        used.into_iter().any(|expr| self.approximate(expr, own))
+    }
+
     /// Whether the order decides the place of every row.
     fn total(&self) -> Option<bool> {
         let ordered = |expr| self.order.iter().any(|order| order.expr == expr);
@@ -1289,7 +1685,8 @@ impl Block<'_> {
                 .collect();
             decided(&self.scopes, &self.joins, &self.equal, &given)
                 .into_iter()
-                .all(|decided| decided)
+                .zip(&self.scopes.0)
+                .all(|(decided, scope)| decided || scope.subquery)
         })
     }
 }
@@ -1341,17 +1738,501 @@ fn marks(sql: &str, params: &[ParameterKind]) -> Option<BTreeMap<usize, usize>> 
     binder.complete().then_some(marks)
 }
 
-fn block<'a>(
+/// What all queries of a statement share.
+struct Statement<'a> {
     sql: &'a str,
-    query: &Query<'a>,
     params: &'a [ParameterKind],
     specs: &'a [SourceSpec],
+    marks: BTreeMap<usize, usize>,
+    numbered: bool,
+}
+
+/// The queries of the WITH lists around a query, the innermost last.
+type With<'a, 'q> = [&'q [syntax::Cte<'a>]];
+
+impl<'a> Statement<'a> {
+    /// The source that a table of FROM or JOIN names.
+    fn source<'q>(
+        &self,
+        table: &'q syntax::Table<'a>,
+        with: &With<'a, 'q>,
+        scopes: &mut Scopes<'a>,
+    ) -> Option<()> {
+        let (query, with, columns, name) = match &table.relation {
+            Relation::Query(query) => {
+                let alias = table.alias.unwrap_or("");
+                (query.as_ref(), with.to_vec(), &[][..], alias)
+            }
+            &Relation::Name(name) => {
+                let alias = table.alias.unwrap_or(name);
+                let Some((level, list, at)) = find_cte(with, name) else {
+                    return scopes.table(name, alias, self.specs);
+                };
+                let cte = list.get(at)?;
+                // A query reads the earlier queries of its list. SQLite
+                // refuses a cycle; a later one is left to it.
+                let mut visible = with.get(..level)?.to_vec();
+                visible.push(list.get(..at)?);
+                let later = list.get(at..)?;
+                if later.iter().any(|other| reads(&cte.query, other.name)) {
+                    return None;
+                }
+                (&cte.query, visible, cte.columns.as_slice(), alias)
+            }
+        };
+        scopes.push(self.nested(query, &with, columns, name)?)
+    }
+
+    fn nested<'q>(
+        &self,
+        query: &'q Query<'a>,
+        with: &With<'a, 'q>,
+        columns: &[&str],
+        name: &'a str,
+    ) -> Option<Scope<'a>> {
+        if query.bounds.is_some() {
+            return None;
+        }
+        let mut block = block(self, query, with, None)?;
+        // The ORDER BY of a query without LIMIT decides nothing.
+        block.order.clear();
+        if !columns.is_empty() {
+            if columns.len() != block.names.len() {
+                return None;
+            }
+            block.names = columns.iter().map(|&name| name.to_owned()).collect();
+        }
+        let identity: Vec<Expr> = if block.distinct {
+            block.outputs.clone()
+        } else if block.grouped {
+            block.group.iter().take(block.written).copied().collect()
+        } else {
+            block.keys()
+        };
+        self.finish(query, block, identity, name)
+    }
+
+    /// The source that the block of a nested query gives. `identity` is
+    /// different in each two of its rows.
+    fn finish(
+        &self,
+        query: &Query<'a>,
+        mut block: Block<'a>,
+        identity: Vec<Expr>,
+        name: &'a str,
+    ) -> Option<Scope<'a>> {
+        // A collation of the output would hold for the query around.
+        if query
+            .items
+            .iter()
+            .any(|item| matches!(*item, Item::Term { expr, .. } if collated(query, expr)))
+        {
+            return None;
+        }
+        let mut fields = Vec::new();
+        for (name, &expr) in block.names.iter().zip(&block.outputs) {
+            fields.push(block.field(name, expr)?);
+        }
+        let visible = fields.len();
+        let mut key = Vec::new();
+        for expr in identity {
+            let at = match block.outputs.iter().position(|&old| old == expr) {
+                Some(at) => at,
+                None => {
+                    block.outputs.push(expr);
+                    fields.push(block.field("", expr)?);
+                    block.names.push(String::new());
+                    fields.len().checked_sub(1)?
+                }
+            };
+            if !key.contains(&at) {
+                key.push(at);
+            }
+        }
+        // The values that a program or a sum gives can be of several classes,
+        // and a sum of them is not exact.
+        for computed in &mut block.computed {
+            computed.guard = Guard {
+                equal: true,
+                extreme: true,
+            };
+        }
+        if block.uses_approximate(true) {
+            return None;
+        }
+        let first = block.first;
+        // The first row needs the whole order, so it is no nested query to
+        // `build`.
+        let mut plan = build(block, self.numbered, !first)?;
+        if first {
+            let input = plan.nodes.len().checked_sub(1)?;
+            plan.push(Node::First {
+                input,
+                keys: key.clone(),
+            });
+        }
+        Some(Scope {
+            name,
+            required: (0..fields.len()).collect(),
+            fields,
+            visible,
+            key,
+            from: Err(Box::new(plan)),
+            subquery: false,
+        })
+    }
+
+    /// Reads a query in an expression, and the columns that it compares with
+    /// those around it. A correlated one has inner joins only.
+    fn correlated<'q>(
+        &self,
+        query: &'q Query<'a>,
+        with: &With<'a, 'q>,
+        outer: &mut Scopes<'a>,
+    ) -> Option<Correlated<'a>> {
+        if query.distinct || !query.group.is_empty() || query.having.is_some() {
+            return None;
+        }
+        let mut block = block(self, query, with, Some(outer))?;
+        block.window = None;
+        let correlated = std::mem::take(&mut block.correlated);
+        let mut inner: Vec<Expr> = Vec::new();
+        for &(_, column) in &correlated {
+            if !inner.contains(&Expr::Column(column)) {
+                inner.push(Expr::Column(column));
+            }
+        }
+        // The joins of its own queries in expressions do not count.
+        if !inner.is_empty()
+            && block
+                .joins
+                .iter()
+                .zip(block.scopes.0.iter().skip(1))
+                .any(|(join, scope)| join.kind != JoinKind::Inner && !scope.subquery)
+        {
+            return None;
+        }
+        Some((block, correlated, inner))
+    }
+
+    /// Adds the block of a query in an expression as a source, which a LEFT
+    /// JOIN after all joins reads. It has one row for each value of
+    /// `identity`, and `compared` are columns around it and of the block that
+    /// must be equal.
+    fn joined(
+        &self,
+        query: &Query<'a>,
+        block: Block<'a>,
+        identity: Vec<Expr>,
+        compared: &[(Column, Expr)],
+        outer: &mut Scopes<'a>,
+    ) -> Option<(JoinSpec, Vec<Column>)> {
+        // The place of each column among those of the source.
+        let mut places = block.outputs.clone();
+        for &expr in &identity {
+            if !places.contains(&expr) {
+                places.push(expr);
+            }
+        }
+        let outputs = block.outputs.len();
+        let mut scope = self.finish(query, block, identity, "")?;
+        // No name reads it.
+        scope.visible = 0;
+        scope.subquery = true;
+        let source = outer.0.len();
+        outer.0.push(scope);
+        let mut pairs = Vec::new();
+        for &(column, expr) in compared {
+            let index = places.iter().position(|&old| old == expr)?;
+            outer.require(column)?;
+            pairs.push((column, Column { source, index }));
+        }
+        let single = pairs.len() <= 1;
+        let mut pairs = pairs.into_iter();
+        let join = JoinSpec {
+            kind: JoinKind::Left,
+            key: pairs.next(),
+            equal: pairs.collect(),
+            terms: Vec::new(),
+            inputs: Vec::new(),
+            single,
+        };
+        let columns = (0..outputs).map(|index| Column { source, index }).collect();
+        Some((join, columns))
+    }
+
+    /// The source and the value of a scalar query or of `EXISTS`.
+    fn subquery<'q>(
+        &self,
+        query: &'q Query<'a>,
+        exists: bool,
+        with: &With<'a, 'q>,
+        outer: &mut Scopes<'a>,
+    ) -> Option<(JoinSpec, Value)> {
+        // Whether the query takes no more than its first rows: more than one
+        // makes no difference to EXISTS.
+        let limited = match query.bounds {
+            None => false,
+            Some(Bounds::Limit(Literal::Integer(limit))) if exists => {
+                (limit >= 1).then_some(false)?
+            }
+            Some(Bounds::Limit(Literal::Integer(1))) => true,
+            Some(_) => return None,
+        };
+        let (mut block, correlated, inner) = self.correlated(query, with, outer)?;
+        let mut compared: Vec<(Column, Expr)> = correlated
+            .iter()
+            .map(|&(outer, inner)| (outer, Expr::Column(inner)))
+            .collect();
+        // The aggregates whose values are read, if the query has a row for
+        // each key only.
+        let mut template = None;
+        if exists {
+            // With an aggregate, EXISTS is always true.
+            if block.grouped {
+                return None;
+            }
+            block.order.clear();
+            block.outputs = vec![Expr::Rows];
+            block.names = vec!["exists".to_owned()];
+            block
+                .computed
+                .retain(|computed| computed.place != Place::Joined);
+            block.grouped = true;
+        } else if block.outputs.len() != 1 {
+            return None;
+        } else if block.grouped {
+            if limited {
+                return None;
+            }
+            block.order.clear();
+            if !inner.is_empty() {
+                template = Some(block.template()?);
+            }
+        } else if limited && !block.order.is_empty() {
+            block.first = true;
+        } else {
+            // A value by the primary key of the only table.
+            let primary = block.scopes.0.len() == 1
+                && inner.iter().any(|&expr| {
+                    matches!(expr, Expr::Column(column)
+                        if block.scopes.0.first().is_some_and(|scope| scope.key == [column.index]))
+                });
+            if !primary || !matches!(block.outputs.first(), Some(Expr::Column(_))) {
+                return None;
+            }
+            block.order.clear();
+        }
+        if block.grouped {
+            block.written = inner.len();
+            block.group.clone_from(&inner);
+        }
+        let (join, columns) = self.joined(query, block, inner.clone(), &compared, outer)?;
+        compared.clear();
+        let text = |part: &str| Piece::Text(part.to_owned());
+        let value = if exists {
+            let test = if inner.is_empty() {
+                " > 0)"
+            } else {
+                " IS NOT NULL)"
+            };
+            vec![text("("), Piece::Column(*columns.first()?), text(test)]
+        } else if let Some(template) = template {
+            template.value(&columns)?
+        } else {
+            vec![Piece::Column(*columns.first()?)]
+        };
+        Some((join, value))
+    }
+
+    /// The sources and the value of `left IN (query)`. `only` says that only
+    /// whether a row matches counts.
+    fn membership<'q>(
+        &self,
+        query: &'q Query<'a>,
+        left: Column,
+        only: bool,
+        with: &With<'a, 'q>,
+        outer: &mut Scopes<'a>,
+    ) -> Option<(Vec<JoinSpec>, Value)> {
+        if query.bounds.is_some() {
+            return None;
+        }
+        let (mut block, correlated, inner) = self.correlated(query, with, outer)?;
+        let &[Expr::Column(right)] = block.outputs.as_slice() else {
+            return None;
+        };
+        // SQLite applies an affinity between a column and another value.
+        if block.grouped || block.scopes.kind(right)? != outer.kind(left)? {
+            return None;
+        }
+        let right = Expr::Column(right);
+        let mut keys = inner.clone();
+        if !keys.contains(&right) {
+            keys.push(right);
+        }
+        let mut compared: Vec<(Column, Expr)> = correlated
+            .iter()
+            .map(|&(outer, inner)| (outer, Expr::Column(inner)))
+            .collect();
+        block.order.clear();
+        block.grouped = true;
+        block.group.clone_from(&keys);
+        block.written = keys.len();
+        block.outputs = vec![Expr::Rows];
+        block.names = vec!["found".to_owned()];
+        compared.push((left, right));
+        let (join, columns) = self.joined(query, block, keys, &compared, outer)?;
+        compared.pop();
+        let mut joins = vec![join];
+        let text = |part: &str| Piece::Text(part.to_owned());
+        let found = Piece::Column(*columns.first()?);
+        if only {
+            return Some((joins, vec![text("("), found, text(" IS NOT NULL)")]));
+        }
+        // For each key: 0 for no rows, 2 for a NULL among them, else 1. The
+        // value changes less often than the numbers, so fewer rows change.
+        let (mut block, _, _) = self.correlated(query, with, outer)?;
+        let count = (Function::Count, right);
+        block.aggregates = vec![count];
+        let input = |name: &str, expr| {
+            let input = Input {
+                alias: ALIAS.to_owned(),
+                name: name.to_owned(),
+                affinity: Affinity::None,
+            };
+            (input, expr)
+        };
+        let rows = format!("{}.\"v2\"", quote(ALIAS));
+        let values = format!("{}.\"v1\"", quote(ALIAS));
+        block.computed.push(Computed {
+            place: Place::Grouped,
+            text: Text {
+                text: format!(
+                    "CASE WHEN {rows} = 0 THEN 0 WHEN {values} < {rows} THEN 2 ELSE 1 END"
+                ),
+                marks: Vec::new(),
+                inputs: vec![input("v2", Expr::Rows), input("v1", Expr::Metric(0))],
+            },
+            guard: Guard::default(),
+        });
+        block.outputs = vec![Expr::Computed(block.computed.len().checked_sub(1)?)];
+        block.names = vec!["state".to_owned()];
+        block.order.clear();
+        block.grouped = true;
+        block.group.clone_from(&inner);
+        block.written = inner.len();
+        let (join, columns) = self.joined(query, block, inner, &compared, outer)?;
+        joins.push(join);
+        let state = Piece::Column(*columns.first()?);
+        let value = vec![
+            text("(CASE WHEN "),
+            found,
+            text(" IS NOT NULL THEN 1 WHEN coalesce("),
+            state.clone(),
+            text(", 0) = 0 THEN 0 WHEN "),
+            Piece::Column(left),
+            text(" IS NULL OR "),
+            state,
+            text(" = 2 THEN NULL ELSE 0 END)"),
+        ];
+        Some((joins, value))
+    }
+}
+
+/// The block of a query in an expression, the columns around it and of it that
+/// must be equal, and its own of those.
+type Correlated<'a> = (Block<'a>, Vec<(Column, Column)>, Vec<Expr>);
+
+/// The list of the CTE that a name means, its level and place in it.
+fn find_cte<'a, 'q>(
+    with: &With<'a, 'q>,
+    name: &str,
+) -> Option<(usize, &'q [syntax::Cte<'a>], usize)> {
+    with.iter().enumerate().rev().find_map(|(level, list)| {
+        let at = list
+            .iter()
+            .position(|cte| cte.name.eq_ignore_ascii_case(name))?;
+        Some((level, *list, at))
+    })
+}
+
+/// How many blocks a statement can have.
+const MAX_BLOCKS: usize = 64;
+
+/// Whether the blocks of a query, with each CTE in the place of its name, are
+/// few and not deeply nested: the stack of the storage thread and its memory
+/// bear only so much. It stops at the first block over a limit.
+fn bounded<'a, 'q>(
+    query: &'q Query<'a>,
+    with: &With<'a, 'q>,
+    level: usize,
+    blocks: &mut usize,
+) -> Option<()> {
+    *blocks = blocks.checked_add(1)?;
+    if level > syntax::MAX_QUERIES || *blocks > MAX_BLOCKS {
+        return None;
+    }
+    let below = level.checked_add(1)?;
+    let mut with = with.to_vec();
+    if !query.with.is_empty() {
+        with.push(&query.with);
+    }
+    for table in std::iter::once(&query.from).chain(query.joins.iter().map(|join| &join.table)) {
+        match &table.relation {
+            Relation::Query(query) => bounded(query, &with, below, blocks)?,
+            Relation::Name(name) => {
+                if let Some((level, list, at)) = find_cte(&with, name) {
+                    let mut visible = with.get(..level)?.to_vec();
+                    visible.push(list.get(..at)?);
+                    bounded(&list.get(at)?.query, &visible, below, blocks)?;
+                }
+            }
+        }
+    }
+    for node in &query.nodes {
+        // `IN` can read its query twice.
+        let (at, times) = match node.kind {
+            Syntax::Subquery(at) | Syntax::Exists(at) => (at, 1),
+            Syntax::InQuery { at, .. } => (at, 2),
+            _ => continue,
+        };
+        for _ in 0..times {
+            bounded(query.subqueries.get(at)?, &with, below, blocks)?;
+        }
+    }
+    Some(())
+}
+
+/// Whether a query names this table, in any of its parts.
+fn reads(query: &Query<'_>, name: &str) -> bool {
+    std::iter::once(&query.from)
+        .chain(query.joins.iter().map(|join| &join.table))
+        .any(|table| match &table.relation {
+            Relation::Name(other) => other.eq_ignore_ascii_case(name),
+            Relation::Query(query) => reads(query, name),
+        })
+        || query.with.iter().any(|cte| reads(&cte.query, name))
+        || query.subqueries.iter().any(|query| reads(query, name))
+}
+
+fn block<'a, 'q>(
+    statement: &Statement<'a>,
+    query: &'q Query<'a>,
+    with: &With<'a, 'q>,
+    outer: Option<&mut Scopes<'a>>,
 ) -> Option<Block<'a>> {
+    let mut with = with.to_vec();
+    if !query.with.is_empty() {
+        with.push(&query.with);
+    }
+    let sql = statement.sql;
+    let params = statement.params;
     let mut scopes = Scopes(Vec::new());
-    scopes.add(query.from, specs)?;
+    statement.source(&query.from, &with, &mut scopes)?;
     let mut joins = Vec::new();
     for join in &query.joins {
-        scopes.add(join.table, specs)?;
+        statement.source(&join.table, &with, &mut scopes)?;
         joins.push(JoinSpec {
             kind: join.kind,
             key: None,
@@ -1360,6 +2241,64 @@ fn block<'a>(
             inputs: Vec::new(),
             single: false,
         });
+    }
+    // `x IN` as a whole term of WHERE drops the rows alike for 0 and NULL.
+    let mut terms = Vec::new();
+    if let Some(filter) = query.filter {
+        conjuncts(query, filter, &mut terms)?;
+    }
+    let mut values = BTreeMap::new();
+    for (id, node) in query.nodes.iter().enumerate() {
+        let value = match node.kind {
+            Syntax::Subquery(at) | Syntax::Exists(at) => {
+                let exists = matches!(node.kind, Syntax::Exists(_));
+                let nested = query.subqueries.get(at)?;
+                let (join, value) = statement.subquery(nested, exists, &with, &mut scopes)?;
+                joins.push(join);
+                value
+            }
+            Syntax::InQuery { negated, at } => {
+                let nested = query.subqueries.get(at)?;
+                let &[left] = node.args.as_slice() else {
+                    return None;
+                };
+                let Syntax::Column(name) = query.nodes.get(left)?.kind else {
+                    return None;
+                };
+                let left = scopes.column(name)?;
+                let only = !negated && terms.contains(&id);
+                let (added, value) =
+                    statement.membership(nested, left, only, &with, &mut scopes)?;
+                joins.extend(added);
+                if negated {
+                    let text = |part: &str| Piece::Text(part.to_owned());
+                    std::iter::once(text("(NOT "))
+                        .chain(value)
+                        .chain([text(")")])
+                        .collect()
+                } else {
+                    value
+                }
+            }
+            _ => continue,
+        };
+        values.insert(id, value);
+    }
+    // No join and no group reads a query.
+    let asks = |node: &syntax::Node<'_>| {
+        matches!(
+            node.kind,
+            Syntax::Subquery(_) | Syntax::Exists(_) | Syntax::InQuery { .. }
+        )
+    };
+    if query
+        .joins
+        .iter()
+        .filter_map(|join| join.on)
+        .chain(query.group.iter().copied())
+        .any(|root| any(query, root, &asks))
+    {
+        return None;
     }
     let aliases: Vec<(&str, Id)> = query
         .items
@@ -1379,6 +2318,9 @@ fn block<'a>(
                 .any(|alias| alias.0.eq_ignore_ascii_case(name))
     });
     let mut resolver = Resolver {
+        outer,
+        correlated: Vec::new(),
+        values,
         sql,
         query,
         decided: vec![false; scopes.0.len()],
@@ -1388,7 +2330,7 @@ fn block<'a>(
         equal: Vec::new(),
         late: Vec::new(),
         aliases,
-        marks: marks(sql, params)?,
+        marks: &statement.marks,
         params,
         shadowed,
         group: Vec::new(),
@@ -1446,7 +2388,7 @@ fn block<'a>(
         }
     }
     let having = resolver.having(query.having, grouped)?;
-    let window = window(query, &resolver.marks, params)?;
+    let window = window(query, resolver.marks, params)?;
     let mut order = Vec::new();
     for term in &query.order {
         let (bare, collations) = uncollated(query, term.expr)?;
@@ -1476,7 +2418,7 @@ fn block<'a>(
             let Expr::Column(column) = expr else {
                 return None;
             };
-            if resolver.scopes.spec(column)?.kind != Kind::Text
+            if resolver.scopes.kind(column)? != Kind::Text
                 || !collations
                     .iter()
                     .all(|name| name.eq_ignore_ascii_case("nocase"))
@@ -1507,6 +2449,8 @@ fn block<'a>(
         return None;
     }
     Some(Block {
+        correlated: resolver.correlated,
+        first: false,
         scopes: resolver.scopes,
         joins: resolver.joins,
         equal: resolver.equal,
@@ -1670,22 +2614,17 @@ fn compute(plan: &mut Plan, input: usize, program: Option<Program>) -> usize {
     })
 }
 
-fn build(mut block: Block<'_>, numbered: bool) -> Option<Plan> {
-    // What gives each row one place, after the order of the statement.
-    let mut hidden: Vec<Expr> = if block.total()? {
+fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
+    // What gives each row one place, after the order of the statement. The
+    // rows of a nested query have no order.
+    let mut hidden: Vec<Expr> = if nested || block.total()? {
         Vec::new()
     } else if block.distinct {
         block.outputs.clone()
     } else if block.grouped {
         block.group.iter().take(block.written).copied().collect()
     } else {
-        let keys = block.scopes.0.iter().enumerate().map(|(source, scope)| {
-            Expr::Column(Column {
-                source,
-                index: scope.spec.primary_key,
-            })
-        });
-        keys.collect()
+        block.keys()
     };
     hidden.retain(|expr| !block.order.iter().any(|order| order.expr == *expr));
     for scope in &mut block.scopes.0 {
@@ -1718,16 +2657,32 @@ fn build(mut block: Block<'_>, numbered: bool) -> Option<Plan> {
         cells,
         ranks,
     };
+    let loose: Vec<Column> = block
+        .order
+        .iter()
+        .map(|order| order.expr)
+        .chain(hidden.iter().copied())
+        .filter_map(|expr| match expr {
+            Expr::Column(column) if block.scopes.kind(column).is_none() => Some(column),
+            _ => None,
+        })
+        .collect();
+    let sources_of = std::mem::take(&mut block.scopes.0)
+        .into_iter()
+        .map(|scope| match scope.from {
+            Ok(schema) => PlanSource::Table(Source {
+                schema,
+                required: scope.required,
+            }),
+            Err(plan) => PlanSource::Query(Box::new(Nested {
+                kinds: scope.fields.iter().map(|field| field.kind).collect(),
+                approximate: scope.fields.iter().map(|field| field.approximate).collect(),
+                plan: *plan,
+            })),
+        })
+        .collect();
     let mut plan = Plan {
-        sources: block
-            .scopes
-            .0
-            .iter()
-            .map(|scope| Source {
-                schema: scope.schema,
-                required: scope.required.clone(),
-            })
-            .collect(),
+        sources: sources_of,
         nodes: Vec::new(),
         programs: Vec::new(),
         sink: Sink {
@@ -1889,7 +2844,8 @@ fn build(mut block: Block<'_>, numbered: bool) -> Option<Plan> {
                 Expr::Computed(_)
             ))
         ),
-        Expr::Column(_) | Expr::Rows => false,
+        Expr::Column(column) => loose.contains(&column),
+        Expr::Rows => false,
     };
     let directions = block
         .order
@@ -1925,10 +2881,22 @@ fn build(mut block: Block<'_>, numbered: bool) -> Option<Plan> {
 
 pub(super) fn resolve(sql: &str, params: &[ParameterKind], specs: &[SourceSpec]) -> Option<Plan> {
     let query = syntax::parse(sql)?;
+    bounded(&query, &[], 1, &mut 0)?;
     let numbered = syntax::lex(sql)?
         .iter()
         .any(|(token, _)| matches!(token, Token::Marker(Some(_))));
-    build(block(sql, &query, params, specs)?, numbered)
+    let statement = Statement {
+        sql,
+        params,
+        specs,
+        marks: marks(sql, params)?,
+        numbered,
+    };
+    let block = block(&statement, &query, &[], None)?;
+    if block.uses_approximate(false) {
+        return None;
+    }
+    build(block, numbered, false)
 }
 
 #[cfg(test)]

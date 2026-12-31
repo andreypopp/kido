@@ -195,7 +195,9 @@ The compiler accepts a subset of SQL:
 - Use ASCII identifiers and double quotes around a dotted table name. A
   query can include `--` line comments, `/* ... */` block comments and a
   trailing semicolon. An alias can come with or without `AS`.
-- Use a single `SELECT`. Tables come together with a comma, `JOIN`,
+- Use a single `SELECT`. Its sources can be tables, queries in
+  parentheses and the members of a `WITH` list. Expressions can hold
+  queries. See [Nested queries](#nested-queries). The sources come together with a comma, `JOIN`,
   `INNER JOIN`, `CROSS JOIN`, or `LEFT`, `RIGHT` or `FULL JOIN`, also
   with `OUTER`. `ON` can be any expression or absent. Give the inputs
   different names. A self-join needs aliases. See [Joins](#joins).
@@ -303,6 +305,72 @@ in `ON`, and an outer join whose `ON` reads a later table, use SQLite too.
 A seed reads the joined sources of each `LEFT JOIN` first. Padded rows
 that no snapshot has then do not reach the expressions.
 
+## Nested queries
+
+A nested query is a source of the query around it. It has its own scans,
+joins, filters and aggregate, and gives its changed rows to the join
+chain around it. No operator of the engine knows about subqueries.
+
+| Form | How it joins |
+| --- | --- |
+| Query in `FROM` or `JOIN`, member of `WITH` | At its place, as a table. A member that is used twice becomes two sources. |
+| Query in an expression | After all joins, with a `LEFT JOIN` that finds at most one row |
+
+A query in an expression can be in the output, `WHERE`, `HAVING` and
+`ORDER BY`. It can read the query directly around it only by equalities
+between an inner and an outer column of one kind, as `AND` terms of its
+`WHERE`. The inner columns become the group keys of the nested query and
+the keys of the join. One changed child then changes only the rows of its
+parent. A nested query without such a term gives one value, and its change
+touches all rows around it.
+
+| Expression | What the nested query keeps for each key |
+| --- | --- |
+| `(SELECT count(*) ...)` and other aggregates, also in expressions | The aggregates. The query around computes the expression, so that a parent without children has a count of 0 and a total of 0.0. |
+| `EXISTS`, `NOT EXISTS` | A count. A `LIMIT` of 1 or more has no effect. |
+| `x IN (SELECT y ...)`, `NOT IN` | A group for each `y`, and a count of the rows and of the values that are not `NULL`. With these the result can be `NULL` as in SQL. |
+| `(SELECT col ... WHERE id = outer.col)`, `id` is the primary key | The row |
+| `(SELECT col ... ORDER BY ... LIMIT 1)` | All rows in order. Ties go by the primary key. |
+
+The compiler follows the names of SQLite: a column of the nested query
+comes first, then its output alias, then a column around it. The names of
+a `WITH` list hide tables in all its members.
+
+A column of a nested query keeps its kind if it is a plain column, a
+count or a sum of integers. Other columns have no known kind. They cannot
+be the key of a join, and SQLite computes each expression with them. A
+sum, an average or a total of reals can go only to the output, where it
+has the same tolerance as in a query without nesting.
+
+These forms use SQLite:
+
+- a query in `ON`, `LIMIT` in a query in `FROM`, `RECURSIVE`, and a member
+  that reads itself or a later one
+- a condition with the query around that is not such an equality, or that
+  skips a level
+- `GROUP BY` or `HAVING` in a query in an expression, and an aggregate
+  whose argument reads the query around, because SQLite can give this
+  aggregate to that query
+- `IN` between other values than plain columns of one kind, or over a
+  query with an aggregate, `DISTINCT` or `LIMIT`, and
+  `x IN ((SELECT ...))`, which SQLite reads as a list with one value
+- in a query in an expression, `OFFSET`, a `LIMIT` other than 1, and no
+  `LIMIT` if several rows are possible
+- a correlated aggregate inside an expression with a parameter
+- `CAST` or `COLLATE` in an output column of a nested query, and other
+  uses of a sum of reals than the output, such as `round(avg(price))` for
+  each parent
+- an aggregate without `GROUP BY` beside a column of a source that is a
+  query, because it gives one row even if there are no rows
+- in a query with groups, a column of a nested query that no group key
+  decides. Its own key does not decide it if a join can pad the query
+- a string literal with the text `koapp_ivm`, the name that the compiler
+  uses in its programs
+- more than 12 levels or 64 nested queries, with each member of `WITH`
+  counted at each place that reads it
+
+A seed reads the tables of the deepest queries first.
+
 ## Expressions
 
 The compiler collects the expressions of a query into at most one
@@ -328,7 +396,8 @@ an error and is no reason to use SQLite.
 
 These forms use SQLite:
 
-- subqueries, window functions, compound queries and table functions
+- window functions, compound queries and table functions, and the
+  nested queries that [Nested queries](#nested-queries) lists
 - the other aggregates, and `DISTINCT` in an aggregate other than `COUNT`
 - functions that read the clock or the time zone or give random values.
   The rows show the values of the last refresh, which only a change of a
@@ -375,8 +444,9 @@ If one commit changes both sides of a join, a step also computes the
 expressions for pairs of a new row and an old row, and then removes these
 pairs. No snapshot has them, but their values can discard the plan too.
 
-If an expression is an error for a row that a term of the engine already
-dropped, SQLite can report the error while the plan still gives rows.
+If an expression is an error for a row that a term of the engine or a
+join already dropped, SQLite can report the error while the plan still
+gives rows.
 
 SQLite 3.53.2 can show the integer `2` for a `REAL` group key of `2.0` if
 the query also has `IN` on that key and an `ORDER BY` that sorts the
@@ -402,6 +472,9 @@ ascending order:
 | Projection | The primary keys of all inputs |
 | Grouping | The group keys as written, not the columns that they decide |
 | `DISTINCT` | The selected columns |
+| Source that is a query | The hidden terms of that query, at each level |
+
+A query in an expression adds no hidden term.
 
 Each row thus has one place, which does not depend on the order of the
 seed. The hidden terms are part of the identity of a row, but not of the

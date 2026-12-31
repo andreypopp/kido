@@ -1023,11 +1023,14 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
     use crate::ivm_plan::logical::{Metric, Plan, Sink};
     use crate::ivm_plan::{JoinKind, Predicate};
 
+    use crate::ivm_plan::logical::Relation;
     let plan = |nodes: Vec<Node>| Plan {
         sources: (0..4)
-            .map(|_| Source {
-                schema: 0,
-                required: vec![0, 1],
+            .map(|_| {
+                Relation::Table(Source {
+                    schema: 0,
+                    required: vec![0, 1],
+                })
             })
             .collect(),
         nodes,

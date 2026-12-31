@@ -1,4 +1,5 @@
 use super::*;
+use crate::ivm_plan::ColumnSpec;
 use crate::ivm_plan::{Comparison, Test};
 
 fn specs() -> [SourceSpec; 3] {
@@ -93,7 +94,11 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
         .iter()
         .map(|node| match node {
             &Node::Scan { source } => {
-                let source = plan.sources.get(source).unwrap();
+                let Some(crate::ivm_plan::logical::Relation::Table(source)) =
+                    plan.sources.get(source)
+                else {
+                    panic!("no table: {source}")
+                };
                 format!("scan t{} {:?}", source.schema, source.required)
             }
             Node::Filter {
@@ -135,6 +140,7 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
             } => format!("aggregate n{input} {keys:?} {metrics:?}"),
             Node::Map { input, columns } => format!("map n{input} {columns:?}"),
             Node::Distinct { input } => format!("distinct n{input}"),
+            Node::First { input, keys } => format!("first n{input} {keys:?}"),
             Node::Compute { input, program } => {
                 let program = plan.programs.get(*program).unwrap();
                 format!(

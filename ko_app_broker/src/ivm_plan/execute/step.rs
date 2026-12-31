@@ -4,7 +4,7 @@ use std::time::Instant;
 use super::sort::{Rows, SortKey, charge_groups, sum_value};
 use super::{
     Aggregation, Aggregator, CACHE_ROW_BYTES, Change, Clock, Column, Consumer, Delta, Edits,
-    Failure, Field, Filters, Form, INDEX_KEY_BYTES, INDEX_ROW_BYTES, INPUT_DELTA_BYTES,
+    Failure, Field, Filters, Form, INDEX_KEY_BYTES, INDEX_ROW_BYTES, INPUT_DELTA_BYTES, Input,
     JOIN_STAGE_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, SINK_ROW_BYTES, Seen,
     Sorted, Stream, Value, allocate_key, chain, charge, spend, text_len,
 };
@@ -45,7 +45,7 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
-    fn spend(&mut self, cost: usize) -> Result<(), ivm::Error> {
+    pub(super) fn spend(&mut self, cost: usize) -> Result<(), ivm::Error> {
         self.clock.tick()?;
         spend(&mut self.scratch, cost)
     }
@@ -448,6 +448,51 @@ impl Projection {
     }
 }
 
+/// The delta of a nested plan as the rows of a source, with its filters and
+/// its program. A join keeps them, so it pays for their memory.
+fn source_rows(
+    spec: &mut Input,
+    form: Form,
+    delta: &Batch<Sorted>,
+    ledger: &mut Ledger,
+) -> Result<Batch<Row>, ivm::Error> {
+    let mut rows = BatchBuilder::new(BatchMode::Tree, INPUT_DELTA_BYTES)?;
+    for ((_, row), weight) in delta.iter() {
+        ledger.spend(spec.filter_cost.saturating_add(INPUT_DELTA_BYTES))?;
+        if !spec.filters.iter().all(|atom| {
+            row.get(atom.column)
+                .is_some_and(|value| atom.test.accepts(value))
+        }) {
+            continue;
+        }
+        let row = match &mut spec.program {
+            Some(program) => {
+                let args = program
+                    .args
+                    .iter()
+                    .map(|&at| row.get(at).ok_or(ivm::Error::InvalidValue))
+                    .collect::<Result<Vec<_>, _>>()?;
+                match ledger.compute(program.program, &mut program.seen, &args)? {
+                    Some(cells) => row.iter().cloned().chain(cells).collect(),
+                    None => continue,
+                }
+            }
+            None => row.clone(),
+        };
+        if matches!(form, Form::Chain) {
+            let fixed = INDEX_KEY_BYTES
+                .checked_add(INDEX_ROW_BYTES)
+                .ok_or(ivm::Error::Overflow)?;
+            ledger
+                .retained
+                .record(weight, charge(row.iter(), fixed, 1)?)?;
+            chain::charge_input(&mut ledger.scratch, &row)?;
+        }
+        rows.add(row, weight)?;
+    }
+    rows.finish()
+}
+
 /// The finished deltas of the two sides of a join.
 fn keyed(left: &mut Stream, right: &mut Stream) -> Result<[Batch<(Value, Row)>; 2], ivm::Error> {
     let (Stream::CollectKeyed(left), Stream::CollectKeyed(right)) =
@@ -798,37 +843,44 @@ impl Live {
         for (at, node) in self.plan.nodes.iter_mut().enumerate().skip(sources) {
             let (before, rest) = self.streams.split_at_mut(at);
             let output = rest.first_mut().ok_or(ivm::Error::InvalidValue)?;
-            let input = before
-                .get_mut(node.input..)
-                .ok_or(ivm::Error::InvalidValue)?;
-            let reads = match node.operator {
-                Operator::PairJoin { .. } | Operator::ChainJoin { .. } => sources,
-                _ => 1,
-            };
-            let input = input.get_mut(..reads).ok_or(ivm::Error::InvalidValue)?;
-            if !seed && input.iter().all(Stream::is_empty) {
+            let empty = |&from: &usize| before.get(from).is_some_and(Stream::is_empty);
+            if !seed && node.inputs.iter().all(empty) {
                 // A global aggregate charges its one group in every step.
                 if matches!(&node.operator, Operator::Aggregate(aggregation) if aggregation.global())
                 {
                     ledger.spend(sink_cost)?;
                 }
-                input.fill_with(Stream::default);
                 continue;
             }
+            let mut inputs = node.inputs.iter();
+            let mut take = || {
+                inputs
+                    .next()
+                    .and_then(|&from| before.get_mut(from))
+                    .map(std::mem::take)
+            };
             *output = match &mut node.operator {
                 Operator::Scan { .. } => return Err(ivm::Error::InvalidValue),
-                Operator::ChainJoin { stages } => {
-                    let rows = input
-                        .iter_mut()
-                        .map(|stream| match std::mem::take(stream) {
+                Operator::Source { input: spec, form } => {
+                    let delta = match take() {
+                        Some(Stream::Sorted(delta)) => delta,
+                        Some(Stream::Empty) => Batch::new(),
+                        _ => return Err(ivm::Error::InvalidValue),
+                    };
+                    Stream::Rows(source_rows(spec, *form, &delta, ledger)?)
+                }
+                Operator::ChainJoin { stages, width } => {
+                    let rows = std::iter::from_fn(&mut take)
+                        .map(|stream| match stream {
                             Stream::Rows(rows) => Ok(rows),
+                            Stream::Empty => Ok(Batch::new()),
                             _ => Err(ivm::Error::InvalidValue),
                         })
                         .collect::<Result<Vec<_>, _>>()?;
-                    Stream::Tuples(chain::step(stages, rows, ledger, self.plan.width)?)
+                    Stream::Tuples(chain::step(stages, rows, ledger, *width)?)
                 }
                 Operator::Aggregate(aggregation) => {
-                    let input = input.first_mut().map(std::mem::take).unwrap_or_default();
+                    let input = take().unwrap_or_default();
                     // Not by the entries: an aggregate turns many tuples into
                     // few, which a tree does without a list of all of them.
                     Stream::Sorted(aggregation.step(&input, ledger, sink_cost, mode)?)
@@ -838,13 +890,13 @@ impl Live {
                     right,
                     consumer,
                 } => {
-                    let [left_input, right_input] = input else {
+                    let (Some(mut left_input), Some(mut right_input)) = (take(), take()) else {
                         return Err(ivm::Error::InvalidValue);
                     };
                     let joined = Joined {
                         left,
                         right,
-                        deltas: keyed(left_input, right_input)?,
+                        deltas: keyed(&mut left_input, &mut right_input)?,
                         rows: join_deltas,
                     };
                     Stream::Sorted(match consumer {
@@ -860,12 +912,18 @@ impl Live {
                     })
                 }
                 Operator::Project(projection) => {
-                    let input = input.first_mut().map(std::mem::take).unwrap_or_default();
+                    let input = take().unwrap_or_default();
                     let mode = node_mode(mode, input.tuples());
                     Stream::Sorted(projection.step(&input, ledger, sink_cost, mode)?)
                 }
+                Operator::First { state } => {
+                    let Some(Stream::Sorted(delta)) = take() else {
+                        return Err(ivm::Error::InvalidValue);
+                    };
+                    Stream::Sorted(state.step(&delta, ledger)?)
+                }
                 Operator::Distinct { state } => {
-                    let Some(Stream::Sorted(delta)) = input.first_mut().map(std::mem::take) else {
+                    let Some(Stream::Sorted(delta)) = take() else {
                         return Err(ivm::Error::InvalidValue);
                     };
                     let delta = state.step(&delta)?;

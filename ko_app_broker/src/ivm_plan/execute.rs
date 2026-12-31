@@ -16,6 +16,7 @@ use crate::ivm::{self, Batch, BatchBuilder, Distinct, Error, Group, JoinIndex, N
 mod candidates;
 mod chain;
 mod compile;
+mod first;
 mod multi_group;
 mod prefix;
 mod sort;
@@ -534,8 +535,15 @@ enum Operator {
         input: Input,
         form: Form,
     },
+    /// The rows that a nested plan gives, as those of a source.
+    Source {
+        input: Input,
+        form: Form,
+    },
     ChainJoin {
         stages: Vec<chain::Stage>,
+        /// The values of a row after the last stage.
+        width: usize,
     },
     Aggregate(Box<Aggregation>),
     /// The inner join of two inputs with its aggregate or projection. The join
@@ -549,6 +557,9 @@ enum Operator {
     Distinct {
         state: Distinct<Sorted>,
     },
+    First {
+        state: first::First,
+    },
 }
 
 /// What reads the pairs of a pair join.
@@ -560,15 +571,16 @@ enum Consumer {
 
 #[derive(Debug)]
 struct Node {
-    /// The position of the first node that feeds this one. A join reads the
-    /// scans from the start of the list.
-    input: usize,
+    /// The nodes that feed this one. A scan has none.
+    inputs: Vec<usize>,
     operator: Operator,
 }
 
 #[derive(Debug)]
 pub struct Executable {
     sources: Vec<Source>,
+    /// How deep in nested queries each source is.
+    depths: Vec<usize>,
     columns: Vec<String>,
     approximate: Vec<bool>,
     /// Whether a sum of real numbers is in the output, the order or HAVING.
@@ -588,8 +600,6 @@ pub struct Executable {
     base: usize,
     /// The charge for one row that enters the sink.
     sink_cost: usize,
-    /// The number of values that the last node before the sink handles.
-    width: usize,
     programs: Vec<Program>,
     /// Runs the programs.
     scalars: Option<Box<dyn Scalars>>,

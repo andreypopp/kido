@@ -4,6 +4,7 @@
 
 use super::start::{Fixture, Opened, Progress};
 use super::*;
+use crate::storage::tests::js;
 
 const ITEM: &[u8] = br#"{"name":"item","schema":{"type":"object","additionalProperties":false,
     "properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"},
@@ -11,17 +12,25 @@ const ITEM: &[u8] = br#"{"name":"item","schema":{"type":"object","additionalProp
     "parent":{"type":"string"}},"required":["id","done"]}}"#;
 
 /// `customer`, `item` and `orders` stand for the tables.
-fn sql(text: &str) -> String {
-    format!("{text} ")
-        .replace(" customer ", " \"sales.customer\" ")
-        .replace(" customer,", " \"sales.customer\",")
-        .replace(" item ", " \"sales.item\" ")
-        .replace(" item,", " \"sales.item\",")
-        .replace(" orders ", " \"sales.order\" ")
-        .replace(" orders,", " \"sales.order\",")
+pub(super) fn sql(text: &str) -> String {
+    let text = format!("{} ", text.replace('\n', " "));
+    [
+        ("customer", "customer"),
+        ("item", "item"),
+        ("orders", "order"),
+    ]
+    .iter()
+    .fold(text, |text, (word, table)| {
+        [" ", ",", ")"].iter().fold(text, |text, end| {
+            text.replace(
+                &format!(" {word}{end}"),
+                &format!(" \"sales.{table}\"{end}"),
+            )
+        })
+    })
 }
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let mut f = Fixture::planned();
     let service = &f.service;
     f.db.store
@@ -30,7 +39,7 @@ fn fixture() -> Fixture {
     f
 }
 
-fn commit(f: &mut Fixture, statements: &[String]) {
+pub(super) fn commit(f: &mut Fixture, statements: &[String]) {
     let statements: Vec<_> = statements
         .iter()
         .map(|text| statement(&sql(text), vec![]))
@@ -41,18 +50,18 @@ fn commit(f: &mut Fixture, statements: &[String]) {
     f.registry.commit(changes);
 }
 
-fn id(table: &str, n: u32) -> String {
+pub(super) fn id(table: &str, n: u32) -> String {
     format!("'{table}_{n:020}'")
 }
 
-fn customer(n: u32, name: &str) -> String {
+pub(super) fn customer(n: u32, name: &str) -> String {
     format!(
         "INSERT INTO customer (id,name,region) VALUES ({},'{name}','r')",
         id("customer", n)
     )
 }
 
-fn item(n: u32, parent: Option<u32>, done: u8, qty: &str, price: &str) -> String {
+pub(super) fn item(n: u32, parent: Option<u32>, done: u8, qty: &str, price: &str) -> String {
     let parent = parent.map_or("NULL".to_owned(), |parent| id("customer", parent));
     format!(
         "INSERT INTO item (id,parent,done,qty,price) VALUES ({},{parent},{done},{qty},{price})",
@@ -60,7 +69,7 @@ fn item(n: u32, parent: Option<u32>, done: u8, qty: &str, price: &str) -> String
     )
 }
 
-fn order(n: u32, customer: u32, cents: i64) -> String {
+pub(super) fn order(n: u32, customer: u32, cents: i64) -> String {
     format!(
         "INSERT INTO orders (id,customerId,amountCents,status) VALUES ({},{},{cents},'s')",
         id("order", n),
@@ -68,19 +77,19 @@ fn order(n: u32, customer: u32, cents: i64) -> String {
     )
 }
 
-fn update(table: &str, set: &str, n: u32) -> String {
+pub(super) fn update(table: &str, set: &str, n: u32) -> String {
     let name = if table == "order" { "orders" } else { table };
     format!("UPDATE {name} SET {set} WHERE id = {}", id(table, n))
 }
 
-fn delete(table: &str, n: u32) -> String {
+pub(super) fn delete(table: &str, n: u32) -> String {
     let name = if table == "order" { "orders" } else { table };
     format!("DELETE FROM {name} WHERE id = {}", id(table, n))
 }
 
 /// Parents with no, one and several children, and children with no parent or a
 /// NULL key.
-fn first_rows() -> Vec<String> {
+pub(super) fn first_rows() -> Vec<String> {
     vec![
         customer(1, "Ann"),
         customer(2, "Bo"),
@@ -97,7 +106,7 @@ fn first_rows() -> Vec<String> {
     ]
 }
 
-fn commits() -> Vec<Vec<String>> {
+pub(super) fn commits() -> Vec<Vec<String>> {
     vec![
         // The first match of a parent, and a parent for a child.
         vec![item(6, Some(3), 0, "4", "4.0"), customer(9, "Ida")],
@@ -135,13 +144,13 @@ fn commits() -> Vec<Vec<String>> {
     ]
 }
 
-struct Watched {
+pub(super) struct Watched {
     who: u64,
     query: Statement,
-    client: Client,
+    pub(super) client: Client,
 }
 
-fn watch(f: &mut Fixture, who: u64, query: Statement, readers: bool) -> Watched {
+pub(super) fn watch(f: &mut Fixture, who: u64, query: Statement, readers: bool) -> Watched {
     let (registry, service) = (&mut f.registry, &f.service);
     let client = if readers {
         let (watch, opened) =
@@ -180,14 +189,33 @@ fn watch(f: &mut Fixture, who: u64, query: Statement, readers: bool) -> Watched 
 }
 
 /// The rows of the watch are the rows of SQLite now.
-fn same_rows(f: &mut Fixture, watched: &Watched) {
+pub(super) fn same_rows(f: &mut Fixture, watched: &Watched) {
     let Watched { query, client, .. } = watched;
-    f.db.store
-        .transaction(WAIT, |tx| oracle(tx, query, client))
-        .unwrap();
+    let result =
+        f.db.store
+            .transaction(WAIT, |tx| sql::execute(tx, query, sql::Mode::Watch))
+            .unwrap();
+    assert_eq!(client.columns, result.columns);
+    let received: Vec<_> = client
+        .items
+        .iter()
+        .map(|item| js::row(&item.row.0))
+        .collect();
+    let expected: Vec<_> = result
+        .rows
+        .iter()
+        .map(|row| {
+            let cells: Vec<_> = row
+                .iter()
+                .map(|value| Cell::try_from(value).unwrap())
+                .collect();
+            js::row(&cells)
+        })
+        .collect();
+    assert_eq!(received, expected, "{}", query.sql);
 }
 
-fn follow(f: &mut Fixture, watched: &mut Watched, readers: bool, plan: WatchPlan) {
+pub(super) fn follow(f: &mut Fixture, watched: &mut Watched, readers: bool, plan: WatchPlan) {
     let (who, id) = (peer(watched.who), watched.client.watch);
     let next = if readers {
         let opened = f.refresh(watched.who, id);
@@ -216,7 +244,7 @@ fn follow(f: &mut Fixture, watched: &mut Watched, readers: bool, plan: WatchPlan
 
 /// Watches from empty and from filled tables, in one step and through the
 /// readers, and compares after each commit.
-fn check(statements: &[&str], plan: WatchPlan) {
+pub(super) fn check(statements: &[&str], plan: WatchPlan) {
     for (readers, full) in [(false, false), (false, true), (true, false), (true, true)] {
         // A statement that SQLite runs has no seed in the readers.
         if readers && plan == WatchPlan::Sqlite {
@@ -409,11 +437,9 @@ fn a_seed_reads_the_joined_source_of_a_left_join_first() {
 const PARENTS: &str = "SELECT c.id c_id, count(o.id) FROM customer c LEFT JOIN orders o
     ON o.customerId = c.id AND o.status <> 'done' GROUP BY c.id ORDER BY c.id LIMIT 100";
 
-/// Prints a one-row refresh of the counts of open children, on a plan and on
-/// SQLite.
-#[test]
-#[ignore = "release benchmark"]
-fn release_open_children() {
+/// Prints a one-row refresh of a statement over parents and their orders, on a
+/// plan and on SQLite. `change` gives the statement that changes one order.
+pub(super) fn release_one_row(text: &str, change: impl Fn(usize) -> String) {
     use std::io::Write as _;
     use std::time::Instant;
 
@@ -441,14 +467,10 @@ fn release_open_children() {
             f.registry = Registry::with_allowance(f.db.id(), Allowance::new(8 << 30));
             f.registry.time_limit(None);
             f.registry.sqlite_only = sqlite;
-            let mut watched = watch(&mut f, 1, statement(&sql(PARENTS), vec![]), false);
+            let mut watched = watch(&mut f, 1, statement(&sql(text), vec![]), false);
             let mut times: Vec<_> = (0..21)
                 .map(|i| {
-                    let status = if i % 2 == 0 { "done" } else { "open" };
-                    commit(
-                        &mut f,
-                        &[update("order", &format!("status = '{status}'"), 0)],
-                    );
+                    commit(&mut f, &[change(i)]);
                     let start = Instant::now();
                     let next = pull(
                         &mut f.db,
@@ -467,10 +489,20 @@ fn release_open_children() {
             let plan = f.registry.plan(peer(1), watched.client.watch).unwrap();
             writeln!(
                 std::io::stderr(),
-                "{children} children: {plan:?}, one row {:?}",
+                "{children} children: {plan:?}, one row {:?}: {text}",
                 times.get(10)
             )
             .unwrap();
         }
     }
+}
+
+/// The counts of open children.
+#[test]
+#[ignore = "release benchmark"]
+fn release_open_children() {
+    release_one_row(PARENTS, |i| {
+        let status = if i % 2 == 0 { "done" } else { "open" };
+        update("order", &format!("status = '{status}'"), 0)
+    });
 }

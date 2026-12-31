@@ -441,3 +441,54 @@ keeps all keys and row values.
 These cells ran one after the other on the busy host. Do not conclude
 that old values make the write faster. The next read still rebuilds the
 watch, because a view keeps at most 10,000 changed keys.
+
+## Expressions and joins
+
+Measured on 2026-12-31 at `1e63fb14e` in one session, without other
+builds or test runs. One changed order, 200 refreshes for a plan and for
+SQLite at 10,000 orders, and 21 for SQLite at 1,000,000. Median thread CPU
+time of one refresh:
+
+| Query | 10,000: plan / SQLite | 1,000,000: plan / SQLite |
+| --- | ---: | ---: |
+| `LEFT JOIN` with a second condition, grouped | 129 µs / 1.08 ms | 121 µs / 133 ms |
+| Two `LEFT JOIN`s, `LIMIT 50` | 118 µs / 2.33 ms | 120 µs / 260 ms |
+| `LIKE`, `LIMIT 50` | 116 µs / 0.47 ms | 118 µs / 31.6 ms |
+| Totals by month, `strftime` | 113 µs / 1.95 ms | 112 µs / 212 ms |
+| `sum(a * b)` over a join | 121 µs / 1.62 ms | 121 µs / 196 ms |
+| `sum(CASE ...)` | 112 µs / 0.37 ms | 121 µs / 25.9 ms |
+| `count(DISTINCT x)` by month | 115 µs / 2.53 ms | 113 µs / 317 ms |
+
+A write with its refresh at 10,000 orders, p95 of 1,000 samples in
+elapsed time, takes 0.09 to 0.50 of the time with SQLite. The limit is
+1.10. This was not measured at 1,000,000 orders.
+
+Queries with plain columns, against `1d64703d8`, the state before
+expressions. Median of three runs, CPU time of one refresh:
+
+| Query | 10,000: old / new | 1,000,000: old / new |
+| --- | ---: | ---: |
+| `order-book` | 136.9 / 124.0 µs | 128.0 / 128.2 µs |
+| `orders-by-status` | 109.5 / 110.0 µs | 110.1 / 111.4 µs |
+| `customer-orders` | 117.9 / 120.8 µs | 118.3 / 121.5 µs |
+| `sales-by-region` | 109.9 / 113.1 µs | 111.0 / 121.2 µs |
+| Filter | 116.3 / 116.7 µs | 117.0 / 117.9 µs |
+| Order by an amount | 113.5 / 112.2 µs | 114.0 / 115.2 µs |
+
+`sales-by-region` misses the limit of 5% at 1,000,000 orders, with 9%.
+Its three runs differ by 10.4, 10.3 and 3.2 µs. The cause is not known.
+
+## Nested queries
+
+One run for each value on a busy machine, elapsed time of one refresh after
+one changed child, for a list of parents with the value of each parent:
+
+| Value | 1,000,000 children: plan / SQLite |
+| --- | ---: |
+| `(SELECT count(*) ...)` | 0.31 ms / 4.6 s |
+| `(SELECT ... ORDER BY ... LIMIT 1)` | 0.21 ms / 4.3 s |
+
+Do not take this for the usual gain. The table has no index on the column
+of the parent, and the list shows the first 100 parents by primary key.
+With such an index, SQLite needs to read only the children of these 100
+parents. This was not measured.
