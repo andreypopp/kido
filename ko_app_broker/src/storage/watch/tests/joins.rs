@@ -195,13 +195,16 @@ pub(super) fn same_rows(f: &mut Fixture, watched: &Watched) {
         f.db.store
             .transaction(WAIT, |tx| sql::execute(tx, query, sql::Mode::Watch))
             .unwrap();
-    assert_eq!(client.columns, result.columns);
+    assert_eq!(client.columns, result.names());
     let received: Vec<_> = client
         .items
         .iter()
         .map(|item| js::row(&item.row.0))
         .collect();
-    assert_eq!(received, js::table(&result.rows), "{}", query.sql);
+    let expected = ko_wire::protocol::tools::data::Query::try_from(result)
+        .unwrap()
+        .rows;
+    assert_eq!(received, js::cells(&expected), "{}", query.sql);
 }
 
 pub(super) fn follow(f: &mut Fixture, watched: &mut Watched, readers: bool, plan: WatchPlan) {

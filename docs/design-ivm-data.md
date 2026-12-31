@@ -87,8 +87,9 @@ is empty for a write without `RETURNING`. A batch returns one
 result per statement, in order. It has no limit of the number of
 statements, only of its bytes; a larger one fails before the client sends
 it, with the size in the error. Each row has an own property for each
-column, even for a name such as `__proto__`. The SDK accepts only null,
-boolean, text and finite numbers as parameters. It sends a safe integer
+column, even for a name such as `__proto__`. The SDK accepts null,
+boolean, text, finite numbers, lists and plain objects as parameters
+("Lists and objects"). It sends a safe integer
 as an integer, and negative zero and any other finite number as a real.
 Reject an unsafe integer result or count instead of rounding it. A
 tagged real is already binary64. Preserve its bits, even for negative
@@ -106,19 +107,64 @@ can still carry negative zero.
 
 `define` takes a pi-schema object schema, which
 `webview/app/tools/table-schema.ts` makes canonical. A field is a
-boolean, an integer, a number or a string, alone or nullable. All types
+boolean, an integer, a number, a string, a list or an object, alone or
+nullable. The four scalar types
 support `enum`, `const`, `title` and `description`. Integers and numbers
 also support `minimum`, `maximum`, `exclusiveMinimum`,
 `exclusiveMaximum` and `multipleOf`. Strings also support `minLength`,
 `maxLength`, the `pattern` `\S` or of a row id and the `format` `uuid`, `date-time`,
 `date`, `time`, `email` or `uri`. An `anyOf` can contain only literal
 values and null, or one schema and null. `define` refuses all other
-keywords and forms. The error names the field and the keyword.
+keywords and forms. The error names the field, the path in it and the
+keyword.
 
 An optional or nullable field is a column that can be NULL. SQLite
 converts a value to the column type before the check. For example, the
 text "1" becomes 1 in an integer column. An integer must be in the safe
 range, although pi-schema accepts larger ones.
+
+### Lists and objects
+
+A list has `items` and can have `minItems` and `maxItems`. An object has
+`properties`, `required` and `additionalProperties`, which is true,
+false or a schema, as in JSON Schema; `obj()` and `map()` of pi-schema
+give both forms. Property names can be any string. Each value inside is a
+field of its own: it can be nullable and takes the keywords of its type,
+also `id("Event")`.
+
+The column is `TEXT` with one `CHECK`, which calls `koapp_valid` with the
+canonical field type. The value must be strict JSON text of a list or an
+object that pi-schema accepts after `JSON.parse`. It is not JSON5, and an
+object cannot have a name twice, because `json_extract` reads the first
+one and `JSON.parse` the last one. The text `null` is refused: null is SQL
+`NULL`. A value nested deeper than 127 levels is refused, and the SDK
+takes a schema of at most 64 levels. A definition has at most 1 MiB.
+
+The column keeps the text as written, and SQL compares, sorts and groups
+it as text. The SDK writes compact JSON with the keys sorted at each
+level. Thus `address = $1`, `DISTINCT` and `GROUP BY` find equal values
+that the SDK wrote, but not the same value with other spaces or another
+order of keys, such as one from SQL text or `json_set`. Use `->>` for a
+part of a value, for example `WHERE address ->> 'city' = $1`.
+
+A write of a string to such a column is taken as JSON text, and refused if
+it is no JSON of the right shape. In a part without a schema the broker
+also refuses a number beyond binary64, such as `1e400`, and an escaped
+lone surrogate. For TypeScript a value of an `interface` is no
+`SqlValue`; use a `type` or `Static<>`.
+
+A result column is a list or an object if SQLite reports that it comes
+from such a column of a table: directly, through an alias, a join, a
+derived table, a common table expression, a scalar subquery or
+`RETURNING`. In a compound query at the top level the first arm decides;
+in a nested one (derived table, scalar subquery, common table
+expression, also a recursive one) the last arm, as for booleans. The SDK parses and
+freezes such a value. All other columns are text: `json(address)`,
+`address -> 'x'`, `max(tags)` and `coalesce(tags, '[]')` give the JSON
+text, as is the merged column of a `FULL JOIN ... USING`, and `json_object('a', address)` embeds `address` as a string,
+whereas `json_object('a', json(address))` embeds the object. If another
+arm of a `UNION` gives a text that is no list or object to such a column,
+the SDK fails with `JsonColumnError`: the statement ran.
 
 `ORDER BY` sorts the stored text of a `date-time`. Offsets, lower-case
 letters or different numbers of fraction digits can thus sort out of

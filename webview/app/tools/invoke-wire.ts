@@ -71,15 +71,19 @@ function builtinPrototype(prototype: object, name: "Array" | "Object"): boolean 
     && Function.prototype.toString.call(constructor).replace(/\s+/g, " ") === `function ${name}() { [native code] }`;
 }
 
-function jsonBudget(limit: number) {
+/** The most UTF-8 bytes of a text, UTF-16 units of its strings and values. */
+export type JsonLimits = { readonly bytes: number; readonly values: number };
+const TOOL_LIMITS: JsonLimits = { bytes: JSON_BYTES, values: MAX_VALUES };
+
+function jsonBudget(limits: JsonLimits) {
   let count = 0;
   let units = 0;
   function string(value: string): void {
     units += value.length;
-    if (units > limit || !value.isWellFormed()) invalidJson();
+    if (units > limits.bytes || !value.isWellFormed()) invalidJson();
   }
   function container(value: unknown, depth: number): value is object {
-    if (++count > MAX_VALUES) invalidJson();
+    if (++count > limits.values) invalidJson();
     if (value === null || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) return false;
     if (typeof value === "string") {
       string(value);
@@ -91,14 +95,14 @@ function jsonBudget(limit: number) {
   return { string, container };
 }
 
-function jsonSnapshot(value: unknown): unknown {
-  const budget = jsonBudget(JSON_BYTES);
+function jsonSnapshot(value: unknown, limits: JsonLimits): unknown {
+  const budget = jsonBudget(limits);
   function visit(value: unknown, depth: number): unknown {
     if (!budget.container(value, depth)) return value;
     const prototype = Object.getPrototypeOf(value) as object | null;
     if (Array.isArray(value)) {
       if (!prototype || !builtinPrototype(prototype, "Array") || "toJSON" in value
-        || value.length > MAX_VALUES || Reflect.ownKeys(value).length !== value.length + 1) invalidJson();
+        || value.length > limits.values || Reflect.ownKeys(value).length !== value.length + 1) invalidJson();
       const snapshot: unknown[] = [];
       for (let i = 0; i < value.length; i++) {
         const descriptor = enumerableData(value, i);
@@ -122,10 +126,10 @@ function jsonSnapshot(value: unknown): unknown {
   return visit(value, 0);
 }
 
-function decodeJsonText(source: unknown, limit: number): unknown {
-  if (!text(source, limit)) invalidJson();
+function decodeJsonText(source: unknown, limits: JsonLimits): unknown {
+  if (!text(source, limits.bytes)) invalidJson();
   const value: unknown = JSON.parse(source);
-  const budget = jsonBudget(limit);
+  const budget = jsonBudget(limits);
   let keys = 0;
   function visit(value: unknown, depth: number): void {
     if (!budget.container(value, depth)) return;
@@ -153,13 +157,13 @@ function decodeJsonText(source: unknown, limit: number): unknown {
   return value;
 }
 
-export function decodeJson(source: string): unknown {
-  return decodeJsonText(source, JSON_BYTES);
+export function decodeJson(source: string, limits = TOOL_LIMITS): unknown {
+  return decodeJsonText(source, limits);
 }
 
-export function encodeJson(value: unknown): string {
-  const source = JSON.stringify(jsonSnapshot(value));
-  if (!text(source, JSON_BYTES)) invalidJson();
+export function encodeJson(value: unknown, limits = TOOL_LIMITS): string {
+  const source = JSON.stringify(jsonSnapshot(value, limits));
+  if (!text(source, limits.bytes)) invalidJson();
   return source;
 }
 
@@ -167,7 +171,7 @@ const description: Check<string> = (value): value is string => text(value, TEXT_
 function jsonText(limit: number, accepts?: (value: unknown) => boolean): Check<string> {
   return (value): value is string => {
     try {
-      const decoded = decodeJsonText(value, limit);
+      const decoded = decodeJsonText(value, { bytes: limit, values: MAX_VALUES });
       return accepts === undefined || accepts(decoded);
     } catch {
       return false;

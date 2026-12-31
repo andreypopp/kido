@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { call, open, prompt, settled, treeFixture } from '../koa-tree-fixture.ts';
 
-const sql = (text: string, params?: string[]) => call('data_query', { sql: text, ...(params ? { params } : {}) });
+const sql = (text: string, params?: (string | string[])[]) => call('data_query', { sql: text, ...(params ? { params } : {}) });
 
 // Longer than the three waits of 60 s of the Rust test together, so that Rust reports a failure first.
 test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t => {
@@ -17,7 +17,8 @@ test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t =
   const steps = [
     call('data_search', {}), 'done',
     call('data_search', { query: 'who pays' }), call('data_describe', { table: 'sales.order' }),
-    sql('INSERT INTO "sales.Order" (customer) VALUES ($1)', ['Grace']), sql('SELECT customer FROM "sales.Order" ORDER BY customer'), 'done',
+    sql('INSERT INTO "sales.Order" (customer, tags) VALUES ($1, $2)', ['Grace', ['new']]),
+    sql('SELECT customer, tags, address FROM "sales.Order" ORDER BY customer'), 'done',
   ];
   const results: string[] = [];
   const f = await treeFixture(t, {
@@ -46,5 +47,6 @@ test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t =
   assert.match(described ?? '', /Who pays\./);
   assert.match(described ?? '', /"indexes":\[\{"unique":false,"on":\[\{"field":"customer","desc":false\}\]\}\]/);
   assert.equal(inserted, '{"columns":[],"rows":[],"rowCount":1}');
-  assert.equal(selected, '{"columns":["customer"],"rows":[["Ada"],["Grace"]],"rowCount":2}');
+  assert.equal(selected,
+    '{"columns":["customer","tags","address"],"rows":[["Ada",["vip"],{"city":"Bern"}],["Grace",["new"],null]],"rowCount":2}');
 });

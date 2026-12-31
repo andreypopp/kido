@@ -1822,6 +1822,11 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     )
     .unwrap();
     fs::write(
+        services.join("sales.ts"),
+        include_str!("dashboard_fixtures/sales.ts"),
+    )
+    .unwrap();
+    fs::write(
         apps.join("notes.ts"),
         r#"
         import { client, execute } from 'ko:app/data';
@@ -1837,7 +1842,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let dashboard = HostedDashboard::start(&s, &project);
     poll("calendar and todo are ready", || {
         let rows = dashboard.services();
-        ["calendar", "todo"].iter().all(|name| {
+        ["calendar", "todo", "sales"].iter().all(|name| {
             rows.iter()
                 .any(|row| row["name"] == *name && row["kind"] == "ready")
         })
@@ -2037,6 +2042,55 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     assert_eq!(nested_patch["type"], "patch", "{nested_patch}");
     assert_eq!(nested_patch["put"].as_array().unwrap().len(), 1);
     assert_eq!(rpc(11, &owner, &build, unwatch).1["type"], "unwatched");
+    let select = json!({"sql":"SELECT tags, address FROM \"sales.Order\"", "params":[]});
+    let lists = json!([
+        {"type":"json","value":"[\"vip\"]"},
+        {"type":"json","value":"{\"city\":\"Bern\"}"}
+    ]);
+    let read = rpc(
+        15,
+        &owner,
+        &build,
+        json!({"lane":"data","op":{"type":"execute","statement":select}}),
+    )
+    .1;
+    assert_eq!(read["result"]["rows"], json!([lists]));
+    let listed = rpc(
+        16,
+        &owner,
+        &build,
+        json!({"lane":"data","op":{"type":"watch","statement":select}}),
+    )
+    .1;
+    assert_eq!(listed["items"][0]["row"], lists, "{listed}");
+    let begun = rpc(
+        17,
+        &owner,
+        &build,
+        json!({"lane":"transaction","op":{"type":"begin"}}),
+    )
+    .1;
+    let change = json!({"type":"execute","statement":{"sql":"UPDATE \"sales.Order\" SET tags = $1 RETURNING tags", "params":[{"type":"text","value":"[\"old\"]"}]}});
+    let changed = rpc(
+        18,
+        &owner,
+        &build,
+        json!({"lane":"data","tx":begun["tx"],"op":change}),
+    )
+    .1;
+    let old = json!({"type":"json","value":"[\"old\"]"});
+    assert_eq!(changed["result"]["rows"][0][0], old, "{changed}");
+    let commit = json!({"lane":"transaction","op":{"type":"commit","tx":begun["tx"]}});
+    assert_eq!(rpc(19, &owner, &build, commit).1["type"], "committed");
+    // A reset with the old rows can come before the change.
+    loop {
+        let record = events
+            .borrow_mut()
+            .read(|record| record["watch"] == listed["watch"]);
+        if row(&record["update"])[0] == old {
+            break;
+        }
+    }
     let missing = json!({"lane":"invoke","op":{"type":"call","name":"todo.complete","args":"{\"id\":\"todo_00000000000000000001\"}"}});
     assert_eq!(
         rpc(14, &owner, &build, missing).1,

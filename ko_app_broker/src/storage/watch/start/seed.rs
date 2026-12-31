@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-use super::super::super::sql::{Compiled, QueryContext, Statement};
+use super::super::super::sql::{Column, Compiled, QueryContext, Statement};
 use super::super::{
     Registry, Staging, TableChanges, Why,
     dirty::DirtyKeys,
@@ -49,7 +49,8 @@ enum Phase {
 pub(super) struct Pending {
     sources: Vec<SourceSpec>,
     tables: BTreeSet<TableName>,
-    columns: Vec<String>,
+    /// The names are those of the plan until the query answered.
+    columns: Vec<Column>,
     /// Without the window, if the statement has one.
     unwindowed: Option<String>,
     /// The changed text of the comparison, if the statement has one.
@@ -117,7 +118,14 @@ impl Registry {
         let approximate = executable.approximate().to_vec();
         let real_sums = executable.real_sums();
         let order = executable.seed_order();
-        let columns = executable.columns().to_vec();
+        let columns = executable
+            .columns()
+            .iter()
+            .map(|name| Column {
+                name: name.clone(),
+                json: false,
+            })
+            .collect();
         let seeding = match Seeding::new(executable) {
             Ok(seeding) => seeding,
             Err(failure) => {
@@ -263,12 +271,17 @@ impl Pending {
     /// Whether the query has the columns of the plan, and only its tables.
     pub(super) fn answered(
         &mut self,
-        columns: &[String],
+        columns: &[Column],
         rows: usize,
         tables: &BTreeSet<TableName>,
     ) -> bool {
         self.answered = rows;
-        self.columns == columns && self.tables == *tables
+        let planned = self.columns.iter().map(|column| &column.name);
+        let fits = planned.eq(columns.iter().map(|column| &column.name)) && self.tables == *tables;
+        if fits {
+            self.columns = columns.to_vec();
+        }
+        fits
     }
 
     pub(super) fn retained_bytes(&self) -> usize {

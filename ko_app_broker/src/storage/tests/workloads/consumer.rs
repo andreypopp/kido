@@ -114,7 +114,7 @@ impl Consumer {
                     .iter()
                     .map(|cell| match cell {
                         Cell::Null {} => Value::Null,
-                        Cell::Text { value } => Value::Text(value.clone()),
+                        Cell::Text { value } | Cell::Json { value } => Value::Text(value.clone()),
                         Cell::Integer { value } => Value::Integer(value.as_ref().parse().unwrap()),
                         Cell::Real { value } => Value::Real(f64::from_bits(
                             u64::from_str_radix(value.as_ref(), 16).unwrap(),

@@ -6,7 +6,7 @@ use ko_wire::protocol::tools::data::{
 
 use crate::ivm_plan::execute::{Edits, Live, Value};
 
-use super::super::sql::{QueryResult, Scalar};
+use super::super::sql::{Column, QueryResult, Scalar};
 use super::WatchError;
 
 impl TryFrom<&Scalar> for Cell {
@@ -33,10 +33,11 @@ fn integer(value: i64) -> Result<Cell, &'static str> {
     })
 }
 
-fn engine_row(row: &[Value]) -> Result<Row, WatchError> {
+fn engine_row(row: &[Value], columns: &[Column]) -> Result<Row, WatchError> {
     row.iter()
-        .map(|value| {
-            Ok(match value {
+        .zip(columns)
+        .map(|(value, column)| {
+            Ok(column.mark(match value {
                 Value::Null => Cell::Null {},
                 Value::Bool(value) => Cell::Bool { value: *value },
                 Value::Integer(value) => integer(*value).map_err(|_| WatchError::Rejected)?,
@@ -46,7 +47,7 @@ fn engine_row(row: &[Value]) -> Result<Row, WatchError> {
                 Value::Text(value) => Cell::Text {
                     value: value.to_string(),
                 },
-            })
+            }))
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Row)
@@ -59,7 +60,8 @@ pub(super) fn sqlite_items(result: &QueryResult) -> Result<Vec<Item>, WatchError
             let key = NonZeroU64::new(index).ok_or(WatchError::Exhausted)?.into();
             let cells = row
                 .iter()
-                .map(Cell::try_from)
+                .zip(&result.columns)
+                .map(|(value, column)| Ok::<_, &str>(column.mark(value.try_into()?)))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| WatchError::Rejected)?;
             Ok(Item {
@@ -70,12 +72,12 @@ pub(super) fn sqlite_items(result: &QueryResult) -> Result<Vec<Item>, WatchError
         .collect()
 }
 
-pub(super) fn live_items(live: &Live) -> Result<Vec<Item>, WatchError> {
+pub(super) fn live_items(live: &Live, columns: &[Column]) -> Result<Vec<Item>, WatchError> {
     live.rows()
         .map(|(key, row)| {
             Ok(Item {
                 key: key.into(),
-                row: engine_row(row)?,
+                row: engine_row(row, columns)?,
             })
         })
         .collect()
@@ -86,6 +88,7 @@ pub(super) fn patch(
     from: Version,
     to: Version,
     edits: &Edits,
+    columns: &[Column],
 ) -> Result<Outcome, WatchError> {
     let remove = edits.remove.iter().copied().map(Into::into).collect();
     let put = edits
@@ -95,7 +98,7 @@ pub(super) fn patch(
             Ok(Put {
                 key: put.key.into(),
                 after: put.after.map(Into::into),
-                row: engine_row(&put.row)?,
+                row: engine_row(&put.row, columns)?,
             })
         })
         .collect::<Result<_, WatchError>>()?;
@@ -123,7 +126,11 @@ mod tests {
             let cell = Cell::Real {
                 value: Real::try_from(format!("{:016x}", value.to_bits())).unwrap(),
             };
-            assert_eq!(engine_row(&[real]).unwrap(), Row(vec![cell]));
+            let column = Column {
+                name: "x".into(),
+                json: false,
+            };
+            assert_eq!(engine_row(&[real], &[column]).unwrap(), Row(vec![cell]));
         }
     }
 

@@ -16,7 +16,7 @@ use crate::ivm_plan::execute::{Edits, Value};
 use super::function_error;
 
 use super::sql::{
-    Allowance, Changes, Compiled, QueryContext, QueryError, QueryResult, Recorded, Scalar,
+    Allowance, Changes, Column, Compiled, QueryContext, QueryError, QueryResult, Recorded, Scalar,
     SchemaVersion, Statement, TableChanges,
 };
 
@@ -230,7 +230,7 @@ enum State {
     },
     Incremental {
         plan: Box<Incremental>,
-        columns: Vec<String>,
+        columns: Vec<Column>,
         sources: BTreeSet<TableName>,
         dirty: DirtyKeys,
         latest: Option<Edits>,
@@ -668,13 +668,14 @@ impl Registry {
             return Ok(Next::Current(version));
         }
         if let State::Incremental {
+            columns,
             latest: Some(edits),
             ..
         } = &view.state
             && let Some(after) = after
             && NonZeroU64::from(after).checked_add(1) == Some(view.version)
         {
-            let patch = wire::patch(watch, after, version, edits)?;
+            let patch = wire::patch(watch, after, version, edits, columns)?;
             if patch.validate().is_ok() {
                 return Ok(Next::Ready(patch));
             }
@@ -1064,13 +1065,15 @@ impl View {
     fn reset(&self, watch: Watch) -> Result<Outcome, WatchError> {
         let (columns, items) = match &self.state {
             State::Sqlite { result, .. } => (&result.columns, wire::sqlite_items(result)?),
-            State::Incremental { plan, columns, .. } => (columns, wire::live_items(&plan.live)?),
+            State::Incremental { plan, columns, .. } => {
+                (columns, wire::live_items(&plan.live, columns)?)
+            }
             State::Recover => return Err(WatchError::Rejected),
         };
         let reset = Outcome::Reset {
             watch,
             version: self.version.into(),
-            columns: columns.clone(),
+            columns: columns.iter().map(|column| column.name.clone()).collect(),
             items,
         };
         reset.validate().map_err(|_| WatchError::Rejected)?;
@@ -1117,8 +1120,8 @@ impl State {
     }
 
     fn retained_bytes(&self) -> usize {
-        let labels = |columns: &[String], sources: &BTreeSet<TableName>| {
-            let columns = columns.iter().map(String::capacity);
+        let labels = |columns: &[Column], sources: &BTreeSet<TableName>| {
+            let columns = columns.iter().map(|column| column.name.capacity());
             let sources = sources.iter().map(|name| name.as_str().len());
             columns.chain(sources).fold(0_usize, |bytes, length| {
                 bytes.saturating_add(64).saturating_add(length)

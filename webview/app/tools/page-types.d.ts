@@ -2,7 +2,7 @@ import type { DataClient, TableOperations } from "./data-access.ts";
 import type { Operations } from "./definitions.ts";
 import type { TransactionContext } from "./transactions.ts";
 
-export { DataWatchError, type Index, type TableContract, type TableSummary, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
+export { DataWatchError, type Index, type TableContract, type TableSummary, type SqlResult, type SqlRow, type SqlScalar, type SqlValue, type SqlStatement, type SqlWatch } from "./data-access.ts";
 export type { TableOperations } from "./data-access.ts";
 export type { CallContext, CheckedTools, ClientOf, Contract, ErrorKind, Json, JsonObject, JsonSchema, Operations, Options, Schema,
   ServiceDefinition, ServiceError, Static, Tool, ToolName, Tools, ToolSummary } from "./definitions.ts";

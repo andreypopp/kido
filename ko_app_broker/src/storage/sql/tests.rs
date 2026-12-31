@@ -13,6 +13,8 @@ use ko_wire::protocol::{
 };
 use rusqlite::Transaction;
 
+mod json;
+
 use super::*;
 use super::{Compiled, QueryContext, SchemaStore, define_in, verdicts};
 use crate::ipc::GUARD;
@@ -3452,7 +3454,7 @@ fn each_refusal_of_a_define_says_what_is_wrong() {
         )
     };
     let mut large = plain.clone();
-    large.schema.description = Some("d".repeat(33_000));
+    large.schema.description = Some("d".repeat(1_100_000));
     let mut changed = plain.clone();
     changed.schema.properties.remove("title");
     changed.schema.required.retain(|name| name != "title");
@@ -3475,7 +3477,7 @@ fn each_refusal_of_a_define_says_what_is_wrong() {
         (
             large,
             invalid,
-            "the definition is too large, the limit is 32 KiB",
+            "the definition is too large, the limit is 1 MiB",
         ),
         (
             changed,

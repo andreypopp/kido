@@ -477,7 +477,11 @@ mod tests {
     use ko_wire::protocol::tools::{Message, data::Watch};
 
     use super::*;
-    use crate::storage::{sql::QueryResult, tests::Project, transactions::Pool};
+    use crate::storage::{
+        sql::{Column, QueryResult},
+        tests::Project,
+        transactions::Pool,
+    };
 
     fn database(project: &Project) -> (Database, Service) {
         let mut database = project.open();
@@ -562,7 +566,10 @@ mod tests {
 
     fn answered() -> Report {
         Report::Answered(QueryResult {
-            columns: vec!["1".to_owned()],
+            columns: vec![Column {
+                name: "1".to_owned(),
+                json: false,
+            }],
             rows: Vec::new(),
             row_count: 0,
             sources: Default::default(),
@@ -680,7 +687,10 @@ mod tests {
             let run = said(receiver).1.unwrap();
             child.registry.acknowledged(run);
             let answer = Report::Answered(QueryResult {
-                columns: vec!["id".to_owned()],
+                columns: vec![Column {
+                    name: "id".to_owned(),
+                    json: false,
+                }],
                 rows: Vec::new(),
                 row_count: 0,
                 sources: ["sales.item".into()].into(),
@@ -892,7 +902,10 @@ mod tests {
             child.handle(database, job(actor, 2, 1, next)).unwrap();
             let run = said(receiver).1.unwrap();
             let large = Report::Answered(QueryResult {
-                columns: vec!["x".repeat(2_000_000)],
+                columns: vec![Column {
+                    name: "x".repeat(2_000_000),
+                    json: false,
+                }],
                 rows: Vec::new(),
                 row_count: 0,
                 sources: Default::default(),

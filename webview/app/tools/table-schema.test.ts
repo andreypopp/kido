@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { arr, bool, compile, int, lit, nullable, num, obj, opt, str, union, oneOf } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, lit, map, nullable, num, obj, opt, str, tuple, union, unknown, oneOf } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
+import { isDataOperation } from "./data-wire.ts";
 import { generate, type Entry } from "./table-schema-cases.ts";
 import { tableIndexes, tableSchema } from "./table-schema.ts";
 
@@ -43,7 +44,12 @@ test("accepted forms", () => {
 test("refused schemas", () => {
   const fields: [unknown, string][] = [
     [str({ default: "" }), `keyword "default" is not supported.`],
-    [arr(str()), `keyword "items" is not supported.`],
+    [{ ...arr(str()), uniqueItems: true }, `keyword "uniqueItems" is not supported.`],
+    [{ ...str(), items: str() }, `keyword "items" does not apply to type "string".`],
+    [{ type: "array" }, `keyword "items" is required.`],
+    [{ ...arr(str()), enum: [[]] }, `keyword "enum" does not apply to type "array".`],
+    [{ ...obj({}), patternProperties: {} }, `keyword "patternProperties" is not supported.`],
+    [union([arr(str()), arr(int())]), `keyword "anyOf" is supported only for null and literal values.`],
     [{ type: ["string", "null"] }, `keyword "type" has an unsupported value.`],
     [{}, `keyword "type" is required.`],
     [true, "the schema must be an object."],
@@ -74,6 +80,17 @@ test("refused schemas", () => {
   for (const [source, message] of fields) {
     assert.throws(() => field(source), { name: "TypeError", message: `Field "v": ${message}` });
   }
+  for (const [source, message] of [
+    [obj({ city: str({ default: "" }) }), `Field "v.city": keyword "default" is not supported.`],
+    [arr(obj({ "a b": unknown() })), `Field "v[][\"a b\"]": keyword "type" is required.`],
+    [map(tuple([str()])), `Field "v[*]": keyword "prefixItems" is not supported.`],
+    [obj({ n: num({ maximum: Infinity }) }), `Field "v.n": keyword "maximum" must be a finite number.`],
+  ] as const) {
+    assert.throws(() => field(source), { name: "TypeError", message });
+  }
+  let deep: unknown = str();
+  for (let i = 0; i < 70; i++) deep = arr(deep as ReturnType<typeof str>);
+  assert.throws(() => field(deep), { name: "TypeError", message: "Table: the schema is nested deeper than 64 levels." });
   let calls = 0;
   const accessor = obj({ v: str() });
   Object.defineProperty(accessor, "title", { enumerable: true, get: () => String(++calls) });
@@ -100,6 +117,7 @@ test("the canonical form accepts what the source accepts", () => {
   const seen = new Map<string, Set<boolean>>();
   for (const { schema, source, cases } of JSON.parse(stored) as Entry[]) {
     assert.deepEqual(field(source), schema);
+    assert.deepEqual(field(schema), schema);
     const canonical = compile(schema, { formats });
     for (const [value, verdict] of cases) {
       assert.equal(canonical.check(value), verdict, `${JSON.stringify(schema)} ${JSON.stringify(value)}`);
@@ -117,6 +135,13 @@ test("the canonical form accepts what the source accepts", () => {
 const indexed = tableSchema({ type: "object", properties: {
   a: { type: "string" }, b: { type: "string" },
 }, additionalProperties: false });
+
+test("a table schema has no limit of the number of values", () => {
+  const short = str({ maxLength: 5 });
+  const wide = obj(Object.fromEntries(Array.from({ length: 18_000 }, (_, i) => [`f${i}`, short])));
+  const schema = tableSchema(obj({ v: wide }));
+  assert.ok(isDataOperation({ type: "define", definition: { name: "wide", schema } }));
+});
 
 test("index lists become one canonical order", () => {
   const lists = { indexes: [["b"], { on: ["a desc", "b asc"], where: "  a > ''  " }, ["a"]], unique: [["a"]] };

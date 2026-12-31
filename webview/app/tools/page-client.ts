@@ -10,7 +10,7 @@ import type { Guard } from "./guard.ts";
 import { isTxOutcome, silenceMs, type TxHandle } from "./transaction-wire.ts";
 import { outerData, outerOperations, transactionClient, type TransactionContext } from "./transactions.ts";
 
-export { DataWatchError, type Index, type TableContract, type TableSummary, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
+export { DataWatchError, type Index, type TableContract, type TableSummary, type SqlResult, type SqlRow, type SqlScalar, type SqlValue, type SqlStatement, type SqlWatch } from "./data-access.ts";
 export type { ClientOf, Contract, Json, JsonObject, Options, ServiceDefinition, ToolName, ToolSummary } from "./definitions.ts";
 export type { TransactOptions, Transaction } from "./transactions.ts";
 export { newId } from "../row-id.ts";

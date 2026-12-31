@@ -1,8 +1,8 @@
 // Writes table-schema-cases.json, which the Rust checks also read: node tools/table-schema-cases.ts
 import { writeFileSync } from "node:fs";
-import { bool, compile, int, lit, num, str, type JsonSchema } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, lit, map, nullable, num, obj, opt, str, type JsonSchema } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
-import type { FieldType } from "./table-schema.ts";
+import { tableSchema, type Field, type FieldType } from "./table-schema.ts";
 
 export type Entry = { schema: FieldType; source: JsonSchema; cases: [unknown, boolean][] };
 
@@ -161,12 +161,85 @@ function sources(): [FieldType, JsonSchema][] {
   return out;
 }
 
+function containers(): [FieldType, JsonSchema][] {
+  const id = str({ pattern: "^event_[0-9a-hjkmnp-tv-z]{20}$" });
+  const address = obj({ city: str({ minLength: 1 }), zip: opt(str()) });
+  const keys = (rest: string) => JSON.parse(`{"type":"object","properties":{"":{"type":"string"},"a.b":{"type":"integer"},`
+    + `"\\"":{"type":"boolean"},"__proto__":{"type":"string"},"é":{"type":"string"},"title":{"type":"string"},`
+    + `"toString":{"type":"number"},"constructor":{"type":"string"}},${rest}}`) as JsonSchema;
+  const sources: JsonSchema[] = [
+    arr(str()), arr(int(), { minItems: 1, maxItems: 3 }), arr(arr(num({ minimum: 0 }))), arr(nullable(str())),
+    arr(lit("a")), arr(bool()), arr(str({ format: "date", title: "Day" })), arr(id), arr(address, { description: "D" }),
+    address, obj({}), obj({}, { open: true }), obj({ a: int({ multipleOf: 0.1 }) }, { open: true }),
+    map(str()), map(address), map(nullable(int())),
+    { ...obj({ a: opt(str()) }), additionalProperties: num() },
+    obj({ n: nullable(obj({ m: arr(map(bool())) })), at: opt(id), o: opt(nullable(num({ exclusiveMaximum: 10 }))) }),
+    keys(`"required":["", "a.b", "\\"", "__proto__"],"additionalProperties":false`),
+    keys(`"required":["toString", "constructor"]`),
+    keys(`"additionalProperties":{"type":"integer"}`),
+  ];
+  return sources.map(source => {
+    const table = tableSchema({ type: "object", properties: { v: source }, additionalProperties: false });
+    return [table.properties.v as FieldType, source];
+  });
+}
+
+const JUNK: unknown[] = [null, true, false, 0, -0, 1, 1.5, -1, 1e300, "", "a", "2024-02-29", "2023-02-29", [], {}, [1], { a: 1 }];
+const KEYS = ["a", "b", "city", "zip", "m", "n", "o", "at", "", "a.b", "\"", "__proto__", "é", "title", "toString", "constructor"];
+
+/** A value which the field mostly accepts. */
+function likely(field: Field): unknown {
+  if ("anyOf" in field) return below(3) === 0 ? null : likely(field.anyOf[0]);
+  switch (field.type) {
+    case "boolean": return field.enum ? pick(field.enum) : below(2) === 0;
+    case "integer": return field.enum ? pick(field.enum) : below(5);
+    case "number": return field.enum ? pick(field.enum) : below(50) / 10;
+    case "string":
+      if (field.pattern?.startsWith("^")) return "event_01jgc3k9x2v7m4q8t5wz";
+      return field.enum ? pick(field.enum) : field.format ? "2024-01-31" : pick(["a", "b c", "é", "😀", "\0"]);
+    case "array": return Array.from({ length: (field.minItems ?? 0) + below(3) }, () => likely(field.items));
+    case "object": {
+      const fields = Object.entries(field.properties)
+        .filter(([name]) => field.required.includes(name) || below(2) === 0)
+        .map(([name, value]) => [name, likely(value)]);
+      const rest = field.additionalProperties;
+      const more = rest === false ? [] : sample(KEYS.filter(key => !Object.hasOwn(field.properties, key)), below(3))
+        .map(key => [key, rest === true ? pick(JUNK) : likely(rest)]);
+      return Object.fromEntries([...fields, ...more]);
+    }
+  }
+}
+
+/** The value with one change at a random place. */
+function damage(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    if (value.length > 0 && below(3) > 0) {
+      const at = below(value.length);
+      return value.map((item, i) => i === at ? damage(item) : item);
+    }
+    return below(2) === 0 ? value.slice(1) : [...value, value.length > 0 && below(2) === 0 ? value[0] : pick(JUNK)];
+  }
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value);
+    if (entries.length > 0 && below(3) > 0) {
+      const at = below(entries.length);
+      return Object.fromEntries(below(3) === 0 ? entries.toSpliced(at, 1)
+        : entries.map(([key, item], i) => [key, i === at ? damage(item) : item]));
+    }
+    return Object.fromEntries([...entries, [pick(KEYS), pick(JUNK)]]);
+  }
+  return pick(JUNK);
+}
+
 export function generate(): string {
   state = 0x5eed;
-  const lines = sources().map(([schema, source]) => {
+  const lines = [...sources(), ...containers()].map(([schema, source]) => {
     const fields = source as Record<string, unknown>;
     let values: unknown[];
-    if (schema.type === "string") {
+    if (schema.type === "array" || schema.type === "object") {
+      values = [...JUNK, ...Array.from({ length: 10 }, () => likely(schema)),
+        ...Array.from({ length: 30 }, () => damage(likely(schema)))];
+    } else if (schema.type === "string") {
       const format = schema.format;
       if (schema.pattern?.startsWith("^")) {
         const row = `${schema.pattern.slice(1, schema.pattern.indexOf("_["))}_01jgc3k9x2v7m4q8t5wz`;
@@ -189,7 +262,7 @@ export function generate(): string {
         values = values.filter(value => !Number.isInteger(value) || Number.isSafeInteger(value));
       }
     }
-    if (below(4) === 0) values.push(pick([null, "1", 1, true]));
+    if (schema.type !== "array" && schema.type !== "object" && below(4) === 0) values.push(pick([null, "1", 1, true]));
     const compiled = compile(source, { formats });
     const texts = [...new Set(values.map(value => JSON.stringify(value)))];
     const cases = texts.map(text => {

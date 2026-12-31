@@ -1,8 +1,14 @@
 //! The values that an app receives: tests compare rows as the SDK decodes them
 //! (`webview/app/tools/data-values.ts`). Equality is that of `===`.
 
-use ko_wire::protocol::tools::data::{Cell, Row};
+use std::collections::BTreeMap;
+
+use ko_wire::protocol::{
+    decode,
+    tools::data::{Cell, Row},
+};
 use rusqlite::types::Value;
+use serde::{Deserialize, Serialize};
 
 use crate::ivm_plan::execute::Value as Shown;
 use crate::storage::sql::Scalar;
@@ -10,8 +16,22 @@ use crate::storage::sql::Scalar;
 /// `Number.MAX_SAFE_INTEGER`.
 const SAFE: u64 = (1 << 53) - 1;
 
+/// What `JSON.parse` gives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Json {
+    Null,
+    Boolean(bool),
+    Number(f64),
+    String(String),
+    List(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Js {
+    /// A list or an object.
+    Json(Json),
     Null,
     Boolean(bool),
     String(String),
@@ -36,6 +56,9 @@ impl From<&Scalar> for Js {
 
 impl From<&Cell> for Js {
     fn from(cell: &Cell) -> Self {
+        if let Cell::Json { value } = cell {
+            return Self::Json(decode(value.as_bytes()).expect("JSON of the broker"));
+        }
         Self::from(&Scalar::try_from(cell.clone()).expect("a cell of the broker"))
     }
 }

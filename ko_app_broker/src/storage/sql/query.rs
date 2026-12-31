@@ -61,9 +61,31 @@ pub enum Mode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    pub name: String,
+    /// The column of a table which holds lists or objects.
+    pub json: bool,
+}
+
+#[cfg(test)]
+impl QueryResult {
+    pub(in crate::storage) fn names(&self) -> Vec<&str> {
+        self.columns.iter().map(|c| c.name.as_str()).collect()
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<&str> for Column {
+    fn eq(&self, name: &&str) -> bool {
+        self.name == *name
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct QueryResult {
-    pub columns: Vec<String>,
+    pub columns: Vec<Column>,
     pub rows: Vec<Vec<Scalar>>,
     pub row_count: usize,
     pub sources: BTreeSet<TableName>,
@@ -975,7 +997,7 @@ fn bind(stmt: &mut rusqlite::Statement<'_>, params: &[Scalar]) -> rusqlite::Resu
 }
 
 fn run_statement(
-    tx: &Transaction<'_>,
+    context: &QueryContext<'_, '_>,
     statement: &Statement,
     mode: Mode,
     bytes: &mut usize,
@@ -983,6 +1005,7 @@ fn run_statement(
     check: impl FnOnce() -> rusqlite::Result<()>,
     mut sink: Option<RowSink<'_>>,
 ) -> rusqlite::Result<QueryResult> {
+    let (tx, tables) = (context.tx, &context.policy.schema.tables);
     let mut batch = Batch::new(tx, &statement.sql);
     let mut stmt = batch
         .next()?
@@ -1007,7 +1030,8 @@ fn run_statement(
         )));
     }
     let mut columns = Vec::new();
-    for column in stmt.columns() {
+    let mut booleans = Vec::new();
+    for (column, origin) in stmt.columns().into_iter().zip(stmt.columns_with_metadata()) {
         let name = column.name();
         if name.len() > MAX_COLUMN_NAME_BYTES {
             return Err(explain::refused(format!(
@@ -1015,14 +1039,27 @@ fn run_statement(
                  give it an alias with AS"
             )));
         }
-        if columns.iter().any(|(column, _)| column == name) {
+        if columns.iter().any(|column: &Column| column.name == name) {
             let name = name.chars().take(64).collect::<String>();
             return Err(explain::refused(format!(
                 "the result has two columns with the name \"{name}\"; give one an alias with AS"
             )));
         }
         charge(bytes, 32_usize.saturating_add(name.len().saturating_mul(6)))?;
-        columns.push((name.to_owned(), column.decl_type() == Some("INT")));
+        let json = origin.database_name() == Some("main")
+            && origin
+                .table_name()
+                .zip(origin.origin_name())
+                .is_some_and(|(table, column)| {
+                    tables
+                        .get(&table.into())
+                        .is_some_and(|table| table.is_json(column))
+                });
+        columns.push(Column {
+            name: name.to_owned(),
+            json,
+        });
+        booleans.push(column.decl_type() == Some("INT"));
     }
     check()?;
     let mut rows = Vec::new();
@@ -1051,7 +1088,7 @@ fn run_statement(
             let mut spent = |size: usize| if limited { charge(bytes, size) } else { Ok(()) };
             spent(32)?;
             let mut values = Vec::with_capacity(columns.len());
-            for (i, (_, boolean)) in columns.iter().enumerate() {
+            for (i, boolean) in booleans.iter().enumerate() {
                 spent(32)?;
                 let scalar = match row.get_ref(i)? {
                     ValueRef::Null => Scalar::Null,
@@ -1085,7 +1122,7 @@ fn run_statement(
         rows.len().saturating_add(streamed)
     };
     Ok(QueryResult {
-        columns: columns.into_iter().map(|(name, _)| name).collect(),
+        columns,
         rows,
         row_count,
         sources: BTreeSet::new(),
@@ -1545,7 +1582,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             opened = Some(self.verdict(&statement.sql, &statement.params, readonly.get())?);
             Ok(())
         };
-        let result = run_statement(self.tx, statement, mode, bytes, prepared, check, sink)
+        let result = run_statement(self, statement, mode, bytes, prepared, check, sink)
             .map_err(|error| explain::refused_id(error, &self.policy.schema.tables));
         drop(guard);
         let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();

@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroU64;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::de::{Error, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
@@ -55,6 +55,17 @@ where
     }
 
     deserializer.deserialize_seq(Bounded::<T, LIMIT>(PhantomData))
+}
+
+/// Reads the whole of a JSON text with `seed`.
+pub fn read_json<'de, S: DeserializeSeed<'de>>(
+    text: &'de str,
+    seed: S,
+) -> serde_json::Result<S::Value> {
+    let mut json = serde_json::Deserializer::from_str(text);
+    let value = seed.deserialize(&mut json)?;
+    json.end()?;
+    Ok(value)
 }
 
 fn compact_fits(value: &impl Serialize, limit: usize) -> bool {
@@ -174,10 +185,22 @@ checked!(
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Cell {
     Null {},
-    Bool { value: bool },
-    Text { value: String },
-    Integer { value: Integer },
-    Real { value: Real },
+    Bool {
+        value: bool,
+    },
+    Text {
+        value: String,
+    },
+    Integer {
+        value: Integer,
+    },
+    Real {
+        value: Real,
+    },
+    /// A list or an object of a result, as its JSON text. A parameter cannot be one.
+    Json {
+        value: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -388,6 +411,64 @@ pub enum FieldType {
         #[schemars(with = "Format")]
         format: Option<Format>,
     },
+    Array {
+        items: Box<Field>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        title: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        description: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "i32", range(min = 0))]
+        min_items: Option<u32>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "i32", range(min = 0))]
+        max_items: Option<u32>,
+    },
+    Object {
+        properties: BTreeMap<String, Field>,
+        /// Strictly ascending names of `properties`.
+        required: Vec<String>,
+        additional_properties: Additional,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        title: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String")]
+        description: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Additional {
+    Any(bool),
+    Field(Box<Field>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -470,17 +551,32 @@ impl FieldType {
                 min_length,
                 max_length,
                 ..
+            } => values.as_ref().is_none_or(|v| !v.is_empty()) && lengths(min_length, max_length),
+            Self::Array {
+                items,
+                min_items,
+                max_items,
+                ..
+            } => items.kind().valid() && lengths(min_items, max_items),
+            Self::Object {
+                properties,
+                required,
+                additional_properties,
+                ..
             } => {
-                values.as_ref().is_none_or(|v| !v.is_empty())
-                    && [min_length, max_length]
-                        .iter()
-                        .all(|n| n.is_none_or(|n| i32::try_from(n).is_ok()))
+                properties.values().all(|field| field.kind().valid())
+                    && required.is_sorted_by(|a, b| a < b)
+                    && required.iter().all(|name| properties.contains_key(name))
+                    && match additional_properties {
+                        Additional::Any(_) => true,
+                        Additional::Field(field) => field.kind().valid(),
+                    }
             }
         }
     }
 
-    pub fn without_annotations(&self) -> Self {
-        let mut bare = self.clone();
+    /// The title and the description.
+    pub fn annotations(&self) -> [Option<&str>; 2] {
         let (Self::Boolean {
             title, description, ..
         }
@@ -492,11 +588,69 @@ impl FieldType {
         }
         | Self::String {
             title, description, ..
-        }) = &mut bare;
-        *title = None;
-        *description = None;
+        }
+        | Self::Array {
+            title, description, ..
+        }
+        | Self::Object {
+            title, description, ..
+        }) = self;
+        [title.as_deref(), description.as_deref()]
+    }
+
+    pub fn without_annotations(&self) -> Self {
+        let mut bare = self.clone();
+        bare.strip();
         bare
     }
+
+    fn strip(&mut self) {
+        match self {
+            Self::Array { items, .. } => items.kind_mut().strip(),
+            Self::Object {
+                properties,
+                additional_properties,
+                ..
+            } => {
+                for field in properties.values_mut() {
+                    field.kind_mut().strip();
+                }
+                if let Additional::Field(field) = additional_properties {
+                    field.kind_mut().strip();
+                }
+            }
+            Self::Boolean { .. }
+            | Self::Integer { .. }
+            | Self::Number { .. }
+            | Self::String { .. } => (),
+        }
+        let (Self::Boolean {
+            title, description, ..
+        }
+        | Self::Integer {
+            title, description, ..
+        }
+        | Self::Number {
+            title, description, ..
+        }
+        | Self::String {
+            title, description, ..
+        }
+        | Self::Array {
+            title, description, ..
+        }
+        | Self::Object {
+            title, description, ..
+        }) = self;
+        *title = None;
+        *description = None;
+    }
+}
+
+fn lengths(min: &Option<u32>, max: &Option<u32>) -> bool {
+    [min, max]
+        .iter()
+        .all(|n| n.is_none_or(|n| i32::try_from(n).is_ok()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -517,6 +671,12 @@ pub enum Field {
 
 impl Field {
     pub fn kind(&self) -> &FieldType {
+        match self {
+            Self::Value(kind) | Self::Nullable { any_of: (kind, _) } => kind,
+        }
+    }
+
+    fn kind_mut(&mut self) -> &mut FieldType {
         match self {
             Self::Value(kind) | Self::Nullable { any_of: (kind, _) } => kind,
         }
@@ -613,7 +773,7 @@ impl Definition {
                         .as_ref()
                         .is_none_or(|text| !text.is_empty() && !text.contains('\0'))
             })
-            && compact_fits(self, 32 * KIB)
+            && compact_fits(self, MIB)
     }
 }
 
@@ -627,7 +787,10 @@ pub struct Statement {
 
 impl Statement {
     fn charge(&self) -> Option<usize> {
-        if self.sql.len() > 64 * KIB || self.params.len() > MAX_PARAMS {
+        if self.sql.len() > 64 * KIB
+            || self.params.len() > MAX_PARAMS
+            || self.params.iter().any(|c| matches!(c, Cell::Json { .. }))
+        {
             return None;
         }
         let params = self.params.iter().fold(0usize, |total, cell| {
@@ -657,7 +820,7 @@ pub struct Query {
 
 fn text_bytes(cell: &Cell) -> usize {
     match cell {
-        Cell::Text { value } => value.len(),
+        Cell::Text { value } | Cell::Json { value } => value.len(),
         _ => 0,
     }
 }

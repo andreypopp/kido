@@ -31,8 +31,11 @@ function broker() {
     values.set(sql, (values.get(sql) ?? 0) + 1);
     for (const wake of changed) wake();
   };
+  const lists = { columns: ["tags", "address"],
+    row: [{ type: "json" as const, value: '["a"]' }, { type: "json" as const, value: '{"city":"Bern"}' }] };
   const reset = (id: string): DataResult => {
     const sql = watches.get(id)!;
+    if (sql === "lists") return { type: "reset", watch: id, version: "1", columns: lists.columns, items: [{ key: "1", row: lists.row }] };
     const version = (values.get(sql) ?? 0) + 1;
     return { type: "reset", watch: id, version: String(version), columns: ["n", "text"],
       items: [{ key: "1", row: [{ type: "integer", value: String(version - 1) }, { type: "text", value: filler }] }] };
@@ -83,6 +86,7 @@ function broker() {
       assert.equal(op.type, "execute");
       const { sql } = (op as Extract<typeof op, { type: "execute" }>).statement;
       calls.execute.push(sql);
+      if (sql === "lists") return { type: "executed", result: { columns: lists.columns, rows: [lists.row], row_count: "1" } };
       // A statement with this word runs until the test lets it end, also after a cancel.
       if (sql.startsWith("HOLD")) await new Promise<void>(resolve => calls.held.add(resolve));
       else if (sql.startsWith("SLOW")) await until(signal, () => false);
@@ -247,6 +251,18 @@ test("100 watches of one document get their updates beside 4 app streams", { tim
   for (const { sql } of watches) h.db.bump(sql);
   assert.deepEqual(await Promise.all(updates), Array(100).fill(1));
   assert.equal(h.slots.max, 6);
+});
+
+test("execute, a transaction and a watch give lists and objects", { timeout: 20_000 }, async t => {
+  const h = await harness(t);
+  // The values are of the realm of the page.
+  const plain = (rows: unknown) => JSON.stringify(rows);
+  const rows = '[{"tags":["a"],"address":{"city":"Bern"}}]';
+  assert.equal(plain((await h.tools.execute("lists")).rows), rows);
+  await h.tools.transact(async tx => assert.equal(plain((await tx.execute("lists")).rows), rows));
+  const watch = h.tools.watch("lists")[Symbol.asyncIterator]();
+  assert.equal(plain((await watch.next()).value), rows);
+  await watch.return!();
 });
 
 test("an unread watch stops no other and gives only the newest rows", { timeout: 20_000 }, async t => {

@@ -249,7 +249,11 @@ impl Incremental {
             Ok(prepared) => prepared,
             Err(why) => return Ok(Err(why)),
         };
-        if executable.columns() != oracle.columns {
+        if !executable
+            .columns()
+            .iter()
+            .eq(oracle.columns.iter().map(|column| &column.name))
+        {
             return Ok(Err(Why::Unsupported));
         }
         executable.set_deadline(deadline.at());

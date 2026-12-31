@@ -1,6 +1,6 @@
 use ko_wire::protocol::tools::data::{Cell, Query, Row, RowCount};
 
-use super::{QueryResult, Scalar, Statement};
+use super::{Column, QueryResult, Scalar, Statement};
 
 impl TryFrom<Cell> for Scalar {
     type Error = &'static str;
@@ -16,6 +16,7 @@ impl TryFrom<Cell> for Scalar {
                 u64::from_str_radix(value.as_ref(), 16).map_err(|_| "invalid real")?,
             )),
             Cell::Text { value } => Self::Text(value),
+            Cell::Json { .. } => return Err("a parameter cannot be a JSON cell"),
         })
     }
 }
@@ -35,6 +36,16 @@ impl TryFrom<ko_wire::protocol::tools::data::Statement> for Statement {
     }
 }
 
+impl Column {
+    /// The cell of a value of this column.
+    pub(in crate::storage) fn mark(&self, cell: Cell) -> Cell {
+        match cell {
+            Cell::Text { value } if self.json => Cell::Json { value },
+            cell => cell,
+        }
+    }
+}
+
 impl TryFrom<QueryResult> for Query {
     type Error = &'static str;
 
@@ -44,13 +55,18 @@ impl TryFrom<QueryResult> for Query {
             .iter()
             .map(|row| {
                 row.iter()
-                    .map(Cell::try_from)
-                    .collect::<Result<_, _>>()
+                    .zip(&result.columns)
+                    .map(|(value, column)| Ok(column.mark(value.try_into()?)))
+                    .collect::<Result<_, Self::Error>>()
                     .map(Row)
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            columns: result.columns,
+            columns: result
+                .columns
+                .into_iter()
+                .map(|column| column.name)
+                .collect(),
             rows,
             row_count: RowCount::try_from(result.row_count.to_string())?,
         })

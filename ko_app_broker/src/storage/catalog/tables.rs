@@ -6,7 +6,7 @@ use ko_wire::protocol::{
     self,
     tools::{
         FrameLimit, Service, ServiceId, ServiceName,
-        data::{Definition, Field, FieldType, Format},
+        data::{Additional, Definition, Field, FieldType, Format},
         invoke::Query,
         tables::{TableDescription, TableField, TableName, TableSummaries, TableSummary},
     },
@@ -43,25 +43,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<TableDescription> {
     })
 }
 
-/// The title and the description.
-fn annotations(kind: &FieldType) -> [Option<&str>; 2] {
-    let (FieldType::Boolean {
-        title, description, ..
-    }
-    | FieldType::Integer {
-        title, description, ..
-    }
-    | FieldType::Number {
-        title, description, ..
-    }
-    | FieldType::String {
-        title, description, ..
-    }) = kind;
-    [title.as_deref(), description.as_deref()]
-}
-
-fn field_type(name: &str, field: &Field, required: bool) -> String {
-    let mut text = match field.kind() {
+fn type_name(kind: &FieldType) -> String {
+    match kind {
         FieldType::Boolean { .. } => "boolean".to_owned(),
         FieldType::Integer { .. } => "integer".to_owned(),
         FieldType::Number { .. } => "number".to_owned(),
@@ -82,11 +65,40 @@ fn field_type(name: &str, field: &Field, required: bool) -> String {
             (None, Some(table)) => format!("string(id:{table})"),
             (None, None) => "string".to_owned(),
         },
-    };
+        FieldType::Array { items, .. } => match &**items {
+            Field::Value(item) => format!("{}[]", type_name(item)),
+            Field::Nullable { any_of: (item, _) } => format!("({} | null)[]", type_name(item)),
+        },
+        FieldType::Object { .. } => "object".to_owned(),
+    }
+}
+
+fn field_type(name: &str, field: &Field, required: bool) -> String {
+    let mut text = type_name(field.kind());
     if column_spec(name, field, required).nullable {
         text.push_str(" | null");
     }
     text
+}
+
+/// Whether `found` accepts a name, a title or a description in the type.
+fn within(kind: &FieldType, found: &impl Fn(&str) -> bool) -> bool {
+    kind.annotations().into_iter().flatten().any(found)
+        || match kind {
+            FieldType::Array { items, .. } => within(items.kind(), found),
+            FieldType::Object {
+                properties,
+                additional_properties,
+                ..
+            } => {
+                properties
+                    .iter()
+                    .any(|(name, field)| found(name) || within(field.kind(), found))
+                    || matches!(additional_properties, Additional::Field(field)
+                        if within(field.kind(), found))
+            }
+            _ => false,
+        }
 }
 
 fn matches(table: &TableDescription, query: &str) -> bool {
@@ -97,9 +109,10 @@ fn matches(table: &TableDescription, query: &str) -> bool {
             .into_iter()
             .flatten()
             .any(|text| found(text))
-        || schema.properties.iter().any(|(name, field)| {
-            found(name) || annotations(field.kind()).into_iter().flatten().any(found)
-        })
+        || schema
+            .properties
+            .iter()
+            .any(|(name, field)| found(name) || within(field.kind(), &found))
 }
 
 fn summary(table: TableDescription) -> TableSummary {
@@ -314,7 +327,7 @@ mod tests {
                         .schema
                         .properties
                         .get("due")
-                        .and_then(|field| { annotations(field.kind())[1] }),
+                        .and_then(|field| { field.kind().annotations()[1] }),
                     Some("Payment Deadline")
                 );
                 for spelling in ["sales.Order", "sales.ORDER"] {

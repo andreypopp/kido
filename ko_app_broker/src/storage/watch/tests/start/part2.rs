@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::seed::Snapshot;
 use super::*;
-use crate::storage::sql::{Allowance, Changes, Image, RowChange, TableChanges};
+use crate::storage::sql::{Allowance, Changes, Column, Image, RowChange, TableChanges};
 use crate::storage::tests::js;
 
 const ORDERS: &str = "SELECT id, amountCents FROM \"sales.order\" ORDER BY id LIMIT 100";
@@ -320,7 +320,10 @@ fn a_commit_reads_only_the_views_of_its_tables() {
     for n in 0..5_000_u64 {
         let key: Watch = NonZeroU64::new(n + 1).unwrap().into();
         let result = QueryResult {
-            columns: vec!["id".to_owned()],
+            columns: vec![Column {
+                name: "id".to_owned(),
+                json: false,
+            }],
             rows: Vec::new(),
             row_count: 0,
             sources: BTreeSet::from([format!("sales.t{}", n % 50).into()]),
