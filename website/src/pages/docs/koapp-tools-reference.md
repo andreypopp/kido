@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: SDK reference
 group: 'koapp: data'
-order: 7
+order: 8
 ---
 
 This page lists each export of the module `ko:app/data`. The module has no package to install: koapp supplies it to a service file in `.koapp/services` and to a page.

@@ -5,7 +5,7 @@ group: 'koapp: data'
 order: 4
 ---
 
-You read and change the data with SQL. The database is SQLite, so the SQL is the SQL of SQLite. A tool uses `ctx.execute`, and a page imports `execute` from `ko:app/data`. Both work in the same way.
+You read and change the data with SQL. The database is SQLite 3.55, so the SQL is the SQL of SQLite. A tool uses `ctx.execute`, and a page imports `execute` from `ko:app/data`. Both work in the same way.
 
 ## `execute`
 
@@ -110,11 +110,12 @@ A statement that is not allowed fails with the kind `refused`, and the message n
 | What | Limit |
 | --- | --- |
 | SQL text | 64 KiB |
-| Parameters | 256 |
+| Parameters | 256, each of 1 MiB at most |
 | Columns in a result | 128 |
 | Rows in a result | 10,000, and 250,000 values in total |
+| Size of a result | 8 MiB |
 
-A result above the limit is an error; it is not cut. Thus put a `LIMIT` on each query whose table can grow, and read more rows with a second query that starts after the last row.
+The result of a live query has the same limits. A result above the limit is an error; it is not cut. Thus put a `LIMIT` on each query whose table can grow, and read more rows with a second query that starts after the last row.
 
 ## Dates and times
 
@@ -138,11 +139,30 @@ SELECT id FROM "calendar.Event" WHERE "startsAt" >= to_timestamp($1) ORDER BY "s
 
 `to_uuid($1)` does the same for a `format: "uuid"` field: it gives the one usual form, in small letters, and refuses text that is not a UUID. `gen_random_uuid()` makes a new one.
 
-For the time of now in SQL, SQLite has `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` and `current_timestamp`. It is simpler to pass `new Date().toISOString()` as a parameter.
+### The time of now
+
+The simplest way is a parameter: pass `new Date().toISOString()` and compare with `to_timestamp($1)`.
+
+SQLite can also give the time of now, but be careful with the form of its text. `datetime('now')` and `current_timestamp` give `2031-06-07 08:09:10`, with a space and without `Z`. A stored time has a `T` there. SQL compares the two as text, and a space comes before each letter. Thus a stored time of the same day always counts as the later one, also when it is hours earlier. This condition is wrong and gives no error:
+
+```sql
+-- Wrong: the two texts have different forms.
+SELECT id FROM "calendar.Event" WHERE "startsAt" >= datetime('now', '-24 hours')
+```
+
+Ask `strftime` for the form of the stored text:
+
+```sql
+SELECT id FROM "calendar.Event"
+WHERE "startsAt" >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-24 hours')
+ORDER BY "startsAt", id
+```
+
+Use this only with `execute`. In a [live query](#the-time-in-a-live-query), pass the time as a parameter.
 
 ## Live queries
 
-A live query is a `SELECT` whose result you get again each time it changes. You start it with `watch`. It is available in a [page](../koapp-data-pages/).
+A live query is a `SELECT` whose result you get again each time it changes. You start it with `watch`. It is available in a [page](../koapp-data-pages/), and in the `start` function of a [service](../koapp-services/#work-at-the-start).
 
 ```ts
 // .koapp/apps/live.ts
@@ -169,7 +189,7 @@ for await (const rows of todos) {
 
 Each value is a new array, and the rows in it cannot be changed. Do not build on the identity of a row object from one value to the next: compare rows by their `id`.
 
-To stop, call `todos.close()`, or leave the loop with `break` or `return`. Stop each watch that you no longer need: a page can have three at a time. The `signal` option does the same with an `AbortSignal`:
+To stop, call `todos.close()`, or leave the loop with `break` or `return`. Stop each watch that you no longer need: the dashboard keeps its result current until then. The `signal` option does the same with an `AbortSignal`:
 
 ```ts
 // .koapp/apps/live-stop.ts
@@ -185,35 +205,48 @@ try {
 }
 ```
 
-A live query must be a `SELECT`. It ends with an error when the dashboard stops; start it again after the dashboard runs again.
+A live query must be a `SELECT`. Each `SELECT` that you can run with `execute` is also correct as a live query. It ends with an error when the dashboard stops; start it again after the dashboard runs again.
 
-A function that depends on the time or on chance, such as `current_timestamp` or `random()`, is computed when the result is computed. A live query does not run again because the clock moved. Pass the time as a parameter and start a new watch when you need a new time.
+### The time in a live query
+
+The dashboard computes a live query again only when a table of the query changes. It does not do so because the clock moved. A live query with `'now'`, `current_timestamp` or `random()` thus shows the values of its last change, and a row does not leave the result when its time has come:
+
+```sql
+-- As a live query, this keeps an event after its start, until some row changes.
+SELECT id, title FROM "calendar.Event"
+WHERE "startsAt" >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+```
+
+Pass the time as a parameter. When you need a new time, close the watch and start a new one:
+
+```ts
+// .koapp/apps/upcoming.ts
+import { watch } from "ko:app/data";
+
+const events = watch<{ id: string; title: string }>(
+  `SELECT id, title FROM "calendar.Event" WHERE "startsAt" >= to_timestamp($1) ORDER BY "startsAt", id`,
+  [new Date().toISOString()],
+);
+for await (const rows of events) console.log(rows.length);
+```
 
 ## What makes a live query fast
 
-The dashboard keeps a live query current in one of two ways. You do not select the way, and you get a correct result with both.
+After a commit, the dashboard updates most live queries from the rows that the commit changed. It does not read the tables again. This applies to joins, `GROUP BY` and aggregates, expressions and functions, subqueries, `WITH`, `EXISTS`, `IN`, `UNION` and window functions such as `row_number()`.
 
-- **From the changes:** the dashboard looks at the rows that a commit changed and updates the result from them.
-- **Run again as a whole:** after each commit that changes a table of the query, the dashboard runs the complete statement again and compares the result. This is correct, but it is more work for each change.
+Some forms are different. After each commit that changes one of its tables, the dashboard runs such a query again as a whole and compares the result. The result is correct, and you get a value only when it changed, but each change costs one full run of the query. The common ones are:
 
-The dashboard can use the first way when the statement has this form:
+- `WITH RECURSIVE`;
+- a window with a frame, such as `ROWS BETWEEN ...`;
+- `group_concat`, `json_group_array` and `json_group_object`;
+- `json_each` and `json_tree`;
+- the time of now and `random()`;
+- `LIMIT` in a subquery in `FROM`;
+- `NATURAL JOIN`. Write `JOIN ... USING (...)` or `JOIN ... ON` in its place.
 
-- One `SELECT` on one table, or on more tables with `JOIN` or `LEFT JOIN` (one `LEFT JOIN` at most). Each `ON` compares one field of each side with `=`.
-- The selected columns are fields, `*`, or the aggregates `COUNT`, `SUM`, `AVG`, `TOTAL`, `MIN` and `MAX` on a field, with `GROUP BY` and `HAVING`. `SELECT DISTINCT` is possible for plain fields.
-- `WHERE` compares a field with a parameter or a fixed value (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IS NULL`, `IS NOT NULL`, `IN (…)`), and combines such tests with `AND`, `OR` and parentheses.
-- `ORDER BY` names fields, aggregates or their names from `AS`, with `ASC`, `DESC` and `NULLS FIRST` or `NULLS LAST`. It is optional.
-- `LIMIT` and `OFFSET` are numbers or parameters.
+You do not select the way, and no error tells you which one a query has. The dashboard can also change the way of a query while it runs, for example because of a value in the data. The result can then show tied rows in another order; the next section tells how to prevent that.
 
-The query is run again as a whole when it has other parts, for example:
-
-- a function or a computation in the selected columns or in `WHERE`, such as `lower(title)`, `total * 2` or `LIKE`;
-- a subquery, `WITH`, `UNION` or a window function;
-- `COUNT(DISTINCT …)`;
-- a comparison of two fields in `WHERE`, or `NOT (…)`.
-
-One rule gives you the first way for most lists: **filter with plain comparisons against parameters**, and compute a derived value, such as a formatted date, in the page.
-
-The dashboard can change the way of a query while it runs, for example when a value in the data does not fit the first way. You see no error. The result can then show tied rows in another order; the next section tells how to prevent that.
+One tip applies to all live queries: give the table an [index](../koapp-tables/#indexes-and-unique-lists) that fits the `WHERE` and the `JOIN` of the query. The first result is a usual run of the query, and so is each run of a query of the list above. An index makes these runs fast.
 
 ## The order of tied rows
 

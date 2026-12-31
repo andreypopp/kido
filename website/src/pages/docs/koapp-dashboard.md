@@ -114,7 +114,7 @@ One ko session has at most one dashboard. If you start a second one in the same 
 
 One project also has at most one dashboard: the dashboard that runs locks `.koapp`, and a second one for the same directory, from another session, does not get the data.
 
-Pages and agents find the dashboard through their session. Thus an app that you open in another session does not see this project's data.
+Pages, agents and the [commands for the data](../koapp-data-commands/), such as `koapp query`, find the dashboard through their session. Thus an app that you open in another session does not see this project's data.
 
 ## Stop, close and crash
 

@@ -541,4 +541,5 @@ void attempt(showEvents);
 - [Tables](../koapp-tables/): field types, row ids and indexes.
 - [SQL and live queries](../koapp-sql/): which SQL you can use, and what makes a live query fast.
 - [Data in pages](../koapp-data-pages/): all that a page can do with `ko:app/data`.
+- [Data from a terminal](../koapp-data-commands/): look at the data and call the tools with commands such as `koapp query`.
 - [Agents](../koapp-agents/): let an agent call your tools and read your data.

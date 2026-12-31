@@ -81,10 +81,10 @@ A page can write with SQL, too. For a change that has rules, call a tool of the 
 
 ## Live queries
 
-`watch` gives the result of a `SELECT` again each time it changes. [SQL and live queries](../koapp-sql/#live-queries) describes it. Three points are special for a page:
+`watch` gives the result of a `SELECT` again each time it changes. [SQL and live queries](../koapp-sql/#live-queries) describes it. These points are special for a page:
 
-- A page can have **three** live queries at a time. A fourth one throws when you start to read it. Close one first, or put the data into one query.
-- Read the values in a `for await` loop, and do no slow work in the loop. A watch that nobody reads for 90 seconds ends.
+- A page has no fixed number of live queries. Each one costs the dashboard work at each change of its tables, so close a watch that the page no longer shows.
+- Read the values in a `for await` loop. If the loop is slow, it gets the newest result at its next turn and not each step between. A slow loop stops no other watch and no other operation.
 - When the user leaves or reloads the page, its watches end by themselves.
 
 In a framework, start the watch when the component shows and close it when the component goes away. With React, for example:
@@ -132,17 +132,37 @@ A page has one more risk than a tool. In a tool, `ctx.execute` inside `transact`
 
 If you see `expired` in a page, look for an operation in the function that does not go through `tx`. The message of the error says so when this was the cause.
 
-## Limits of a page
+## Many operations at a time
+
+A page has no fixed number of live queries, operations or transactions. All of them use one connection to the dashboard, which the page opens at its first operation. You can start many operations together:
+
+```ts
+// .koapp/apps/together.ts
+import { client, execute } from "ko:app/data";
+import type todo from "../services/todo.ts";
+
+const todos = client<typeof todo>("todo");
+const [list, counts] = await Promise.all([
+  todos.list(),
+  execute<{ n: number }>(`SELECT count(*) AS n FROM "todo.Todo" WHERE done = false`),
+]);
+console.log(list.length, counts.rows[0]?.n);
+```
+
+Operations that cannot run at once wait for their turn. They do not fail because of their number:
+
+- A write waits while another write or a transaction runs.
+- Eight tool calls of a pane run at a time. Further calls wait.
+
+These limits apply:
 
 | What | Limit | When you reach it |
 | --- | --- | --- |
-| Live queries | 3 at a time | The next `watch` throws. |
-| Operations at the same time | 4 | The next one throws with the kind `busy`. |
-| Size of one request | 1 MiB | It throws with the kind `invalid`. |
+| Size of one request: the SQL text with its parameters, or the arguments of a tool | 1 MiB | It throws with the kind `invalid`. |
+| Requests that wait for their result | 64 MiB together | The next one throws with the kind `busy`. |
+| [One statement and its result](../koapp-sql/#limits-of-one-statement) | As everywhere | It throws. |
 
-"Operations" are calls of `execute`, `executeBatch`, `call`, a client method, `search`, `describe` and the start of a `transact` that did not return yet. A live query that waits for its next value is also one operation. The operations inside a transaction, through `tx`, do not count.
-
-Thus a page with three live queries can run only one more operation at a time. Do not start many calls at once with `Promise.all`: `await` them in turn, or put the statements into one `executeBatch`. If the page needs much data at the same time, use fewer live queries.
+A page that also uses [streams of its own server functions](../koapp-server-functions/#streams) with `koapp run --ko-watch` can have three such streams, not four: the connection to the dashboard takes one place.
 
 ## What a page cannot do
 
@@ -157,5 +177,17 @@ Each failed operation throws an `Error` with a `kind`. [Services and tools](../k
 A tool that throws gives the page an error of the kind `failed` with the message of the tool. Show it to the user. The tool can have saved changes before it failed.
 
 koapp never repeats an operation by itself. If a call throws `unknown_outcome`, the reply did not arrive, and the change can be saved. For both kinds, read the data before you repeat a write, or the user gets two rows.
+
+### A lost connection
+
+If the connection of the page to the dashboard breaks, the page opens a new one by itself.
+
+- An `execute`, a tool call or a transaction that was on its way fails with `unknown_outcome`. The page cannot tell a read from a write, so a `SELECT` gets this kind too; you can repeat a read.
+- A `search`, `describe`, `tables` or `describeTable` that was on its way fails with `unavailable`. You can repeat it.
+- A live query goes on. Its next value is the complete result, as always.
+
+If the page gets no connection for 90 seconds, its live queries and its open transactions end with `unavailable`.
+
+When the dashboard stops, each operation fails with `unavailable`, and a live query ends with an error. Start the live queries again, or load the page again, after the dashboard runs again.
 
 Each operation takes `signal`, an `AbortSignal`, in its last argument. If you abort a read, it ends with the kind `cancelled`. If you abort a write or a tool call after it started, the page still waits for the real result.

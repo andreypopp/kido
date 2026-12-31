@@ -104,9 +104,9 @@ their sources changes (`webview/app/tools/`, `webview/app/row-id.ts`,
 the dashboard files of `webview/app/`, the service SQL of
 `ko_app_broker/`), update them. A `ts` example whose first line is a
 comment with a path below `.koapp/` is a complete file: check it with
-`koapp check` in a scratch project. "Services and tools" and "Data in pages" replace the sections
-"Write a dashboard service" and "Call dashboard services from a page" of
-the guide, which are in `omitted` in `src/lib/koapp.ts`.
+`koapp check` in a scratch project. "Services and tools", "Data from a terminal" and "Data in pages" replace
+the sections "Write a dashboard service" (with "Use the data from a
+terminal") and "Call dashboard services from a page" of the guide, which are in `omitted` in `src/lib/koapp.ts`.
 
 `src/pages/docs/apps.md` is the page "Webview SDK" of the group
 Kido.app: `ko webview`, the Node SDK `webview/index.ts` and

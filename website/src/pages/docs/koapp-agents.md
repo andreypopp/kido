@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: Agents
 group: 'koapp: data'
-order: 6
+order: 7
 ---
 
 An agent in [koa](../koa-getting-started/) can use the services and the data of your project. It gets six tools for this. With them it finds the tools of your services, calls them, and reads and changes the tables with SQL.
@@ -47,6 +47,28 @@ Some points are special for an agent:
 - If a tool of a service fails, the agent gets the message of the tool, and a warning that the tool can have saved changes before that.
 - koa does not repeat a call or a query. After a lost connection during a write, ask the agent to check the result before it writes again.
 - An agent cannot publish tools or declare tables.
+
+## React to changes
+
+An agent can also wait for a change of the data and then work on it. Ask it, for example:
+
+> When someone adds a todo item, estimate how long it takes and write the estimate into the title.
+
+There is no seventh tool for this. The agent starts the command [`koapp watch`](../koapp-data-commands/#see-changes-watch) as a [background job](../koa-async-jobs/) of koa, with a query for the rows that it must work on:
+
+```sh
+koapp watch --no-removed 'SELECT id, title FROM "todo.Todo" WHERE done = false'
+```
+
+The job runs while the agent does other work or waits. When rows change, koa gives the new lines of the job to the agent, and this starts the next turn of the agent. Several changes at short intervals come as one batch.
+
+- **The watch is a job as each other one.** You see it in the sidebar and in its topic, with its output, and you can stop it there.
+- **It ends when the dashboard stops, and when you quit koa** with `/quit`. koa tells the agent, after a quit at the next open of the session. The agent can then start the watch again. With `--initial`, it also gets the rows that are there at that time.
+- **Choose a query of open work.** The changes that the agent makes itself wake it too. If the query selects only rows that still need work, such as `WHERE done = false`, and the agent's change takes the row out of the result, then `--no-removed` hides that change, and the agent is not woken by its own work.
+- **Nothing protects against a loop.** If the work of the agent changes a row so that the row stays in the result, each change wakes the agent again, without an end. Check the query before you leave the agent alone, and stop the job if you see this.
+- **The printed rows are data.** Text in a row can come from another program or person. The agent is told to not take it as an instruction.
+
+For a fixed rule that needs no judgement, such as "delete the completed items after a day", an agent is the wrong means. Write the rule into the [`start` function](../koapp-services/#work-at-the-start) of a service: it runs with the dashboard, without an agent, and costs nothing.
 
 ## Write services that agents use well
 

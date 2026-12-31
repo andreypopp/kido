@@ -105,7 +105,7 @@ The arguments and the result are JSON, of 1 MiB at most each. A `Date`, a `Map` 
 A schema is a value that describes other values. koapp uses it for the check when the program runs, and TypeScript reads the type from it with `Static<typeof schema>`.
 
 ```ts
-// .koapp/services/schemas.ts
+// .koapp/services/lib/schemas.ts
 import { arr, bool, int, lit, nullable, num, obj, opt, str, type Static } from "ko:app/data";
 
 const order = obj({
@@ -120,6 +120,8 @@ const order = obj({
 });
 export type Order = Static<typeof order>;
 ```
+
+This file has no service, so it is in a subdirectory: each file directly in `.koapp/services` must be a service.
 
 - `str()`: a string. Options: `minLength`, `maxLength`, `format`, `pattern`.
 - `int()`: an integer. Options: `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`.
