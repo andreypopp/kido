@@ -122,6 +122,7 @@ Each function returns a schema, of the type `Schema`. [Schemas](../koapp-service
 - `oneOf(values, options?)`: one of the values of the list: `oneOf(["open", "done"])`.
 - `obj(properties, options?)`: an object with these keys and no others.
 - `arr(items, options?)`: an array of `items`. Options: `minItems`, `maxItems`, `uniqueItems`.
+- `map(values, options?)`: an object with free keys, in which each value fits `values`: `map(int())` accepts `{ a: 1, b: 2 }`.
 - `opt(schema)`: marks a key of `obj()` as optional. See [Optional and nullable](../koapp-tables/#optional-and-nullable).
 - `nullable(schema, options?)`: the value of `schema`, or `null`.
 - `union(schemas, options?)`: a value that fits one of the schemas of the list.

@@ -101,8 +101,9 @@ $ koapp query 'SELECT id, title FROM "todo.Todo" WHERE done = $1 AND title = $2'
 A field that holds a list or an object prints as a list or an object, inside the row:
 
 ```sh
-$ koapp query 'SELECT name, tags, address FROM "contacts.Person"'
-{"name":"Ana","tags":["family","bern"],"address":{"city":"Bern","zip":"3000"}}
+$ koapp query 'SELECT name, tags, address FROM "contacts.Person" ORDER BY name'
+{"name":"Ana","tags":["family","bern"],"address":null}
+{"name":"Ben","tags":["work"],"address":{"city":"Bern","zip":"3000"}}
 ```
 
 Put the statement in single quotes: it has double quotes around the table name, and `$1` must not reach the shell as a variable.
@@ -117,7 +118,7 @@ Each parameter after the statement is one JSON value. Thus the command can tell 
 | A boolean | `true` or `false` |
 | No value | `null` |
 | A text | `'"ana"'`: JSON quotes inside shell quotes |
-| A list or an object, for a [field of that kind](../koapp-sql/#lists-and-objects) | `'["family","bern"]'` or `'{"city":"Bern","zip":"3000"}'` |
+| A list or an object, for a [field of that kind](../koapp-sql/#lists-and-objects) | `'["work"]'` or `'{"city":"Bern","zip":"3000"}'` |
 
 A bare word is an error, with the status 124:
 

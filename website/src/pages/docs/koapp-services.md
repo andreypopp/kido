@@ -131,6 +131,7 @@ This file has no service, so it is in a subdirectory: each file directly in `.ko
 - `oneOf([...])`: one value of a fixed list, such as `oneOf(["open", "done"])`.
 - `obj({ ... })`: an object with these keys and no others.
 - `arr(items)`: an array. Options: `minItems`, `maxItems`, `uniqueItems`.
+- `map(values)`: an object with free keys, in which each value fits `values`.
 - `opt(schema)`: marks a key of `obj()` as optional.
 - `nullable(schema)`: the value or `null`.
 - `union([a, b])`: a value that fits one of the schemas.

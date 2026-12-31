@@ -372,7 +372,7 @@ void attempt(showEvents);
 
 Reload the app. Add an item with the checkbox selected. The item shows in the list with its date, and the event shows in the calendar. Both live queries got the change at the commit of the one transaction.
 
-Now see what the transaction does when a step fails. In `todo.ts`, add the line `throw new Error("Stop.");` before the `return rows[0];` of `add`, and save. Add one more item with the checkbox selected. The page shows the error `Stop.`: the message of an error that a tool throws goes to its caller. The list has no new item and the calendar has no new event, although `calendar.schedule` ran without an error. Remove the line again.
+Now see what the transaction does when a step fails. In `todo.ts`, add the line `throw new Error("Stop.");` before the `return rows[0];` of `add`, and save. Add one more item with the checkbox selected. The page shows `Error: Stop.`: the message of an error that a tool throws goes to its caller. The list has no new item and the calendar has no new event, although `calendar.schedule` ran without an error. Remove the line again.
 
 ## The complete files
 

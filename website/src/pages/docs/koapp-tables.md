@@ -86,7 +86,7 @@ A field can also hold a list or an object, with `arr()` and `obj()`:
 
 ```ts
 // .koapp/services/contacts.ts
-import { arr, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
+import { arr, id, map, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
 
 const person = obj({
   id: id("Person"),
@@ -97,6 +97,7 @@ const person = obj({
     zip: str(),
     lines: opt(arr(str())),
   })),
+  phones: opt(map(str({ minLength: 1 }))),
   extra: opt(obj({}, { open: true })),
 });
 export type Person = Static<typeof person>;
@@ -109,7 +110,7 @@ const tools = {
     async run(args, ctx) {
       const { rows } = await ctx.execute<Person>(
         `INSERT INTO "contacts.Person" (name, tags) VALUES ($1, $2)
-           RETURNING id, name, tags, address, extra`,
+           RETURNING id, name, tags, address, phones, extra`,
         [args.name, args.tags],
       );
       if (!rows[0]) throw new Error("The insert did not return a person.");
@@ -123,7 +124,8 @@ export default service("contacts", { tables: { Person: person }, tools });
 
 - **`tags`** is a list of strings, with 20 items at most.
 - **`address`** is an object with the keys `city` and `zip`, and it can be `null`. The key `lines` can be absent.
-- **`extra`** is an object with free keys: `{ open: true }` permits keys that the schema does not name, with each JSON value.
+- **`phones`** is an object with free keys and one type for all values: `map(str())` accepts `{ home: "031 111", work: "031 222" }`. Use `map` when you do not know the keys before.
+- **`extra`** is an object with free keys and free values: `{ open: true }` permits keys that the schema does not name, with each JSON value.
 - Lists and objects can be inside each other, to 64 levels.
 
 You write such a field as a list or an object in a parameter, and you get it back as one. [SQL and live queries](../koapp-sql/#lists-and-objects) shows how to read and search it.
@@ -132,7 +134,7 @@ You write such a field as a list or an object in a parameter, and you get it bac
 
 The dashboard checks the complete value at each `INSERT` and `UPDATE`, as for a simple field. Each value inside is a field of its own, with the rules of its type from the table above: `minLength`, `format`, `minimum`, `oneOf`, `id("Table")`, `nullable()`.
 
-For a list, you can add `minItems` and `maxItems`. In an object, each key without `opt()` must be there, and a key that the schema does not name is an error, unless the object is open.
+For a list, you can add `minItems` and `maxItems`. In an object, each key without `opt()` must be there, and a key that the schema does not name is an error, unless the object is open. In a `map`, each value must fit the schema of the map.
 
 A value that breaks a rule fails the statement with the kind `conflict`. The message gives the table, the field and the path to the wrong part, and never the value:
 

@@ -204,7 +204,7 @@ SELECT id FROM "contacts.Person" WHERE address = $1     -- $1 is { zip: "3000", 
 SELECT DISTINCT address FROM "contacts.Person"
 ```
 
-They do not find a value that has another text for the same content. That is the case for a value that SQL made, for example with `json_set`, or that you wrote as a string. To compare safely, compare the parts: `address ->> 'city' = $1 AND address ->> 'zip' = $2`.
+They do not find a value that has another text for the same content. A value that you wrote as a string, with spaces or with another order of the keys, is such a case, and a value that SQL made, for example with `json_set`, can be one. To compare safely, compare the parts: `address ->> 'city' = $1 AND address ->> 'zip' = $2`.
 
 ### A string in such a field
 
