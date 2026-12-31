@@ -4,6 +4,7 @@ mod sqlite;
 
 use super::*;
 use crate::ivm_plan::{ColumnSpec, SourceSpec};
+use crate::storage::tests::js;
 
 fn text(value: &str) -> Value {
     Value::Text(value.into())
@@ -54,8 +55,10 @@ fn change(source: usize, id: &str, current: Option<&[Value]>) -> Result<Change, 
     })
 }
 
-fn values(live: &Live) -> Vec<Vec<Value>> {
-    live.rows().map(|(_, row)| row.to_vec()).collect()
+/// The rows that the plan shows are `expected`, as an app receives them.
+fn shows<R: AsRef<[Value]>>(live: &Live, expected: &[R]) {
+    let rows: Vec<_> = live.rows().map(|(_, row)| js::row(row)).collect();
+    assert_eq!(rows, js::table(expected));
 }
 
 #[test]
@@ -198,7 +201,7 @@ fn groups_hidden_by_having_stay_charged() {
     let roomy = compile(1 << 20);
     let base = roomy.base;
     let live = roomy.seed([change(0, "a", Some(&row))]).unwrap();
-    assert_eq!(values(&live), Vec::<Vec<Value>>::new());
+    shows(&live, &[] as &[Vec<Value>]);
     let used = live.retained_bytes();
     assert!(used > base + 3 * 4096);
     assert!(matches!(
@@ -225,7 +228,7 @@ fn order_and_sparse_patch_replay() {
             change(0, "c", Some(&c)),
         ])
         .unwrap();
-    assert_eq!(values(&live), [b, c.clone(), a]);
+    shows(&live, &[b, c.clone(), a]);
     let mut replica: Vec<_> = live.rows().map(|(key, row)| (key, row.clone())).collect();
     let revised_a = order("a", "open", text("2023"));
     let revised_c = order("c", "open", text("2022"));
@@ -252,7 +255,7 @@ fn order_and_sparse_patch_replay() {
             .map(|(key, row)| (key, row.clone()))
             .collect::<Vec<_>>()
     );
-    assert_eq!(values(&live), [revised_a, revised_c.clone()]);
+    shows(&live, &[revised_a, revised_c.clone()]);
     let (_, edits) = live.step([change(0, "c", Some(&revised_c))]).unwrap();
     assert_eq!(
         edits,
@@ -273,17 +276,14 @@ fn grouped_sales_and_global_nullable_sum() {
     let live = exec
         .seed([change(0, "a", Some(&a)), change(0, "b", Some(&b))])
         .unwrap();
-    assert_eq!(
-        values(&live),
-        [vec![text("open"), Value::Integer(2), Value::Integer(2)]]
+    shows(
+        &live,
+        &[vec![text("open"), Value::Integer(2), Value::Integer(2)]],
     );
     let (live, _) = live.step([change(0, "b", None)]).unwrap();
-    assert_eq!(
-        values(&live),
-        [vec![text("open"), Value::Integer(1), Value::Null]]
-    );
+    shows(&live, &[vec![text("open"), Value::Integer(1), Value::Null]]);
     let (live, _) = live.step([change(0, "a", None)]).unwrap();
-    assert_eq!(values(&live), [] as [Vec<Value>; 0]);
+    shows(&live, &[] as &[Vec<Value>]);
     let exec = Executable::compile(
         "SELECT COUNT(*) AS n, SUM(amountCents) AS cents FROM \"sales.order\"",
         &[],
@@ -292,11 +292,11 @@ fn grouped_sales_and_global_nullable_sum() {
     )
     .unwrap();
     let live = exec.seed([]).unwrap();
-    assert_eq!(values(&live), [vec![Value::Integer(0), Value::Null]]);
+    shows(&live, &[vec![Value::Integer(0), Value::Null]]);
     let (live, _) = live
         .step([change(0, "a", Some(&[text("a"), Value::Null]))])
         .unwrap();
-    assert_eq!(values(&live), [vec![Value::Integer(1), Value::Null]]);
+    shows(&live, &[vec![Value::Integer(1), Value::Null]]);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn customer_orders_and_sales_by_region() {
                 change(1, "c", Some(&[text("c"), text("west")])),
             ])
             .unwrap();
-        assert_eq!(values(&live), [initial]);
+        shows(&live, &[initial]);
         let (live, edits) = live
             .step([
                 change(0, "o", Some(&new_order)),
@@ -354,7 +354,7 @@ fn customer_orders_and_sales_by_region() {
                 change(1, "d", Some(&[text("d"), text("east")])),
             ])
             .unwrap();
-        assert_eq!(values(&live), [final_]);
+        shows(&live, &[final_]);
         assert_eq!((edits.remove.len(), edits.put.len()), (1, 1));
     }
 }
@@ -399,9 +399,9 @@ fn self_join_filters_null_keys_and_duplicate_matches() {
         input.push(change(1, id, Some(&[key, text(id)])));
     }
     let live = exec.seed(input).unwrap();
-    assert_eq!(
-        values(&live),
-        [vec![text("a"), text("a")], vec![text("a"), text("b")]]
+    shows(
+        &live,
+        &[vec![text("a"), text("a")], vec![text("a"), text("b")]],
     );
     let (live, _) = live
         .step([
@@ -409,7 +409,7 @@ fn self_join_filters_null_keys_and_duplicate_matches() {
             change(1, "a", Some(&[text("j"), text("a")])),
         ])
         .unwrap();
-    assert_eq!(values(&live), [vec![text("a"), text("a")]]);
+    shows(&live, &[vec![text("a"), text("a")]]);
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn distinct_counts_and_validates_filtered_changes() {
             change(0, "c", Some(&rows("c", Value::Null))),
         ])
         .unwrap();
-    assert_eq!(values(&live), [vec![text("same")]]);
+    shows(&live, &[vec![text("same")]]);
     let before = live.rows().next().unwrap().0;
     let (live, edits) = live
         .step([
@@ -543,7 +543,7 @@ fn sparse_integer_filter_and_count_only() {
     let (live, edits) = live
         .step([change(0, "a", Some(&row(Value::Integer(100))))])
         .unwrap();
-    assert_eq!(values(&live), [vec![text("open"), Value::Integer(1)]]);
+    shows(&live, &[vec![text("open"), Value::Integer(1)]]);
     assert_eq!(edits.put.len(), 1);
     let key = edits.put.first().unwrap().key;
     let (_, edits) = live
@@ -593,22 +593,22 @@ fn grouped_join_scale_smoke() {
         )
     });
     let live = exec.seed(orders.chain(customers)).unwrap();
-    assert_eq!(
-        values(&live),
-        [
+    shows(
+        &live,
+        &[
             vec![
                 text("East"),
                 text("A"),
                 Value::Integer(20_000),
-                Value::Integer(2_000_000)
+                Value::Integer(2_000_000),
             ],
             vec![
                 text("West"),
                 text("Cold"),
                 Value::Integer(80_000),
-                Value::Integer(40_000_000)
-            ]
-        ]
+                Value::Integer(40_000_000),
+            ],
+        ],
     );
     let hot = customer_id(0);
     let (live, edits) = live
@@ -618,14 +618,14 @@ fn grouped_join_scale_smoke() {
             Some(&[text(&hot), text("West"), text("Cold")]),
         )])
         .unwrap();
-    assert_eq!(
-        values(&live),
-        [vec![
+    shows(
+        &live,
+        &[vec![
             text("West"),
             text("Cold"),
             Value::Integer(100_000),
-            Value::Integer(42_000_000)
-        ]]
+            Value::Integer(42_000_000),
+        ]],
     );
     assert_eq!((edits.remove.len(), edits.put.len()), (2, 1));
 }
@@ -677,7 +677,7 @@ fn budgets_net_result_and_overflow() {
         .step([change(0, "b", Some(&[text("b")])), change(0, "a", None)])
         .unwrap();
     assert_eq!(live.retained_bytes(), charge);
-    assert_eq!(values(&live), [vec![text("b")]]);
+    shows(&live, &[vec![text("b")]]);
     live.next_key = u64::MAX;
     assert_eq!(
         live.step([change(0, "a", Some(&[text("a")])), change(0, "b", None)])

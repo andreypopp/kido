@@ -201,18 +201,7 @@ pub(super) fn same_rows(f: &mut Fixture, watched: &Watched) {
         .iter()
         .map(|item| js::row(&item.row.0))
         .collect();
-    let expected: Vec<_> = result
-        .rows
-        .iter()
-        .map(|row| {
-            let cells: Vec<_> = row
-                .iter()
-                .map(|value| Cell::try_from(value).unwrap())
-                .collect();
-            js::row(&cells)
-        })
-        .collect();
-    assert_eq!(received, expected, "{}", query.sql);
+    assert_eq!(received, js::table(&result.rows), "{}", query.sql);
 }
 
 pub(super) fn follow(f: &mut Fixture, watched: &mut Watched, readers: bool, plan: WatchPlan) {

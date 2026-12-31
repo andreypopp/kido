@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Instant;
 
+use crate::storage::tests::js;
 use rusqlite::{Connection, types};
 
 use super::execute::{Change, Executable, Limits, Live, Value};
@@ -521,9 +522,12 @@ pub(super) fn assert_modulo_ties(db: &Connection, sql: &str, params: &[Value], l
     let mut expected = Vec::new();
     while let Some(row) = result.next().unwrap() {
         let row: Vec<types::Value> = (0..width).map(|at| row.get(at).unwrap()).collect();
-        expected.push(format!("{row:?}"));
+        expected.push(format!("{:?}", js::row(&row)));
     }
-    let shown = |row: &[Value]| format!("{:?}", row.iter().map(sqlite).collect::<Vec<_>>());
+    let shown = |row: &[Value]| {
+        let row: Vec<_> = row.iter().map(sqlite).collect();
+        format!("{:?}", js::row(&row))
+    };
     let mut ours = Vec::new();
     let mut groups = Vec::new();
     for (tied, row) in live.tied_rows() {

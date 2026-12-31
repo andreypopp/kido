@@ -17,6 +17,7 @@ use super::*;
 use super::{Compiled, QueryContext, SchemaStore, define_in, verdicts};
 use crate::ipc::GUARD;
 use crate::ivm_plan::SourceSpec;
+use crate::storage::tests::js;
 use crate::storage::{
     Database,
     cancel::Cancel,
@@ -330,17 +331,19 @@ fn reusable_layout_survives_aborted_teardown_and_rebuilds_after_definition() {
             )))
         ));
         assert_eq!(
-            db.store
-                .transaction(GUARD, |tx| {
-                    execute(
-                        tx,
-                        &statement(r#"SELECT done FROM "sales.item""#, vec![]),
-                        Mode::Watch,
-                    )
-                })
-                .unwrap()
-                .rows,
-            [vec![Scalar::Boolean(false)]]
+            js::table(
+                &db.store
+                    .transaction(GUARD, |tx| {
+                        execute(
+                            tx,
+                            &statement(r#"SELECT done FROM "sales.item""#, vec![]),
+                            Mode::Watch,
+                        )
+                    })
+                    .unwrap()
+                    .rows
+            ),
+            js::table(&[vec![Scalar::Boolean(false)]])
         );
         let tampered = db.store.transaction(GUARD, |tx| {
             tx.execute_batch(&format!(r#"DROP TRIGGER temp."{accessor}""#))
@@ -450,11 +453,11 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
             })
             .unwrap();
         assert_eq!(
-            preserved.rows,
-            [
+            js::table(&preserved.rows),
+            js::table(&[
                 vec![Scalar::Text(BEFORE_A.into()), Scalar::Boolean(true)],
                 vec![Scalar::Text(B.into()), Scalar::Boolean(false)]
-            ]
+            ])
         );
         let replacement = format!(
             r#"INSERT OR REPLACE INTO "sales.item" (rowid,id,done,amount) VALUES (1,'{B}',1,90)"#
@@ -488,8 +491,8 @@ fn reusable_capture_preserves_events_and_transaction_boundaries() {
             })
             .unwrap();
         assert_eq!(
-            count.rows,
-            [vec![Scalar::Text(B.into()), Scalar::Integer(90)]]
+            js::table(&count.rows),
+            js::table(&[vec![Scalar::Text(B.into()), Scalar::Integer(90)]])
         );
         db.close().unwrap();
     }
@@ -856,12 +859,14 @@ fn checks_access_statement_shape_and_parameters() {
                 assert!(check(sql, vec![Scalar::Integer(1)]).is_err(), "{sql}");
             }
             assert_eq!(
-                check(
-                    r#"SELECT '?1' AS "?2", ? AS [?3] /* ?4 */ -- ?5"#,
-                    vec![Scalar::Integer(1)]
-                )?
-                .rows,
-                [vec![Scalar::Text("?1".into()), Scalar::Integer(1)]]
+                js::table(
+                    &check(
+                        r#"SELECT '?1' AS "?2", ? AS [?3] /* ?4 */ -- ?5"#,
+                        vec![Scalar::Integer(1)]
+                    )?
+                    .rows
+                ),
+                js::table(&[vec![Scalar::Text("?1".into()), Scalar::Integer(1)]])
             );
             let result = check(
                 "SELECT $2 AS b, $1 AS a, $2 AS c; /* end */",
@@ -869,20 +874,22 @@ fn checks_access_statement_shape_and_parameters() {
             )?;
             assert_eq!(result.columns, ["b", "a", "c"]);
             assert_eq!(
-                result.rows,
-                [vec![
+                js::table(&result.rows),
+                js::table(&[vec![
                     Scalar::Integer(1),
                     Scalar::Integer(42),
                     Scalar::Integer(1)
-                ]]
+                ]])
             );
             assert_eq!(
-                check(
-                    "SELECT ? AS a, ? AS b",
-                    vec![Scalar::Null, Scalar::Real(0.5)]
-                )?
-                .rows,
-                [vec![Scalar::Null, Scalar::Real(0.5)]]
+                js::table(
+                    &check(
+                        "SELECT ? AS a, ? AS b",
+                        vec![Scalar::Null, Scalar::Real(0.5)]
+                    )?
+                    .rows
+                ),
+                js::table(&[vec![Scalar::Null, Scalar::Real(0.5)]])
             );
             let result = execute(
                 tx,
@@ -893,10 +900,16 @@ fn checks_access_statement_shape_and_parameters() {
                 Mode::Watch,
             )?;
             assert_eq!(result.sources, BTreeSet::from(["sales.item".into()]));
-            assert_eq!(result.rows, [vec![Scalar::Integer(0)]]);
+            assert_eq!(
+                js::table(&result.rows),
+                js::table(&[vec![Scalar::Integer(0)]])
+            );
             let count = exec(tx, r#"SELECT count(*) FROM "Sales.Item""#)?;
             assert_eq!(count.sources, BTreeSet::from(["sales.item".into()]));
-            assert_eq!(count.rows, [vec![Scalar::Integer(0)]]);
+            assert_eq!(
+                js::table(&count.rows),
+                js::table(&[vec![Scalar::Integer(0)]])
+            );
             Ok(())
         })
         .unwrap();
@@ -921,16 +934,16 @@ fn checks_types_constraints_and_returning() {
             assert!(execute(tx, &statement(&insert, vec![Scalar::Real(amount)]), Mode::Execute).is_err(), "{amount}");
         }
         exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{B}',1,-9007199254740991)"#))?;
-        assert_eq!(exec(tx, r#"SELECT amount FROM "sales.item""#)?.rows, [vec![Scalar::Integer(-9_007_199_254_740_991)]]);
+        assert_eq!(js::table(&exec(tx, r#"SELECT amount FROM "sales.item""#)?.rows), js::table(&[vec![Scalar::Integer(-9_007_199_254_740_991)]]));
         exec(tx, r#"DELETE FROM "sales.item""#)?;
         let result = exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount) VALUES ('{A}',1,9007199254740991) RETURNING rowid AS r, done AS d, +done AS e, amount AS a, label AS l"#))?;
         assert_eq!(result.row_count, 1);
-        assert_eq!(result.rows, [vec![Scalar::Integer(1), Scalar::Boolean(true), Scalar::Integer(1), Scalar::Integer(9_007_199_254_740_991), Scalar::Null]]);
+        assert_eq!(js::table(&result.rows), js::table(&[vec![Scalar::Integer(1), Scalar::Boolean(true), Scalar::Integer(1), Scalar::Integer(9_007_199_254_740_991), Scalar::Null]]));
         let result = exec(tx, r#"SELECT count(*) AS n, sum(amount) AS cents FROM "sales.item""#)?;
-        assert_eq!(result.rows, [vec![Scalar::Integer(1), Scalar::Integer(9_007_199_254_740_991)]]);
+        assert_eq!(js::table(&result.rows), js::table(&[vec![Scalar::Integer(1), Scalar::Integer(9_007_199_254_740_991)]]));
         assert_eq!(exec(tx, r#"UPDATE "sales.item" SET done=0, amount=1"#)?.row_count, 1);
         let result = exec(tx, r#"SELECT a.done AS d,b.amount AS n FROM "sales.item" a JOIN "sales.item" b ON a.id=b.id"#)?;
-        assert_eq!(result.rows, [vec![Scalar::Boolean(false), Scalar::Integer(1)]]);
+        assert_eq!(js::table(&result.rows), js::table(&[vec![Scalar::Boolean(false), Scalar::Integer(1)]]));
         Ok(())
     }).unwrap();
     db.close().unwrap();
@@ -961,7 +974,7 @@ fn captures_raw_keys_rowid_replace_and_savepoint_rollback() {
         assert_eq!(exec(tx, r#"SELECT id,koapp_capture_note FROM "koapp_capture_sales.item_insert""#)?.rows,
             [vec![Scalar::Text(of("item_insert", A)),Scalar::Null]]);
         let count = exec(tx, r#"SELECT count(*) FROM "pragma_sales.item""#)?;
-        assert_eq!(count.rows, [vec![Scalar::Integer(1)]]);
+        assert_eq!(js::table(&count.rows), js::table(&[vec![Scalar::Integer(1)]]));
         assert_eq!(count.sources, BTreeSet::from(["pragma_sales.item".into()]));
         assert!(exec(tx, "SELECT * FROM temp.koapp_capture").is_err());
         tx.execute_batch("SAVEPOINT nested")?;
@@ -1005,8 +1018,8 @@ fn unfinished_capture_prevents_commit() {
     db.store
         .transaction(GUARD, |tx| {
             assert_eq!(
-                exec(tx, r#"SELECT count(*) FROM "sales.item""#)?.rows,
-                [vec![Scalar::Integer(0)]]
+                js::table(&exec(tx, r#"SELECT count(*) FROM "sales.item""#)?.rows),
+                js::table(&[vec![Scalar::Integer(0)]])
             );
             begin_capture(tx)?;
             assert_eq!(finish_capture(tx)?.key_sets(), BTreeMap::new());
@@ -1059,8 +1072,8 @@ fn errors_roll_back_batch_partial_fail_and_returning_conversion() {
                 begin_capture(tx)?;
                 assert_eq!(finish_capture(tx)?.key_sets(), BTreeMap::new());
                 assert_eq!(
-                    exec(tx, r#"SELECT id,done FROM "sales.item""#)?.rows,
-                    [vec![Scalar::Text(A.into()), Scalar::Boolean(true)]]
+                    js::table(&exec(tx, r#"SELECT id,done FROM "sales.item""#)?.rows),
+                    js::table(&[vec![Scalar::Text(A.into()), Scalar::Boolean(true)]])
                 );
                 Ok(())
             })
@@ -1169,12 +1182,12 @@ fn reference_queries_cover_the_four_sales_shapes() {
         };
         let [book, statuses, customers, regions]: [QueryResult; 4] = snapshots()?.try_into().unwrap();
         let both = BTreeSet::from(["sales.customer".into(), "sales.order".into()]);
-        assert_eq!(book.rows, [vec![text(&ob),text("open"),text(date)],vec![text(&oa),text("open"),Scalar::Null],vec![text(&oc),text("paid"),Scalar::Null]]);
-        assert_eq!(statuses.rows, [vec![text("open"),n(2),n(30)],vec![text("paid"),n(1),n(30)]]);
+        assert_eq!(js::table(&book.rows), js::table(&[vec![text(&ob),text("open"),text(date)],vec![text(&oa),text("open"),Scalar::Null],vec![text(&oc),text("paid"),Scalar::Null]]));
+        assert_eq!(js::table(&statuses.rows), js::table(&[vec![text("open"),n(2),n(30)],vec![text("paid"),n(1),n(30)]]));
         assert_eq!(statuses.sources, BTreeSet::from(["sales.order".into()]));
-        assert_eq!(customers.rows, [vec![text(&oa),text("Ada")],vec![text(&ob),text("Ada")],vec![text(&oc),text("Bea")]]);
+        assert_eq!(js::table(&customers.rows), js::table(&[vec![text(&oa),text("Ada")],vec![text(&ob),text("Ada")],vec![text(&oc),text("Bea")]]));
         assert_eq!(customers.sources, both);
-        assert_eq!(regions.rows, [vec![text("east"),n(1),n(30)],vec![text("west"),n(2),n(30)]]);
+        assert_eq!(js::table(&regions.rows), js::table(&[vec![text("east"),n(1),n(30)],vec![text("west"),n(2),n(30)]]));
         assert_eq!(regions.sources, both);
         begin_capture(tx)?;
         exec(tx, &format!(r#"UPDATE "sales.customer" SET region='east',name='Ava' WHERE id='{ca}'"#))?;
@@ -1184,10 +1197,10 @@ fn reference_queries_cover_the_four_sales_shapes() {
             ("sales.customer".into(),BTreeSet::from([ca.clone()])), ("sales.order".into(),BTreeSet::from([oa.clone(),ob.clone(),oc.clone()])),
         ]));
         let [book, statuses, customers, regions]: [QueryResult; 4] = snapshots()?.try_into().unwrap();
-        assert_eq!(book.rows, [vec![text(&ob),text("paid"),text(date)]]);
-        assert_eq!(statuses.rows, [vec![text("paid"),n(1),n(40)]]);
-        assert_eq!(customers.rows, [vec![text(&ob),text("Ava")]]);
-        assert_eq!(regions.rows, [vec![text("east"),n(1),n(40)]]);
+        assert_eq!(js::table(&book.rows), js::table(&[vec![text(&ob),text("paid"),text(date)]]));
+        assert_eq!(js::table(&statuses.rows), js::table(&[vec![text("paid"),n(1),n(40)]]));
+        assert_eq!(js::table(&customers.rows), js::table(&[vec![text(&ob),text("Ava")]]));
+        assert_eq!(js::table(&regions.rows), js::table(&[vec![text("east"),n(1),n(40)]]));
         exec(tx, r#"DELETE FROM "sales.customer""#)?;
         assert_eq!(snapshots()?.into_iter().map(|r| r.row_count).collect::<Vec<_>>(), [1,1,0,0]);
         Ok(())
@@ -2678,7 +2691,11 @@ fn the_binary_table_functions_read_only_their_arguments() {
                 db.store
                     .transaction(GUARD, |tx| {
                         let result = execute(tx, &statement(&sql, vec![]), mode)?;
-                        assert_eq!(result.rows, [[Scalar::Integer(rows)]], "{sql}");
+                        assert_eq!(
+                            js::table(&result.rows),
+                            js::table(&[[Scalar::Integer(rows)]]),
+                            "{sql}"
+                        );
                         assert!(result.sources.is_empty(), "{sql}");
                         Ok(())
                     })
@@ -2938,7 +2955,10 @@ fn a_row_id_is_the_default_of_the_id_column() {
             )?;
             assert!(assert_row_id(&replaced.rows[0][0], "todo_item") > before);
             let count = exec(tx, r#"SELECT count(*) FROM "sales.todo_item""#)?;
-            assert_eq!(count.rows, [[Scalar::Integer(1003)]]);
+            assert_eq!(
+                js::table(&count.rows),
+                js::table(&[[Scalar::Integer(1003)]])
+            );
 
             let selected = exec(tx, "SELECT new_id('Todo'), new_id('todo')")?;
             assert!(

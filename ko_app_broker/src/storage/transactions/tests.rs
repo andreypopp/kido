@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::storage::tests::js;
 use std::fs;
 
 use ko_wire::protocol::{
@@ -115,20 +116,20 @@ fn dated_todo_calendar_commit_and_rollback() {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(item.rows, expected_todo);
+            assert_eq!(js::cells(&item.rows), js::cells(&expected_todo));
             let rows = exec(&mut slots, &mut db, root, &todo, join, vec![])
                 .unwrap()
                 .unwrap()
                 .rows;
             assert_eq!(
-                rows,
-                [data::Row(vec![
+                js::cells(&rows),
+                js::cells(&[data::Row(vec![
                     text(ITEM),
                     text(EVENT),
                     text(DATE),
                     text(DATE),
                     data::Cell::Bool { value: false }
-                ])]
+                ])])
             );
             assert_eq!(end(&mut slots, &mut db, root, commit).unwrap(), Ok(commit));
             let counts = db.store.connection.query_row(
@@ -553,6 +554,7 @@ fn wrong_owner_and_replaced_path_are_fatal() {
 }
 
 mod live {
+    use crate::storage::tests::js;
     use ko_wire::protocol::tools::data::{Outcome, Row};
 
     use super::*;
@@ -732,7 +734,12 @@ mod live {
                 panic!("cannot read {}", view.sql)
             };
             view.client.deliver(outcome.clone()).unwrap();
-            assert_eq!(view.client.rows(), expected, "{}", view.sql);
+            assert_eq!(
+                js::cells(&view.client.rows()),
+                js::cells(&expected),
+                "{}",
+                view.sql
+            );
             outcome
         }
 
@@ -945,10 +952,10 @@ mod live {
         );
         assert_eq!(after.reseeds, before.reseeds);
         assert_eq!(
-            count.client.rows(),
-            [Row(vec![data::Cell::Integer {
+            js::cells(&count.client.rows()),
+            js::cells(&[Row(vec![data::Cell::Integer {
                 value: "12000".to_owned().try_into().unwrap()
-            }])]
+            }])])
         );
     }
 

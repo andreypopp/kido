@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 
 use super::*;
 use crate::storage::sql::QueryContext;
+use crate::storage::tests::js;
 
 /// A statement, its text without the window, and the columns of its `ORDER BY`.
 struct Case {
@@ -79,17 +80,11 @@ const CASES: &[Case] = &[
     },
 ];
 
-fn cells(row: &[Scalar]) -> Vec<Cell> {
-    row.iter()
-        .map(|value| Cell::try_from(value).unwrap())
-        .collect()
-}
-
 /// The client's rows are a result of the statement: the same keys of the order
 /// at each place, and each row once in the full result.
 fn modulo_ties(tx: &Transaction<'_>, case: &Case, client: &Client) -> rusqlite::Result<()> {
     let full = sql::execute(tx, &statement(case.full, vec![]), sql::Mode::Watch)?;
-    let mut rows = full.rows.iter().map(|row| cells(row)).collect::<Vec<_>>();
+    let mut rows = js::table(&full.rows);
     let (offset, limit) = case.window;
     let window = rows
         .iter()
@@ -100,11 +95,16 @@ fn modulo_ties(tx: &Transaction<'_>, case: &Case, client: &Client) -> rusqlite::
     assert_eq!(client.items.len(), window.len(), "{}", case.sql);
     for (item, expected) in client.items.iter().zip(&window) {
         for &key in case.keys {
-            assert_eq!(item.row.0[key], expected[key], "{}", case.sql);
+            assert_eq!(
+                js::Js::from(&item.row.0[key]),
+                expected[key],
+                "{}",
+                case.sql
+            );
         }
     }
     for item in &client.items {
-        let found = rows.iter().position(|row| *row == item.row.0);
+        let found = rows.iter().position(|row| *row == js::row(&item.row.0));
         let found = found.unwrap_or_else(|| panic!("{}: no row {:?}", case.sql, item.row));
         rows.swap_remove(found);
     }
@@ -244,7 +244,7 @@ fn a_seed_in_another_row_order_shows_the_same_tied_rows() {
                 client
                     .items
                     .into_iter()
-                    .map(|item| item.row)
+                    .map(|item| js::row(&item.row.0))
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>()
@@ -351,8 +351,7 @@ fn a_cut_tie_group_over_the_result_limits_stays_incremental() {
         WatchPlan::Incremental
     );
     // Our rows are the last ones of SQLite's scan.
-    let lowest = Cell::try_from(&Scalar::Integer(1)).unwrap();
-    assert_eq!(client.items[0].row.0[2], lowest);
+    assert_eq!(js::Js::from(&client.items[0].row.0[2]), js::Js::Number(1.0));
 }
 
 #[test]

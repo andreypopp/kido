@@ -2,6 +2,7 @@
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use crate::ivm_plan::tests::assert_modulo_ties;
+use crate::storage::tests::js;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -294,7 +295,7 @@ pub(super) fn assert_sqlite(db: &Connection, sql: &str, params: &[Value], rows: 
         .iter()
         .map(|(_, row)| row.iter().map(sqlite).collect())
         .collect();
-    assert_eq!(actual, expected, "{sql} {params:?}");
+    assert_eq!(js::table(&actual), js::table(&expected), "{sql} {params:?}");
 }
 
 #[derive(Default)]

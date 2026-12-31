@@ -11,6 +11,7 @@ use ko_wire::protocol::{
 use rusqlite::types::Value as SqlValue;
 
 use super::*;
+use crate::storage::tests::js;
 use crate::storage::{Database, function_error, tests::Project};
 
 use crate::storage::tests::sales;
@@ -313,11 +314,7 @@ fn oracle(tx: &Transaction<'_>, query: &Statement, client: &Client) -> rusqlite:
     assert_eq!(client.columns, result.columns);
     assert_eq!(client.items.len(), result.rows.len(), "{}", query.sql);
     for (item, expected) in client.items.iter().zip(&result.rows) {
-        let expected = expected
-            .iter()
-            .map(|value| Cell::try_from(value).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(item.row.0, expected, "{}", query.sql);
+        assert_eq!(js::row(&item.row.0), js::row(expected), "{}", query.sql);
     }
     Ok(())
 }
@@ -1932,7 +1929,10 @@ fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
         )
         .unwrap()
     };
-    assert_eq!(client.items.first().unwrap().row, expected(true));
+    assert_eq!(
+        js::row(&client.items.first().unwrap().row.0),
+        js::row(&expected(true).0)
+    );
     publish(
         &mut db,
         &mut registry,
@@ -1948,7 +1948,10 @@ fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
     );
     assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
     client.apply(next);
-    assert_eq!(client.items.first().unwrap().row, expected(false));
+    assert_eq!(
+        js::row(&client.items.first().unwrap().row.0),
+        js::row(&expected(false).0)
+    );
     assert_eq!(registry.stats().sqlite_queries, 2);
 }
 
@@ -2895,7 +2898,9 @@ fn a_join_with_using_refreshes_after_each_change() {
                 for query in &queries[1..4] {
                     let result = sql::execute(tx, query, sql::Mode::Watch)?;
                     let found = match result.rows.as_slice() {
-                        [row] if query.sql.contains("count") => row == &[Scalar::Integer(joined)],
+                        [row] if query.sql.contains("count") => {
+                            js::row(row) == js::row(&[Scalar::Integer(joined)])
+                        }
                         rows => rows.len() == usize::try_from(joined).unwrap(),
                     };
                     assert!(found, "{commit}: {} {:?}", query.sql, result.rows);
@@ -3125,7 +3130,7 @@ fn equal_sums_that_differ_in_sqlite_stay_incremental() {
             .collect::<Vec<_>>();
         assert_eq!(shown, tags(ours), "{window}");
         for item in &client.items {
-            assert_eq!(item.row.0[1], sum, "{window}");
+            assert_eq!(js::Js::from(&item.row.0[1]), js::Js::from(&sum), "{window}");
         }
         db.store
             .transaction(WAIT, |tx| {

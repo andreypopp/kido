@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use super::seed::Snapshot;
 use super::*;
 use crate::storage::sql::{Allowance, Changes, Image, RowChange, TableChanges};
+use crate::storage::tests::js;
 
 const ORDERS: &str = "SELECT id, amountCents FROM \"sales.order\" ORDER BY id LIMIT 100";
 const TOTAL: &str = "SELECT sum(amountCents), count(*) FROM \"sales.order\"";
@@ -109,7 +110,10 @@ fn many_changed_keys_step_in_parts_and_nothing_between_is_published() {
     assert_eq!(single.finish(run, 100_000), Progress::Live);
     // A part can number the rows that it changes in another order than one
     // step. The rows are equal, and a row that stays keeps its key.
-    let rows = |items: Vec<Item>| items.into_iter().map(|item| item.row).collect::<Vec<_>>();
+    let rows = |items: Vec<Item>| {
+        let rows = items.iter().map(|item| js::row(&item.row.0));
+        rows.collect::<Vec<_>>()
+    };
     assert_eq!(f.items(watch)[0].key, kept);
     assert_eq!(rows(f.items(watch)), rows(single.items(other)));
     assert_eq!(f.rows(1, watch).1, 3, "one version for the whole step");
