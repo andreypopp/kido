@@ -44,6 +44,7 @@ mod reduce;
 mod single;
 mod sums;
 mod ties;
+mod unnest;
 mod using;
 mod watched;
 mod window;
@@ -77,6 +78,8 @@ const TIES: u64 = 1 << 41;
 const LIMITED: u64 = 1 << 42;
 /// Expression queries with values from queries over lists of the row.
 const LISTS: u64 = 1 << 43;
+/// Queries with lists of earlier sources in FROM.
+const UNNEST: u64 = 1 << 44;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +241,16 @@ fn out_of_order(setup: &mut Vec<Statement>, rng: &mut Rng) {
 
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     let limited = (LIMITED..LISTS).contains(&seed);
-    let query = if limited {
+    let query = if seed >= UNNEST {
+        rng.1 = IDS;
+        let query = unnest::generate(rng);
+        rng.2 = if query.mixed {
+            Domain::MixedLists
+        } else {
+            Domain::Lists
+        };
+        Watched::Unnest(Box::new(query))
+    } else if limited {
         rng.1 = IDS;
         Watched::Nested(Box::new(nested::generate_limited(rng)))
     } else if (TIES..LIMITED).contains(&seed) {
@@ -779,6 +791,18 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         {
             return Err(failure(Kind::Watch, "no plan for a value of a list"));
         }
+        // A list in FROM must have its plan, but for a guard.
+        let stats = registry.stats();
+        if matches!(query, Watched::Unnest(_))
+            && want == WatchPlan::Incremental
+            && plan == WatchPlan::Sqlite
+            && !(either && stats.value_errors > 0)
+        {
+            return Err(failure(
+                Kind::Watch,
+                format!("no plan for a list: {stats:?}"),
+            ));
+        }
         if plan != first {
             unplanned(expected, plan, true, registry.stats().value_errors > 0);
         }
@@ -1048,6 +1072,15 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             if !unchanged && !commit.rollback {
                 heavy::seen(|seen| seen.changed = true);
             }
+        }
+        if matches!(query, Watched::Unnest(_))
+            && want == WatchPlan::Incremental
+            && (plan != wanted || plan == WatchPlan::Sqlite && stats.value_errors == 0)
+        {
+            return Err(here(failure(
+                Kind::Watch,
+                format!("no plan for a list: {stats:?}"),
+            )));
         }
         if plan != wanted {
             let failed = stats.value_errors > before.value_errors;
@@ -1431,7 +1464,9 @@ fn random_expression_watches_match_sqlite() {
     // All written statements take too long in debug: every 40th, from the
     // seeds of `KO_IVM_SEEDS` all of them.
     let written = (WRITTEN..WRITTEN + written::WRITTEN.len() as u64).step_by(40);
-    let expressions = (EXPRESSIONS..EXPRESSIONS + 4).chain(LISTS..LISTS + 4);
+    let expressions = (EXPRESSIONS..EXPRESSIONS + 4)
+        .chain(LISTS..LISTS + 4)
+        .chain(UNNEST..UNNEST + 8);
     for seed in expressions.chain(written) {
         let (counts, reports) = check(seed..seed + 1, false, None);
         assert!(reports.is_empty(), "{counts:?}\n{}", reports.join("\n"));

@@ -3,6 +3,8 @@
 mod each;
 mod lex;
 
+pub(super) use each::EACH_COLUMNS;
+
 pub(super) use lex::{Span, Token, lex};
 
 use super::scalar;
@@ -100,8 +102,7 @@ pub(super) enum Relation<'a> {
     /// A table or a CTE.
     Name(&'a str),
     Query(Box<Query<'a>>),
-    /// `json_each` or `json_tree` with its arguments, only in the query of a
-    /// [`Kind::Each`].
+    /// `json_each` or `json_tree` with its arguments.
     Each(&'a str, Vec<Id>),
 }
 
@@ -1253,7 +1254,7 @@ impl<'a> Parser<'a> {
                 (Token::Word(name) | Token::Quoted(name), _),
                 (Token::Open, _),
                 ..,
-            ] if self.in_each && each_name(name) => Some(*name),
+            ] if each_name(name) => Some(*name),
             _ => None,
         };
         let relation = if let Some(function) = function {

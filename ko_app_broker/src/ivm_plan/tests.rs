@@ -705,6 +705,15 @@ impl Scalars for Timed {
         out.extend(args.first().map(|&value| value.clone()));
         Ok(true)
     }
+
+    fn rows(
+        &mut self,
+        _: usize,
+        _: &[&Value],
+        _: &mut usize,
+    ) -> Result<Vec<Vec<Value>>, ScalarError> {
+        unreachable!("the plan has no table function")
+    }
 }
 
 #[test]

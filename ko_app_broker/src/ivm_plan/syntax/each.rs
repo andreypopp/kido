@@ -6,7 +6,7 @@ use super::{Form, Id, Item, Kind, Literal, Node, Query, Relation};
 use std::collections::BTreeMap;
 
 /// The names that mean a column of `json_each` or `json_tree` itself.
-const EACH_COLUMNS: [&str; 13] = [
+pub(in crate::ivm_plan) const EACH_COLUMNS: [&str; 13] = [
     "key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root", "rowid",
     "_rowid_", "oid",
 ];

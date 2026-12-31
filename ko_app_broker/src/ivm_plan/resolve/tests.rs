@@ -94,6 +94,7 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
         .iter()
         .map(|node| match node {
             &Node::Scan { source } => match plan.sources.get(source) {
+                Some(crate::ivm_plan::logical::Relation::Each { .. }) => unreachable!(),
                 Some(crate::ivm_plan::logical::Relation::Table(source)) => {
                     format!("scan t{} {:?}", source.schema, source.required)
                 }

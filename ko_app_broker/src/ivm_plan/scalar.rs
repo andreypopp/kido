@@ -28,6 +28,8 @@ pub enum Affinity {
     Integer,
     Real,
     Text,
+    /// A column of `json_each`: comparing it with a TEXT column converts nothing.
+    Blob,
     None,
 }
 
@@ -53,6 +55,9 @@ pub struct Program {
     pub filter: Option<String>,
     pub inputs: Vec<Input>,
     pub parameters: Parameters,
+    /// The table function after the inputs in FROM. Such a program gives its
+    /// rows with [`Scalars::rows`].
+    pub table: Option<String>,
     /// The subqueries over `json_each` that the texts have.
     pub queries: usize,
 }
@@ -110,4 +115,13 @@ pub trait Scalars: fmt::Debug {
         budget: &mut usize,
         out: &mut Vec<Value>,
     ) -> Result<bool, ScalarError>;
+
+    /// Gives each row of a program with a table function. Charges `budget` for
+    /// each row before it copies it.
+    fn rows(
+        &mut self,
+        program: usize,
+        args: &[&Value],
+        budget: &mut usize,
+    ) -> Result<Vec<Vec<Value>>, ScalarError>;
 }

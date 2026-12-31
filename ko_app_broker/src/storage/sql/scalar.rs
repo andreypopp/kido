@@ -10,7 +10,7 @@ use std::{
 };
 
 use rusqlite::{
-    Connection, ffi,
+    CachedStatement, Connection, ffi,
     functions::{Context, FunctionFlags},
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
@@ -32,6 +32,11 @@ const TEXT_BYTE_BYTES: usize = 64;
 /// The second connection, which only a program with a date or time function has.
 const TIME_BYTES: usize = 80 * 1024;
 const BIND: &str = ":koapp_ivm_";
+/// A column of an alias: with its value, without one, the value, and whether it
+/// is a BLOB.
+type Selected = (String, String, String, bool);
+/// The SELECTs that the authorizer sees of a compound query of two arms.
+const COMPOUND_SELECTS: usize = 3;
 
 #[derive(Debug)]
 pub(in crate::storage) enum PrepareError {
@@ -66,6 +71,8 @@ struct Prepared {
     /// The inputs with REAL affinity.
     reals: Vec<usize>,
     queries: bool,
+    /// It has a table function and can give many rows.
+    table: bool,
     constant_bytes: usize,
 }
 
@@ -191,6 +198,7 @@ impl Evaluator {
                 .map(|(index, _)| index)
                 .collect(),
             queries: program.queries > 0,
+            table: program.table.is_some(),
             constant_bytes,
         })
     }
@@ -218,6 +226,26 @@ impl Scalars for Evaluator {
         })
     }
 
+    fn rows(
+        &mut self,
+        program: usize,
+        args: &[&Value],
+        budget: &mut usize,
+    ) -> Result<Vec<Vec<Value>>, ScalarError> {
+        let (mut statement, outputs) = self.bound(program, args, true)?;
+        let mut rows = statement.raw_query();
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().map_err(failed)? {
+            let mut left = *budget;
+            charge(row, outputs, ROW_BYTES, TEXT_BYTES, &mut left)?;
+            *budget = left;
+            let mut cells = Vec::with_capacity(outputs.saturating_add(1));
+            copy(row, outputs, &mut cells)?;
+            found.push(cells);
+        }
+        Ok(found)
+    }
+
     fn eval(
         &mut self,
         program: usize,
@@ -225,13 +253,84 @@ impl Scalars for Evaluator {
         budget: &mut usize,
         out: &mut Vec<Value>,
     ) -> Result<bool, ScalarError> {
+        let (mut statement, outputs) = self.bound(program, args, false)?;
+        let mut rows = statement.raw_query();
+        let Some(row) = rows.next().map_err(failed)? else {
+            return Ok(false);
+        };
+        let mut left = *budget;
+        charge(row, outputs, 0, 0, &mut left)?;
+        let length = out.len();
+        let done = copy(row, outputs, out).and_then(|()| match rows.next().map_err(failed)? {
+            None => Ok(true),
+            Some(_) => Err(ScalarError::Storage("scalar program gave two rows".into())),
+        });
+        match done {
+            Ok(_) => *budget = left,
+            Err(_) => out.truncate(length),
+        }
+        done
+    }
+}
+
+/// The memory of a row of a table function beside its values: a spare cell,
+/// its place in the list of rows, which can have as much spare room and an old
+/// buffer while it grows, and what the allocator adds.
+const ROW_BYTES: usize = size_of::<Value>() + 3 * size_of::<Vec<Value>>() + 64;
+/// The two counts of an `Rc` text and what the allocator adds.
+const TEXT_BYTES: usize = 4 * size_of::<usize>();
+
+fn charge(
+    row: &rusqlite::Row<'_>,
+    outputs: usize,
+    fixed: usize,
+    header: usize,
+    budget: &mut usize,
+) -> Result<(), ScalarError> {
+    let mut left = budget.checked_sub(fixed).ok_or(ScalarError::Budget)?;
+    for column in 0..outputs {
+        let bytes = match row.get_ref(column).map_err(failed)? {
+            ValueRef::Text(text) => text.len().saturating_add(header),
+            _ => 0,
+        };
+        left = left
+            .checked_sub(size_of::<Value>().saturating_add(bytes))
+            .ok_or(ScalarError::Budget)?;
+    }
+    *budget = left;
+    Ok(())
+}
+
+fn copy(row: &rusqlite::Row<'_>, outputs: usize, out: &mut Vec<Value>) -> Result<(), ScalarError> {
+    for column in 0..outputs {
+        out.push(match row.get_ref(column).map_err(failed)? {
+            ValueRef::Null => Value::Null,
+            ValueRef::Integer(value) => Value::Integer(value),
+            ValueRef::Real(value) => Value::Real(Real::new(value).ok_or(ScalarError::Evaluation)?),
+            ValueRef::Text(text) => Value::Text(Rc::from(
+                std::str::from_utf8(text).map_err(|_| ScalarError::Evaluation)?,
+            )),
+            ValueRef::Blob(_) => return Err(ScalarError::Evaluation),
+        });
+    }
+    Ok(())
+}
+
+impl Evaluator {
+    /// The statement of a program with its values, and the number of its outputs.
+    fn bound(
+        &mut self,
+        program: usize,
+        args: &[&Value],
+        table: bool,
+    ) -> Result<(CachedStatement<'_>, usize), ScalarError> {
         if Instant::now() >= self.deadline {
             return Err(ScalarError::Deadline);
         }
         let program = self
             .programs
             .get(program)
-            .filter(|program| program.inputs == args.len())
+            .filter(|program| program.inputs == args.len() && program.table == table)
             .ok_or_else(|| ScalarError::Storage("invalid scalar call".into()))?;
         // Only SQLite answers for a -0.0 from a REAL column.
         let negative_zero = |value: &&Value| matches!(value, Value::Real(real) if real.get().to_bits() == (-0.0_f64).to_bits());
@@ -262,44 +361,7 @@ impl Scalars for Evaluator {
             }
             .map_err(failed)?;
         }
-        let mut rows = statement.raw_query();
-        let Some(row) = rows.next().map_err(failed)? else {
-            return Ok(false);
-        };
-        let mut left = *budget;
-        for column in 0..program.outputs {
-            let bytes = match row.get_ref(column).map_err(failed)? {
-                ValueRef::Text(text) => text.len(),
-                _ => 0,
-            };
-            left = left
-                .checked_sub(size_of::<Value>().saturating_add(bytes))
-                .ok_or(ScalarError::Budget)?;
-        }
-        let length = out.len();
-        let copied = (0..program.outputs).try_for_each(|column| {
-            out.push(match row.get_ref(column).map_err(failed)? {
-                ValueRef::Null => Value::Null,
-                ValueRef::Integer(value) => Value::Integer(value),
-                ValueRef::Real(value) => {
-                    Value::Real(Real::new(value).ok_or(ScalarError::Evaluation)?)
-                }
-                ValueRef::Text(text) => Value::Text(Rc::from(
-                    std::str::from_utf8(text).map_err(|_| ScalarError::Evaluation)?,
-                )),
-                ValueRef::Blob(_) => return Err(ScalarError::Evaluation),
-            });
-            Ok(())
-        });
-        let done = copied.and_then(|()| match rows.next().map_err(failed)? {
-            None => Ok(true),
-            Some(_) => Err(ScalarError::Storage("scalar program gave two rows".into())),
-        });
-        match done {
-            Ok(_) => *budget = left,
-            Err(_) => out.truncate(length),
-        }
-        done
+        Ok((statement, program.outputs))
     }
 }
 
@@ -356,7 +418,8 @@ fn time_functions() -> impl Iterator<Item = &'static str> {
 }
 
 fn texts(program: &Program) -> impl Iterator<Item = &String> {
-    program.expressions.iter().chain(&program.filter)
+    let texts = program.expressions.iter().chain(&program.filter);
+    texts.chain(&program.table)
 }
 
 fn has_word(program: &Program, matches: impl Fn(&str) -> bool) -> bool {
@@ -472,22 +535,26 @@ fn loses(program: &Program, text: &str) -> bool {
     // A replaced aggregate or subquery has no collation, but an input column has BINARY.
     let collation = is("collate") && is(ALIAS);
     // An input column has no JSON subtype, but the value that it replaces can have one.
-    // `json_each` and `json_tree` read the same from a value with and without
-    // a subtype.
+    // These words read the same from a value with and without a subtype.
+    const PLAIN: [&str; 5] = [
+        "json_array_length",
+        "json_each",
+        "json_extract",
+        "json_tree",
+        "json_type",
+    ];
     let subtype = has(&|word| {
         word.eq_ignore_ascii_case("subtype")
             || word
                 .get(..4)
                 .is_some_and(|start| start.eq_ignore_ascii_case("json"))
-                && !word.eq_ignore_ascii_case("json_each")
-                && !word.eq_ignore_ascii_case("json_tree")
+                && !PLAIN.iter().any(|plain| word.eq_ignore_ascii_case(plain))
     });
     collation
         || subtype
-            && program
-                .inputs
-                .iter()
-                .any(|input| input.affinity == Affinity::None && is(&input.name))
+            && program.inputs.iter().any(|input| {
+                matches!(input.affinity, Affinity::None | Affinity::Blob) && is(&input.name)
+            })
 }
 
 /// The statement, the statement that probes for an aggregate, and the number of aliases.
@@ -506,7 +573,7 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
     let same = |a: &Input, b: &Input| {
         a.alias.eq_ignore_ascii_case(&b.alias) && a.name.eq_ignore_ascii_case(&b.name)
     };
-    let mut aliases: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut aliases: Vec<(&str, Vec<Selected>)> = Vec::new();
     for (index, input) in program.inputs.iter().enumerate() {
         if program
             .inputs
@@ -521,9 +588,22 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
             Affinity::Integer => format!("CAST({bind} AS INTEGER)"),
             Affinity::Real => format!("CAST({bind} AS REAL)"),
             Affinity::Text => format!("CAST({bind} AS TEXT)"),
-            Affinity::None => bind,
+            Affinity::Blob | Affinity::None => bind,
         };
-        let column = format!("{value} AS {}", quote(&input.name));
+        let empty = match input.affinity {
+            Affinity::Integer => "CAST(NULL AS INTEGER)",
+            Affinity::Real => "CAST(NULL AS REAL)",
+            Affinity::Text => "CAST(NULL AS TEXT)",
+            Affinity::Blob => "CAST(NULL AS BLOB)",
+            Affinity::None => "NULL",
+        };
+        let name = quote(&input.name);
+        let column = (
+            format!("{value} AS {name}"),
+            format!("{empty} AS {name}"),
+            value,
+            input.affinity == Affinity::Blob,
+        );
         match aliases.iter_mut().find(|alias| alias.0 == input.alias) {
             Some(alias) => alias.1.push(column),
             None => aliases.push((&input.alias, vec![column])),
@@ -539,14 +619,31 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
         sql.push('1');
     }
     sql.insert_str(0, "SELECT ");
-    let count = aliases.len();
-    if count > 0 {
-        let from = aliases
-            .into_iter()
-            .map(|(alias, columns)| format!("(SELECT {}) AS {}", columns.join(", "), quote(alias)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        sql = format!("{sql} FROM {from}");
+    let mut count = 0_usize;
+    let mut from = Vec::new();
+    for (alias, columns) in aliases {
+        let join = |part: fn(&Selected) -> &String| {
+            let parts: Vec<&str> = columns.iter().map(|column| part(column).as_str()).collect();
+            parts.join(", ")
+        };
+        // A value has no affinity, and a column of a compound query has that of
+        // its first arm. A BLOB column keeps the value as it is.
+        let select = if columns.iter().any(|column| column.3) {
+            count = count.saturating_add(COMPOUND_SELECTS);
+            format!(
+                "SELECT {} WHERE 0 UNION ALL SELECT {}",
+                join(|column| &column.1),
+                join(|column| &column.2)
+            )
+        } else {
+            count = count.saturating_add(1);
+            format!("SELECT {}", join(|column| &column.0))
+        };
+        from.push(format!("({select}) AS {}", quote(alias)));
+    }
+    from.extend(program.table.clone());
+    if !from.is_empty() {
+        sql = format!("{sql} FROM {}", from.join(", "));
     }
     let probe = format!("{sql} WHERE 0");
     if let Some(filter) = &program.filter {
@@ -645,6 +742,7 @@ mod tests {
                     affinity: match affinity {
                         "i" => Affinity::Integer,
                         "t" => Affinity::Text,
+                        "b" => Affinity::Blob,
                         _ => Affinity::None,
                     },
                 }
@@ -656,6 +754,7 @@ mod tests {
         Program {
             expressions: expressions.iter().map(|e| (*e).to_owned()).collect(),
             filter: filter.map(str::to_owned),
+            table: None,
             inputs: inputs(names),
             parameters: Parameters::Positional(Vec::new()),
             queries: 0,
@@ -735,6 +834,59 @@ mod tests {
     }
 
     #[test]
+    fn a_function_that_reads_json_takes_an_input_with_and_without_a_subtype_alike() {
+        let db = Connection::open_in_memory().unwrap();
+        let values = [
+            "[1,\"a\",[2]]",
+            "{\"a\":[1,{\"a\":2}]}",
+            "[]",
+            "{}",
+            "5",
+            "1.5",
+            "1e+300",
+            "true",
+            "null",
+            "\"a\"",
+            "\"[1]\"",
+        ];
+        for call in [
+            "json_type({})",
+            "json_type({}, '$.a')",
+            "json_type({}, '$[0]')",
+            "json_array_length({})",
+            "json_array_length({}, '$.a')",
+            "json_extract({}, '$')",
+            "json_extract({}, '$.a')",
+            "json_extract({}, '$[0]')",
+            "json_extract({}, '$.a', '$[0]')",
+        ] {
+            let of = |value: &str| format!("quote({})", call.replace("{}", value));
+            for name in ["koapp_ivm.v0:n", "koapp_ivm.v0:b"] {
+                let computed = program(&[&of("\"koapp_ivm\".\"v0\"")], None, &[name]);
+                let mut evaluator = Evaluator::new(&[computed], later()).unwrap();
+                for value in values {
+                    let subtyped: String = db
+                        .query_row(&format!("SELECT {}", of("json(?1)")), [value], |row| {
+                            row.get(0)
+                        })
+                        .unwrap();
+                    let read = run(&mut evaluator, &[text_value(value)]).unwrap().unwrap();
+                    assert_eq!(read, [text_value(&subtyped)], "{call} {value}");
+                }
+            }
+        }
+        for kept in ["json_array({})", "json_quote({})", "json_set({}, '$.b', 1)"] {
+            let computed = program(
+                &[&kept.replace("{}", "\"koapp_ivm\".\"v0\"")],
+                None,
+                &["koapp_ivm.v0:n"],
+            );
+            let result = Evaluator::new(&[computed], later());
+            assert!(matches!(result, Err(PrepareError::Refused)), "{kept}");
+        }
+    }
+
+    #[test]
     fn a_subquery_takes_only_the_named_aggregates() {
         let of = |output: &str| format!("(SELECT {output} FROM json_each(\"t\".\"a\"))");
         for output in [
@@ -777,6 +929,157 @@ mod tests {
         ] {
             let result = Evaluator::new(std::slice::from_ref(&refused), later());
             assert!(matches!(result, Err(PrepareError::Refused)), "{refused:?}");
+        }
+    }
+
+    fn table_program(expressions: &[&str], table: &str, names: &[&str]) -> Program {
+        Program {
+            table: Some(format!("{table} AS \"koapp_ivm_each\"")),
+            ..program(expressions, None, names)
+        }
+    }
+
+    fn all_rows(
+        evaluator: &mut Evaluator,
+        args: &[Value],
+        budget: &mut usize,
+    ) -> Result<Vec<Vec<Value>>, ScalarError> {
+        let args = args.iter().collect::<Vec<_>>();
+        evaluator.rows(0, &args, budget)
+    }
+
+    #[test]
+    fn a_table_function_gives_its_rows_within_the_budget() {
+        let program = table_program(
+            &["\"koapp_ivm_each\".\"key\"", "\"koapp_ivm_each\".\"value\""],
+            "json_each(\"t\".\"a\")",
+            &["t.a:t"],
+        );
+        let mut evaluator = Evaluator::new(&[program], later()).unwrap();
+        let mut budget = usize::MAX;
+        let found = all_rows(&mut evaluator, &[text_value(r#"["x",2]"#)], &mut budget).unwrap();
+        assert_eq!(
+            found,
+            [
+                vec![Value::Integer(0), text_value("x")],
+                vec![Value::Integer(1), Value::Integer(2)],
+            ]
+        );
+        let none = all_rows(&mut evaluator, &[Value::Null], &mut budget).unwrap();
+        assert_eq!(none, Vec::<Vec<Value>>::new());
+        // Two rows of two cells, one of them a text of one byte.
+        let mut left = 10_000;
+        all_rows(&mut evaluator, &[text_value(r#"["x",2]"#)], &mut left).unwrap();
+        assert_eq!(
+            10_000 - left,
+            2 * ROW_BYTES + 4 * size_of::<Value>() + 1 + TEXT_BYTES
+        );
+        let long = text_value(&format!("[{}0]", "0,".repeat(1000)));
+        let mut small = 10_000;
+        assert!(matches!(
+            all_rows(&mut evaluator, std::slice::from_ref(&long), &mut small),
+            Err(ScalarError::Budget)
+        ));
+        assert!(matches!(
+            all_rows(&mut evaluator, &[text_value("[")], &mut budget),
+            Err(ScalarError::Evaluation)
+        ));
+        // A program of the other kind gives no rows, and this one no value.
+        let mut out = Vec::new();
+        assert!(matches!(
+            evaluator.eval(0, &[&long], &mut budget, &mut out),
+            Err(ScalarError::Storage(_))
+        ));
+    }
+
+    #[test]
+    fn a_long_list_in_from_stops_at_the_deadline() {
+        let program = table_program(
+            &["\"koapp_ivm_each\".\"key\""],
+            "json_each(\"t\".\"a\")",
+            &["t.a:t"],
+        );
+        let mut evaluator = Evaluator::new(&[program], later()).unwrap();
+        let list = text_value(&format!("[{}0]", "0,".repeat(2_000_000)));
+        evaluator.set_deadline(Instant::now() + Duration::from_millis(5));
+        assert!(matches!(
+            all_rows(&mut evaluator, &[list], &mut usize::MAX.clone()),
+            Err(ScalarError::Deadline)
+        ));
+    }
+
+    #[test]
+    fn a_table_function_is_only_the_one_after_the_inputs() {
+        let key = "\"koapp_ivm_each\".\"key\"";
+        for table in [
+            "jsonb_each('[]')",
+            "sqlite_schema",
+            "pragma_function_list",
+            "json_each((SELECT 1))",
+        ] {
+            let refused = table_program(&[key], table, &[]);
+            let result = Evaluator::new(&[refused], later());
+            assert!(matches!(result, Err(PrepareError::Refused)), "{table}");
+        }
+        let inside = program(&["(SELECT key FROM json_each('[1]'))"], None, &[]);
+        assert!(matches!(
+            Evaluator::new(&[inside], later()),
+            Err(PrepareError::Refused)
+        ));
+        let subtype = table_program(
+            &["json_array(\"j\".\"value\")"],
+            "json_each('[]')",
+            &["j.value:b"],
+        );
+        assert!(matches!(
+            Evaluator::new(&[subtype], later()),
+            Err(PrepareError::Refused)
+        ));
+    }
+
+    /// A column of `json_each` converts nothing, so a BLOB input has no affinity
+    /// against a TEXT one and keeps its value.
+    #[test]
+    fn a_blob_input_compares_as_a_column_of_json_each() {
+        let comparison = program(
+            &[
+                "\"j\".\"value\"",
+                "\"j\".\"value\" = \"t\".\"a\"",
+                "typeof(\"j\".\"value\")",
+            ],
+            None,
+            &["j.value:b", "t.a:t"],
+        );
+        let mut evaluator = Evaluator::new(&[comparison], later()).unwrap();
+        let real = |value: f64| Value::Real(Real::new(value).unwrap());
+        for value in [
+            Value::Null,
+            Value::Integer(1),
+            Value::Integer(i64::MAX),
+            real(1.0),
+            real(-0.0),
+            real(1e300),
+            real(0.1 + 0.2),
+            text_value("1"),
+            text_value("a\0b"),
+            text_value("it's \"q\""),
+            text_value("[1]"),
+        ] {
+            let found = run(&mut evaluator, &[value.clone(), text_value("1")])
+                .unwrap()
+                .unwrap();
+            let equal = match value {
+                Value::Null => Value::Null,
+                ref other => Value::Integer(i64::from(*other == text_value("1"))),
+            };
+            assert_eq!(found[..2], [value.clone(), equal]);
+            let kind = match value {
+                Value::Null => "null",
+                Value::Integer(_) | Value::Bool(_) => "integer",
+                Value::Real(_) => "real",
+                Value::Text(_) => "text",
+            };
+            assert_eq!(found[2], text_value(kind));
         }
     }
 
@@ -1003,6 +1306,7 @@ mod tests {
         let program = Program {
             expressions: expressions.map(str::to_owned).into(),
             filter: None,
+            table: None,
             inputs: vec![Input {
                 alias: "t".into(),
                 name: "score".into(),
@@ -2199,6 +2503,7 @@ mod tests {
             let program = Program {
                 expressions: vec!["atan2(score, -1)".to_owned()],
                 filter: None,
+                table: None,
                 inputs: vec![Input {
                     alias: "t".into(),
                     name: "score".into(),

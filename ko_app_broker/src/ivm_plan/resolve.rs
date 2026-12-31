@@ -213,6 +213,30 @@ enum Piece {
 
 type Value = Vec<Piece>;
 
+/// The columns of `json_each` and `json_tree` that have a name. The ordinal of
+/// an element in its list follows them.
+const EACH_FIELDS: [&str; 8] = [
+    "key", "value", "type", "atom", "id", "parent", "fullkey", "path",
+];
+const ORDINAL: usize = EACH_FIELDS.len();
+/// The name of the table function in the program of its arguments.
+const EACH_ALIAS: &str = "koapp_ivm_each";
+
+/// What gives the rows of a source.
+#[derive(Debug)]
+enum From<'a> {
+    Table(usize),
+    /// The plan of a nested query.
+    Query(Box<Plan>),
+    Each {
+        function: &'a str,
+        arguments: Vec<Id>,
+        /// `json_each(…)` with its arguments.
+        call: Text,
+        guards: [Guard; ORDINAL],
+    },
+}
+
 /// A condition of WHERE, HAVING or ON.
 #[derive(Debug)]
 enum Term {
@@ -297,7 +321,7 @@ fn decided(
             // The LEFT JOIN of a query in an expression without a correlation
             // has no condition: all rows have the same.
             let told = !padded
-                || scope.from.is_ok()
+                || !matches!(scope.from, From::Query(_))
                 || scope.solid
                 || scope.subquery && scope.key.is_empty();
             told && scope
@@ -374,8 +398,7 @@ struct Scope<'a> {
     /// The fields that are different in each two rows.
     key: Vec<usize>,
     required: Vec<usize>,
-    /// The table, or the plan of a nested query.
-    from: Result<usize, Box<Plan>>,
+    from: From<'a>,
     /// A query in an expression. It is no part of the identity of a row.
     subquery: bool,
     /// No field of the key is NULL in a row of this source.
@@ -439,13 +462,55 @@ impl<'a> Scopes<'a> {
             visible: spec.columns.len(),
             key: vec![spec.primary_key],
             required: vec![spec.primary_key],
-            from: Ok(schema),
+            from: From::Table(schema),
             subquery: false,
             solid: false,
             always: false,
             order: Vec::new(),
             merged: Vec::new(),
         })
+    }
+
+    fn each(&mut self, function: &'a str, arguments: &[Id], name: &'a str) -> Option<()> {
+        let field = |name: &str, kind, affinity| Field {
+            name: name.to_owned(),
+            kind,
+            affinity,
+            approximate: false,
+        };
+        let mut fields: Vec<Field> = EACH_FIELDS
+            .iter()
+            .map(|name| field(name, None, Affinity::Blob))
+            .collect();
+        fields.push(field("", Some(INTEGER), Affinity::None));
+        self.push(Scope {
+            name,
+            fields,
+            visible: ORDINAL,
+            key: vec![ORDINAL],
+            required: vec![ORDINAL],
+            from: From::Each {
+                function,
+                arguments: arguments.to_vec(),
+                call: Text::default(),
+                guards: [Guard::default(); ORDINAL],
+            },
+            subquery: false,
+            solid: false,
+            always: false,
+            order: Vec::new(),
+            merged: Vec::new(),
+        })
+    }
+
+    fn is_each(&self, source: usize) -> bool {
+        self.0
+            .get(source)
+            .is_some_and(|scope| matches!(scope.from, From::Each { .. }))
+    }
+
+    fn has_each(&self) -> bool {
+        (0..self.0.len()).any(|source| self.is_each(source))
     }
 
     fn require(&mut self, column: Column) -> Option<()> {
@@ -482,7 +547,12 @@ impl<'a> Scopes<'a> {
     }
 
     fn column(&mut self, name: Name<'_>) -> Option<Column> {
-        if hidden(name.name) {
+        // SQLite can read these as the hidden columns of a table function.
+        let unnamed = name.qualifier.is_none()
+            && ["json", "root"]
+                .iter()
+                .any(|own| name.name.eq_ignore_ascii_case(own));
+        if hidden(name.name) || unnamed && self.has_each() {
             return None;
         }
         let found = self.matching(name);
@@ -822,8 +892,8 @@ impl<'a> Resolver<'a, '_> {
             (None, Some(outer)) => (outer, self.column(left)?),
             _ => return None,
         };
-        let kind = self.outer.as_ref()?.kind(outer)?;
-        (self.scopes.kind(inner)? == kind).then_some((outer, inner))
+        let around = self.outer.as_ref()?.field(outer)?;
+        comparable(self.scopes.field(inner)?, around).then_some((outer, inner))
     }
 
     /// The text of a name of a FULL JOIN with `USING`. The CAST gives it the
@@ -896,11 +966,79 @@ impl<'a> Resolver<'a, '_> {
     }
 
     fn guard(&mut self, expr: Expr, set: impl Fn(&mut Guard)) {
-        if let Expr::Computed(id) = expr
-            && let Some(computed) = self.computed.get_mut(id)
-        {
-            set(&mut computed.guard);
+        match expr {
+            Expr::Computed(id) => {
+                if let Some(computed) = self.computed.get_mut(id) {
+                    set(&mut computed.guard);
+                }
+            }
+            Expr::Column(column) => {
+                if let Some(From::Each { guards, .. }) = self
+                    .scopes
+                    .0
+                    .get_mut(column.source)
+                    .map(|scope| &mut scope.from)
+                    && let Some(guard) = guards.get_mut(column.index)
+                {
+                    set(guard);
+                }
+            }
+            Expr::Rows | Expr::Metric(_) | Expr::Window(_) => {}
         }
+    }
+
+    /// Renders the arguments of each table function, which read earlier sources.
+    fn arguments(&mut self) -> Option<()> {
+        for source in 0..self.scopes.0.len() {
+            let Some(From::Each {
+                function,
+                arguments,
+                ..
+            }) = self.scopes.0.get(source).map(|scope| &scope.from)
+            else {
+                continue;
+            };
+            let (function, arguments) = (*function, arguments.clone());
+            let mut call = Text {
+                text: format!("{function}("),
+                ..Text::default()
+            };
+            for (at, id) in arguments.into_iter().enumerate() {
+                // SQLite reads such a name as a column of the function itself.
+                let refused = any(self.query, id, &|node| match node.kind {
+                    Syntax::Column(name) => {
+                        name.qualifier.is_none()
+                            && syntax::EACH_COLUMNS
+                                .iter()
+                                .any(|own| name.name.eq_ignore_ascii_case(own))
+                    }
+                    Syntax::Subquery(_) | Syntax::Exists(_) | Syntax::InQuery { .. } => true,
+                    _ => false,
+                });
+                if refused {
+                    return None;
+                }
+                let argument = self.render(id, false, false)?;
+                if argument
+                    .inputs
+                    .iter()
+                    .any(|input| !matches!(input.1, Expr::Column(column) if column.source < source))
+                {
+                    return None;
+                }
+                if at > 0 {
+                    call.text.push_str(", ");
+                }
+                call.push(argument);
+            }
+            call.text.push(')');
+            if let Some(From::Each { call: place, .. }) =
+                self.scopes.0.get_mut(source).map(|scope| &mut scope.from)
+            {
+                *place = call;
+            }
+        }
+        Some(())
     }
 
     fn input(&mut self, expr: Expr) -> Option<Text> {
@@ -1476,7 +1614,8 @@ impl<'a> Resolver<'a, '_> {
             return None;
         };
         let (left, right) = (self.column(left)?, self.column(right)?);
-        if left.source == right.source || self.scopes.kind(left)? != self.scopes.kind(right)? {
+        let (one, two) = (self.scopes.field(left)?, self.scopes.field(right)?);
+        if left.source == right.source || !comparable(one, two) {
             return None;
         }
         Some(if left.source < right.source {
@@ -1580,6 +1719,11 @@ impl<'a> Resolver<'a, '_> {
     /// Makes one equality the key of the join, preferably one with a primary
     /// key, and the others a part of its condition.
     fn key(&mut self, join: usize, mut pairs: Vec<(Column, Column)>) -> Option<()> {
+        // A table function has no index, so its join tests each equality.
+        if self.scopes.is_each(join.checked_add(1)?) {
+            self.joins.get_mut(join)?.equal = pairs;
+            return Some(());
+        }
         let at = pairs
             .iter()
             .position(|&(a, b)| self.primary_key(a) || self.primary_key(b))
@@ -1900,7 +2044,14 @@ impl Block<'_> {
         };
         let scope = self.scopes.0.get(column.source)?;
         let visible = scope.fields.get(..scope.visible)?;
-        let name = &visible.get(column.index)?.name;
+        // The ids of the elements of a list are in the order of the list.
+        let ordinal = matches!(scope.from, From::Each { .. }) && column.index == ORDINAL;
+        let index = if ordinal {
+            visible.iter().position(|field| field.name == "id")?
+        } else {
+            column.index
+        };
+        let name = &visible.get(index)?.name;
         let same = |field: &&Field| field.name.eq_ignore_ascii_case(name);
         if name.is_empty() || visible.iter().filter(same).count() != 1 {
             return None;
@@ -2236,7 +2387,11 @@ impl Block<'_> {
         if self.distinct {
             used.extend_from_slice(&self.outputs);
         }
-        for text in self.programs.values() {
+        let calls = self.scopes.0.iter().filter_map(|scope| match &scope.from {
+            From::Each { call, .. } => Some(call),
+            From::Table(_) | From::Query(_) => None,
+        });
+        for text in self.programs.values().chain(calls) {
             used.extend(text.inputs.iter().map(|input| input.1));
         }
         let mut columns: Vec<(Column, Column)> = [self.equal.as_slice(), &self.late].concat();
@@ -2392,6 +2547,7 @@ impl<'a> Statement<'a> {
                 }
                 (&cte.query, visible, cte.columns.as_slice(), alias)
             }
+            // The first source can not be a table function.
             Relation::Each(..) => return None,
         };
         scopes.push(self.nested(query, &with, columns, name)?)
@@ -2412,7 +2568,7 @@ impl<'a> Statement<'a> {
             let insert = window.and_then(|_| chain.insert(query));
             let mut scope = chain.scope(name);
             if let Some(window) = window
-                && let Err(plan) = &mut scope.from
+                && let From::Query(plan) = &mut scope.from
             {
                 let input = plan.nodes.len().checked_sub(1)?;
                 plan.push(Node::Limit {
@@ -2645,6 +2801,22 @@ impl<'a> Statement<'a> {
                 extreme: true,
             };
         }
+        // So are the columns of a table function that the query gives.
+        for &expr in block.outputs.iter().take(visible).filter(|_| guarded) {
+            if let Expr::Column(column) = expr
+                && let Some(From::Each { guards, .. }) = block
+                    .scopes
+                    .0
+                    .get_mut(column.source)
+                    .map(|scope| &mut scope.from)
+                && let Some(guard) = guards.get_mut(column.index)
+            {
+                *guard = Guard {
+                    equal: true,
+                    extreme: true,
+                };
+            }
+        }
         if block.uses_approximate(true) {
             return None;
         }
@@ -2654,7 +2826,7 @@ impl<'a> Statement<'a> {
             && key.iter().all(|&at| {
                 matches!(block.outputs.get(at), Some(&Expr::Column(column))
                 if block.scopes.0.first().is_some_and(|scope| {
-                    scope.from.is_ok() && scope.key == [column.index]
+                    matches!(scope.from, From::Table(_)) && scope.key == [column.index]
                 }))
             });
         let always = block.grouped && block.group.is_empty() && window.is_none();
@@ -2684,7 +2856,7 @@ impl<'a> Statement<'a> {
             fields,
             visible,
             key,
-            from: Err(Box::new(plan)),
+            from: From::Query(Box::new(plan)),
             subquery: false,
             solid,
             always,
@@ -2714,6 +2886,9 @@ impl<'a> Statement<'a> {
         }
         block.window = None;
         let correlated = std::mem::take(&mut block.correlated);
+        if !correlated.is_empty() && block.scopes.has_each() {
+            return None;
+        }
         let mut inner: Vec<Expr> = Vec::new();
         for &(_, column) in &correlated {
             if !inner.contains(&Expr::Column(column)) {
@@ -2883,7 +3058,7 @@ impl<'a> Statement<'a> {
             return None;
         };
         // SQLite applies an affinity between a column and another value.
-        if block.grouped || block.scopes.kind(right)? != outer.kind(left)? {
+        if block.grouped || !comparable(block.scopes.field(right)?, outer.field(left)?) {
             return None;
         }
         let right = Expr::Column(right);
@@ -2959,6 +3134,15 @@ impl<'a> Statement<'a> {
         ];
         Some((joins, value))
     }
+}
+
+/// Whether the engine compares two columns as SQLite does. Only an equal text
+/// matches a TEXT column, so a column of `json_each` can be compared as it is.
+fn comparable(one: &Field, two: &Field) -> bool {
+    let text = |text: &Field, other: &Field| {
+        text.kind == Some(Kind::Text) && other.affinity == Affinity::Blob
+    };
+    one.kind.is_some() && one.kind == two.kind || text(one, two) || text(two, one)
 }
 
 /// The block of a query in an expression, the columns around it and of it that
@@ -3160,10 +3344,13 @@ impl Compound {
         let mut kinds = Vec::new();
         for (source, arm) in arms.into_iter().enumerate() {
             keys.push(arm.key);
+            let From::Query(plan) = arm.from else {
+                return None;
+            };
             let nested = Nested {
                 kinds: arm.fields.iter().map(|field| field.kind).collect(),
                 approximate: arm.fields.iter().map(|field| field.approximate).collect(),
-                plan: *arm.from.err()?,
+                plan: *plan,
             };
             kinds.push(arm.fields);
             self.sources.push(PlanSource::Query(Box::new(nested)));
@@ -3349,7 +3536,7 @@ impl Compound {
             fields,
             visible,
             key,
-            from: Err(Box::new(plan)),
+            from: From::Query(Box::new(plan)),
             subquery: false,
             solid: false,
             always: false,
@@ -3391,7 +3578,8 @@ fn bounded<'a, 'q>(
                     bounded(&list.get(at)?.query, &visible, below, blocks)?;
                 }
             }
-            Relation::Each(..) => return None,
+            // Its arguments are among the nodes of the query.
+            Relation::Each(..) => {}
         }
     }
     for (_, arm) in &query.compound {
@@ -3470,7 +3658,12 @@ fn block<'a, 'q>(
     }
     let mut joins = Vec::new();
     for join in &query.joins {
-        statement.source(&join.table, &with, &mut scopes)?;
+        match &join.table.relation {
+            Relation::Each(function, arguments) if !scopes.0.is_empty() => {
+                scopes.each(function, arguments, join.table.alias.unwrap_or(function))?;
+            }
+            _ => statement.source(&join.table, &with, &mut scopes)?,
+        }
         joins.push(JoinSpec {
             kind: join.kind,
             key: None,
@@ -3479,6 +3672,12 @@ fn block<'a, 'q>(
             inputs: Vec::new(),
             single: false,
         });
+    }
+    let unsupported = |join: &syntax::Join<'_>| {
+        !join.using.is_empty() || matches!(join.kind, JoinKind::Right | JoinKind::Full)
+    };
+    if scopes.has_each() && query.joins.iter().any(unsupported) {
+        return None;
     }
     let using = scopes.using(&query.joins)?;
     // `x IN` as a whole term of WHERE drops the rows alike for 0 and NULL.
@@ -3607,6 +3806,7 @@ fn block<'a, 'q>(
         overs: Vec::new(),
         windowable: false,
     };
+    resolver.arguments()?;
     let outputs = outputs(&mut resolver)?;
     let filters = resolver.joined()?;
     // Over the queries alone, each aggregate call is a value of one of them.
@@ -3888,6 +4088,39 @@ impl Block<'_> {
         }
         Some(Some(program))
     }
+
+    /// The program of the arguments of a table function, which gives the
+    /// required columns.
+    fn each(
+        &self,
+        layout: &Layout,
+        call: &Text,
+        guards: &[Guard],
+        required: &[usize],
+        numbered: bool,
+    ) -> Option<Program> {
+        let mut program = Program {
+            numbered,
+            queries: call.queries,
+            parameters: call.marks.clone(),
+            table: Some(format!("{} AS {}", call.text, quote(EACH_ALIAS))),
+            ..Program::default()
+        };
+        for &index in required.iter().filter(|&&index| index != ORDINAL) {
+            let column = format!("{}.{}", quote(EACH_ALIAS), quote(EACH_FIELDS.get(index)?));
+            program.expressions.push(column);
+            program.guards.push(*guards.get(index)?);
+        }
+        for (input, expr) in &call.inputs {
+            program.args.push(self.row(layout, *expr)?);
+            program.inputs.push(input.clone());
+        }
+        if numbered {
+            program.parameters.sort_unstable();
+            program.parameters.dedup();
+        }
+        Some(program)
+    }
 }
 
 fn positions(
@@ -3979,25 +4212,40 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
             _ => None,
         })
         .collect();
+    let mut programs = Vec::new();
+    let mut calls = Vec::new();
+    for scope in &block.scopes.0 {
+        if let From::Each { call, guards, .. } = &scope.from {
+            calls.push(programs.len());
+            programs.push(block.each(&layout, call, guards, &scope.required, numbered)?);
+        }
+    }
+    let mut calls = calls.into_iter();
     let sources_of = std::mem::take(&mut block.scopes.0)
         .into_iter()
-        .map(|scope| match scope.from {
-            Ok(schema) => PlanSource::Table(Source {
-                schema,
-                required: scope.required,
-            }),
-            Err(plan) => PlanSource::Query(Box::new(Nested {
-                kinds: scope.fields.iter().map(|field| field.kind).collect(),
-                approximate: scope.fields.iter().map(|field| field.approximate).collect(),
-                plan: *plan,
-            })),
+        .map(|scope| {
+            Some(match scope.from {
+                From::Table(schema) => PlanSource::Table(Source {
+                    schema,
+                    required: scope.required,
+                }),
+                From::Query(plan) => PlanSource::Query(Box::new(Nested {
+                    kinds: scope.fields.iter().map(|field| field.kind).collect(),
+                    approximate: scope.fields.iter().map(|field| field.approximate).collect(),
+                    plan: *plan,
+                })),
+                From::Each { .. } => PlanSource::Each {
+                    program: calls.next()?,
+                    width: scope.required.len(),
+                },
+            })
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let mut plan = Plan {
         inserts: std::mem::take(&mut block.inserts),
         sources: sources_of,
         nodes: Vec::new(),
-        programs: Vec::new(),
+        programs,
         sink: Sink {
             names: std::mem::take(&mut block.names),
             order: Vec::new(),

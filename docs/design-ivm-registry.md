@@ -384,7 +384,8 @@ These forms use SQLite:
 - `GROUP BY` or `HAVING` in a query in an expression, and an aggregate
   whose argument reads the query around, because SQLite can give this
   aggregate to that query
-- `IN` between other values than plain columns of one kind, or over a
+- `IN` between other values than plain columns of one kind or a text column
+  and an element of a list, or over a
   query with an aggregate, `DISTINCT` or `LIMIT`, and
   `x IN ((SELECT ...))`, which SQLite reads as a list with one value
 - in a query in an expression, `OFFSET`, a `LIMIT` other than 1, and no
@@ -501,6 +502,55 @@ These forms use SQLite:
 - a window in a query in an expression
 - a window function over reals that adds them, but for the output
 
+## Lists in FROM
+
+`json_each` and `json_tree` can be a source of `FROM` after another one:
+
+    SELECT j.value AS tag, count(*) AS n
+    FROM "todo.Todo" t, json_each(t.tags) j
+    GROUP BY j.value
+
+The join is a comma, `JOIN`, `CROSS JOIN` or `LEFT JOIN`, with or without
+`ON`. The arguments are expressions over the sources before it, also over an
+earlier list. Everything that a query can do with the rows of a join it can
+do with these rows, also in a query in `FROM`, a `WITH` member and an arm of a
+compound query.
+
+The rows of a list depend only on the row before it. So it is a stage of the
+join chain without an index and without memory of its own (`Each` in
+`execute/chain.rs`). A changed row goes through it with its old and its new
+list. SQLite reads the list on the private connection, in a program that
+gives many rows (`Scalars::rows`).
+
+The identity of a row is that of the rows before it and the place of the
+element in its list. An element that stays at its place keeps its key when
+another element changes. `id` of `json_each` does not have this property, but
+it has the same order, so the changed text for tied rows uses it.
+
+The columns of a list have no known kind and the BLOB affinity. SQLite
+converts nothing when it compares such a column with a TEXT column, so only
+an equal text matches. This makes `p.id = m.value` in `json_each(t.memberIds) m
+JOIN "team.Person" p ON p.id = m.value` a key of the join. The same holds for
+`p.id IN (SELECT m.value ...)`, for `m.value IN (SELECT p.id ...)` and for a
+query in an expression with `WHERE p.id = m.value`. SQLite computes the other
+comparisons, and `Affinity::Blob` keeps the difference to a value
+without affinity. The guards for computed values, such as 1 and 1.0 in one
+group key, hold for these columns.
+
+These forms use SQLite:
+
+- a list as the first source of `FROM`
+- a `RIGHT` or `FULL JOIN` or `USING` in the same query
+- `jsonb_each` and `jsonb_tree`
+- the hidden columns `json`, `root` and `rowid`, and in the arguments an
+  unqualified name of a column of the list
+- a list beside a table, in a query in an expression that reads the query
+  around it
+- an expression with an element and a JSON function that is not in the list
+  under [Expressions](#expressions), because SQLite could see that the
+  element was JSON
+- a compound query that puts a text column and an element in one column
+
 ## Expressions
 
 The compiler collects the expressions of a query into at most one
@@ -560,7 +610,7 @@ the row. These queries use SQLite:
   or in the output that takes the name of an outer column. A whole term of
   the inner `ORDER BY` can name an output of that query
 - `json_each` or `json_tree` as a name of a table, of a `WITH` member or of a
-  source
+  source around it
 - a query beside `x IN ()`, `TRUE OR` or `FALSE AND`, which SQLite removes
   before it compiles the query
 
@@ -571,7 +621,8 @@ query in `FROM` or `WITH`. Aggregates have no affinity and no such limit.
 
 These forms use SQLite:
 
-- table functions in `FROM`, other table functions, and the forms that
+- table functions other than those in
+  [Lists in FROM](#lists-in-from), and the forms that
   [Nested queries](#nested-queries), [Compound queries](#compound-queries)
   and [Window functions](#window-functions) list
 - the other aggregates, and `DISTINCT` in an aggregate other than `COUNT`
@@ -585,7 +636,8 @@ These forms use SQLite:
   expression
 - an expression that has an aggregate or a computed group key and also
   `COLLATE`, `subtype` or a function whose name starts with `json`, other
-  than the tables `json_each` and `json_tree`.
+  than `json_each`, `json_tree`, `json_extract`, `json_type` and
+  `json_array_length`, which read a text and JSON in the same way.
   SQLite does not see the collation of the replaced value or whether it
   was JSON. Another expression of the query can have them. `->` and `->>`
   read a text and JSON in the same way, so they have a plan

@@ -18,11 +18,15 @@ pub(super) enum Domain {
     Json,
     Digits,
     Mixed,
+    Lists,
+    MixedLists,
 }
 
 impl Domain {
     fn texts(self) -> &'static [&'static str] {
         match self {
+            Domain::Lists => super::unnest::LISTS,
+            Domain::MixedLists => super::unnest::MIXED,
             Domain::Words => &["", "a", "a", "A", "10", "9", "é", "日本"],
             Domain::Dates => &[
                 "2024-01-31",

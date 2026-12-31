@@ -71,16 +71,32 @@ impl Ledger {
                 Ok(Some(values))
             }
             Ok(false) => Ok(None),
-            Err(error) => {
-                self.failed = Some(match error {
-                    ScalarError::Evaluation => Failure::Value(ivm::Error::InvalidValue),
-                    ScalarError::Budget => Failure::Work,
-                    ScalarError::Deadline => Failure::Time,
-                    ScalarError::Storage(error) => Failure::Storage(error.to_string()),
-                });
-                Err(ivm::Error::InvalidValue)
-            }
+            Err(error) => Err(self.fail(error)),
         }
+    }
+
+    /// The rows of a program with a table function.
+    pub(super) fn expand(
+        &mut self,
+        program: usize,
+        args: &[&Value],
+    ) -> Result<Vec<Vec<Value>>, ivm::Error> {
+        let bytes = args.iter().map(|arg| text_len(arg));
+        self.spend(bytes.fold(EVALUATION_WORK, usize::saturating_add))?;
+        let scalars = self.scalars.as_mut().ok_or(ivm::Error::InvalidValue)?;
+        scalars
+            .rows(program, args, &mut self.scratch)
+            .map_err(|error| self.fail(error))
+    }
+
+    fn fail(&mut self, error: ScalarError) -> ivm::Error {
+        self.failed = Some(match error {
+            ScalarError::Evaluation => Failure::Value(ivm::Error::InvalidValue),
+            ScalarError::Budget => Failure::Work,
+            ScalarError::Deadline => Failure::Time,
+            ScalarError::Storage(error) => Failure::Storage(error.to_string()),
+        });
+        ivm::Error::InvalidValue
     }
 
     /// The retained bytes if the step ended now, without the limit.
@@ -503,6 +519,31 @@ impl SetNode {
     }
 }
 
+/// The row of a source that keeps no cache, with its filters and its program.
+pub(super) fn source_row(
+    spec: &mut Input,
+    row: Row,
+    ledger: &mut Ledger,
+) -> Result<Option<Row>, ivm::Error> {
+    ledger.spend(spec.filter_cost.saturating_add(INPUT_DELTA_BYTES))?;
+    if !spec.filters.iter().all(|atom| {
+        row.get(atom.column)
+            .is_some_and(|value| atom.test.accepts(value))
+    }) {
+        return Ok(None);
+    }
+    let Some(program) = &mut spec.program else {
+        return Ok(Some(row));
+    };
+    let args = program
+        .args
+        .iter()
+        .map(|&at| row.get(at).ok_or(ivm::Error::InvalidValue))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cells = ledger.compute(program.program, &mut program.seen, &args)?;
+    Ok(cells.map(|cells| row.iter().cloned().chain(cells).collect()))
+}
+
 /// The delta of a nested plan as the rows of a source, with its filters and
 /// its program. A join keeps them, so it pays for their memory.
 fn source_rows(
@@ -513,26 +554,8 @@ fn source_rows(
 ) -> Result<Batch<Row>, ivm::Error> {
     let mut rows = BatchBuilder::new(BatchMode::Tree, INPUT_DELTA_BYTES)?;
     for ((_, row), weight) in delta.iter() {
-        ledger.spend(spec.filter_cost.saturating_add(INPUT_DELTA_BYTES))?;
-        if !spec.filters.iter().all(|atom| {
-            row.get(atom.column)
-                .is_some_and(|value| atom.test.accepts(value))
-        }) {
+        let Some(row) = source_row(spec, row.clone(), ledger)? else {
             continue;
-        }
-        let row = match &mut spec.program {
-            Some(program) => {
-                let args = program
-                    .args
-                    .iter()
-                    .map(|&at| row.get(at).ok_or(ivm::Error::InvalidValue))
-                    .collect::<Result<Vec<_>, _>>()?;
-                match ledger.compute(program.program, &mut program.seen, &args)? {
-                    Some(cells) => row.iter().cloned().chain(cells).collect(),
-                    None => continue,
-                }
-            }
-            None => row.clone(),
         };
         if matches!(form, Form::Chain) {
             let fixed = INDEX_KEY_BYTES

@@ -51,6 +51,8 @@ impl Reads {
 }
 
 struct Edge {
+    /// The arguments of a table function, which takes no rows of a scan.
+    each: Option<Computation<Column>>,
     kind: JoinKind,
     /// A column of an earlier source and one of the joined source.
     key: Option<(Column, usize)>,
@@ -466,7 +468,21 @@ fn parts(plan: &logical::Plan, params: &[Value], first: usize) -> Option<(Parts,
                     condition.program = Some(computation(plan, first, program, args)?);
                 }
                 origins.push(None);
+                let each = match plan.sources.get(new)? {
+                    logical::Relation::Each { program, .. } => {
+                        let args = plan
+                            .programs
+                            .get(*program)?
+                            .args
+                            .iter()
+                            .map(|&at| columns.get(at)?.column())
+                            .collect::<Option<_>>()?;
+                        Some(computation(plan, first, *program, args)?)
+                    }
+                    _ => None,
+                };
                 parts.joins.push(Edge {
+                    each,
                     kind: *kind,
                     key,
                     condition,
@@ -584,6 +600,7 @@ fn tables(plan: &logical::Plan, depth: usize, sources: &mut Vec<Source>, depths:
                 sources.push(source.clone());
                 depths.push(depth);
             }
+            logical::Relation::Each { .. } => {}
         }
     }
 }
@@ -644,7 +661,8 @@ struct Top {
 
 /// The node of a source of a plan, with its operator but for how it gives rows.
 struct Leaf {
-    at: usize,
+    /// A table function has no node.
+    at: Option<usize>,
     input: Input,
     /// The node of the nested plan, if the source is one.
     from: Option<usize>,
@@ -672,6 +690,7 @@ impl Graph<'_> {
         };
         Some(Program {
             expressions: program.expressions.clone(),
+            table: program.table.clone(),
             filter: program.filter.clone(),
             inputs: program.inputs.clone(),
             parameters,
@@ -737,14 +756,14 @@ impl Graph<'_> {
             match node {
                 logical::Node::Scan { .. } => {
                     let (leaf, inexact) = arms.next()?;
-                    *self.nodes.get_mut(leaf.at)? = Some(Node {
+                    *self.nodes.get_mut(leaf.at?)? = Some(Node {
                         inputs: vec![leaf.from?],
                         operator: Operator::Source {
                             input: leaf.input,
                             form: Form::Rows,
                         },
                     });
-                    places.push(leaf.at);
+                    places.push(leaf.at?);
                     flags.push(inexact);
                 }
                 logical::Node::Set {
@@ -851,7 +870,7 @@ impl Graph<'_> {
                     };
                     self.nodes.push(None);
                     let leaf = Leaf {
-                        at: self.nodes.len().checked_sub(1)?,
+                        at: Some(self.nodes.len().checked_sub(1)?),
                         input,
                         from: Some(top.at),
                     };
@@ -860,12 +879,32 @@ impl Graph<'_> {
                 logical::Relation::Table(source) => {
                     let (input, kinds) = self.table(source)?;
                     let leaf = Leaf {
-                        at: self.table,
+                        at: Some(self.table),
                         input,
                         from: None,
                     };
                     self.table = self.table.checked_add(1)?;
                     (leaf, kinds)
+                }
+                logical::Relation::Each { width, .. } => {
+                    let input = Input {
+                        pk: None,
+                        columns: vec![(Kind::Text, true); *width],
+                        filters: Vec::new(),
+                        filter_cost: 0,
+                        program: None,
+                    };
+                    // The ordinal is the last column, the others can be of any class.
+                    let mut kinds = vec![None; width.checked_sub(1)?];
+                    kinds.push(Some(Kind::Integer));
+                    (
+                        Leaf {
+                            at: None,
+                            input,
+                            from: None,
+                        },
+                        kinds,
+                    )
                 }
             };
             self.base = self
@@ -875,7 +914,7 @@ impl Graph<'_> {
             types.push(kinds);
             inexact.push(match source {
                 logical::Relation::Query(nested) => nested.approximate.clone(),
-                logical::Relation::Table(_) => Vec::new(),
+                logical::Relation::Table(_) | logical::Relation::Each { .. } => Vec::new(),
             });
         }
         if plan
@@ -918,6 +957,7 @@ impl Graph<'_> {
         let pair = match parts.joins.as_slice() {
             [
                 Edge {
+                    each: None,
                     kind: JoinKind::Inner,
                     key: Some((prior, new)),
                     condition,
@@ -942,7 +982,13 @@ impl Graph<'_> {
             .flat_map(|group| &group.metrics)
             .any(|(_, aggregate)| aggregate.inexact());
         let mut reads = Vec::new();
+        // The inputs of the table functions, in the order of their joins.
+        let mut elements = Vec::new();
         for (source, leaf) in leaves.into_iter().enumerate() {
+            let Some(at) = leaf.at else {
+                elements.push(leaf.input);
+                continue;
+            };
             let form = match pair {
                 Some(keys) => Form::Keyed(keys.get(source).copied().unwrap_or(0)),
                 None if parts.joins.is_empty() => Form::Rows,
@@ -964,8 +1010,8 @@ impl Graph<'_> {
                     },
                 },
             };
-            *self.nodes.get_mut(leaf.at)? = Some(node);
-            reads.push(leaf.at);
+            *self.nodes.get_mut(at)? = Some(node);
+            reads.push(at);
         }
         let mut order = plan.sink.order.as_slice();
         let mut visible = last.get(..plan.sink.names.len())?;
@@ -983,11 +1029,23 @@ impl Graph<'_> {
             width = width.checked_add(keys.len())?.checked_add(metrics.len())?;
         }
         if !parts.joins.is_empty() && pair.is_none() {
+            let mut elements = elements.into_iter();
             let stages = parts
                 .joins
                 .into_iter()
-                .map(|join| chain::Stage::new(join.kind, join.key, join.condition))
-                .collect();
+                .map(|join| {
+                    Some(match join.each {
+                        Some(program) => {
+                            let each = chain::Each {
+                                program,
+                                input: elements.next()?,
+                            };
+                            chain::Stage::each(join.kind, join.condition, each)
+                        }
+                        None => chain::Stage::new(join.kind, join.key, join.condition),
+                    })
+                })
+                .collect::<Option<_>>()?;
             let inputs = std::mem::take(&mut reads);
             reads.push(self.nodes.len());
             self.nodes.push(Some(Node {
@@ -1319,7 +1377,9 @@ impl Executable {
         self.nodes.iter().find_map(|node| match &node.operator {
             Operator::ChainJoin { stages, .. } => {
                 let at = node.inputs.iter().position(|&input| input == source)?;
-                stages.get(at.checked_sub(1)?)
+                // A table function has no input.
+                let mut scanned = stages.iter().filter(|stage| !stage.is_each());
+                scanned.nth(at.checked_sub(1)?)
             }
             _ => None,
         })

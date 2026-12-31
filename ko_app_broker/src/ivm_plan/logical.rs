@@ -47,6 +47,8 @@ pub(super) struct Program {
     pub parameters: Vec<usize>,
     pub numbered: bool,
     pub queries: usize,
+    /// As [`scalar::Program::table`].
+    pub table: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -221,6 +223,12 @@ pub(super) struct Plan {
 pub(super) enum Relation {
     Table(Source),
     Query(Box<Nested>),
+    /// `json_each` or `json_tree` of the row before it. The program of the
+    /// arguments gives its columns but the last, which is the ordinal.
+    Each {
+        program: usize,
+        width: usize,
+    },
 }
 
 impl Relation {
@@ -229,6 +237,7 @@ impl Relation {
         match self {
             Self::Table(source) => source.required.len(),
             Self::Query(nested) => nested.kinds.len(),
+            Self::Each { width, .. } => *width,
         }
     }
 }

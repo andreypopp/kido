@@ -18,7 +18,7 @@ const TODO: &[u8] = br#"{"name":"todo","schema":{"type":"object","additionalProp
     "address":{"anyOf":[{"type":"object","properties":{},"required":[],"additionalProperties":true},{"type":"null"}]}},
     "required":["id"]}}"#;
 
-fn commit(f: &mut Fixture, text: &str) {
+pub(super) fn commit(f: &mut Fixture, text: &str) {
     let statements = [statement(text, vec![])];
     let (_, changes) =
         f.db.capture_write_projected(&f.service, &mut f.registry, &statements)
@@ -26,10 +26,13 @@ fn commit(f: &mut Fixture, text: &str) {
     f.registry.commit(changes);
 }
 
-fn define(f: &mut Fixture) {
+pub(super) fn define(f: &mut Fixture) {
     let service = &f.service;
     f.db.store
-        .transaction(WAIT, |tx| sql::define(tx, service, &decode(TODO).unwrap()))
+        .transaction(WAIT, |tx| {
+            sql::define(tx, service, &decode(TODO).unwrap())?;
+            sql::define(tx, service, &decode(super::unnest::PERSON).unwrap())
+        })
         .unwrap();
 }
 
@@ -40,7 +43,7 @@ fn literal(text: Option<&str>) -> String {
 }
 
 #[derive(Debug, Clone)]
-struct Row {
+pub(super) struct Row {
     title: Option<&'static str>,
     n: &'static str,
     x: &'static str,
@@ -48,7 +51,7 @@ struct Row {
     tags: Option<String>,
 }
 
-fn insert(id: u32, row: &Row) -> String {
+pub(super) fn insert(id: u32, row: &Row) -> String {
     let address = row
         .tags
         .as_ref()
@@ -74,11 +77,11 @@ fn insert(id: u32, row: &Row) -> String {
     )
 }
 
-fn update(id: u32, set: &str) -> String {
+pub(super) fn update(id: u32, set: &str) -> String {
     format!(r#"UPDATE "sales.todo" SET {set} WHERE id = 'todo_{id:020}'"#)
 }
 
-fn row(title: &'static str, n: &'static str, tags: &str) -> Row {
+pub(super) fn row(title: &'static str, n: &'static str, tags: &str) -> Row {
     Row {
         title: Some(title),
         n,
@@ -89,7 +92,7 @@ fn row(title: &'static str, n: &'static str, tags: &str) -> Row {
 }
 
 /// Watches each statement and compares it after each write. Each must keep a plan.
-fn planned(queries: &[(String, Vec<Scalar>)], first: &[String], writes: &[String]) {
+pub(super) fn planned(queries: &[(String, Vec<Scalar>)], first: &[String], writes: &[String]) {
     for readers in [false, true] {
         let mut f = Fixture::planned();
         define(&mut f);
@@ -116,7 +119,7 @@ fn planned(queries: &[(String, Vec<Scalar>)], first: &[String], writes: &[String
     }
 }
 
-const TODOS: &str = r#""sales.todo""#;
+pub(super) const TODOS: &str = r#""sales.todo""#;
 
 fn text(value: &str) -> Scalar {
     Scalar::Text(value.to_owned())
@@ -473,9 +476,9 @@ fn other_queries_on_lists_use_sqlite() {
         })
         .collect();
     let sources = [
-        format!("SELECT j.value FROM {TODOS} t, json_each(t.tags) j"),
+        format!("SELECT j.value FROM {TODOS} t RIGHT JOIN json_each(t.tags) j ON true"),
         format!(
-            "SELECT id FROM {TODOS} WHERE id IN (SELECT t.id FROM {TODOS} t, json_each(t.tags))"
+            "SELECT id FROM {TODOS} u WHERE EXISTS (SELECT 1 FROM {TODOS} t, json_each(u.tags) WHERE t.id = u.id)"
         ),
     ];
     for (who, sql) in (200..).zip(sources.iter().chain(&grouped)) {
@@ -617,7 +620,7 @@ fn the_order_of_the_elements_is_the_same_on_both_connections() {
 
 /// Watches each statement, in which `T` is the table, and compares it after each
 /// write. None of them has a plan.
-fn on_sqlite(queries: &[&str], first: &[String], writes: &[String]) {
+pub(super) fn on_sqlite(queries: &[&str], first: &[String], writes: &[String]) {
     let mut f = Fixture::planned();
     define(&mut f);
     for write in first {
@@ -843,17 +846,17 @@ fn measure_one_write_among_10000_todos() {
     );
 }
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn below(&mut self, bound: usize) -> usize {
+    pub(super) fn below(&mut self, bound: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         usize::try_from(self.0 % bound as u64).unwrap()
     }
 
-    fn pick(&mut self, from: &[&'static str]) -> &'static str {
+    pub(super) fn pick(&mut self, from: &[&'static str]) -> &'static str {
         from[self.below(from.len())]
     }
 
@@ -904,7 +907,7 @@ impl Random {
         }
     }
 
-    fn write(&mut self) -> String {
+    pub(super) fn write(&mut self) -> String {
         let id = u32::try_from(self.below(5)).unwrap();
         match self.below(8) {
             0..3 => insert(id, &self.row()).replace("INSERT", "INSERT OR REPLACE"),
