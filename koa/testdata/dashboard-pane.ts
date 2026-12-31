@@ -1,12 +1,18 @@
 // The koa of ko_e2e/tests/e2e/dashboard.rs: its agent tree runs in a pane of the dashboard's session with a scripted model.
 import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { delimiter } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 
-import { call, open, prompt, settled, treeFixture } from '../koa-tree-fixture.ts';
+import { hostFacts } from '../koa-agents.ts';
+import { dashboardTools } from '../koa-dashboard-tools.ts';
+import { call, eventually, open, prompt, settled, treeFixture } from '../koa-tree-fixture.ts';
 
 const sql = (text: string, params?: (string | string[])[]) => call('data_query', { sql: text, ...(params ? { params } : {}) });
 
@@ -20,11 +26,16 @@ test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t =
     sql('INSERT INTO "sales.Order" (customer, tags) VALUES ($1, $2)', ['Grace', ['new']]),
     sql('SELECT customer, tags, address FROM "sales.Order" ORDER BY customer'), 'done',
   ];
-  const results: string[] = [];
+  const results: string[] = [], wakes: string[] = [];
+  // The fixture puts HOME under /tmp, a link, which the credential store refuses.
+  const state = await realpath(await mkdtemp('/tmp/ds-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const env = { KO_PANE, KO_PANE_TOKEN, KO_SOCKET, XDG_STATE_HOME: state, PATH: [koapp, PATH].join(delimiter) };
   const f = await treeFixture(t, {
-    env: { KO_PANE, KO_PANE_TOKEN, KO_SOCKET, PATH: [koapp, PATH].join(delimiter) },
+    env,
     answer({ role, text }) {
       if (role === 'toolResult') results.push(text);
+      if (role === 'user' && text.includes('"added"')) wakes.push(text);
       return steps.shift() ?? 'done';
     },
   });
@@ -49,4 +60,63 @@ test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t =
   assert.equal(inserted, '{"columns":[],"rows":[],"rowCount":1}');
   assert.equal(selected,
     '{"columns":["customer","tags","address"],"rows":[["Ada",["vip"],{"city":"Bern"}],["Grace",["new"],null]],"rowCount":2}');
+
+  // The command of the text of data_query, so that its path is tested.
+  const built = dashboardTools(hostFacts({ ...env, HOME: process.env.HOME }, f.dir))?.(randomUUID());
+  assert.ok(built);
+  const description = built.tools.find(tool => tool.name === 'data_query')?.description ?? '';
+  await built.close();
+  const command = /run `(.+?) watch --no-removed 'SQL'`/.exec(description)?.[1];
+  assert.ok(command, description);
+  const run = promisify(execFile);
+  const shell = async (script: string) => (await run('/bin/sh', ['-c', script], { env: { ...process.env, ...env }, timeout: 30_000 })).stdout;
+  const failure = async (script: string) => shell(script).then(() => assert.fail(script), (error: { code: number; stderr: string }) => [error.code, error.stderr]);
+  const orders = `'SELECT customer FROM "sales.Order" ORDER BY customer'`;
+  // Both enroll the name of the commands at the same time.
+  const both = await Promise.all([1, 2].map(n => shell(`${command} query 'SELECT $1 AS n' ${n}`)));
+  assert.deepEqual(both, ['{"n":1}\n', '{"n":2}\n']);
+  assert.equal(await shell(`${command} query ${orders} | head -n 1`), '{"customer":"Ada"}\n');
+  assert.equal(await shell(`${command} query 'UPDATE "sales.Order" SET customer = $1 WHERE customer = $1' '"Ada"' 2>&1`), '1 row changed\n');
+  assert.match(await shell(`${command} search order`), /\{"kind":"table","name":"sales\.Order","title":"Orders".*\}\n/);
+  assert.match(await shell(`${command} search add`), /\{"kind":"tool","name":"sales\.add","description":"Add an order\.","ready":true\}\n/);
+  assert.match(await shell(`${command} describe sales.Order`), /"kind": "table"[^]*"Who pays\."/);
+  assert.match(await shell(`${command} describe sales.add`), /"kind": "tool"[^]*"input": \{/);
+  assert.deepEqual(await failure(`${command} describe sales.nothing`), [1, 'No tool or table has the name "sales.nothing".\n']);
+  assert.equal(await shell(`${command} call sales.add '{"customer":"Edsger"}'`), '"koapp:cli"\n');
+  assert.deepEqual(await failure(`${command} call sales.refund`), [1, 'The till is closed.\nThe tool can have run and saved changes. Check before you call it again.\n']);
+  const [infinite, reason] = await failure(`${command} query 'SELECT 9e999 AS n'`);
+  assert.deepEqual([infinite, reason], [1, 'invalid SQL result value\n']);
+  const [status, refused] = await failure(`${command} watch 'DELETE FROM "sales.Order"'`);
+  assert.equal(status, 1);
+  assert.match(String(refused), /readOnly|only read/);
+
+  await shell(`${command} query 'INSERT INTO "sales.Order" (customer, tags, address) VALUES ($1, $2, $3)' '"Zed"' '["a","b"]' '{"city":"Olten"}'`);
+  const pair = `FROM \\"sales.Order\\" WHERE customer IN ('Ada', 'Zed')`;
+  assert.equal(await shell(`${command} query "SELECT tags, address ${pair} ORDER BY customer"`),
+    '{"tags":["vip"],"address":{"city":"Bern"}}\n{"tags":["a","b"],"address":{"city":"Olten"}}\n');
+  const watching = spawn('/bin/sh', ['-c', `exec ${command} watch --initial "SELECT id, tags, address ${pair} ORDER BY customer"`],
+    { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => watching.kill('SIGKILL'));
+  const lines = createInterface({ input: watching.stdout })[Symbol.asyncIterator]();
+  const line = async () => JSON.parse((await lines.next()).value as string) as { added?: object; changed?: { tags: unknown }; was?: object };
+  await line();
+  await line();
+  const set = (values: string, where: string) => shell(`${command} query "UPDATE \\"sales.Order\\" SET ${values} WHERE ${where}"`);
+  // One statement changes only the text of the row of Ada, and a value of the row of Zed.
+  await set(`tags = iif(customer = 'Ada', '[ \\"vip\\" ]', tags), address = iif(customer = 'Zed', '{\\"city\\":\\"Chur\\"}', address)`, `customer IN ('Ada', 'Zed')`);
+  const zed = await line();
+  assert.deepEqual([zed.changed?.tags, zed.was], [['a', 'b'], { address: { city: 'Olten' } }]);
+  await set(`address = '{\\"city\\":\\"Biel\\"}'`, `customer = 'Ada'`);
+  const ada = await line();
+  assert.deepEqual([ada.changed?.tags, ada.was], [['vip'], { address: { city: 'Bern' } }]);
+  watching.kill('SIGTERM');
+
+  steps.push(call('async_bash', { topic: 'Orders', name: 'orders', stream: true, service: true,
+    command: `${command} watch --no-removed --initial 'SELECT id, customer FROM "sales.Order"'` }), 'done');
+  await say('watch the orders');
+  await eventually(() => wakes.some(wake => wake.includes('"Grace"')), 'the rows of the watch', 30_000);
+  await eventually(() => !open(tree.root).working, 'the end of the turn', 30_000);
+  steps.push(call('service_call', { name: 'sales.add', args: { customer: 'Linus' } }), 'done');
+  await say('add an order');
+  await eventually(() => wakes.some(wake => wake.includes('"Linus"')), 'the wake for the new row', 30_000);
 });

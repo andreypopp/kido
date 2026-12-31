@@ -5,7 +5,7 @@ import { tableAccess } from "./data-access.ts";
 import { dataClient, dataExecute } from "./data-client.ts";
 import { refuseInside } from "./guard.ts";
 import { nodeGuard as guard } from "./node-guard.ts";
-import { arr, bool, id, int, lit, newId, nullable, union, oneOf, num, obj, opt, str, tool } from "./definitions.ts";
+import { arr, bool, id, int, lit, map, newId, nullable, union, oneOf, num, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient, invokeCalls, type ToolFailure } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
 import { outerData, outerOperations, transactionClient } from "./transactions.ts";
@@ -119,7 +119,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
 
 export function hostTools(binding: Readonly<Binding>, scope: Scope): {
   /** What a service module gets as ko:app/data. */
-  module: Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable" | "union" | "oneOf" | "id" | "newId">
+  module: Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "map" | "nullable" | "union" | "oneOf" | "id" | "newId">
     & { service: typeof defineService };
   connect: Connect;
 } {
@@ -148,7 +148,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope): {
   }
 
   return {
-    module: { tool, obj, str, int, num, bool, arr, opt, lit, nullable, union, oneOf, id, newId, service: defineService },
+    module: { tool, obj, str, int, num, bool, arr, opt, lit, map, nullable, union, oneOf, id, newId, service: defineService },
     async connect(name, { title, description, signal, onSecret, onToolFailure }) {
       refuseInside(guard, "Do this before transact().");
       if (disposing || lifetime.aborted) throw new Error("Service host scope closed.");

@@ -10,7 +10,7 @@ import type { Query, TableDescription } from '../webview/app/tools/data-wire.ts'
 import { decodeFrame, encodeFrame, type ClientHello, type Credential, type Request } from '../webview/app/tools/wire.ts';
 import { agentFixture, text } from './koa-agent-fixture.ts';
 import { hostFacts, type TreeOptions } from './koa-agents.ts';
-import { dashboardTools, MAX_QUERY_ROWS, NO_DASHBOARD, queryText, SERVICE, tablesText, UNSAFE_RESULT } from './koa-dashboard-tools.ts';
+import { dashboardTools, MAX_QUERY_ROWS, NO_DASHBOARD, queryText, SERVICE, tablesText } from './koa-dashboard-tools.ts';
 import { openSession } from './koa-session.ts';
 import { eventually, open, treeFixture } from './koa-tree-fixture.ts';
 
@@ -180,7 +180,7 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.equal(text(await f.run(root, 'data_query', { sql: 'select tags' })), '{"columns":["tags"],"rows":[[["a",{"b":1}]]],"rowCount":1}');
   const mixed = await f.run(root, 'data_query', { sql: 'select mixed' });
   assert.equal(mixed.isError, true);
-  assert.match(text(mixed), /^The statement ran, .*Column "tags" is not a list or an object/);
+  assert.match(text(mixed), /^Column "tags" is not a list or an object/);
   assert.equal(text(await f.run(root, 'data_query', { sql: 'delete from t' })), '{"columns":[],"rows":[],"rowCount":2}');
   assert.equal(text(await f.run(root, 'data_query', { sql: 'delete from t returning id' })), '{"columns":["id"],"rows":[[7]],"rowCount":1}');
   assert.deepEqual(JSON.parse(text(await f.run(root, 'data_search', {}))), [summary]);
@@ -189,7 +189,7 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.equal(text(await f.run(root, 'data_describe', { table: 'order' })), 'Expected a table name such as "sales.Order".');
   const unsafe = await f.run(root, 'data_query', { sql: 'update t returning big' });
   assert.equal(unsafe.isError, true);
-  assert.equal(text(unsafe), UNSAFE_RESULT);
+  assert.equal(text(unsafe), 'The statement ran, and a write is saved: do not run it again. The result has an integer outside the safe range; use CAST(... AS TEXT) for that column.');
   const refused = await f.run(root, 'data_query', { sql: 'oops' });
   assert.equal(refused.isError, true);
   assert.equal(text(refused), 'near "oops": syntax error');

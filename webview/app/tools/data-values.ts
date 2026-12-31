@@ -8,7 +8,7 @@ export type SqlRow = Readonly<Record<string, SqlValue>>;
 const bits = new DataView(new ArrayBuffer(8));
 
 /** The compact JSON of a list or a plain object, with sorted keys, so that equal values have equal text. */
-function jsonText(value: object, parameter: number): string {
+export function jsonText(value: object, parameter: number): string {
   const open = new Set<object>();
   function write(value: unknown, path: string): string {
     const refused = (problem: string, kind = TypeError) => new kind(`SQL parameter ${parameter}, ${path || "the value"}: ${problem}.`);
@@ -69,6 +69,12 @@ export function encodeValue(value: SqlValue, parameter: number): Cell {
 export class SqlResultError extends RangeError {}
 export class UnsafeIntegerError extends SqlResultError {}
 export class JsonColumnError extends SqlResultError {}
+
+/** True only if the first word is SELECT or VALUES. A `WITH` statement can write. */
+export function onlyReads(sql: string): boolean {
+  // A comment must not give back a part of itself to the word.
+  return /^(?:[ \t\n\f\r]|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*(?:select|values)\b/iu.test(sql);
+}
 
 export function safeInteger(value: string): number {
   const number = Number(value);

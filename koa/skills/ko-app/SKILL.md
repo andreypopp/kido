@@ -19,6 +19,8 @@ user if you may run `brew install andreypopp/tap/koapp`. It needs Node 24
 or later. A checkout of <https://github.com/andreypopp/kido> has it as
 `webview/app/bin/koapp`, after one `npm ci` in `webview/app`.
 
+`koapp watch` prints the changes of a dashboard's rows; if a `koapp` does not
+know the command, use the one of the checkout that runs the dashboard.
 `koapp --help` prints the path of its guide, `README.md`, with the whole
 API. Read it before you write more than the app below. `examples/shelf/`
 beside it uses every form of the API.

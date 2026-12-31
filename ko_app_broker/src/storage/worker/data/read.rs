@@ -2,6 +2,7 @@
 
 //! The jobs that run on a read connection.
 
+use crate::storage::hooks::{Connection, Transaction};
 use ko_wire::protocol::tools::Message;
 use std::fs::File;
 use std::io;
@@ -19,7 +20,7 @@ use ko_wire::protocol::tools::{
     data::{self as wire, Operation},
 };
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-use rusqlite::{Connection, DropBehavior, ErrorCode, Transaction, TransactionBehavior};
+use rusqlite::{DropBehavior, ErrorCode, TransactionBehavior};
 use uuid::Uuid;
 
 use super::child::{ToStorage, Work};
@@ -357,12 +358,14 @@ fn failed(sequence: NonZeroU64, rejection: Rejection) -> Read {
 /// The open transaction of `db` as a value, which its drop does not end. The connection moves
 /// between threads, so no value can stay with it: the authorizer makes its `BEGIN` do nothing.
 fn resumed(db: &Connection) -> rusqlite::Result<Transaction<'_>> {
-    db.authorizer(Some(|context: AuthContext<'_>| match context.action {
-        AuthAction::Transaction { .. } => Authorization::Ignore,
-        _ => Authorization::Allow,
-    }))?;
+    let guard = db
+        .hooks()
+        .authorize(|context: AuthContext<'_>| match context.action {
+            AuthAction::Transaction { .. } => Authorization::Ignore,
+            _ => Authorization::Allow,
+        });
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Deferred);
-    db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+    drop(guard);
     tx.map(|mut tx| {
         tx.set_drop_behavior(DropBehavior::Ignore);
         tx
@@ -405,10 +408,9 @@ fn held(
             }
             TxOp::Execute { actor, statement } => {
                 let tx = resumed(db).map_err(job::storage)?;
-                let outcome = cancel::run(&tx, cancel, || {
+                let outcome = cancel::run(tx.hooks(), cancel, || {
                     query_held(&tx, cancel, schema, database, &actor, statement)
-                })
-                .map_err(job::storage)?;
+                });
                 if cancel.interrupted() && !matches!(outcome, Err(Rejection::Fatal(_))) {
                     return Err(Rejection::Job(Failure::Cancelled));
                 }
@@ -496,11 +498,10 @@ fn on_reader<T>(
     files.verify().map_err(Rejection::Fatal)?;
     let schema = schema.transaction();
     let tx = db.transaction().map_err(job::storage)?;
-    let outcome = cancel::run(&tx, cancel, || {
+    let outcome = cancel::run(tx.hooks(), cancel, || {
         let compiled = job::verify(&tx, &schema, database, Some(actor))?;
         work(&tx, &compiled)
-    })
-    .map_err(job::storage)?;
+    });
     drop(tx);
     files.verify().map_err(Rejection::Fatal)?;
     // A statement that the flag stopped has an error of its own.
@@ -583,7 +584,7 @@ fn watch_run(
             #[cfg(test)]
             sql: &read.statement.sql,
         };
-        cancel::run(&tx, cancel, || {
+        cancel::run(tx.hooks(), cancel, || {
             let compiled = job::verify(&tx, &schema, database, Some(&actor))?;
             #[cfg(test)]
             super::probe::started(&read.statement.sql);
@@ -603,7 +604,6 @@ fn watch_run(
             scan(&context, &read, &mut portions)?;
             files.verify().map_err(Rejection::Fatal)
         })
-        .map_err(job::storage)?
         .map(Some)
     })();
     match outcome {

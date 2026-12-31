@@ -198,8 +198,6 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> Compound {
     for arm in query.arms.iter_mut().skip(1) {
         arm.repeated = !arm.bare && rng.chance(20);
     }
-    // SQLite can lose an outer `WHERE` around `UNION ALL` with such a join, so
-    // these have none.
     if rng.chance(10) && !query.arms[0].bare {
         let at = rng.below(query.arms.len());
         query.arms[at].shape = Shape::Joined;
@@ -207,7 +205,10 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> Compound {
         query.place = pick(rng, &[Place::Statement, Place::Derived]);
         query.outer = match query.place {
             Place::Statement => None,
-            _ => Some((None, rng.chance(50))),
+            _ => {
+                let test = pick(rng, &[None, Some("x1"), Some("x1 = 1"), Some("x1 IS NULL")]);
+                Some((test, rng.chance(50)))
+            }
         };
     }
     if rng.chance(10) {

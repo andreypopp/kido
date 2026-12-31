@@ -839,7 +839,7 @@ test("compiled service routes coalesced and idle invokes, nested calls, and data
   const directory = join(root, ".koapp", "services");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "todo.ts"), `
-    import { service, tool, obj, opt, nullable, str } from "ko:app/data";
+    import { service, tool, obj, opt, map, nullable, str } from "ko:app/data";
     let self;
     const title = str({ minLength: 1 });
     const time = str({ format: "date-time" });
@@ -852,7 +852,7 @@ test("compiled service routes coalesced and idle invokes, nested calls, and data
             await self.execute("INSERT INTO todo (title) VALUES (?)", [title]);
             return event;
           } }),
-        schedule: tool({ description: "Schedule an event.", input: obj({ title, startsAt: time }), output: str(),
+        schedule: tool({ description: "Schedule an event.", input: obj({ title, startsAt: time, notes: opt(map(str())) }), output: str(),
           async run(_, ctx) { return ctx.caller.id; } }),
         wait: tool({ description: "Wait on a nested call.", input: obj({}), output: str(),
           async run(_, ctx) { return await ctx.call("example.wait", {}); } }),

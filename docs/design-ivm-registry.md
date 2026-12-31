@@ -270,7 +270,8 @@ same snapshot. [Seeds, work and the return to a plan](#seeds-work-and-the-return
 says when the view gets a plan again. A failure can come from a value,
 for example a `REAL` value of negative zero in any
 source column of the plan, because the engine tells it from zero and SQL
-does not. It also includes a value of 2^960 or more, positive or
+does not. A `REAL` column keeps it, so a view of such a table uses SQLite
+until the value is gone. It also includes a value of 2^960 or more, positive or
 negative, in a sum, an average or a total of `REAL` values. Below that
 limit no scan order can overflow. If the result in SQLite is infinite,
 storage refuses it, and the watch ends with an error. The application
@@ -433,11 +434,6 @@ These forms use SQLite:
 - `ORDER BY` with an expression, with a name of a later arm, or with a
   column name without an alias if the first arm has several sources
 
-SQLite 3.53.2 can lose a `WHERE` around a nested `UNION ALL` that has an
-arm with a `FULL` or `RIGHT JOIN`. The plan then has the right rows, but the first
-comparison fails if the rows differ at that time. In tests with 3.55.0 the
-rows were right.
-
 ## Window functions
 
 The plan computes `row_number`, `rank`, `dense_rank`, `lag`, `lead`,
@@ -552,11 +548,6 @@ pairs. No snapshot has them, but their values can discard the plan too.
 If an expression is an error for a row that a term of the engine or a
 join already dropped, SQLite can report the error while the plan still
 gives rows.
-
-SQLite 3.53.2 can show the integer `2` for a `REAL` group key of `2.0` if
-the query also has `IN` on that key and an `ORDER BY` that sorts the
-groups again. This is a bug, which 3.55.0 does not have. The plan shows
-`2.0`.
 
 A computed value that depends on a sum of reals has the tolerance of that
 sum. In the first result this applies only to a real value. After a step,

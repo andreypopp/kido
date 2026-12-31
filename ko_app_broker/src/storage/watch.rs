@@ -1,4 +1,5 @@
 use crate::TableName;
+use crate::storage::hooks::Transaction;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU64;
@@ -8,7 +9,7 @@ use ko_wire::protocol::tools::{
     Service,
     data::{Outcome, Version, Watch},
 };
-use rusqlite::{ErrorCode, Transaction};
+use rusqlite::ErrorCode;
 use uuid::Uuid;
 
 use crate::ivm_plan::execute::{Edits, Value};

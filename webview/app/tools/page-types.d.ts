@@ -17,5 +17,5 @@ export declare const search: Operations["search"], describe: Operations["describ
 export declare const tables: TableOperations["tables"], describeTable: TableOperations["describeTable"];
 export declare const transact: TransactionContext["transact"];
 
-export { arr, bool, id, int, lit, nullable, num, obj, oneOf, opt, str, tool, union } from "./definitions.ts";
+export { arr, bool, id, int, lit, map, nullable, num, obj, oneOf, opt, str, tool, union } from "./definitions.ts";
 export { service } from "./service.ts";

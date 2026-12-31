@@ -14,13 +14,13 @@ thread_local! {
 }
 
 /// For each connection that writes. It replaces the automatic checkpoint of SQLite.
-pub(super) fn watch(db: &Connection) {
-    fn committed(_: &Wal, pages: std::ffi::c_int) -> rusqlite::Result<()> {
+pub(super) fn watch(db: &mut Connection) -> rusqlite::Result<()> {
+    fn committed(_: &mut Wal, pages: std::ffi::c_int) -> rusqlite::Result<()> {
         let pages = u32::try_from(pages).unwrap_or(0);
         WAL.with(|wal| wal.set((pages, wal.get().1.wrapping_add(1))));
         Ok(())
     }
-    db.wal_hook(Some(committed));
+    db.wal_hook(Some(committed))
 }
 
 /// What the link thread and the storage thread both see of the read threads.
@@ -285,11 +285,11 @@ mod tests {
     };
 
     fn open(path: &Path) -> Connection {
-        let db = Connection::open(path).unwrap();
+        let mut db = Connection::open(path).unwrap();
         db.busy_timeout(Duration::ZERO).unwrap();
         db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
             .unwrap();
-        watch(&db);
+        watch(&mut db).unwrap();
         db
     }
 
@@ -516,13 +516,13 @@ mod benchmark {
     }
 
     fn open(path: &std::path::Path) -> Connection {
-        let db = Connection::open(path).unwrap();
+        let mut db = Connection::open(path).unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
         db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
             .unwrap();
         db.pragma_update(None, "synchronous", "FULL").unwrap();
         db.pragma_update(None, "cache_size", -16 * 1024).unwrap();
-        watch(&db);
+        watch(&mut db).unwrap();
         db
     }
 

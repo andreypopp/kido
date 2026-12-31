@@ -697,6 +697,11 @@ have them.
 - **The output of `data_search` and `data_query`** has at most 50 KB, and a
   query at most 2,000 rows. koa leaves out complete tables or rows and says
   how many.
+- **koa has no tool that watches rows** (user decision). The description of
+  `data_query` names the command `koapp watch` with the absolute path of the
+  `koapp` that koa found. The agent runs it with `async_bash` as a service
+  with a stream, so the batches of the job wake it, and the job has the
+  life, the view and the stop of each other job.
 
 ### Binding and readiness
 

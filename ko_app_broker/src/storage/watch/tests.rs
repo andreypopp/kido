@@ -1034,14 +1034,15 @@ fn interrupted_projection_preserves_subscription() {
     batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
     let query = statement(r#"SELECT id FROM "sales.customer" ORDER BY id"#, vec![]);
     let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+    db.store.connection.steps(1);
     db.store.transaction(WAIT, |tx| {
         let context = QueryContext::new(tx)?;
         let sources = sqlite::source_specs(context.definitions());
         let error = context.with_projections(sources.iter().map(Some), sql::Projection::Scan, |statements| {
             let stmt = statements.first_mut().unwrap().as_mut().unwrap();
-            tx.progress_handler(1, Some(|| true)).unwrap();
+            let stop = tx.hooks().stop_when(|| true);
             let result = stmt.raw_query().next().map(|_| ());
-            tx.progress_handler(0, None::<fn() -> bool>).unwrap();
+            drop(stop);
             result
         }).unwrap_err();
         assert!(matches!(WatchError::from(error), WatchError::Interrupted));
@@ -2342,7 +2343,7 @@ fn number_columns_stay_incremental_and_compare_by_value() {
                 reading(1, "a", "1", "1"),
                 reading(2, "a", "2", "2.0"),
                 reading(3, "b", "NULL", "1.5"),
-                reading(4, "b", "-1", "-0.0"),
+                reading(4, "b", "-1", "0.0"),
                 reading(5, "c", "0", "NULL"),
             ],
             vec![r#"UPDATE "sales.reading" SET x=-3.25 WHERE tag='a'"#.into()],
@@ -2356,10 +2357,55 @@ fn number_columns_stay_incremental_and_compare_by_value() {
                 r#"UPDATE "sales.reading" SET tag='c' WHERE id='reading_00000000000000000005'"#
                     .into(),
             ],
-            vec![r#"UPDATE "sales.reading" SET x=-0.0, n=NULL WHERE tag='b'"#.into()],
+            vec![r#"UPDATE "sales.reading" SET x=0.0, n=NULL WHERE tag='b'"#.into()],
             vec![r#"DELETE FROM "sales.reading" WHERE tag!='c'"#.into()],
         ],
     );
+}
+
+#[test]
+fn a_stored_negative_zero_ends_the_plan() {
+    let (_project, mut db, service, mut registry) = readings();
+    let queries = [
+        r#"SELECT id, x FROM "sales.reading" ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE x = 0 ORDER BY id"#,
+        r#"SELECT count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY c"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let mut clients = queries
+        .clone()
+        .map(|query| Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query)));
+    for (commit, plan) in [
+        (reading(1, "a", "1", "0.0"), WatchPlan::Incremental),
+        (reading(2, "a", "2", "-0.0"), WatchPlan::Sqlite),
+        (
+            r#"UPDATE "sales.reading" SET x=1 WHERE n=2"#.into(),
+            WatchPlan::Sqlite,
+        ),
+    ] {
+        publish(&mut db, &mut registry, &[statement(&commit, vec![])], true);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in queries.iter().zip(&mut clients) {
+                    client.apply(
+                        registry
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                client.watch,
+                                Some(client.version),
+                            )
+                            .unwrap(),
+                    );
+                    let now = registry.plan(peer(1), client.watch).unwrap();
+                    assert_eq!(now, plan, "{} after {commit}", query.sql);
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
 }
 
 #[test]

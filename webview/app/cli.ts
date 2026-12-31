@@ -1,12 +1,14 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { reservedName, UsageError } from "./args.ts";
+import { dataCommands, isDataCommand, parseDataCommand, reservedName, UsageError } from "./args.ts";
 import type { AppInput } from "./build.ts";
 import { formatCheck } from "./dev-diagnostics.ts";
 import { pageOnlyFlag } from "./slot.ts";
 
 const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]… [--ko-plugin=PATH]…";
 const usage = `Usage: koapp build PAGE --out DIR [--name N] [--ko-command=NAME,…] [--ko-own-flag=NAME] ${flags}\n       koapp check PAGE ${flags}\n       koapp schema PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
+
+const dataUsage = `Commands which need a running dashboard:\n${Object.entries(dataCommands).map(([name, { usage, help }]) => `  koapp ${name} ${usage}\n      ${help}`).join("\n")}`;
 
 const launcherName = /^[a-z][a-z0-9-]*$/;
 const real = (path: string) => existsSync(path) ? realpathSync(path) : path;
@@ -103,10 +105,14 @@ function report(error: unknown): string {
 try {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    process.stdout.write(`${usage}\nGuide: ${join(import.meta.dirname, "README.md")}\n`);
+    process.stdout.write(`${usage}\n${dataUsage}\nGuide: ${join(import.meta.dirname, "README.md")}\n`);
   } else if (args.length === 1 && args[0] === "--version") {
     const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")) as { version: string };
     process.stdout.write(`koapp ${version}\n`);
+  } else if (isDataCommand(args[0])) {
+    const command = parseDataCommand(args[0], args.slice(1));
+    const { runDataCommand } = await import("./data-commands.ts");
+    await runDataCommand(command);
   } else {
     const options = parseArgs(args);
     if (options.command === "run") {

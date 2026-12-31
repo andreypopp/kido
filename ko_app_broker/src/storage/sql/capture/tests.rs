@@ -15,7 +15,8 @@ use ko_wire::protocol::{
     },
 };
 
-use rusqlite::{Transaction, TransactionBehavior};
+use crate::storage::hooks::Transaction;
+use rusqlite::TransactionBehavior;
 
 use super::*;
 use crate::storage::{

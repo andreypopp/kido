@@ -432,3 +432,26 @@ test("tool calls wait for a place: at most 8 are at the port, and a write transa
   assert.deepEqual(started.filter(name => name.startsWith("todo.o")), ordinary.slice(0, 19));
   assert.equal(most, 8);
 });
+
+test("a retire ends the tool calls which wait for a place, and none of them reaches the port", { timeout: 30_000 }, async t => {
+  const started: string[] = [];
+  let begun = 0;
+  const invoke = t.mock.fn<ServicePort["invoke"]>(async (op, signal) => {
+    started.push((op as Extract<typeof op, { type: "call" }>).name);
+    return hang(signal);
+  });
+  const f = await fixture(t, port({ invoke, transaction: async op => op.type === "begin"
+    ? { type: "begun", tx: String(++begun).repeat(32) } : { type: "rolled_back" } }));
+  const owner = await f.owner();
+  const write = (await f.post(owner, begin)).body.tx;
+  const call = (name: string, tx?: string) => ({ lane: "invoke", ...tx && { tx }, op: { type: "call", name, args: "{}" } });
+  const ids = await f.start(owner, ...Array.from({ length: 6 }, (_, n) => call(`todo.o${n}`)), call("todo.w0", write), call("todo.w1", write));
+  while (started.length < 5) await setImmediate();
+  const stream = await f.connected(owner);
+  const forgotten = t.mock.method(Map.prototype, "delete");
+  await f.retire();
+  for (const id of ids) assert.equal((await stream.record(id)).error, "cancelled");
+  assert.equal((await stream.next()).event, "retired");
+  assert.deepEqual(started.toSorted(), ["todo.o0", "todo.o1", "todo.o2", "todo.o3", "todo.w0"]);
+  while (!forgotten.mock.calls.some(item => item.arguments[0] === owner)) await setImmediate();
+});

@@ -1,4 +1,5 @@
 use crate::TableName;
+use crate::storage::hooks::Transaction;
 use crate::table_name::row_prefix;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,7 +11,7 @@ use ko_wire::protocol::{
     tools::{Service, ServiceId, ServiceName},
 };
 use rusqlite::{
-    Transaction, ffi,
+    ffi,
     hooks::{AuthAction, AuthContext, Authorization},
     params,
 };
@@ -416,7 +417,7 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<TableNam
 }
 
 #[cfg(test)]
-pub fn active_definitions(
+pub(in crate::storage) fn active_definitions(
     tx: &Transaction<'_>,
 ) -> rusqlite::Result<BTreeMap<TableName, Definition>> {
     check_transaction(tx)?;
@@ -441,7 +442,7 @@ pub(super) fn without_annotations(definition: &Definition) -> Definition {
 }
 
 #[cfg(test)]
-pub fn define(
+pub(in crate::storage) fn define(
     tx: &Transaction<'_>,
     owner: &Service,
     definition: &Definition,
@@ -665,7 +666,7 @@ fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite:
     let fields: BTreeSet<String> = table.definition.schema.properties.keys().cloned().collect();
     let denied = Arc::<OnceLock<String>>::default();
     let reason = Arc::clone(&denied);
-    tx.authorizer(Some(move |ctx: AuthContext<'_>| {
+    let guard = tx.hooks().authorize(move |ctx: AuthContext<'_>| {
         use AuthAction::*;
         let catalog = |name: &str| name == "sqlite_master" || name == "sqlite_schema";
         let allowed = match ctx.action {
@@ -682,6 +683,11 @@ fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite:
             // An index keeps results, so each function must give what its arguments alone
             // give in each build and connection: a `Scalar` of SQLite itself, not of koapp
             // (`koapp_`, `to_timestamp`, `to_uuid`), of the full-text module or about the library (`sqlite_`).
+            // SQLite checks the `DEFAULT` of an indexed column, which for `id` calls `new_id`. In
+            // a condition it refuses `new_id` itself, as not deterministic.
+            Function {
+                function_name: "new_id",
+            } => true,
             Function { function_name } => {
                 class(function_name) == Class::Scalar
                     && !["koapp_", "fts5_", "sqlite_"]
@@ -702,9 +708,9 @@ fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite:
             _ => "a condition reads only the fields of its table".into(),
         });
         Authorization::Deny
-    }))?;
+    });
     let prepared = tx.prepare(ddl);
-    tx.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+    drop(guard);
     let mut statement = prepared.map_err(|error| match &error {
         rusqlite::Error::MultipleStatement => {
             refuse(Rejection::Invalid, "the condition must be one expression")
@@ -723,9 +729,10 @@ fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite:
             refuse(Rejection::Conflict, "two rows have the same values")
         }
         // The message of an error of a row can have a value of the row.
-        rusqlite::Error::SqliteFailure(failure, _) if of_the_app(&error) => {
-            refuse(Rejection::Invalid, ffi::code_to_str(failure.extended_code))
-        }
+        rusqlite::Error::SqliteFailure(failure, _) if of_the_app(&error) => refuse(
+            Rejection::Invalid,
+            ffi::code_to_str(failure.extended_code.get()),
+        ),
         _ => error,
     })?;
     // SQLite leaves a final `;` out of the schema, so the next open would differ.
@@ -749,7 +756,7 @@ fn of_the_app(error: &rusqlite::Error) -> bool {
         return false;
     };
     matches!(
-        failure.extended_code & 0xff,
+        failure.extended_code.get() & 0xff,
         ffi::SQLITE_ERROR
             | ffi::SQLITE_AUTH
             | ffi::SQLITE_TOOBIG

@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use ko_wire::protocol::tools::Message;
 use ko_wire::protocol::tools::{Service, data};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 use uuid::Uuid;
 
+use super::hooks::{Connection, Transaction};
 use super::watch::Registry;
 pub(super) use super::worker::data::Failure;
 use super::worker::data::job::{self, Rejection, Work};
@@ -56,7 +57,7 @@ impl Pool {
                 return Err(invalid("invalid transaction database"));
             }
             Ok(())
-        })?;
+        });
         files.verify()?;
         check?;
         Ok(Self {
@@ -89,9 +90,7 @@ impl Pool {
     }
 
     pub(super) fn close(self) -> io::Result<()> {
-        self.connection
-            .close()
-            .map_err(|(_, error)| sql_error(error))
+        self.connection.close().map_err(sql_error)
     }
 }
 
@@ -208,7 +207,7 @@ impl<'pool> Slots<'pool> {
                     *message = Some(text.clone());
                 }
                 convert(result)
-            })?;
+            });
             result.map(|result| cancelled_if(cancel.interrupted(), result, &mut self.message))
         };
         self.complete(database, result, false)

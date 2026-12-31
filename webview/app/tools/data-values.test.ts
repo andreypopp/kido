@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { arr, obj, opt, str, type Static } from "@earendil-works/pi-schema";
-import { decodeRow, encodeValue, JsonColumnError, SqlResultError, type SqlValue } from "./data-values.ts";
+import { decodeRow, encodeValue, JsonColumnError, onlyReads, SqlResultError, type SqlValue } from "./data-values.ts";
 
 test("a list or a plain object is compact JSON text with sorted keys", () => {
   const shared = [1];
@@ -51,3 +51,11 @@ test("a json cell is a frozen list or object", () => {
 // The type check is the test.
 const schema = obj({ tags: arr(str()), address: opt(obj({ city: str(), zip: opt(str()) })) });
 export const params = (value: Static<typeof schema>): SqlValue[] => [value, value.tags, value.address ?? null];
+
+test("only a statement which starts with SELECT or VALUES only reads", () => {
+  for (const sql of ["SELECT 1", " \n\tvalues (1)", "-- a\n/* DELETE * */ select 1"]) assert.equal(onlyReads(sql), true, sql);
+  for (const sql of ["WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a", "INSERT INTO t VALUES (1) RETURNING id",
+    "PRAGMA user_version", "selected", "-- x SELECT\nDELETE FROM t", "-- SELECT", "/* a */ DELETE FROM t /* b */ SELECT", "/* SELECT"]) {
+    assert.equal(onlyReads(sql), false, sql);
+  }
+});

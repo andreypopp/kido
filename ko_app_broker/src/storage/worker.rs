@@ -858,6 +858,13 @@ mod tests {
             wire::data::Operation::Define { definition },
         )
         .unwrap();
+        let definition = protocol::decode(br#"{"name":"List","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^list_[0-9a-hjkmnp-tv-z]{20}$"},"tags":{"type":"array","items":{"type":"string"}}},"required":["id","tags"]}}"#).unwrap();
+        execute_data(
+            &mut link,
+            peer,
+            wire::data::Operation::Define { definition },
+        )
+        .unwrap();
         let row = r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001', 'aa')"#;
         execute_data(&mut link, peer, statement(row)).unwrap();
         let named = format!("SELECT 1 AS {}", "n".repeat(257));
@@ -894,6 +901,7 @@ mod tests {
             "-- nothing",
             r#"SELECT * FROM "example.item" NATURAL JOIN sqlite_schema"#,
             r#"INSERT INTO "example.item" VALUES ('event_00000000000000000001', 'aa')"#,
+            r#"INSERT INTO "example.list" VALUES ('list_00000000000000000001', '[1]')"#,
             long.as_str(),
         ];
         let actor = service;
@@ -1055,6 +1063,10 @@ mod tests {
             (
                 Conflict,
                 "example.Item.id: expected an id of \"item\" (item_ and 20 characters), got one with the prefix \"event\"",
+            ),
+            (
+                Conflict,
+                "example.List.tags[0]: expected a string, got a number",
             ),
         ];
         for ((sql, expected), got) in sql.iter().zip(expected).zip(&seen) {
@@ -2519,7 +2531,8 @@ mod tests {
             data::Failure::Refused
         );
         {
-            let mut db = rusqlite::Connection::open(project.state().join("db")).unwrap();
+            let mut db =
+                crate::storage::hooks::Connection::open(project.state().join("db")).unwrap();
             let tx = db.transaction().unwrap();
             let compiled = crate::storage::sql::compiled(&tx);
             let context = crate::storage::sql::QueryContext::reading(&tx, &compiled).unwrap();

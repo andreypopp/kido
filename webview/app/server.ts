@@ -13,11 +13,13 @@ import type { Diagnostics } from "./dev-diagnostics.ts";
 import { findOnPath } from "./path.ts";
 export { id, newId } from "./row-id.ts";
 import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
-import { RpcError, voicePaths, type Upload } from "./types.ts";
+import { lateType, RpcError, voicePaths, type Upload } from "./types.ts";
 import type { Voice } from "./voice.ts";
 
 const MAX_TARGET = 8192;
 const MAX_BODY = 1024 * 1024;
+// Kido.app waits at most 40 s for the head of a response.
+const lateMs = 20_000;
 const eventStream = { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" };
 
 type Entry<T> = { run: (...args: never[]) => T; values: number };
@@ -29,6 +31,36 @@ export type Module = {
 };
 
 export const frame = (json: string): string => `data: ${json}\n\n`;
+
+/** Sends the head early if `work` takes long. `send` then puts the outcome into the body. */
+async function lateHead<T>(response: ServerResponse, work: () => Promise<T>): Promise<T> {
+  const timer = setTimeout(() => {
+    if (response.destroyed || response.headersSent) return;
+    response.setHeader("Content-Type", lateType);
+    response.writeHead(200).flushHeaders();
+  }, lateMs);
+  const clear = () => clearTimeout(timer);
+  response.once("close", clear);
+  try { return await work(); }
+  finally {
+    clear();
+    response.off("close", clear);
+  }
+}
+
+const isLate = (response: ServerResponse) => response.headersSent && response.getHeader("Content-Type") === lateType;
+
+/** 200 has a value, 500 an error body, and 410 nothing. */
+function send(response: ServerResponse, status: number, value?: unknown) {
+  if (response.destroyed) return;
+  if (isLate(response)) {
+    let body: string;
+    try { body = JSON.stringify(status === 500 ? { error: value } : status === 410 ? { status } : { value }); }
+    catch (error) { body = JSON.stringify({ error: errorBody(error) }); }
+    response.end(body);
+  } else if (value === undefined) response.writeHead(status).end();
+  else json(response, status, value);
+}
 
 class Encoded {
   readonly json: string;
@@ -101,8 +133,8 @@ function routing(modules: Record<string, Module>, build: string, idleMs = 30_000
       if (!target?.startsWith("/@rpc/")) return false;
       void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal, tree, tools).catch((error: unknown) => {
         if (response.destroyed) return;
-        if (response.headersSent) response.destroy();
-        else json(response, 500, errorBody(error));
+        if (response.headersSent && !isLate(response)) response.destroy();
+        else send(response, 500, errorBody(error));
       });
       return true;
     },
@@ -234,7 +266,7 @@ async function runCall(request: IncomingMessage, response: ServerResponse, url: 
   const list = parameters(input, url, call.values, signal);
   if (!list) { response.writeHead(400).end(); return; }
   const { run } = call;
-  writeResult(response, await run(...list as never[]));
+  writeResult(response, await lateHead(response, () => run(...list as never[])));
 }
 
 function checkBuild(request: IncomingMessage, response: ServerResponse, build: string): boolean {
@@ -246,8 +278,7 @@ function checkBuild(request: IncomingMessage, response: ServerResponse, build: s
 }
 
 function writeResult(response: ServerResponse, value: unknown) {
-  if (value === undefined) response.writeHead(204).end();
-  else json(response, 200, value);
+  send(response, value === undefined ? 204 : 200, value);
 }
 
 type UploadPart = {
@@ -323,7 +354,10 @@ function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run,
     for (const part of parts) part?.close(reason);
     changed.resolve();
   }
-  async function answer(response: ServerResponse) {
+  function answer(response: ServerResponse) {
+    return lateHead(response, () => next(response));
+  }
+  async function next(response: ServerResponse) {
     while (!response.destroyed && state.type !== "gone") {
       const next = parts.findIndex(part => part?.state.type === "reading");
       const done = result !== undefined || !parts.some(part => part && part.state.type !== "closed");
@@ -334,13 +368,13 @@ function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run,
           timer.unref();
           state = { type: "idle", expected: done ? "result" : String(next), timer };
         });
-        json(response, 200, done ? { done: true } : { next });
+        send(response, 200, done ? { done: true } : { next });
         return;
       }
       await changed.promise;
       changed = Promise.withResolvers<void>();
     }
-    if (!response.destroyed) response.writeHead(410).end();
+    send(response, 410);
   }
   const entry: UploadCall = {
     abort(reason) {
@@ -401,11 +435,11 @@ function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run,
       return answer(response);
     },
     async result(response) {
-      const outcome = await finished.promise;
+      const outcome = await lateHead(response, () => finished.promise);
       if (response.destroyed) return;
       response.once("finish", drop);
-      if (outcome.type === "gone") response.writeHead(410).end();
-      else if (outcome.type === "error") json(response, 500, errorBody(outcome.error));
+      if (outcome.type === "gone") send(response, 410);
+      else if (outcome.type === "error") send(response, 500, errorBody(outcome.error));
       else writeResult(response, outcome.value);
     },
   };

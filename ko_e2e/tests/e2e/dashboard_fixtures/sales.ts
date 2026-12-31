@@ -1,4 +1,4 @@
-import { arr, id, obj, opt, service, str } from "ko:app/data";
+import { arr, id, obj, opt, service, str, tool } from "ko:app/data";
 
 const order = obj(
   {
@@ -11,6 +11,12 @@ const order = obj(
 export default service("sales", {
   title: "Sales",
   tables: { Order: { schema: order, indexes: [["customer"]] } },
+  tools: {
+    add: tool({ description: "Add an order.", input: obj({ customer: str() }), output: str(),
+      run: ({ customer }, ctx) => ctx.transact(async tx => { await tx.execute(`INSERT INTO "sales.Order" (customer) VALUES ($1)`, [customer]); return ctx.caller.name; }) }),
+    refund: tool({ description: "Refund an order.", input: obj({}), output: str(),
+      run: () => { throw new Error("The till is closed."); } }),
+  },
   async start(service) {
     await service.execute(`INSERT INTO "sales.Order" (customer, tags, address) VALUES ($1, $2, $3)`,
       ["Ada", ["vip"], { city: "Bern" }]);

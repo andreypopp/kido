@@ -202,10 +202,11 @@ fn a_storage_error_of_finish_is_no_error_of_the_values() {
     ));
     let compiled = f.compiled();
     let registry = &mut f.registry;
+    f.db.store.connection.steps(1);
     let finished = f.db.store.transaction(WAIT, |tx| {
-        tx.progress_handler(1, Some(|| true)).unwrap();
+        let stop = tx.hooks().stop_when(|| true);
         let finished = registry.finish(run, 10, tx, &compiled);
-        tx.progress_handler(0, None::<fn() -> bool>).unwrap();
+        drop(stop);
         Ok(finished)
     });
     assert!(matches!(

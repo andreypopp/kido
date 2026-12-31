@@ -7,11 +7,11 @@ use std::{
     time::Duration,
 };
 
+use crate::storage::hooks::{Connection, Transaction};
 use ko_wire::protocol::{
     decode,
     tools::{EnrollmentSecret, Service, ServiceName},
 };
-use rusqlite::Transaction;
 
 mod json;
 
@@ -1103,10 +1103,40 @@ fn bounds_individual_and_batch_results() {
     db.close().unwrap();
 }
 
+/// A permanent authorizer expires no statement, so SQL of an app must be prepared under it.
+#[test]
+fn a_text_prepared_without_an_authorizer_is_refused_to_an_app() {
+    let project = Project::new();
+    let mut db = project.open();
+    db.store
+        .transaction(GUARD, |tx| {
+            let sql = "SELECT name FROM koapp_services";
+            tx.prepare_cached(sql)?.exists([])?;
+            let query = QueryContext::new(tx)?;
+            let statements = [statement(sql, vec![])];
+            for error in [
+                query.watch(&statements[0]).unwrap_err().into_sql(),
+                query
+                    .run_batch(&statements, &mut 1024, &Cancel::new())
+                    .unwrap_err()
+                    .into_sql(),
+            ] {
+                let error = error.to_string();
+                assert!(
+                    error.contains("\"koapp_services\" is not available"),
+                    "{error}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn a_cancelled_batch_stops_before_its_next_statement() {
     let project = Project::new();
     let mut db = project.open();
+    db.store.connection.steps(1);
     db.store
         .transaction(GUARD, |tx| {
             let statements = [statement("SELECT 1", vec![]), statement("SELECT 2", vec![])];
@@ -1115,19 +1145,16 @@ fn a_cancelled_batch_stops_before_its_next_statement() {
                 let cancel = Cancel::new();
                 // It sets the flag during a step of the first statement, which still ends.
                 let set = cancel.clone();
-                tx.progress_handler(
-                    1,
-                    Some(move || {
-                        set.cancel();
-                        false
-                    }),
-                )?;
+                let stop = tx.hooks().stop_when(move || {
+                    set.cancel();
+                    false
+                });
                 let result = if read {
                     query.run_prepared(&statements, true, &cancel, &mut |_| Ok(()))
                 } else {
                     query.run_batch(&statements, &mut 1024, &cancel)
                 };
-                tx.progress_handler(0, None::<fn() -> bool>)?;
+                drop(stop);
                 let error = result.unwrap_err().into_sql();
                 assert_eq!(
                     error.sqlite_error_code(),
@@ -1320,12 +1347,13 @@ fn allows_builtin_functions_and_refuses_private_ones() {
 fn an_interrupted_load_of_the_schema_is_no_failure_of_it() {
     let project = Project::new();
     let (mut db, _, _) = item(&project);
+    db.store.connection.steps(1);
     db.store
         .transaction(GUARD, |tx| {
             let schema = super::SchemaStore::default().transaction();
-            tx.progress_handler(1, Some(|| true))?;
+            let stop = tx.hooks().stop_when(|| true);
             let loaded = schema.load(tx);
-            tx.progress_handler(0, None::<fn() -> bool>)?;
+            drop(stop);
             assert_eq!(
                 loaded.unwrap_err().sqlite_error_code(),
                 Some(rusqlite::ErrorCode::OperationInterrupted)
@@ -1487,7 +1515,7 @@ fn number_columns_store_finite_reals_only() {
             )?;
             let rows = exec(tx, r#"SELECT x FROM "sales.reading""#)?.rows;
             assert!(
-                matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [Scalar::Real(x)] if x.to_bits() == 0.0_f64.to_bits())),
+                matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [Scalar::Real(x)] if x.to_bits() == (-0.0_f64).to_bits())),
                 "{rows:?}"
             );
             Ok(())
@@ -1640,16 +1668,16 @@ fn table(name: &str) -> Definition {
     decode(json.as_bytes()).unwrap()
 }
 
-fn second(db: &mut Database) -> rusqlite::Connection {
+fn second(db: &mut Database) -> Connection {
     let entropy = std::fs::File::open("/dev/urandom").unwrap();
     db.store.files.connect(entropy).unwrap()
 }
 
-fn write(db: &rusqlite::Connection) -> Transaction<'_> {
+fn write(db: &Connection) -> Transaction<'_> {
     Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate).unwrap()
 }
 
-fn read(db: &rusqlite::Connection) -> Transaction<'_> {
+fn read(db: &Connection) -> Transaction<'_> {
     Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Deferred).unwrap()
 }
 
@@ -2483,6 +2511,30 @@ fn spellings(name: &str) -> Vec<String> {
         spellings.extend([name.to_owned(), upper, format!("main.{name}")]);
     }
     spellings
+}
+
+#[test]
+fn a_full_join_using_reads_ctes_and_subqueries_but_no_private_name() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    db.store
+        .transaction(GUARD, |tx| {
+            for sql in [
+                r#"WITH g(id) AS (SELECT 'n') SELECT hex(id) FROM g FULL JOIN "sales.item" USING (id)"#,
+                "SELECT hex(id) FROM (SELECT 'n' AS id) FULL JOIN (SELECT 'm' AS id) USING (id)",
+            ] {
+                exec(tx, sql)?;
+            }
+            for name in ["koapp_services", "sqlite_schema"] {
+                let sql = format!(
+                    r#"WITH {name}(id) AS (SELECT 'n')
+                       SELECT hex(id) FROM {name} FULL JOIN "sales.item" USING (id)"#
+                );
+                assert!(exec(tx, &sql).is_err(), "{sql}");
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -3380,7 +3432,7 @@ fn a_transaction_from_before_an_index_change_reads_on_and_cannot_write() {
     assert_eq!(rows(&old).unwrap(), 1);
     let error = old.execute(r#"DELETE FROM "sales.todo""#, []).unwrap_err();
     assert_eq!(
-        error.sqlite_error().map(|error| error.extended_code),
+        error.sqlite_error().map(|error| error.extended_code.get()),
         Some(rusqlite::ffi::SQLITE_BUSY_SNAPSHOT)
     );
 }
@@ -3567,8 +3619,7 @@ fn an_index_change_empties_the_verdicts() {
     for definition in [&plain, &with_index, &plain] {
         try_define(&mut db, &service, definition).unwrap();
         latest(&store, &read(&db.store.connection));
-        let check =
-            |connection: &rusqlite::Connection| counted(&store, &read(connection), sql, vec![]);
+        let check = |connection: &Connection| counted(&store, &read(connection), sql, vec![]);
         // A change gives a new schema, so the first run checks the program again.
         assert_eq!(check(&db.store.connection), (todo.clone(), 0, 1));
         for connection in [&db.store.connection, &other, pool.connection()] {
@@ -3769,21 +3820,19 @@ fn sqlite_gives_the_declared_spelling_except_for_an_empty_read() {
     let connection = second(&mut db);
     let seen = Arc::new(Mutex::new(BTreeSet::<(String, Option<String>)>::new()));
     let log = Arc::clone(&seen);
-    connection
-        .authorizer(Some(move |ctx: AuthContext<'_>| {
-            use AuthAction::*;
-            if let Read { table_name, .. }
-            | Insert { table_name }
-            | Update { table_name, .. }
-            | Delete { table_name } = ctx.action
-                && table_name.contains('.')
-            {
-                let database = ctx.database_name.map(str::to_owned);
-                log.lock().unwrap().insert((table_name.into(), database));
-            }
-            Authorization::Allow
-        }))
-        .unwrap();
+    let _guard = connection.hooks().authorize(move |ctx: AuthContext<'_>| {
+        use AuthAction::*;
+        if let Read { table_name, .. }
+        | Insert { table_name }
+        | Update { table_name, .. }
+        | Delete { table_name } = ctx.action
+            && table_name.contains('.')
+        {
+            let database = ctx.database_name.map(str::to_owned);
+            log.lock().unwrap().insert((table_name.into(), database));
+        }
+        Authorization::Allow
+    });
     let main = Some("main".to_owned());
     for (sql, table, database) in [
         (r#"SELECT TITLE FROM "SALES.TODO""#, "sales.Todo", &main),

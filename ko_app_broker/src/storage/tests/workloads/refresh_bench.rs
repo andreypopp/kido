@@ -53,7 +53,11 @@ fn release_refresh_cost_benchmark() {
         .unwrap();
         let schema = db.store.schema.clone();
         // As in production, a read keeps the schema that the write transactions use.
-        let tx = db.store.connection.unchecked_transaction().unwrap();
+        let tx = crate::storage::hooks::Transaction::new_unchecked(
+            &db.store.connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .unwrap();
         schema.transaction().load(&tx).unwrap();
         drop(tx);
         let mut samples: [Vec<std::time::Duration>; 6] = Default::default();

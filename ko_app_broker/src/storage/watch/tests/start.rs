@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::ops::ControlFlow;
 
-use rusqlite::Connection;
+use crate::storage::hooks::Connection;
 
 use super::super::start::{CheckRows, Read, Run, Scan, ScanError};
 pub(super) use super::super::start::{Opened, Progress};

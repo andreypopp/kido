@@ -135,7 +135,8 @@ the server admits it. With `--ko-watch`, the dev stream takes that slot,
 so a page that uses `ko:app/data` can have only 3 app streams there.
 The overlay and the data module each set a flag on `globalThis` for
 this. Long `/@rpc/` calls or an upload can still take the last slot and
-thus delay a transaction. This is not solved.
+thus delay a transaction. This is not solved: a call that takes long
+does not fail, but it holds its fetch.
 
 The server's cap, `MAX_IN_FLIGHT` for each pane
 (`ko_wire/src/protocol/webview.rs`), does not change. It counts all
@@ -896,6 +897,25 @@ repeats an operation.
 The lifetime signal or `close()` ends the scope, including a connection
 that is still opening. No new `get()` can succeed. Await `close()` to
 wait for the socket and any credential writes to finish.
+
+## Data commands
+
+`koapp query`, `watch`, `search`, `describe` and `call`
+(`webview/app/data-commands.ts`) use the running dashboard from a host
+pane. Each makes one `paneClient` with the environment of its pane, does
+one operation and ends the process. The guide describes their use.
+
+- All of them are the service `koapp:cli`, also in `ctx.caller`. The name
+  of a service belongs to a database, so many commands at once share one
+  credential, and each has its own connection.
+- A parameter is JSON. There is no guess of a type from bare text.
+- No command connects again or repeats an operation. After a signal, a
+  command that has sent a statement or a call says that it can have run.
+- `watch` compares each snapshot with the one before
+  (`webview/app/row-diff.ts`). It does not use the keys of the broker,
+  because they are positions when the query runs on SQLite.
+- `watching, N rows` appears on stderr only in a terminal, because a job of
+  koa has one log for stdout and stderr.
 
 ## Page tools
 
@@ -2446,8 +2466,8 @@ integer from -9007199254740991 to 9007199254740991, the exact range of
 a JavaScript number. This distinction keeps the SQLite row ID and
 numeric expressions such as a sum numeric, even when the result is zero
 or one. A `number` field declares a `REAL` column with finite values
-only. SQLite stores an integer such as 1 in this column as a real. The
-bundled SQLite returns a stored negative zero as zero.
+only. SQLite stores an integer such as 1 in this column as a real. It
+keeps the sign of a negative zero.
 
 `ko_app_broker/src/storage/sql/query.rs` keeps the SQLite authorizer
 in effect from preparation through execution. Service SQL can read and
@@ -3203,6 +3223,15 @@ must not follow a new grant. The reply to a successful call is the
 result as JSON, or 204 for none. The client refuses a body over ko's request
 limit (`MAX_BODY`) before it sends.
 
+Kido.app waits at most 40 seconds for the head of a response. So a
+function that did not end after 20 seconds (`lateMs` in `server.ts`)
+gets the head then, with status 200 and its own content type
+(`lateType` in `types.ts`), and the body holds the outcome: the value,
+or the error. The client gives the same value or error as for a fast
+call. A body that is cut off is a transport error. The requests of an
+upload call that wait for the function do the same. A call has no time
+limit, but it holds one of the 6 fetches until it ends.
+
 **The stop** for an ordinary app is `POST /@rpc/@stop` with the build identity and
 `Content-Type: application/json`, and no body ("Control-D"). It
 does not wait for the inits, because an app that starts must end too,
@@ -3279,7 +3308,8 @@ answered when the function reads again or ends.
 **A byte call** is the stream's URL form, but its refusals are
 statuses, because an element or `fetch` reads them: another build
 is 409 with `reload`, bad arguments are 400 and a target over the
-limit is 414. An `<img>` of a page from an older build stays broken
+limit is 414. Its head comes from the blob, so a function that needs
+more than 40 seconds for the blob fails in Kido.app. An `<img>` of a page from an older build stays broken
 until the page reloads. Its response has the
 blob's type and size, `Accept-Ranges`, `nosniff`, the sandbox CSP and
 `no-store`, and for a `File` its name as `Content-Disposition`, because

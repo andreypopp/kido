@@ -30,6 +30,22 @@ Koa can repeat a search or description request after a restart. It does
 not repeat a call or a query. If the connection fails during a write,
 check the result before you ask for another write.
 
+### React to changes
+
+Ask the agent, for example: "When someone adds a todo, estimate it." The
+agent then starts `koapp watch` with `async_bash`, as a service with a
+stream. Each batch of changed rows wakes it.
+
+- The watch is a job as each other one. You see it in the sidebar and in its
+  topic, with its output, and you can stop it there.
+- It ends when the dashboard stops or when you quit Koa. The agent is told,
+  after a quit at the next open of the session, and can start it again.
+- Changes that the agent makes itself wake it too. A query for open work,
+  such as `WHERE done = 0`, together with `--no-removed`, prevents this.
+
+The guide of `koapp` has all its commands for the data of a dashboard, in
+"Use the data from a terminal".
+
 Each host agent in this process tree, including each host subagent,
 uses its own `koa:<session-id>` identity. An agent does not publish
 tools. Browser sessions, agents inside a runtime and agents that route

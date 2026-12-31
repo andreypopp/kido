@@ -1,10 +1,9 @@
 //! The plan that a run seeds beside its view, from the rows that a reader sends.
 
+use crate::storage::hooks::Transaction;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-
-use rusqlite::Transaction;
 
 use crate::{
     TableName,
