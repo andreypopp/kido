@@ -93,13 +93,14 @@ final class DocumentServer: @unchecked Sendable {
             connections.append(connection)
             connection.start(queue: queue)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, _, _ in
-                if let upgrade = webSocketUpgrade(String(decoding: data ?? Data(), as: UTF8.self)) {
+                let request = String(decoding: data ?? Data(), as: UTF8.self)
+                if let upgrade = webSocketUpgrade(request) {
                     connection.send(content: upgrade, completion: .contentProcessed { _ in })
                     socket = connection
                     return
                 }
                 count += 1
-                respond(connection, response)
+                respond(connection, request.hasPrefix("GET /slow ") ? .held : response)
             }
         }
         listener.start(queue: queue)

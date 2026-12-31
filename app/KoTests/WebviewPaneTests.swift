@@ -640,6 +640,131 @@ import XCTest
         }
     }
 
+    private func servedPage(_ page: String) throws -> (WebviewPaneView, OwnerWindow, DocumentServer) {
+        var server: DocumentServer?
+        let owner = try webviewOwner(page: page, served: { server = $0 })
+        let window = try XCTUnwrap(owner.window as? OwnerWindow)
+        makeKey(window)
+        wait("the page opens in WebKit") { owner.testSession?.pane(PaneID(number: 1))?.webviewView?.browser.isHidden == false }
+        let view = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 1))?.webviewView)
+        return (view, window, try XCTUnwrap(server))
+    }
+
+    private func click(_ point: NSPoint, of view: NSView) throws {
+        let window = try XCTUnwrap(view.window), location = view.convert(point, to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+        }
+        NSApp.sendEvent(try event(.mouseMoved))
+        NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+        NSApp.postEvent(try event(.leftMouseDown), atStart: true)
+        NSApp.sendEvent(try XCTUnwrap(NSApp.nextEvent(matching: .leftMouseDown, until: Date(), inMode: .default, dequeue: true)))
+        if let up = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) { NSApp.sendEvent(up) }
+    }
+
+    func testFragmentNavigationKeepsTheDocument() throws {
+        let (view, window, server) = try servedPage("""
+            <body style="margin:0"><a href="#start" style="display:block;height:40px">Start</a>
+            <div style="height:2000px"></div><h1 id="start">Start</h1><div style="height:2000px"></div></body>
+            """)
+        wait("the page is finished") { view.pageView.document == .loaded }
+        XCTAssertTrue(window.makeFirstResponder(view.browser))
+        _ = try javascript(view.browser, """
+            window.kept = 1; window.clicks = 0; window.messages = [];
+            addEventListener('click', () => window.clicks++);
+            window.socket = new WebSocket('/socket');
+            socket.onmessage = event => messages.push(event.data);
+            await new Promise(done => socket.onopen = done);
+            """)
+        let requests = server.requests
+        func unchanged(_ step: String, at suffix: String) throws {
+            _ = try javascript(view.browser, "return 1")
+            XCTAssertEqual(view.pageView.document, .loaded, step)
+            XCTAssertFalse(view.browser.isHidden, step)
+            XCTAssertTrue(window.firstResponder === view.browser, step)
+            XCTAssertEqual(try javascript(view.browser, "return window.kept === 1 && socket.readyState === 1") as? Bool, true, step)
+            wait("the location after \(step)") { view.location?.hasSuffix(suffix) == true }
+            XCTAssertEqual(server.requests, requests, step)
+        }
+        func scrolled(_ step: String) {
+            wait("\(step) scrolls") { (try? self.javascript(view.browser, "return location.hash === '#start' && scrollY > 0") as? Bool) == true }
+        }
+        try click(NSPoint(x: 20, y: 20), of: view.browser)
+        scrolled("the link")
+        try unchanged("the link", at: "#start")
+        _ = try javascript(view.browser, "scrollTo(0, 0)")
+        try click(NSPoint(x: 20, y: 20), of: view.browser)
+        scrolled("the same link")
+        XCTAssertEqual(try javascript(view.browser, "return window.clicks") as? Int, 2)
+        try unchanged("the same link", at: "#start")
+        for (step, script, event, suffix) in [("location.hash", "location.hash = 'x'", "hashchange", "#x"),
+                                              ("back", "history.back()", "popstate", "#start"),
+                                              ("forward", "history.forward()", "popstate", "#x"),
+                                              ("back from pushState", "history.pushState(null, '', '/pushed'); history.back()", "popstate", "#x")] {
+            _ = try javascript(view.browser, "const done = new Promise(done => addEventListener('\(event)', done, {once: true})); \(script); await done")
+            try unchanged(step, at: suffix)
+        }
+        server.push(["open"])
+        wait("the socket still delivers") { (try? self.javascript(view.browser, "return messages.join()") as? String) == "open" }
+    }
+
+    private let slowPage = ##"<body><a id="part" href="#part">Part</a><a id="other" href="/other">Other</a><img src="/slow"></body>"##
+
+    func testFragmentLinkWhileThePageLoads() throws {
+        let (view, _, server) = try servedPage(slowPage)
+        wait("the page waits for its image") { server.heldCount == 1 }
+        XCTAssertEqual(view.pageView.document, .loading)
+        _ = try javascript(view.browser, "part.click()")
+        _ = try javascript(view.browser, "return 1")
+        server.release()
+        wait("the page finishes with the fragment") { view.pageView.document == .loaded && view.location?.hasSuffix("#part") == true }
+    }
+
+    func testALinkReplacesAPageThatStillLoads() throws {
+        let (view, _, server) = try servedPage(slowPage)
+        let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
+        var errors: [String] = []
+        let observations = placeholder.subviews.compactMap { $0 as? NSTextField }.map { label in
+            label.observe(\.stringValue, options: .new) { _, change in
+                if change.newValue?.contains("could not") == true { errors.append(change.newValue ?? "") }
+            }
+        }
+        defer { observations.forEach { $0.invalidate() } }
+        wait("the page waits for its image") { server.heldCount == 1 }
+        XCTAssertEqual(view.pageView.document, .loading)
+        _ = try javascript(view.browser, "other.click()")
+        wait("the new page waits for its image") { server.heldCount == 2 }
+        server.release()
+        wait("the new page finishes") { view.pageView.document == .loaded && view.location?.hasSuffix("/other") == true }
+        XCTAssertEqual(errors, [])
+    }
+
+    func testNavigationsLoadANewDocument() throws {
+        let (view, _, server) = try servedPage("""
+            <body><form method="get"><button>Go</button></form>
+            <a id="other" href="/other#part">Other</a><a id="missing" href="/missing#part">Missing</a></body>
+            """)
+        wait("the page is finished") { view.pageView.document == .loaded }
+        for script in ["location.reload()", "document.forms[0].requestSubmit()", "other.click()"] {
+            _ = try javascript(view.browser, "window.kept = 1")
+            let requests = server.requests
+            _ = try javascript(view.browser, "setTimeout(() => { \(script) })")
+            wait("\(script) loads a new document") {
+                server.requests > requests && view.pageView.document == .loaded
+                    && (try? self.javascript(view.browser, "return window.kept ?? 'gone'") as? String) == "gone"
+            }
+        }
+        XCTAssertEqual(try javascript(view.browser, "return location.pathname + location.hash") as? String, "/other#part")
+        server.reply = .http
+        _ = try javascript(view.browser, "setTimeout(() => missing.click())")
+        let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
+        wait("the HTTP error shows") {
+            !placeholder.isHidden && placeholder.subviews.compactMap { $0 as? NSTextField }.contains { !$0.isHidden && $0.stringValue.contains("502") }
+        }
+        XCTAssertEqual(view.location?.hasSuffix("/other#part"), true, view.location ?? "no location")
+    }
+
     func testHTTPFailureCanRetry() throws { try document(.failure(.http)) }
     func testTransportFailureCanRetry() throws { try document(.failure(.transport)) }
     func testPageFirstLoadFailureCanReload() throws { try document(.failure(.http), pageOnly: true) }

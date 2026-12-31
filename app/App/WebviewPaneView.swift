@@ -142,7 +142,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private enum Loading: Equatable { case blank, retained, spinner }
     private enum Document {
         enum Phase { case committed, finished }
-        case waiting(Loading), loading(URL, PendingDocument?, Loading), loaded(WKNavigation, Phase), failed(String)
+        case waiting(Loading), loading(URL, PendingDocument, Loading), loaded(WKNavigation, Phase), failed(String)
         var loading: Loading? {
             switch self { case .waiting(let value), .loading(_, _, let value): value; case .loaded, .failed: nil }
         }
@@ -164,6 +164,8 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             changed()
         }
     }
+    /// The newest main-frame navigation that the policy allowed and that did not start. A same-document one never starts.
+    private var proposed: URL?
     private var page: String?
     /// What the page said last. It goes with the view, not with the document.
     private var selection: ShownRecord?
@@ -618,7 +620,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         locationObservation = browser.observe(\.url, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated {
                 guard let self, !self.stopped else { return }
-                if case .loaded(_, .finished) = self.document { self.readLocation() }
+                if case .loaded(_, .finished) = self.document, !self.browser.isLoading { self.readLocation() }
                 self.reportLocation()
             }
         }
@@ -754,6 +756,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             let loading: Loading
             if !serving, case .page? = pane?.paneContent, case .loaded = document { loading = .retained }
             else { loading = document.loading ?? .blank }
+            proposed = nil
             document = .waiting(loading)
             browser.stopLoading()
             load()
@@ -774,6 +777,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     #if KIDO_VISUAL
     func visualWaitForDocument() {
         browser.stopLoading()
+        proposed = nil
         document = .waiting(.blank)
         updateLoadingDeadline()
     }
@@ -831,6 +835,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func failDocument(_ message: String) {
+        proposed = nil
         document = .failed(message)
         installScripts()
     }
@@ -1027,6 +1032,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard !stopped else { return }
         dropRefused()
         dropSockets()
+        proposed = nil
         document = .waiting(.retained)
         load()
         // The load starts the page's next process, and WebKit closes an inspector only with one.
@@ -1035,8 +1041,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard let navigation, serving, !stopped, case .loading(let url, nil, let loading) = document else { return }
-        document = .loading(url, PendingDocument(navigation: navigation, generation: UUID().uuidString), loading)
+        guard let navigation, serving, !stopped, let url = proposed else { return }
+        proposed = nil
+        document = .loading(url, PendingDocument(navigation: navigation, generation: UUID().uuidString), document.loading ?? .blank)
         for (id, fetch) in tasks {
             if case .page = fetch.target { continue }
             tasks.removeValue(forKey: id); pending.removeAll { $0 == id }; fetch.transfer?.cancel()
@@ -1092,7 +1099,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         if allowed(action.request.url), action.targetFrame != nil, !action.shouldPerformDownload {
-            if action.targetFrame?.isMainFrame == true, let url = action.request.url { document = .loading(url, nil, document.loading ?? .blank) }
+            if action.targetFrame?.isMainFrame == true, let url = action.request.url { proposed = url }
             decisionHandler(.allow)
         } else {
             #if KIDO_VISUAL

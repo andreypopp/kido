@@ -2413,7 +2413,12 @@ stream itself the page's fetch fails. A row with
 page ("Page panes" below, "Not serving"); the row is the one source of that state, so a fetch's status
 does not change it. A change of the path or of `serving` loads the page again.
 The document's state is one value (`Document` in
-`WebviewPaneView.swift`). A main-frame load that fails, or whose response is not `2xx`,
+`WebviewPaneView.swift`). A document starts to load when WebKit starts
+the provisional navigation, not when WebKit asks for the policy: for a
+navigation in the same document (a fragment link, a change of
+`location.hash`, or the history between fragments and `pushState`
+entries), WebKit can ask for the policy but starts nothing, so the
+document, its generation and its focus stay. A main-frame load that fails, or whose response is not `2xx`,
 shows "The page did not load." with the reason and Reload in place of
 the page (`app/App/PagePlaceholder.swift`), never the response body. WebKit gives the navigation response of a custom scheme
 as a plain `URLResponse` without the status, so the scheme handler
