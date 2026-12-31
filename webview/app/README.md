@@ -601,7 +601,9 @@ A service whose table differs from the stored one does not start. It
 waits, and the other services run. To change the table:
 
 1. Change the fields in the service file and save it. The service fails
-   with a text that names the table and the field.
+   with a text that names the table and the field. Give the new field a
+   value in each `INSERT` of the service's own code too, else its tool
+   fails after the migration with `NOT NULL constraint failed`.
 2. Write the SQL that fills the new table from the old one, as
    `todo.sql`. The old table has its usual name. The new one is
    `new."todo.Todo"`, and only tables of `new` can be written.
@@ -638,7 +640,8 @@ of their names, not of the file.
 - **Another type or rule:** convert in the `SELECT`, for example
   `iif(done, 'done', 'open')`, `CAST(count AS TEXT)` or `ifnull(note, '')`.
   Each new row is checked against the new schema.
-- **Split a table:** declare the new table and insert into each of the two.
+- **Split a table:** declare the new table and insert into it, and into the
+  old one only if its columns change.
 - **Rename a table:** ids start with the name of their table, so change
   the prefix, here `todo_` to `task_`, also in the columns of other tables
   that refer to these rows. The old table stays until you `--drop` it:
@@ -647,6 +650,12 @@ of their names, not of the file.
   INSERT INTO new."todo.Task" (id, title)
   SELECT 'task_' || substr(id, 6), title FROM "todo.Todo";
   ```
+
+  Then `koapp migrate task.sql --drop todo.Todo`.
+
+  For a rename and a split, the service has already made the new table,
+  empty. The command fills it. If the service has put rows into it, the
+  command refuses.
 
 - **Drop a table:** remove it from the service file, then
   `koapp migrate --drop todo.Todo`. A table that no file declares stays

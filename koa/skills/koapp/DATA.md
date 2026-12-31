@@ -142,7 +142,9 @@ The user says "Give the todos a priority".
    in the files; tell the user.
 2. Add `priority: int()` to the table in the service file and save. The
    service fails with `field "priority" is new. Write the SQL and run koapp
-   migrate.` It waits, and the data is as before.
+   migrate.` It waits, and the data is as before. Give the new field a value
+   in each `INSERT` of the service's own code too, else its tool fails after
+   the migration with `NOT NULL constraint failed`.
 3. Write the SQL outside `.koapp`, for example `priority.sql`. The old
    table has its name, the new one is `new."todo.Todo"`. Name the columns:
    they are stored in the order of their names.
@@ -167,9 +169,13 @@ Other cases:
   `iif(done, 'done', 'open')`, `ifnull(note, '')`.
 - **Rename a table:** change the prefix of the ids, here `todo_` to
   `task_`, also in each column of other tables that refers to them:
-  `SELECT 'task_' || substr(id, 6), … FROM "todo.Todo"`. Then
-  `--drop todo.Todo`.
-- **Split a table:** one `INSERT` into each new table.
+  `INSERT INTO new."todo.Task" (id, …) SELECT 'task_' || substr(id, 6), …
+  FROM "todo.Todo"`, run with `--drop todo.Todo`.
+- **Split a table:** one `INSERT` into each new table, and into the old one
+  only if its columns change.
+- For a rename and a split, the service has already made the new table,
+  empty. The command fills it. If the service has put rows into it, the
+  command refuses.
 - **Drop a table:** remove it from the file, then
   `koapp migrate --drop todo.Todo`. Without it the table stays, and can be
   read. Ask the user before you drop data.

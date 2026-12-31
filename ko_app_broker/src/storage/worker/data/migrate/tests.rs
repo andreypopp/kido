@@ -1420,3 +1420,130 @@ fn a_statement_above_the_limit_is_named() {
     );
     fix.assert_unharmed(&before);
 }
+
+/// `todo.Task`, as a started service makes it after a rename in its file.
+fn task() -> Definition {
+    let index = r#"{"unique":true,"on":[{"field":"title","desc":false}]}"#;
+    definition("Task", TITLE, r#""title""#, index)
+}
+
+const RENAME: &str = r#"INSERT INTO new."todo.Task" (id, title)
+    SELECT 'task_' || substr(id, 6), title FROM "todo.Todo""#;
+
+#[test]
+fn fills_a_table_which_the_service_has_made() {
+    let mut fix = Fixture::new();
+    fix.define(task());
+    let before = fix.state();
+    let lines = [
+        row("todo.Task", 0, 3, Change::Created),
+        row("todo.Todo", 3, 0, Change::Dropped),
+    ];
+    let mut ask = Ask::new(RENAME, vec![task()]);
+    ask.drop = vec!["todo.Todo"];
+    ask.check = true;
+    assert_eq!(migrated(&fix.migrate(&ask).unwrap()), lines);
+    assert_eq!(fix.state(), before);
+    assert_eq!(fix.backups(), Vec::<String>::new());
+
+    ask.check = false;
+    assert_eq!(migrated(&fix.migrate(&ask).unwrap()), lines);
+    assert_eq!(
+        fix.run(r#"SELECT id, title FROM "todo.Task" ORDER BY id LIMIT 1"#),
+        [[text("task_00000000000000000001"), text("title 1")]]
+    );
+    assert_eq!(
+        fix.texts("SELECT tbl_name FROM sqlite_schema WHERE type = 'index' AND sql NOT NULL"),
+        ["todo.Task"]
+    );
+    assert_eq!(
+        fix.texts("SELECT source FROM koapp_definitions"),
+        ["todo.Task"]
+    );
+    fix.define(task());
+    let Fixture { project, db, .. } = fix;
+    db.close().unwrap();
+    project.open().close().unwrap();
+}
+
+#[test]
+fn splits_into_two_tables_which_the_service_has_made() {
+    let mut fix = Fixture::new();
+    let done = definition("Done", TITLE, "", "");
+    fix.define(task());
+    fix.define(done.clone());
+    let sql = format!(
+        r#"{RENAME} WHERE title != 'title 3';
+        INSERT INTO new."todo.Done" SELECT 'done_' || substr(id, 6), title FROM "todo.Todo"
+            WHERE title = 'title 3'"#
+    );
+    let mut ask = Ask::new(&sql, vec![task(), done]);
+    ask.drop = vec!["todo.Todo"];
+    assert_eq!(
+        migrated(&fix.migrate(&ask).unwrap()),
+        [
+            row("todo.Done", 0, 1, Change::Created),
+            row("todo.Task", 0, 2, Change::Created),
+            row("todo.Todo", 3, 0, Change::Dropped),
+        ]
+    );
+    assert_eq!(
+        fix.run(r#"SELECT id FROM "todo.Done""#),
+        [[text("done_00000000000000000003")]]
+    );
+
+    // The old table gets other columns in the same command.
+    let mut fix = Fixture::new();
+    fix.define(task());
+    let sql = format!("{ADD} {RENAME}");
+    let ask = Ask::new(&sql, vec![prioritized(), task()]);
+    assert_eq!(
+        migrated(&fix.migrate(&ask).unwrap()),
+        [
+            row("todo.Task", 0, 3, Change::Created),
+            row("todo.Todo", 3, 3, Change::Rebuilt),
+        ]
+    );
+}
+
+#[test]
+fn fills_only_an_empty_table_and_leaves_the_other_ones() {
+    let mut fix = Fixture::new();
+    fix.define(task());
+    fix.run(r#"INSERT INTO "todo.Task" VALUES ('task_00000000000000000009', 'own')"#);
+    let before = fix.state();
+    let (kind, message) = fix.migrate(&Ask::new(RENAME, vec![task()])).unwrap_err();
+    assert_eq!(
+        (kind, message.as_str()),
+        (
+            Failure::Conflict,
+            "table \"todo.Task\" already has 1 rows: a migration fills only a table that is \
+             empty or has other columns"
+        )
+    );
+    fix.assert_unharmed(&before);
+
+    let mut fix = Fixture::new();
+    fix.define(task());
+    let before = fix.state();
+    let (_, message) = fix
+        .migrate(&Ask::new("SELECT 1", vec![todo(), task()]))
+        .unwrap_err();
+    assert!(
+        message.starts_with("there is nothing to migrate"),
+        "{message}"
+    );
+    fix.assert_unharmed(&before);
+
+    let mut fix = Fixture::new();
+    fix.define(task());
+    fix.run(r#"INSERT INTO "todo.Task" VALUES ('task_00000000000000000009', 'own')"#);
+    let outcome = fix
+        .migrate(&Ask::new(ADD, vec![prioritized(), task()]))
+        .unwrap();
+    assert_eq!(
+        migrated(&outcome),
+        [row("todo.Todo", 3, 3, Change::Rebuilt)]
+    );
+    assert_eq!(fix.run(r#"SELECT title FROM "todo.Task""#), [[text("own")]]);
+}

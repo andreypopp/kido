@@ -83,14 +83,15 @@ pub(in crate::storage) mod planted {
 
 #[derive(Debug)]
 struct Wanted {
-    change: Change,
+    /// `None`: the columns stay. The migration fills the table only if a statement writes it.
+    change: Option<Change>,
     json: String,
 }
 
 /// What a migration changes, from the definitions of the service files.
 #[derive(Debug)]
 pub(in crate::storage) struct Migration {
-    /// The rebuilt and the created tables, with their new definitions.
+    /// The tables of `new`, with their new definitions.
     tables: Arc<BTreeMap<TableName, Table>>,
     wanted: BTreeMap<TableName, Wanted>,
     /// With the declared spelling.
@@ -102,13 +103,20 @@ fn conflict(text: &str) -> Error {
     refused(Rejection::Conflict, text)
 }
 
+fn nothing() -> Error {
+    let text = "there is nothing to migrate: no table has other columns than its definition";
+    refused(Rejection::Invalid, text)
+}
+
 pub(in crate::storage) fn plan(
     tx: &Transaction<'_>,
     compiled: &Compiled,
     services: &[ServiceTables],
     drop: &[Named],
     empty: &[Named],
+    sql: &str,
 ) -> rusqlite::Result<Migration> {
+    let writes = !query::statements(sql)?.is_empty();
     let existing = &compiled.schema.tables;
     let mut declared = BTreeSet::new();
     let mut tables = BTreeMap::new();
@@ -147,7 +155,7 @@ pub(in crate::storage) fn plan(
             }
             let name = TableName::from(source.as_str());
             let change = match existing.get_key_value(&name) {
-                None => Change::Created,
+                None => Some(Change::Created),
                 Some((old, _)) if old.as_str() != source => {
                     return Err(conflict(&format!(
                         "table \"{old}\" exists: \"{source}\" differs from its name only in case. \
@@ -156,10 +164,13 @@ pub(in crate::storage) fn plan(
                 }
                 Some((_, old)) => {
                     let new = schema::without_annotations(&table.definition);
-                    if schema::changed_field(&old.definition.schema, &new.schema).is_none() {
+                    if schema::changed_field(&old.definition.schema, &new.schema).is_some() {
+                        Some(Change::Rebuilt)
+                    } else if writes && old.owner == table.owner {
+                        None
+                    } else {
                         continue;
                     }
-                    Change::Rebuilt
                 }
             };
             tables.insert(name.clone(), table);
@@ -182,19 +193,18 @@ pub(in crate::storage) fn plan(
     let mut kept_empty = BTreeSet::new();
     for name in empty {
         let name = TableName::from(name.as_ref().as_str());
-        if wanted.get(&name).map(|table| table.change) != Some(Change::Rebuilt) {
+        if wanted.get(&name).and_then(|table| table.change) != Some(Change::Rebuilt) {
             let text = format!("--empty {name}: the migration does not rebuild this table");
             return Err(refused(Rejection::Invalid, &text));
         }
         kept_empty.insert(name);
     }
     if wanted.is_empty() && dropped.is_empty() {
-        let text = "there is nothing to migrate: no table has other columns than its definition";
-        return Err(refused(Rejection::Invalid, text));
+        return Err(nothing());
     }
     let created = wanted
         .values()
-        .filter(|table| table.change == Change::Created)
+        .filter(|table| table.change == Some(Change::Created))
         .count();
     if existing
         .len()
@@ -295,14 +305,32 @@ impl Migration {
                 .map_err(|error| numbered(error, number, statement))?;
         }
         let mut result = Vec::new();
-        for (name, wanted) in &self.wanted {
-            let old = match wanted.change {
+        for (name, table) in self.tables.iter() {
+            let wanted = self
+                .wanted
+                .get(name)
+                .ok_or_else(|| function_error("a table without its change"))?;
+            let new = count(tx, "new", name)?;
+            let change = match wanted.change {
+                Some(change) => change,
+                None if new == 0 => continue,
+                None => {
+                    let rows = count(tx, "main", name)?;
+                    if rows > 0 {
+                        return Err(conflict(&format!(
+                            "table \"{name}\" already has {rows} rows: a migration fills only a \
+                             table that is empty or has other columns"
+                        )));
+                    }
+                    Change::Created
+                }
+            };
+            let old = match change {
                 Change::Rebuilt => count(tx, "main", name)?,
                 Change::Created | Change::Dropped => 0,
             };
-            let new = count(tx, "new", name)?;
             // An `INSERT` without `id` gives each row a new one, which breaks the references.
-            let kept = match wanted.change {
+            let kept = match change {
                 Change::Rebuilt => tx.query_row(
                     &format!(
                         "SELECT count(*) FROM new.\"{0}\" WHERE id IN (SELECT id FROM main.\"{0}\")",
@@ -324,17 +352,12 @@ impl Migration {
                 old: rows(old)?,
                 new: rows(new)?,
                 kept: rows(kept)?,
-                kind: wanted.change,
+                kind: change,
             });
-        }
-        for (name, table) in self.tables.iter() {
-            let wanted = self
-                .wanted
-                .get(name)
-                .ok_or_else(|| function_error("a table without its change"))?;
             let name = name.as_str();
             Step::Copy.reached(state)?;
-            if wanted.change == Change::Rebuilt {
+            // A filled table is in `main` also, and is empty.
+            if wanted.change != Some(Change::Created) {
                 tx.execute(&format!("DROP TABLE main.\"{name}\""), [])?;
             }
             tx.execute(&ddl(table)?, [])?;
@@ -371,6 +394,9 @@ impl Migration {
                 "DELETE FROM main.koapp_definitions WHERE source = ?1",
                 [name.as_str()],
             )?;
+        }
+        if result.is_empty() {
+            return Err(nothing());
         }
         // What the next open checks. `new` is attached, so this cannot load through the store.
         query::schema(tx, schema::tables(tx)?)?;

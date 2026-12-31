@@ -276,7 +276,7 @@ pub(super) fn execute(
         UNLIMITED,
         |tx, _| {
             let compiled = verify(tx, &schema, id, Some(actor))?;
-            let plan = sql::migration_plan(tx, &compiled, &services, &drop, &empty)
+            let plan = sql::migration_plan(tx, &compiled, &services, &drop, &empty, &text)
                 .map_err(definition_error)?;
             Ok((compiled, plan))
         },

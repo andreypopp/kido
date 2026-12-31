@@ -264,7 +264,10 @@ compiled program. Verdicts of this mode are not cached.
 The job runs on the storage thread as a writer, so no transaction is open:
 
 1. Read the stored definitions and compute the changes. A table is rebuilt
-   if its columns differ.
+   if its columns differ. If the SQL has a statement, `new` also has each
+   declared table with the same columns, because a service makes a renamed or
+   split table before the user can fill it. Such a table is filled only if it
+   is empty, and is ignored if no statement writes it.
 2. Copy the database with the backup API to `.koapp/backups/`, as a
    `.partial` file.
 3. Attach `new`. In one transaction: create the new tables, run the

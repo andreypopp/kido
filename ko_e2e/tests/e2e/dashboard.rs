@@ -2223,6 +2223,24 @@ export default service("todo", {{ tables: [{tables}] }});
     let (ok, out) = koapp(r#"query 'SELECT * FROM "todo.Old"'"#);
     assert!(!ok && out.contains("no such table"), "{out}");
     ready("todo");
+
+    // The service starts by itself and makes `todo.Task`, empty, before the migration.
+    todo(r#"table("Task", { title: str(), priority: int() })"#);
+    poll("the new table", || {
+        koapp(r#"query 'SELECT * FROM "todo.Task"'"#).0
+    });
+    fs::write(
+        project.join("task.sql"),
+        r#"INSERT INTO new."todo.Task" (id, title, priority)
+SELECT 'task_' || substr(id, 6), title, priority FROM "todo.Todo""#,
+    )
+    .unwrap();
+    let (ok, out) = koapp("migrate task.sql --drop todo.Todo");
+    assert!(
+        ok && out.starts_with("todo.Task: new, 2 rows\ntodo.Todo: dropped, 2 rows\nBackup: "),
+        "{out}"
+    );
+    ready("todo");
     s.delete(&format!("/panes/{pane}")).ok();
     dashboard.stop();
 }
