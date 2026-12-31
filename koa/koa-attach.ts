@@ -110,10 +110,12 @@ export function attachments(dir: () => string) {
       if (entry.type === 'delivered' || entry.type === 'queued' || entry.type === 'used') throw Error('This attachment was sent');
       discard(id);
     },
-    file(id: string): Promise<File> {
+    // A file that was sent before a /reload is only on the disk, and a read does not add it to the table.
+    async file(id: string): Promise<File> {
       const entry = entries.get(id);
-      if (!entry || entry.type === 'uploading') throw Error('Attachment not found');
-      return fileBlob(entry.info.path, entry.info.name);
+      const found = !entry ? (await this.find([id]))[0] : entry.type === 'uploading' ? undefined : entry.info;
+      if (!found) throw Error('Attachment not found');
+      return fileBlob(found.path, found.name);
     },
     async prepare(ids: readonly string[]) {
       if (ids.length > ATTACHMENT_LIMITS.files || new Set(ids).size !== ids.length) throw Error('too many or duplicate attachments');

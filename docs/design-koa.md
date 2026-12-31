@@ -3498,7 +3498,9 @@ Each file read is a byte call of `koa/koa-files.ts` (an
 attachment, an image, a step's file, a path preview, a job's log),
 which the page links with `url()`, so an `<img>` or a tab loads it;
 it takes no signal and has no deadline, as a page's image load has
-none. `koa/koa-file.ts` gives only checked regular files within
+none. The table of the attachments is of one process, so after a
+reload an attachment that it does not know is read from the uploads
+of the session, by its id. `koa/koa-file.ts` gives only checked regular files within
 its size bound, as a `File` that the runtime serves with nosniff, a
 restrictive file CSP and a disposition name with `filename*`
 (design-node-app.md, "The wire"), which
