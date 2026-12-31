@@ -8,11 +8,15 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { dashboardCalls, supervisor } from "./dashboard-host.ts";
+import { appLauncher } from "./dashboard-place.ts";
 
 const init = { type: "init", project: { type: "approved", root: "/project", device: "1", inode: "2" }, owner: "pane_1", session: "session_1", services: true };
 const body = { parent: init.owner, session: init.session, name: "Todo" };
 const placement = { pane: "pane_2", window: "window_2", session: init.session };
 const line = (value: unknown) => JSON.stringify(value) + "\n";
+const launches = (edge: ReturnType<typeof supervisor>) => appLauncher(edge, {
+  name: () => "Todo", open: async (_id, signal) => (await edge.open(body, signal)).pane,
+});
 
 async function pair(t: TestContext, deadlines?: Parameters<typeof supervisor>[2], owner = init.owner) {
   const dir = await mkdtemp("/tmp/ko-dash-test-");
@@ -28,7 +32,7 @@ async function pair(t: TestContext, deadlines?: Parameters<typeof supervisor>[2]
   return { peer, edge: supervisor(socket, owner, deadlines) };
 }
 
-test("dashboard sends only one live launch and does not retry refusals", async t => {
+test("dashboard sends one exchange at a time and does not retry refusals", async t => {
   const { peer, edge } = await pair(t);
   peer.write(line(init).slice(0, -1));
   peer.write("\n");
@@ -37,13 +41,12 @@ test("dashboard sends only one live launch and does not retry refusals", async t
   await assert.rejects(edge.open(body, cancelled), error => error === cancelled.reason);
   const request = once(peer, "data");
   const first = edge.open(body, new AbortController().signal);
-  await assert.rejects(edge.open(body, new AbortController().signal), /Cannot open/);
+  const second = edge.open(body, new AbortController().signal);
   const [bytes] = await request;
   assert.equal(bytes.toString(), line({ type: "open", body }));
+  const next = once(peer, "data");
   peer.write(line({ type: "error" }));
   await assert.rejects(first, { message: "Cannot open this app." });
-  const next = once(peer, "data");
-  const second = edge.open(body, new AbortController().signal);
   assert.equal((await next)[0].toString(), line({ type: "open", body }));
   peer.write(line({ type: "opened", placement }));
   assert.deepEqual(await second, placement);
@@ -210,68 +213,48 @@ test("invalid service replies end authorization", async t => {
   });
 });
 
-test("service reads behind an open and opens behind a read each reserve one turn", async t => {
+test("a service read runs between two steps of a launch, and one launch runs at a time", async t => {
   const { peer, edge } = await live(t);
   const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
-    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), open: (_id, signal) => edge.open(body, signal),
-  });
+    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), name: () => "Todo", open: async () => "pane_2",
+  }, launches(edge));
   const signal = new AbortController().signal;
-  const first = once(peer, "data");
+  let next = once(peer, "data");
+  const opening = calls.open.run("todo", "beside", signal);
+  await assert.rejects(calls.open.run("todo", "beside", signal), /already opening/);
+  assert.equal((await next)[0].toString(), line({ type: "open", body }));
   const reading = calls.services.run(signal);
-  const canceled = new AbortController();
-  const reserved = calls.open.run("todo", canceled.signal);
-  const waiting = assert.rejects(reserved, /Cannot open/);
-  await assert.rejects(calls.open.run("todo", signal), /already opening/);
-  assert.equal((await first)[0].toString(), serviceRequest);
-  canceled.abort();
+  next = once(peer, "data");
+  peer.write(line({ type: "opened", placement }));
+  assert.equal((await next)[0].toString(), serviceRequest);
+  next = once(peer, "data");
   peer.write(line(feed));
   assert.equal((await reading).kind, "live");
-  await waiting;
-
-  const openRequest = once(peer, "data");
-  const late = new AbortController();
-  const opening = calls.open.run("todo", late.signal);
-  const refusal = assert.rejects(opening, /Cannot open/);
-  const after = calls.services.run(signal);
-  const shared = calls.services.run(signal);
-  assert.equal((await openRequest)[0].toString(), line({ type: "open", body }));
-  late.abort();
-  await assert.rejects(calls.open.run("todo", signal), /already opening/);
-  const readRequest = once(peer, "data");
-  peer.write(line({ type: "error" }));
-  await refusal;
-  assert.equal((await readRequest)[0].toString(), serviceRequest);
-  peer.write(line(feed));
-  assert.deepEqual(await after, await shared);
-  assert.equal((await after).kind, "live");
-
-  const next = once(peer, "data");
-  const nextRead = calls.services.run(signal);
-  const eventuallyOpen = calls.open.run("todo", signal);
-  assert.equal((await next)[0].toString(), serviceRequest);
-  const openAfterRead = once(peer, "data");
-  peer.write(line(feed));
-  assert.equal((await nextRead).kind, "live");
-  assert.equal((await openAfterRead)[0].toString(), line({ type: "open", body }));
-  peer.write(line({ type: "opened", placement }));
-  await eventuallyOpen;
+  assert.equal((await next)[0].toString(), line({ type: "place", pane: "pane_2" }));
+  peer.write(line({ type: "done" }));
+  assert.deepEqual(await opening, { pane: "pane_2" });
+  next = once(peer, "data");
+  const shown = calls.place.run(signal);
+  assert.equal((await next)[0].toString(), line({ type: "panes" }));
+  peer.write(line({ type: "panes", panes: [{ pane: "pane_2", state: "live", beside: true, serving: true, closeable: false, children: false }] }));
+  assert.deepEqual(await shown, { open: "todo" });
 });
 
-test("a reserved read dispatches only if it still has subscribers", async t => {
+test("a queued read goes only if it still has a subscriber", async t => {
   const { peer, edge } = await live(t);
   const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
-    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), open: (_id, signal) => edge.open(body, signal),
-  });
+    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), name: () => "Todo", open: async () => "pane_2",
+  }, launches(edge));
   const signal = new AbortController().signal;
   for (const keepSubscriber of [true, false]) {
     const outgoing = once(peer, "data");
-    const opening = calls.open.run("todo", signal);
+    const opening = calls.open.run("todo", "tab", signal);
     assert.equal((await outgoing)[0].toString(), line({ type: "open", body }));
     const first = new AbortController(), second = new AbortController();
     const one = calls.services.run(first.signal), two = calls.services.run(second.signal);
     first.abort();
     if (!keepSubscriber) second.abort();
-    const next = once(peer, "data");
+    let next = once(peer, "data");
     peer.write(line({ type: "opened", placement }));
     await opening;
     if (keepSubscriber) {
@@ -280,12 +263,26 @@ test("a reserved read dispatches only if it still has subscribers", async t => {
       assert.equal((await two).kind, "live");
       await one;
     } else {
-      await Promise.all([one, two]);
-      const final = calls.open.run("todo", signal);
+      assert.equal((await one).kind, "disconnected");
+      await two;
+      const final = calls.open.run("todo", "tab", signal);
       assert.equal((await next)[0].toString(), line({ type: "open", body }));
       peer.write(line({ type: "opened", placement }));
       await final;
     }
+  }
+});
+
+test("invalid pane replies end authorization", async t => {
+  const row = { pane: "pane_2", state: "live", beside: true, serving: true, closeable: false, children: false };
+  for (const reply of [{ type: "panes", panes: [{ ...row, state: "dead" }] }, { type: "panes", panes: [{ ...row, extra: 1 }] },
+    { type: "panes", panes: [{ ...row, pane: "2" }] }, { type: "done" }]) {
+    const { peer, edge } = await live(t);
+    const request = once(peer, "data");
+    const reading = edge.panes();
+    await request;
+    peer.write(line(reply));
+    await assert.rejects(reading, /authorization ended/);
   }
 });
 
@@ -306,11 +303,10 @@ test("cancellation skips an unsent read and drains a sent read", async t => {
   const reading = edge.services(late.signal);
   assert.equal((await outgoing)[0].toString(), serviceRequest);
   late.abort();
-  await assert.rejects(edge.open(body), /Cannot open/);
-  peer.write(line(feed));
-  assert.equal((await reading).kind, "live");
   const next = once(peer, "data");
   const opening = edge.open(body);
+  peer.write(line(feed));
+  assert.equal((await reading).kind, "live");
   assert.equal((await next)[0].toString(), line({ type: "open", body }));
   peer.write(line({ type: "opened", placement }));
   assert.deepEqual(await opening, placement);
@@ -337,8 +333,8 @@ test("the log call takes one target and reads one at a time", async t => {
   const gate = Promise.withResolvers<[]>();
   const asked: unknown[] = [];
   const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
-    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), open: (_id, signal) => edge.open(body, signal),
-  }, target => { asked.push(target); return asked.length === 1 ? gate.promise : Promise.reject(new Error("PRIVATE")); });
+    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), name: () => "Todo", open: async () => "pane_2",
+  }, launches(edge), target => { asked.push(target); return asked.length === 1 ? gate.promise : Promise.reject(new Error("PRIVATE")); });
   const signal = new AbortController().signal;
   for (const target of [null, "a", {}, { file: 1 }, { file: "a", name: "b" }]) {
     await assert.rejects(calls.logs.run(target, signal), /Cannot read the log/);
@@ -358,9 +354,9 @@ test("the apps call reads one list at a time and gives the reason of a failed re
   const gate = Promise.withResolvers<{ apps: []; issues: [] }>();
   let reads = 0;
   const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
-    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal),
+    apps: [], issues: [], name: () => "Todo", open: async () => "pane_2",
     list: () => ++reads === 1 ? gate.promise : Promise.reject(new Error("Cannot list the apps directory.")),
-  });
+  }, launches(edge));
   const both = [calls.apps.run(), calls.apps.run()];
   gate.resolve({ apps: [], issues: [] });
   assert.deepEqual(await Promise.all(both), [{ apps: [], issues: [] }, { apps: [], issues: [] }]);
@@ -390,10 +386,38 @@ test("the snapshot gives the apps of the last good list", async t => {
   const lists = [Promise.resolve({ apps: [app], issues: [] }), Promise.reject(new Error("No access."))];
   lists[1]!.catch(() => {});
   const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
-    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal), list: () => lists.shift()!,
-  });
+    apps: [], issues: [], name: () => "Todo", open: async () => "pane_2", list: () => lists.shift()!,
+  }, launches(edge));
   for (let n = 0; n < 2; n++) {
     await calls.apps.run();
     assert.deepEqual((await calls.snapshot.run()).apps, [app]);
   }
+});
+
+test("a launch whose page goes away during the layout edit still takes the place", async t => {
+  const { peer, edge } = await live(t);
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], list: async () => ({ apps: [], issues: [] }), name: () => "Todo", open: async () => "pane_2",
+  }, launches(edge));
+  const signal = new AbortController().signal;
+  await assert.rejects(calls.open.run("todo", "beside", AbortSignal.abort()));
+  const page = new AbortController();
+  let next = once(peer, "data");
+  const opening = calls.open.run("todo", "beside", page.signal);
+  opening.catch(() => {});
+  assert.equal((await next)[0].toString(), line({ type: "open", body }));
+  next = once(peer, "data");
+  peer.write(line({ type: "opened", placement }));
+  assert.equal((await next)[0].toString(), line({ type: "place", pane: "pane_2" }));
+  page.abort();
+  const row = { pane: "pane_2", state: "live", beside: true, serving: true, closeable: false, children: false };
+  // The page which loads again sees the launch, and then its result.
+  assert.deepEqual(await calls.place.run(signal), { starting: "todo" });
+  peer.write(line({ type: "done" }));
+  assert.deepEqual(await opening, { pane: "pane_2" });
+  next = once(peer, "data");
+  const shown = calls.place.run(signal);
+  assert.equal((await next)[0].toString(), line({ type: "panes" }));
+  peer.write(line({ type: "panes", panes: [row] }));
+  assert.deepEqual(await shown, { open: "todo" });
 });

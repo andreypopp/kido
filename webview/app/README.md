@@ -298,6 +298,24 @@ Then delete the directory `~/.local/state/koapp/trust`. This takes back
 the trust of all projects. If `XDG_STATE_HOME` is set, use it in place
 of `~/.local/state`.
 
+### Open an app from the dashboard
+
+The dashboard lists each `page.ts` in a directory of `.koapp/apps` and
+each `.ts` file there. A click or Return opens the app in a pane to the
+right of the dashboard. The next app that you open replaces it. If the
+app is open there already, the focus moves to it.
+
+- Command-click or Command-Return opens the app in a new tab.
+- The app watches its files, as with `--ko-watch`. It reloads after an
+  edit of the page, of its modules or of a service whose types it
+  imports. A build error shows in the page.
+- If you move the app to another window or a float, it is yours: the
+  next app opens in a new pane on the right.
+- The old app stays until the new one serves its page. If the new one
+  does not start, the old one is still there.
+- An app that asks before it closes, or that has other panes open, is not
+  replaced. The dashboard moves the focus to it and says why.
+
 ### Use the data from a terminal
 
 These commands use the services and the data of the running dashboard.
@@ -722,6 +740,14 @@ parsed arguments (`Args`). The rules that a user of the app sees:
   are a fault of the app: it exits with 1 at the start.
 - For a rule between options that a specification cannot give, throw
   `UsageError` from the callback: the app exits with 124.
+
+**The title.** The pane and its tab show `document.title` and follow
+its changes. Until the page sets one, they show the app's name: `name`
+in `app.json`, else the name of the directory or the file. When an app
+that started from a shell ends, the shell gets its title back. An app
+that sets the title of its pane itself uses `title: false` in the
+specification. The runtime also leaves the title alone after the app
+calls `view.status(…)`.
 
 **Commands.** A specification can have `commands`: words that do
 their work in the terminal, without a page.

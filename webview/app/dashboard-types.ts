@@ -12,8 +12,15 @@ export type LogEntry = { time: number; level: "debug" | "info" | "warn" | "error
 /** A new read of `.koapp/apps`. */
 export type AppList = Pick<DashboardSnapshot, "apps" | "issues"> | { error: string };
 
+/** Beside the dashboard, or a new tab. */
+export type LaunchPlace = "beside" | "tab";
+export type Opened = { pane: string; kept?: string };
+/** The app beside the dashboard, the app which is starting for that place, and why the last one stayed. */
+export type PlaceState = { open?: string; starting?: string; kept?: { id: string; reason: string } };
+
 export type DashboardSnapshot = {
   project: string;
+  place?: PlaceState;
   apps: readonly DashboardApp[];
   issues: readonly { id: string; message: string }[];
   services:

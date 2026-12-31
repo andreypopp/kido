@@ -98,7 +98,7 @@ test("page-only run rejects incompatible options before loading plugins", { time
     writeFile(page, "document.title = 'fixture';"),
     writeFile(plugin, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "executed");`),
   ]);
-  for (const flags of [["--ko-watch"], ["--ko-watch-restart=/tmp/prepared"], [`--ko-plugin=${plugin}`],
+  for (const flags of [[`--ko-plugin=${plugin}`],
     ["--ko-shared"], ["--ko-shared=FOO", `--ko-host-file=${page}`], [`--ko-host-file=${page}`], ["--ko-external", "fixture"], [`--ko-host=${socket}`], ["--ko-page-only"]]) {
     await assert.rejects(invoke("run", page, ...flags, "--ko-page-only"), { code: 124 });
   }

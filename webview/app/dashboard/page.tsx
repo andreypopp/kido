@@ -1,5 +1,5 @@
 import { call, TransportError } from '../client.ts';
-import type { AppList, DashboardSnapshot, LogEntry, LogTarget } from '../dashboard-types.ts';
+import type { AppList, DashboardSnapshot, LogEntry, LogTarget, Opened, PlaceState } from '../dashboard-types.ts';
 import { appsFeed } from './apps-feed.ts';
 import { mount } from './view.tsx';
 
@@ -7,6 +7,7 @@ type Services = DashboardSnapshot['services'];
 const root = document.querySelector<HTMLElement>('#root')!;
 const snapshot = call('dashboard', 'snapshot', { reload: false });
 const open = call('dashboard', 'open', { reload: false });
+const readPlace = call('dashboard', 'place', { reload: false });
 const readServices = call('dashboard', 'services', { reload: false });
 const readLogs = call('dashboard', 'logs', { reload: false });
 const readApps = call('dashboard', 'apps', { reload: false });
@@ -32,15 +33,29 @@ void snapshot(life.signal).then(value => {
   if (life.signal.aborted) return;
   const initial = value as DashboardSnapshot;
   dashboard = mount(root, {
-    async launch(id) { await open(id, life.signal); },
+    async launch(id, place) {
+      try {
+        const { pane } = await open(id, place, life.signal) as Opened;
+        // Kido.app moves the focus only while this page has it.
+        window.ko?.focus?.(pane);
+      } finally { await updatePlace(); }
+    },
     async logs(target: LogTarget, signal) { return await readLogs(target, AbortSignal.any([signal, life.signal])) as LogEntry[]; },
   });
   let current = initial.services;
   let inventory: Pick<DashboardSnapshot, 'apps' | 'issues'> = initial;
+  let place: PlaceState | undefined;
   function update(services: Services) {
     current = services;
-    dashboard?.update({ ...initial, ...inventory, services });
+    dashboard?.update({ ...initial, ...inventory, services, place });
   }
+  async function updatePlace() {
+    try {
+      place = await readPlace(AbortSignal.any([life.signal, AbortSignal.timeout(19000)])) as PlaceState;
+      if (!life.signal.aborted) update(current);
+    } catch {}
+  }
+  void updatePlace();
   update(current);
 
   const feed = appsFeed(initial);
@@ -55,6 +70,7 @@ void snapshot(life.signal).then(value => {
       // Else the service feed shows that the host does not answer.
       if (gone(error)) return;
     }
+    await updatePlace();
     if (!life.signal.aborted) nextApps = setTimeout(() => { void pollApps(); }, 2000);
   }
   nextApps = setTimeout(() => { void pollApps(); }, 2000);

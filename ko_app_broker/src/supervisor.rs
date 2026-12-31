@@ -64,6 +64,10 @@ enum Reply<'a> {
     Opened {
         placement: Placement,
     },
+    Panes {
+        panes: Vec<PaneReport>,
+    },
+    Done {},
     Error {},
 }
 
@@ -72,6 +76,83 @@ enum Reply<'a> {
 enum Request {
     Open { body: Box<NewWindow> },
     Services {},
+    Panes {},
+    Place { pane: PaneId, over: Option<PaneId> },
+    Close { pane: PaneId },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PaneState {
+    /// The observer did not see the pane yet.
+    Starting,
+    Live,
+}
+
+/// A pane which this run opened and which is not gone.
+#[derive(Debug, Serialize)]
+struct PaneReport {
+    pane: PaneId,
+    state: PaneState,
+    beside: bool,
+    serving: bool,
+    closeable: bool,
+    children: bool,
+}
+
+fn pane_reports(lease: &Lease, opened: &mut Vec<PaneId>) -> Vec<PaneReport> {
+    opened.retain(|id| !lease.gone(*id));
+    opened
+        .iter()
+        .map(|&pane| {
+            let facts = lease.facts(pane);
+            PaneReport {
+                pane,
+                state: facts.map_or(PaneState::Starting, |_| PaneState::Live),
+                beside: facts.is_some_and(|f| f.beside),
+                serving: facts.is_some_and(|f| f.serving),
+                closeable: facts.is_some_and(|f| f.closeable),
+                children: facts.is_some_and(|f| f.children),
+            }
+        })
+        .collect()
+}
+
+/// The `ko layout edit` edit that puts a pane beside the dashboard.
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Edit {
+    Swap {
+        pane: PaneId,
+        other: PaneId,
+    },
+    Dock {
+        pane: PaneId,
+        target: PaneId,
+        edge: DockEdge,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DockEdge {
+    Right,
+}
+
+fn placeable(lease: &Lease, opened: &[PaneId], pane: PaneId, over: Option<PaneId>) -> bool {
+    lease.owner_window().is_some()
+        && opened.contains(&pane)
+        && !lease.gone(pane)
+        && over.is_none_or(|over| {
+            over != pane && opened.contains(&over) && lease.facts(over).is_some_and(|f| f.beside)
+        })
+}
+
+fn closable(lease: &Lease, opened: &[PaneId], pane: PaneId) -> bool {
+    opened.contains(&pane)
+        && lease
+            .facts(pane)
+            .is_some_and(|f| !f.closeable && !f.children)
 }
 
 #[derive(Debug)]
@@ -104,6 +185,12 @@ fn append(bytes: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
     }
     bytes.extend_from_slice(chunk);
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Output {
+    Keep,
+    Discard,
 }
 
 #[derive(Debug)]
@@ -157,6 +244,8 @@ struct Supervisor<'a> {
     services: Host,
     proofs: Vec<(Ticket, proof::Pending)>,
     proved: Vec<(Ticket, Option<Instance>)>,
+    /// The panes that `open` created in this run.
+    opened: Vec<PaneId>,
 }
 
 impl Supervisor<'_> {
@@ -376,6 +465,15 @@ impl Supervisor<'_> {
         }
     }
 
+    fn send_done(&mut self, peer: &Peer, done: bool) -> io::Result<()> {
+        let reply = if done {
+            Reply::Done {}
+        } else {
+            Reply::Error {}
+        };
+        self.send(peer, record(&reply)?, until(self.timeout)?)
+    }
+
     fn send(&mut self, peer: &Peer, mut output: Queue, deadline: Instant) -> io::Result<()> {
         loop {
             let ready = self.verified()?;
@@ -506,11 +604,13 @@ impl Supervisor<'_> {
         let components: Vec<_> = rel.components().collect();
         use std::path::Component::Normal;
         match (components.as_slice(), extra) {
-            ([Normal(file)], [flag])
-                if flag == "--ko-page-only"
+            ([Normal(file)], [page_only, watch])
+                if page_only == "--ko-page-only"
+                    && watch == "--ko-watch"
                     && file.as_bytes().ends_with(b".ts")
                     && !file.as_bytes().ends_with(b".d.ts") => {}
-            ([Normal(_), Normal(file)], []) if *file == "page.ts" => {}
+            ([Normal(_), Normal(file)], [watch]) if watch == "--ko-watch" && *file == "page.ts" => {
+            }
             _ => return Err(invalid.into()),
         }
         if entry.canonicalize()?.as_os_str() != entry.as_os_str() || !entry.metadata()?.is_file() {
@@ -525,20 +625,61 @@ impl Supervisor<'_> {
         open: CheckedOpen,
         deadline: Instant,
     ) -> io::Result<Option<Placement>> {
-        self.refresh()?;
         let CheckedOpen { body, session } = open;
-        let (input, reader) = UnixStream::pair()?;
-        let (output, writer) = UnixStream::pair()?;
-        input.set_nonblocking(true)?;
-        output.set_nonblocking(true)?;
         let bytes = protocol::json(&body).into_bytes();
         if bytes.is_empty() || bytes.len() >= RECORD_LIMIT {
             return Ok(None);
         }
-        let mut request = Queue::new(bytes);
+        let response = self.command(
+            peer,
+            &["api", "-X", "POST", "--input", "-", "/panes"],
+            Some(bytes),
+            Output::Keep,
+            |_| true,
+            deadline,
+        )?;
+        Ok(response.and_then(|response| {
+            protocol::decode::<Placement>(&response)
+                .ok()
+                .filter(|placement| placement.session == session)
+        }))
+    }
+
+    /// Runs one `ko` command with the grant. It dispatches only while the lease holds and
+    /// `admit` accepts it: with an input at the close of the input, else at the start.
+    /// `None` is a failure or an unknown outcome.
+    fn command(
+        &mut self,
+        peer: &Peer,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        keep: Output,
+        admit: impl Fn(&Lease) -> bool,
+        deadline: Instant,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let has_input = input.is_some();
+        if !has_input {
+            while !self.verified()? {
+                peer.quiet()?;
+                if Instant::now() >= deadline {
+                    return Ok(None);
+                }
+                self.wait(Some(deadline), &[peer.child])?;
+            }
+            if !self.refresh()?.is_some_and(&admit) {
+                return Ok(None);
+            }
+        } else {
+            self.refresh()?;
+        }
+        let (input_end, reader) = UnixStream::pair()?;
+        let (output, writer) = UnixStream::pair()?;
+        input_end.set_nonblocking(true)?;
+        output.set_nonblocking(true)?;
+        let mut request = Queue::new(input.unwrap_or_default());
         let child = match spawn::grouped(
             self.ko,
-            &["api", "-X", "POST", "--input", "-", "/panes"],
+            args,
             &[(reader.as_fd(), 0), (writer.as_fd(), 1)],
             Env::Only(&self.grant.env()),
             None,
@@ -547,12 +688,15 @@ impl Supervisor<'_> {
             Err(_) => return Ok(None),
         };
         drop((reader, writer));
-        let write = self.grant.poll().watch(input.as_fd(), Interest::Write);
+        if !has_input {
+            input_end.shutdown(Shutdown::Write)?;
+        }
+        let write = self.grant.poll().watch(input_end.as_fd(), Interest::Write);
         let read = self.grant.poll().watch(output.as_fd(), Interest::Read);
-        let result = (|| -> io::Result<Option<Placement>> {
+        let result = (|| -> io::Result<Option<Vec<u8>>> {
             let mut response = Vec::new();
             let mut eof = false;
-            let mut dispatched = false;
+            let mut dispatched = !has_input;
             loop {
                 let ready = self.refresh()?.is_some();
                 peer.quiet()?;
@@ -565,7 +709,7 @@ impl Supervisor<'_> {
                 if ready
                     && !request.is_empty()
                     && request
-                        .flush_with(|bytes| sock::send(input.as_fd(), bytes))
+                        .flush_with(|bytes| sock::send(input_end.as_fd(), bytes))
                         .is_err()
                 {
                     return Ok(None);
@@ -579,7 +723,10 @@ impl Supervisor<'_> {
                             return Ok(None);
                         }
                         if ready {
-                            input.shutdown(Shutdown::Write)?;
+                            if !self.refresh()?.is_some_and(&admit) {
+                                return Ok(None);
+                            }
+                            input_end.shutdown(Shutdown::Write)?;
                             dispatched = true;
                         }
                     }
@@ -592,11 +739,12 @@ impl Supervisor<'_> {
                             self.grant.poll().interest(read, Interest::Idle);
                         }
                         Ok(n) => {
-                            if append(
-                                &mut response,
-                                chunk.get(..n).ok_or(io::ErrorKind::InvalidData)?,
-                            )
-                            .is_err()
+                            if matches!(keep, Output::Keep)
+                                && append(
+                                    &mut response,
+                                    chunk.get(..n).ok_or(io::ErrorKind::InvalidData)?,
+                                )
+                                .is_err()
                             {
                                 return Ok(None);
                             }
@@ -612,9 +760,7 @@ impl Supervisor<'_> {
                         return Ok(None);
                     }
                     if dispatched && ready && eof {
-                        return Ok(protocol::decode::<Placement>(&response)
-                            .ok()
-                            .filter(|placement| placement.session == session));
+                        return Ok(Some(response));
                     }
                 }
                 let children = [&child, peer.child];
@@ -640,9 +786,88 @@ impl Supervisor<'_> {
         self.grant.poll().unwatch(write);
         self.grant.poll().unwatch(read);
         let stopped = self.teardown(child, active, Duration::ZERO);
-        let placement = result?;
+        let response = result?;
         stopped?;
-        Ok(placement)
+        Ok(response)
+    }
+
+    /// The current lease, after the observer's waiting events.
+    fn leased(&mut self, peer: &Peer, deadline: Instant) -> io::Result<&Lease> {
+        self.grant.poll().turn(Mode::Peek, &mut self.events)?;
+        self.resume = self.pump()?;
+        while self.grant.refresh()?.is_none() {
+            peer.quiet()?;
+            self.wait(Some(deadline), &[peer.child])?;
+        }
+        self.grant
+            .refresh()?
+            .ok_or(io::ErrorKind::NotConnected.into())
+    }
+
+    fn place(
+        &mut self,
+        peer: &Peer,
+        pane: PaneId,
+        over: Option<PaneId>,
+        deadline: Instant,
+    ) -> io::Result<bool> {
+        let lease = self.leased(peer, deadline)?;
+        let owner = lease.owner();
+        let opened = self.opened.clone();
+        let edit = match over {
+            Some(other) => Edit::Swap { pane, other },
+            None => Edit::Dock {
+                pane,
+                target: owner,
+                edge: DockEdge::Right,
+            },
+        };
+        let edit = protocol::json(&edit);
+        if self
+            .command(
+                peer,
+                &["layout", "edit", &edit],
+                None,
+                Output::Discard,
+                |lease| placeable(lease, &opened, pane, over),
+                deadline,
+            )?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        // The next `panes` must see the edit.
+        loop {
+            if let Some(lease) = self.refresh()? {
+                if lease.gone(pane) {
+                    return Ok(false);
+                }
+                if lease.facts(pane).is_some_and(|f| f.beside) {
+                    return Ok(true);
+                }
+            }
+            peer.quiet()?;
+            match self.wait(Some(deadline), &[peer.child]) {
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => return Ok(false),
+                other => other?,
+            }
+        }
+    }
+
+    fn close(&mut self, peer: &Peer, pane: PaneId, deadline: Instant) -> io::Result<bool> {
+        self.leased(peer, deadline)?;
+        let opened = self.opened.clone();
+        let path = format!("/panes/{pane}/stop");
+        Ok(self
+            .command(
+                peer,
+                &["api", "-X", "POST", "--input", "-", &path],
+                Some(br#"{"wait_ms":0}"#.to_vec()),
+                Output::Discard,
+                |lease| closable(lease, &opened, pane),
+                deadline,
+            )?
+            .is_some())
     }
 
     fn teardown(
@@ -790,10 +1015,27 @@ impl Supervisor<'_> {
                         Err(_) => None,
                     };
                     let reply = match placement {
-                        Some(placement) => Reply::Opened { placement },
+                        Some(placement) => {
+                            self.opened.push(placement.pane);
+                            Reply::Opened { placement }
+                        }
                         None => Reply::Error {},
                     };
                     self.send(peer, record(&reply)?, until(self.timeout)?)?;
+                }
+                Request::Panes {} => {
+                    let mut opened = std::mem::take(&mut self.opened);
+                    let panes = pane_reports(self.leased(peer, deadline)?, &mut opened);
+                    self.opened = opened;
+                    self.send(peer, record(&Reply::Panes { panes })?, deadline)?;
+                }
+                Request::Place { pane, over } => {
+                    let done = self.place(peer, pane, over, deadline)?;
+                    self.send_done(peer, done)?;
+                }
+                Request::Close { pane } => {
+                    let done = self.close(peer, pane, deadline)?;
+                    self.send_done(peer, done)?;
                 }
                 Request::Services {} => {
                     let deadline = deadline.min(until(Duration::from_secs(3))?);
@@ -909,6 +1151,7 @@ pub fn run(
         services: Host::Off,
         proofs: Vec::new(),
         proved: Vec::new(),
+        opened: Vec::new(),
     };
     host_env.extend(supervisor.grant.env());
     let result = (|| {
@@ -1006,6 +1249,7 @@ mod tests {
             services: Host::Off,
             proofs: Vec::new(),
             proved: Vec::new(),
+            opened: Vec::new(),
         };
         observer.write_all(b"{").unwrap();
         assert!(supervisor.refresh().unwrap().is_none());
@@ -1142,6 +1386,7 @@ mod tests {
             services: Host::Off,
             proofs: Vec::new(),
             proved: Vec::new(),
+            opened: Vec::new(),
         };
         let (stream, mut worker) = UnixStream::pair().unwrap();
         stream.set_nonblocking(true).unwrap();
@@ -1312,6 +1557,7 @@ mod tests {
                 services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
+                opened: Vec::new(),
                 resume: false,
                 data: None,
             };
@@ -1376,6 +1622,7 @@ mod tests {
                 services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
+                opened: Vec::new(),
                 resume: false,
                 data: None,
             };
@@ -1464,6 +1711,7 @@ mod tests {
                 services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
+                opened: Vec::new(),
                 resume: false,
                 data: None,
             };
@@ -1619,7 +1867,7 @@ printf 'closed' > '{}'
         fs::create_dir_all(&apps).unwrap();
         fs::write(&entry, "").unwrap();
         let valid = format!(
-            r#"{{"type":"open","body":{{"session":"session_1","parent":"pane_1","name":"App","cwd":"{}","command":{{"type":"page","argv":["/bin/sh","--require","{}","{}","run","{}","--ko-page-only"]}},"env":[{{"name":"NODE_OPTIONS","value":""}},{{"name":"NODE_PATH","value":""}}]}}}}"#,
+            r#"{{"type":"open","body":{{"session":"session_1","parent":"pane_1","name":"App","cwd":"{}","command":{{"type":"page","argv":["/bin/sh","--require","{}","{}","run","{}","--ko-page-only","--ko-watch"]}},"env":[{{"name":"NODE_OPTIONS","value":""}},{{"name":"NODE_PATH","value":""}}]}}}}"#,
             root.display(),
             root.join("start.cjs").display(),
             root.join("cli.ts").display(),
@@ -1750,6 +1998,7 @@ case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_
                 services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
+                opened: Vec::new(),
                 resume: false,
             };
             assert_eq!(

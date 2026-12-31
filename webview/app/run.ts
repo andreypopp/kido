@@ -38,7 +38,6 @@ export async function run(o: RunInput | PageOnlyInput, args: string[], watch?: {
   prepared?: string; report(error: unknown): string;
 }) {
   if (watch) {
-    if (o.pageOnly) throw new Error("Page-only runs cannot use watch");
     const { watchRun } = await import("./dev.ts");
     return watchRun(o, args, watch.prepared, watch.report);
   }

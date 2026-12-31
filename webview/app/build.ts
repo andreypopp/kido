@@ -10,6 +10,7 @@ import type * as Ast from "typescript/unstable/ast";
 import type * as Sync from "typescript/unstable/sync";
 import { documentHash, inlineDocument } from "../document.ts";
 import { controlD } from "./control-d.ts";
+import { pageTitle } from "./page-title.ts";
 import type { Diagnostic } from "./dev-diagnostics.ts";
 import { cacheDirectory, checkDir, missing, type BuildFlags } from "./slot.ts";
 import { pageToolsMarker } from "./tools/page-entry.ts";
@@ -266,14 +267,15 @@ function appConfig(root: string, api: Sync.API, track?: Set<string>) {
     ...moduleOptions, paths }, declarations: parsed?.fileNames.filter(isDeclaration) ?? [] };
 }
 
-export const buildSources = [import.meta.filename, join(runtime, "control-d.ts"), join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
+export const buildSources = [import.meta.filename, join(runtime, "control-d.ts"), join(runtime, "page-title.ts"), join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
   fileURLToPath(new URL("../document.ts", import.meta.url)), join(runtime, "tools/page-entry.ts")];
 
 export type AppInput = Extract<BuildFlags, { pageOnly?: false }> & { root: string; entry: string; html?: string };
 export type PageOnlyInput = Extract<BuildFlags, { pageOnly: true }> & { root: string; entry: string; html?: never };
 type SourceOptions = { runtime: "source"; dir: string; inputs: Set<string> };
-export type AppOptions = (AppInput & ({ runtime: "bundled" } | { runtime: "external"; dir: string } | SourceOptions)) | (PageOnlyInput & SourceOptions);
-type AppGraph = { pageTools: boolean; modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
+type ExternalOptions = { runtime: "external"; dir: string };
+export type AppOptions = (AppInput & ({ runtime: "bundled" } | ExternalOptions | SourceOptions)) | (PageOnlyInput & (ExternalOptions | SourceOptions));
+type AppGraph = { appSources: string[]; pageTools: boolean; modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
 type AppBuild = AppGraph & { script: string; style: string; code: string; serverMap: string; dir: string };
 
 async function updateFile(path: string, text: string) {
@@ -283,8 +285,8 @@ async function updateFile(path: string, text: string) {
 }
 
 export async function buildApp(o: AppOptions): Promise<AppBuild> {
-  if (o.pageOnly && (o.runtime !== "source" || o.plugins || o.shared || o.external)) {
-    throw new Error("Page-only builds require a source run without plugins, shared mode, or externals");
+  if (o.pageOnly && (o.plugins || o.shared || o.external)) {
+    throw new Error("Page-only builds take no plugins, shared mode, or externals");
   }
   const [{ build: bundle }, typescript, ast] = await Promise.all([import("esbuild"), import("typescript/unstable/sync"), import("typescript/unstable/ast")]);
   const { root } = o;
@@ -358,7 +360,21 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     }
     const serverInputs: AppGraph["serverInputs"] = inputs(node).map(path => ({ path, kind: sources.has(path) ? "app" : "runtime" }));
     if (serverInputs.some(({ path }) => path === entry)) throw new Error(`Server graph imports the browser entry: ${entry}`);
-    return { pageTools, modules, browserInputs: inputs(browser), serverInputs, config, text: [...text].sort(), dir, script: browser.outputFiles.find(file => file.path.endsWith(".js"))!.text,
+    // A type-only import is in no bundle, so a watch takes the app's sources from the project.
+    const appSources: string[] = [];
+    if (o.runtime === "external") {
+      // Names need no standard library, and its parse costs most of a rebuild.
+      const listing = join(dir, `sources-${randomUUID()}.json`);
+      await writeFile(listing, quote({ extends: base, compilerOptions: { ...compilerOptions, noLib: true, types: [], paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/data": [pageToolsTypes] } },
+        files: [entry, ...declarations], include: [], exclude: [] }));
+      const snapshot = api.updateSnapshot({ openProjects: [listing] });
+      try {
+        const inside = (dir: string, path: string) => !relative(dir, path).startsWith(`..${sep}`);
+        appSources.push(...snapshot.getProject(listing)!.program.getSourceFileNames()
+          .filter(path => !path.includes("/node_modules/") && (inside(root, path) || !inside(dirname(runtime), path))));
+      } finally { snapshot.dispose(); await rm(listing, { force: true }); }
+    }
+    return { appSources, pageTools, modules, browserInputs: inputs(browser), serverInputs, config, text: [...text].sort(), dir, script: browser.outputFiles.find(file => file.path.endsWith(".js"))!.text,
       style: browser.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? "",
       code: node.outputFiles.find(file => file.path.endsWith(".js"))!.text,
       serverMap: node.outputFiles.find(file => file.path.endsWith(".js.map"))!.text };
@@ -373,9 +389,12 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
 
 export const schemaPath = (root: string) => join(root, "openapi.json");
 
-// The key has its own script, so it works also when the script of the app fails.
+// The key and the title have their own script, so they work also when the script of the app fails.
+// The dashboard has the scope `build`, and its host gives it its title.
 export function appDocument(source: string, style: string, script: string, build: string, stopScope?: "build"): string {
-  return inlineDocument(source.replace("<!-- script -->", key => `<script>(${controlD.toString()})(${quote(build)}${stopScope ? `,${quote(stopScope)}` : ""});</script>${key}`),
+  const own = stopScope ? `(${controlD.toString()})(${quote(build)},${quote(stopScope)});`
+    : `(${controlD.toString()})(${quote(build)});(${pageTitle.toString()})(${quote(build)});`;
+  return inlineDocument(source.replace("<!-- script -->", key => `<script>${own}</script>${key}`),
     style, `const __APP_BUILD__ = ${quote(build)};\n${script}`);
 }
 
@@ -383,7 +402,7 @@ export async function assemble(o: AppOptions, { script, style, code, serverMap, 
   const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultHtml;
   const path = schemaPath(o.root);
   const schema = await readFile(path, "utf8").catch(missing);
-  const parts = [script, style, code, source, controlD.toString()];
+  const parts = [script, style, code, source, controlD.toString(), pageTitle.toString()];
   let declaration = "";
   if (schema !== undefined) {
     const version: unknown = JSON.parse(schema)?.info?.version;

@@ -39,6 +39,7 @@ const presets = {
   movedFocus: { services: { kind: 'live', rows: [...Array.from({ length: 30 }, (_, i) => ({ ...live.rows[1], key: `client-${i}`, name: `client-${i}` })), ...live.rows] } },
   appsAdded: { apps: [{ id: 'agenda', kind: 'directory', name: 'Agenda', description: '' }, ...initial.apps] },
   appsUnread: { issues: [{ id: '.koapp/apps', message: 'Cannot list the apps directory.' }] },
+  kept: { place: { open: 'todo', kept: { id: 'calendar', reason: 'Todo asks before it closes. Close it, then open Calendar again.' } } },
   issues: { issues: [{ id: 'broken.ts', message: 'Cannot read entry: <example>' }] },
   emptyServices: { services: { kind: 'live', rows: [] } },
   stacked: { services: { kind: 'live', rows: [live.rows[0], { kind: 'failed', path: '/Users/user/Workspace/agenda/.koapp/services/todo.ts', error: 'start(): no such column: dueTO', stack: 'Error: start(): no such column: dueTO\n    at Object.start (.koapp/services/todo.ts:42:19)\n    at runDefinition (/usr/local/share/ko/webview/app/tools/service.ts:131:35)' }, { kind: 'starting', path: '/Users/user/Workspace/agenda/.koapp/services/mail.ts', step: 'Define table "Message" and its indexes' }] } },
@@ -71,12 +72,12 @@ const logs = {
   full: Array.from({ length: 200 }, (_, i) => ({ time: at(1), level: 'info' as const, file: 'todo.ts', text: `line ${i}` })),
   moved: Array.from({ length: 200 }, (_, i) => ({ time: at(1), level: 'info' as const, file: 'todo.ts', text: `line ${i + 5}` })),
 } satisfies Record<string, LogEntry[]>;
-const opened: string[] = [];
+const opened: [string, string][] = [];
 let rejectLaunch: ((error: Error) => void) | undefined;
 const dashboard = mount(document.querySelector<HTMLElement>('#root')!, {
   async logs() { return log; },
-  async launch(id) {
-    opened.push(id);
+  async launch(id, place) {
+    opened.push([id, place]);
     if (id === 'todo.ts') await new Promise<void>((_, reject) => { rejectLaunch = reject; });
   },
 });

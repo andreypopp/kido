@@ -341,3 +341,65 @@ test("koapp run --ko-watch serves a first-build error until the app builds", asy
   assert.equal((await get(`${await broken.address()}@rpc/@stop`, { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": "any" } })).status, 204);
   assert.equal(await broken.closed, 0);
 });
+
+test("a page-only watch keeps its checks over a restart and reloads for a type-only input", async t => {
+  const dir = await mkdtemp("/tmp/koapp-single-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "page.ts"), types = join(dir, "types.ts"), marker = join(dir, "node-ran");
+  const source = (text: string, more = "") =>
+    `${more}import type { Note } from "./types.ts"; const note: Note = ${JSON.stringify(text)}; document.title = note;`;
+  await Promise.all([
+    writeFile(join(dir, "package.json"), "{}"),
+    writeFile(types, "export type Note = string;"),
+    writeFile(entry, "export const = ;"),
+    writeFile(join(dir, "page.html"), "COMPANION without markers"),
+    writeFile(join(dir, "rpc.ts"), `"use server"; import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran"); export async function read() { return 1; }`),
+  ]);
+  await using child = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-page-only", "--ko-watch"],
+    { cwd: dir, env: { XDG_CACHE_HOME: dir } });
+  const get = (url: string) => fetch(url, { signal: AbortSignal.timeout(5000) });
+  const firstUrl = await child.address();
+  const reopened = child.address();
+  await writeFile(entry, source("first"));
+  const url = await reopened;
+  const document = async () => (await get(url)).text();
+  const html = await document();
+  assert.notEqual(url, firstUrl);
+  assert.match(html, /"first"/);
+  assert.doesNotMatch(html, /COMPANION/);
+  const events = async (id: string) => {
+    // The stream stays open over several builds, so each frame has its own deadline and not the fetch.
+    const head = new AbortController();
+    const waiting = setTimeout(() => head.abort(), 5000);
+    const raw = sse(await fetch(`${url}@rpc/@dev?b=${id}`, { signal: head.signal }));
+    clearTimeout(waiting);
+    const stream = { ...raw, async frame() {
+      const timer = setTimeout(() => { void raw.close(); }, 10_000);
+      try { return await raw.frame(); }
+      finally { clearTimeout(timer); }
+    } };
+    await diagnostics(stream);
+    return stream;
+  };
+
+  let stream = await events(buildId(html));
+  await writeFile(entry, source("first", 'import "./rpc.ts"; '));
+  let refused = await diagnostics(stream);
+  while (refused?.source !== "build") refused = await diagnostics(stream);
+  assert.match(refused!.items[0]!.message, /Page-only runs cannot import server modules/);
+  assert.equal(await document(), html);
+  await writeFile(entry, source("second"));
+  let frame = await stream.frame();
+  while (frame !== "event: reload\ndata:") frame = await stream.frame();
+  await stream.close();
+  const second = await document();
+  assert.match(second, /"second"/);
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
+
+  stream = await events(buildId(second));
+  await writeFile(types, "export type Note = string; // edited");
+  frame = await stream.frame();
+  while (frame !== "event: reload\ndata:") frame = await stream.frame();
+  await stream.close();
+  assert.equal(buildId(await document()), buildId(second));
+});

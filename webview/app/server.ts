@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { webview, type Remote, type Webview } from "../index.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
 import { findOnPath } from "./path.ts";
+import { entryName } from "./title.ts";
 export { id, newId } from "./row-id.ts";
 import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
 import { lateType, RpcError, voicePaths, type Upload } from "./types.ts";
@@ -108,7 +109,7 @@ function parameters(list: unknown, url: URL, values: number, signal: AbortSignal
   return list;
 }
 
-export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void; voices: Set<ServerResponse>; stopScope?: "build" };
+export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void; voices: Set<ServerResponse>; stopScope?: "build"; titled?(title: string): void };
 
 export interface PageToolsRoute {
   readonly path: string;
@@ -175,6 +176,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
     else response.once("close", () => tree.end()).writeHead(204).end();
     return;
   }
+  if (tree?.titled && url.pathname === "/@rpc/@title") return runTitle(request, response, build, tree.titled);
   if (tree && !await tree.admission.wait(response)) {
     if (!response.destroyed) response.writeHead(503).end();
     return;
@@ -208,13 +210,28 @@ function requestSignal(response: ServerResponse, tree?: RpcTree): AbortSignal {
   return abort.signal;
 }
 
-async function readBody(request: IncomingMessage, response: ServerResponse): Promise<string | undefined> {
+// A page from an older build does not reload for its title.
+async function runTitle(request: IncomingMessage, response: ServerResponse, build: string, titled: (title: string) => void) {
+  const refuse = (status: number) => { response.writeHead(status).end(); };
+  if (request.method !== "POST") return refuse(405);
+  if (request.headers["content-type"] !== "application/json") return refuse(415);
+  const id = request.headers["x-app-build"];
+  if (id !== build) return refuse(id ? 409 : 400);
+  const body = await readBody(request, response, 4096);
+  if (body === undefined) return;
+  const title = args(body);
+  if (typeof title !== "string") return refuse(400);
+  titled(title);
+  refuse(204);
+}
+
+async function readBody(request: IncomingMessage, response: ServerResponse, limit = MAX_BODY): Promise<string | undefined> {
   let body = "";
   let bytes = 0;
   request.setEncoding("utf8");
   for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<string>) {
     bytes += Buffer.byteLength(chunk);
-    if (bytes > MAX_BODY) { response.writeHead(413).end(); return; }
+    if (bytes > limit) { response.writeHead(413).end(); return; }
     body += chunk;
   }
   return body;
@@ -577,7 +594,7 @@ async function writeStream(response: ServerResponse, signal: AbortSignal, open: 
 
 type Build = { build: string; server: string };
 export type RestartMode = "fresh" | "prepared";
-type Watching = { command(mode: RestartMode): string[]; stop(): Promise<void>; remove(): void };
+type Watching = { entry: string; command(mode: RestartMode): string[]; stop(): Promise<void>; remove(): void };
 type Install = { type: "bundle"; server: string; name: string } | { type: "source"; server: string }
   | { type: "watch"; server: string; watching: Watching } | { type: "placeholder"; build: string; watching: Watching };
 let app: { modules: Record<string, Module>; install: Install; document: URL; tools?: PageToolsFactory } | undefined;
@@ -593,6 +610,16 @@ export function register(modules: Record<string, Module>, install: Install, docu
 }
 
 export const appName = () => app?.install.type === "bundle" ? app.install.name : undefined;
+export const watched = () => app?.install.type === "watch";
+export function appTitle(): string {
+  if (!app) throw new Error("App is not registered");
+  const { install, document } = app;
+  switch (install.type) {
+    case "bundle": return install.name;
+    case "source": return entryName(readCurrentSync(treeSlot(fileURLToPath(new URL("./", document)))).page);
+    case "watch": case "placeholder": return entryName(install.watching.entry);
+  }
+}
 export function toolEnvironment({ KO_SOCKET, KO_PANE, KO_PANE_TOKEN, HOME, XDG_STATE_HOME, PATH }: NodeJS.ProcessEnv) {
   return app?.tools ? { KO_SOCKET, KO_PANE, KO_PANE_TOKEN, HOME, XDG_STATE_HOME, PATH } : undefined;
 }

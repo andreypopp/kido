@@ -3,15 +3,17 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Socket } from "node:net";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { webview, type Webview } from "../index.ts";
 import type { components } from "../ko-api.d.ts";
 import { appView, wireId } from "./dashboard-launch.ts";
+import { appLauncher, NotStarted, type PaneFacts } from "./dashboard-place.ts";
 import type { Approved } from "./dashboard-trust.ts";
-import type { AppList, DashboardSnapshot, LogEntry, LogTarget } from "./dashboard-types.ts";
+import type { AppList, DashboardSnapshot, LaunchPlace, LogEntry, LogTarget, Opened, PlaceState } from "./dashboard-types.ts";
 import { readLog } from "./dashboard-services/log.ts";
 import { renderDashboard } from "./dashboard/document.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
+import { viewTitle } from "./title.ts";
 import { isServiceRow } from "./tools/wire.ts";
 import { errorBytes, stackBytes, stackLines } from "./dashboard-services/errors.ts";
 
@@ -20,7 +22,10 @@ type Placement = components["schemas"]["Placement"];
 type Init = { type: "init"; project: Approved; owner: string; session: string; services: true };
 type Services = DashboardSnapshot["services"];
 type Pending = { kind: "open"; reply: ReturnType<typeof Promise.withResolvers<Placement>> }
-  | { kind: "services"; reply: ReturnType<typeof Promise.withResolvers<Services>> };
+  | { kind: "services"; reply: ReturnType<typeof Promise.withResolvers<Services>> }
+  | { kind: "panes"; reply: ReturnType<typeof Promise.withResolvers<PaneFacts[]>> }
+  | { kind: "place" | "close"; reply: ReturnType<typeof Promise.withResolvers<boolean>> };
+type Canceled = Pick<AbortSignal, "throwIfAborted">;
 const limit = 65536;
 const servicesLimit = 4194304;
 
@@ -95,6 +100,12 @@ function serviceSnapshot(value: Record<string, unknown>): Services | undefined {
   return { kind: "live", rows };
 }
 
+function paneFacts(value: unknown): value is PaneFacts {
+  return record(value) && fields(value, "pane", "state", "beside", "serving", "closeable", "children")
+    && wireId(value.pane, "pane_") && (value.state === "starting" || value.state === "live")
+    && [value.beside, value.serving, value.closeable, value.children].every(flag => typeof flag === "boolean");
+}
+
 export function supervisor(socket: Socket, owner: string, deadlines: { init: number; partial: number; open: number; services?: number } = { init: 3000, partial: 3000, open: 12000 }) {
   const life = new AbortController();
   const { promise: ready, resolve, reject } = Promise.withResolvers<Init>();
@@ -152,35 +163,52 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
           pending.reply.resolve({ session: grant.session, window: placement.window, pane: placement.pane });
         } else if (value.type === "error" && fields(value, "type")) pending.reply.reject(refused);
         else { fail(); return; }
+      } else if (pending?.kind === "panes" && record(value) && value.type === "panes" && fields(value, "type", "panes")
+        && Array.isArray(value.panes) && value.panes.every(paneFacts)) {
+        pending.reply.resolve(value.panes);
+      } else if ((pending?.kind === "place" || pending?.kind === "close") && record(value)
+        && (value.type === "done" || value.type === "error") && fields(value, "type")) {
+        pending.reply.resolve(value.type === "done");
       } else { fail(); return; }
       clearTimeout(timeout);
       pending = undefined;
     } catch { fail(); }
   });
-  return {
-    ready, signal: life.signal, stop: fail,
-    async open(body: NewWindow, signal?: AbortSignal): Promise<Placement> {
+  // One exchange at a time on the socket, in the order of the calls.
+  let turn: Promise<unknown> = Promise.resolve();
+  function exchange(kind: Pending["kind"], request: object, deadline: number, signal?: Canceled) {
+    const done = turn.then(async () => {
       life.signal.throwIfAborted();
-      if (!grant || pending) throw refused;
-      const bytes = Buffer.from(JSON.stringify({ type: "open", body }) + "\n");
+      if (!grant) throw unavailable;
+      const bytes = Buffer.from(JSON.stringify(request) + "\n");
       if (bytes.length > limit) throw refused;
       signal?.throwIfAborted();
-      const reply = Promise.withResolvers<Placement>();
-      pending = { kind: "open", reply };
-      timeout = setTimeout(fail, deadlines.open);
+      const reply = Promise.withResolvers<never>();
+      if (kind === "services" && line.length !== servicesLimit) line = Buffer.alloc(servicesLimit);
+      pending = { kind, reply } as unknown as Pending;
+      timeout = setTimeout(fail, deadline);
       socket.write(bytes, error => { if (error) fail(); });
       return reply.promise;
+    });
+    turn = done.catch(() => {});
+    return done;
+  }
+  return {
+    ready, signal: life.signal, stop: fail,
+    open(body: NewWindow, signal?: Canceled) {
+      return exchange("open", { type: "open", body }, deadlines.open, signal) as Promise<Placement>;
     },
-    async services(signal?: AbortSignal): Promise<Services> {
-      life.signal.throwIfAborted();
-      signal?.throwIfAborted();
-      if (!grant || pending) throw unavailable;
-      const reply = Promise.withResolvers<Services>();
-      if (line.length !== servicesLimit) line = Buffer.alloc(servicesLimit);
-      pending = { kind: "services", reply };
-      timeout = setTimeout(fail, deadlines.services ?? 5000);
-      socket.write('{"type":"services"}\n', error => { if (error) fail(); });
-      return reply.promise;
+    services(signal?: Canceled) {
+      return exchange("services", { type: "services" }, deadlines.services ?? 5000, signal) as Promise<Services>;
+    },
+    panes(signal?: Canceled) {
+      return exchange("panes", { type: "panes" }, deadlines.open, signal) as Promise<PaneFacts[]>;
+    },
+    place(pane: string, over: string | undefined, signal?: Canceled) {
+      return exchange("place", { type: "place", pane, over }, deadlines.open, signal) as Promise<boolean>;
+    },
+    close(pane: string, signal?: Canceled) {
+      return exchange("close", { type: "close", pane }, deadlines.open, signal) as Promise<boolean>;
     },
   };
 }
@@ -191,9 +219,10 @@ function logTarget(value: unknown): value is LogTarget {
 }
 
 export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: DashboardSnapshot, inventory: Awaited<ReturnType<typeof appView>>,
+  launcher: ReturnType<typeof appLauncher>,
   entries: (target: LogTarget) => Promise<LogEntry[]> = async () => []) {
   let logRead: Promise<unknown> = Promise.resolve();
-  let opening: Promise<void> | undefined;
+  let opening: Promise<Opened> | undefined;
   let reading: { reply: Promise<Services>; subscribe(signal: AbortSignal): void } | undefined;
   let listing: Promise<AppList> | undefined;
   // A page which loads again starts with the last good list.
@@ -211,22 +240,15 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
     services: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<Services> {
       signal.throwIfAborted();
       if (!reading) {
-        let subscribers: Map<AbortSignal, () => void> | undefined = new Map();
-        const reply = Promise.resolve(opening).catch(() => {}).then(() => {
-          const active = subscribers;
-          subscribers = undefined;
-          if (active?.size) {
-            for (const [signal, cancel] of active) signal.removeEventListener("abort", cancel);
-            return edge.services();
-          }
-          throw new Error("Service read canceled.");
-        }).catch((): Services => ({ kind: "disconnected", reason: "The service feed ended." }))
+        // A read which waits for its turn goes only if a caller still wants it.
+        const wanted = new Set<AbortSignal>();
+        const reply = edge.services({ throwIfAborted() {
+          if (!wanted.size) throw new Error("Service read canceled.");
+        } }).catch((): Services => ({ kind: "disconnected", reason: "The service feed ended." }))
           .finally(() => { reading = undefined; });
         reading = { reply, subscribe(signal) {
-          if (!subscribers || subscribers.has(signal)) return;
-          const cancel = () => { subscribers?.delete(signal); };
-          subscribers.set(signal, cancel);
-          signal.addEventListener("abort", cancel, { once: true });
+          wanted.add(signal);
+          signal.addEventListener("abort", () => { wanted.delete(signal); }, { once: true });
         } };
       }
       reading.subscribe(signal);
@@ -243,14 +265,17 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
       logRead = reply.catch(() => {});
       return reply.catch(() => { throw new Error("Cannot read the log."); });
     } },
-    open: { values: 1, uploads: false, async run(id: string, signal: AbortSignal) {
+    open: { values: 2, uploads: false, async run(id: string, place: LaunchPlace, signal: AbortSignal): Promise<Opened> {
+      if (place !== "beside" && place !== "tab") throw new Error("Cannot open this app.");
       if (opening) throw new Error("An app is already opening.");
-      return opening = Promise.resolve(reading?.reply).then(async () => {
-        signal.throwIfAborted();
-        edge.signal.throwIfAborted();
-        await inventory.open(id, signal);
-      }).catch(() => { throw new Error("Cannot open this app."); })
+      signal.throwIfAborted();
+      // A launch which started belongs to the host: a page which loads again must not cut it in half.
+      return opening = launcher.open(id, place, edge.signal)
+        .catch((error: unknown) => { throw new Error(error instanceof NotStarted ? error.message : "Cannot open this app."); })
         .finally(() => { opening = undefined; });
+    } },
+    place: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<PlaceState> {
+      return launcher.state(AbortSignal.any([signal, edge.signal])).catch(() => { throw new Error("Cannot read the app panes."); });
     } },
   } as const;
 }
@@ -265,6 +290,9 @@ async function host() {
   for (const signal of signals) process.on(signal, edge.stop);
   let view: Webview | null = null;
   let showing: Promise<void> | undefined;
+  let title: ReturnType<typeof viewTitle>;
+  // The terminal can be gone when the shell's title goes back.
+  process.stdout.on("error", () => {});
   try {
     const { project, owner, session } = await edge.ready;
     edge.signal.throwIfAborted();
@@ -281,7 +309,8 @@ async function host() {
     edge.signal.throwIfAborted();
     const admission = rpcAdmission();
     edge.signal.addEventListener("abort", admission.stop, { once: true });
-    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: dashboardCalls(edge, snapshot, inventory, target => readLog(project, target)) } },
+    const launcher = appLauncher(edge, inventory);
+    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: dashboardCalls(edge, snapshot, inventory, launcher, target => readLog(project, target)) } },
       build, undefined, { admission, bindCall() {}, restarting: () => false, end: edge.stop, voices: new Set(), stopScope: "build" });
     const server = createServer((request, response) => {
       response.setHeader("Cache-Control", "no-store");
@@ -290,10 +319,13 @@ async function host() {
       else if (request.url === "/" && request.method === "GET") response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(document);
       else response.writeHead(404).end();
     });
-    view = await webview(server, { target: "pane", ko, timeoutMs: 1000, env: { HOME, PATH: dirname(ko), KO_SOCKET, KO_PANE, KO_PANE_TOKEN } });
+    const env = { HOME, PATH: dirname(ko), KO_SOCKET, KO_PANE, KO_PANE_TOKEN };
+    view = await webview(server, { target: "pane", ko, timeoutMs: 1000, env });
     if (edge.signal.aborted) return;
     if (view?.surface?.type !== "terminal") throw new Error();
     admission.ready();
+    title = viewTitle({ view, name: `${basename(project.root)}: dashboard`, env, write: text => { process.stdout.write(text); } });
+    title?.arm();
     const show = () => {
       if (view?.supported && !showing && !edge.signal.aborted) {
         showing = view.show("/").catch(() => { process.exitCode = 1; edge.stop(); });
@@ -306,7 +338,7 @@ async function host() {
     if (!edge.signal.aborted) throw error;
   } finally {
     edge.stop();
-    try { await showing; await view?.close(); }
+    try { await showing; await view?.close(); await title?.end(); }
     finally {
       socket.destroy();
       for (const signal of signals) process.off(signal, edge.stop);

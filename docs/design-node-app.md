@@ -401,6 +401,39 @@ Its teardown releases everything of its tree, because the host
 continues. Code of a dependency that reads `process.env` or
 `process.cwd()` gets the host's values.
 
+### The title of the pane
+
+The runtime gives the pane the page's `document.title`. Until the page
+has one, or when it is empty, the title is the app's name: `name` in
+the `app.json` beside a `page.ts`, else the directory of the
+`page.ts`, else the file name. An installed app uses its installed
+name. The tab shows the title of its focused pane, so it follows too.
+
+A small script in each document (`webview/app/page-title.ts`) reports
+the title, also in a page that does not import `ko:app`.
+`webview/app/title.ts` writes it. The title is
+untrusted text. The runtime replaces control and format characters and
+cuts it to the limit of a status title before it writes it, because
+the text can go into an escape sequence. It sends only the latest
+title and has at most one write in work.
+
+A page pane gets the title in its root status record. A terminal pane
+gets OSC 0, because a record that the route writes there outlives the
+program (design-program-status.md, "The record set"). The runtime
+reads the shell's title before its first write and writes it back when
+the app ends, also after an uncaught error. A process that is killed
+cannot do this; the next title
+of the shell then replaces it. A restart in place gives the shell's
+title to the next process, which would else read its own.
+
+An app that sets its own title says so with `title: false` in its
+`onInit` specification, as koa and kodiff do. The runtime also stops
+after the app's first `view.status(…)`, whose record would lose its
+fields to the next title.
+
+The dashboard uses the same module for a fixed title, the name of the
+project directory and "dashboard".
+
 ## The build
 
 `koapp build` bundles, checks and installs; `koapp check` bundles
@@ -1275,12 +1308,16 @@ directory app, an optional `page.html` must also be a regular file,
 not a symbolic link. A file app has no companion file.
 
 The adapter requests a new window (tab) with one page pane in the
-original session. The working directory is the approved project root.
+original session. The pane can then take a place beside the dashboard
+("The place of an app"). The working directory is the approved project root.
 The adapter runs the installed runner directly with the dashboard's
 Node executable and the absolute entry path. It uses no shell or
 executable search and clears the Node options and module search path.
 A file app requires a runner that enforces `--ko-page-only`. It must
-not fall back to an ordinary directory app launch. The request does
+not fall back to an ordinary directory app launch. Each app runs with
+`--ko-watch`, so an edit of its files shows without a command, as an
+edit of a service does. The app is its own watcher and goes on when the
+dashboard stops. The request does
 not replace the dashboard or change any client's selection.
 
 The host must discard the old view's handler when it replaces or
@@ -1304,6 +1341,51 @@ It closes when its parent dies or is removed. The server does not save
 child panes, so session restore cannot replay this launch. The child
 gets its own pane credentials. It does not inherit the dashboard's
 permission to use a running service.
+
+### The place of an app
+
+A launch opens the app in the dashboard's own window, in a pane to the
+right of the dashboard. There is one such place. The next app takes it
+at the same position and size, and a launch of the app that is in it
+only moves the focus there. Command-click and Command-Return open the
+app in a new tab and leave the place alone.
+
+`webview/app/dashboard-place.ts` keeps the place in the host process,
+so a page that loads again still has it. The place is current only
+while its pane is tiled in the dashboard's window. If the user closed
+the pane, or moved it to another window or a float, the next launch
+opens a new pane on the right. It splits only the dashboard's own
+pane. A new run of the dashboard starts with no place: a child of the
+same terminal can be an app that the user put there, so its command
+and parent do not show that it is safe to replace.
+
+Every app starts in its own tab, and one layout edit then puts it in
+its place. Creation thus keeps its rules, and the edit moves only
+panes that exist. The first app moves at once. A replacement stays in
+its tab until it serves its page. Then the two panes change places and
+the old app, now in the tab, is closed. An app that fails to start
+ends in its tab, and the old one has not moved. An app that does not
+serve within 60 seconds stays in its tab, and the page says so. An app
+whose first build fails does serve: its page shows the error ("Watch").
+It takes the place, and the next good edit starts it there.
+
+The dashboard does not end an app that can ask its user something. A
+root record with `closeable` means that the program takes its own
+close (protocol.md, section 7, "Messages"). Only the user can send
+that message, so the dashboard keeps such an app, gives it the focus
+and shows the reason. It does the same for an app that has child
+panes, such as an editor. It checks this before the launch and again
+before the exchange of places. The supervisor checks a last time
+before it sends the close. An app that becomes closeable after that
+check can still be lost: ko has no conditional close.
+
+A launch belongs to the host, not to the page that asked for it. If the
+page loads again during a launch, the launch goes on, and the new page
+shows its result.
+
+The page moves the focus with `window.ko.focus`, which Kido.app
+obeys only while the page itself has the focus. A user who went
+elsewhere during a slow start stays there.
 
 ## Run and the cache
 
@@ -1435,25 +1517,25 @@ The supervisor starts `webview/app/dashboard-host.ts` as described in
 "Dashboard storage". It sends the approved project and the bound
 pane and session IDs on a private socket. The host uses the packaged
 app modules, not modules from the project. The browser bundle includes
-the dashboard view, not the test fixture. It shows one scan for this
-host. To list new apps, stop the dashboard and start it again. The
-view host has no database connection and does not load a service.
+the dashboard view, not the test fixture. The page reads the app list
+again two seconds after each read, so new apps show without a restart.
+The view host has no database connection and does not load a service.
 
 The page can read the app inventory, read the current service list or
 ask to open one listed ID. It cannot supply an executable, a path, a
 session or pane credentials.
 The host uses a new build ID for each run. A page from an earlier run
 cannot issue a launch against a new inventory. The host accepts one
-launch at a time. It does not queue a second launch or retry a launch
-after a lost reply. The supervisor owns the observer and sends the
+launch at a time. It does not queue a second launch or retry the
+creation of a pane after a lost reply. The supervisor owns the observer and sends the
 request to ko.
 
 The page starts with Connecting and requests a complete service list.
 It waits one second after one request ends before it makes the next.
-The host shares a read in progress between callers. If a launch is in progress, one shared read
-can wait for it. If a read is in progress, one launch can wait for it.
-The host checks the launch only when it can send it. Neither operation
-can pass one that is already waiting.
+The host shares a read in progress between callers. The requests to
+the supervisor go out one at a time, in the order in which they came.
+A launch is several requests, so a read can go between two of them and
+does not wait for a slow app.
 
 The host checks the connection rows with the same codec as the tools
 client. It keeps the order of the connections and
@@ -1481,7 +1563,9 @@ return to the shell.
 
 `webview/app/dashboard/view.tsx` shows the apps and services of one
 project. The page starts on Apps. Each tile asks the host to open an
-app by ID in a new tab of the same session. The dashboard stays open.
+app by ID beside the dashboard, or in a new tab with Command ("The
+place of an app"). The dashboard stays open, and usually has half of
+its window after a launch.
 The host must bind the launch action to the inventory of that view
 for the life of the mount. A directory can have a name that ends in
 `.ts`. A new directory must not take the place of a single file at
@@ -1599,7 +1683,13 @@ The supervisor sends `init` with the approved `project`, `owner`,
 `session` and `services: true`. The host rejects a missing or disabled
 feed. It can then send `open` with the `NewWindow` body. It must
 wait for `opened` with a placement or `error` before it sends another
-request. There is no general API proxy. The supervisor checks the
+request. Three more requests serve the place of an app, only for panes
+that `open` created in this run. `panes` returns their state from the
+lease, with no command. `place` docks a pane at the right of the
+owner, or exchanges it with the pane in the place. It runs `ko layout
+edit`, which applies the edit again when the layout has changed.
+`close` stops a pane that is not closeable and has no children.
+There is no general API proxy. The supervisor checks the
 launch and the lease before it sends the request ("Open a dashboard
 app"). A broken exchange ends the connection. An idle view has no
 time limit. A request has ten seconds from its first byte, even
@@ -3430,6 +3520,14 @@ diagnostics at once.
 - The type check runs after each rebuild and prints its errors; it
   never delays a reload, and only the check of the newest edit
   prints. A build error prints and keeps the running page.
+- A file that the app imports only as a type is not in the bundle. The
+  watch takes it from the TypeScript project. Its edit reloads the page,
+  for example after a change of a service, and does not restart the
+  server.
+- `--ko-page-only` holds for each rebuild and each restart. A server
+  module is then a build error, and a companion HTML file is not read.
+- The watch stops esbuild's service after each build, because an idle
+  one keeps about 25 MiB for each app. The next build starts it again.
 - A first build that fails does not end the watch: it serves a document
   with only the overlay, watches the inputs that the failed build
   named, and starts the app in place with the first good build.

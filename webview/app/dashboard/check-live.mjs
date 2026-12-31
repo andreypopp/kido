@@ -15,9 +15,12 @@ try {
   page.setDefaultTimeout(4500);
   const verify = expect.configure({ timeout: 4500 });
   const requests = [], reads = [], launches = [], errors = [];
+  let place = {};
   let starts = 0;
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
+    window.focused = [];
+    window.ko = { focus: pane => { window.focused.push(pane); } };
     const until = String(Date.now() + 10000);
     sessionStorage.setItem('ko.control-d', until);
     sessionStorage.setItem('ko.control-d.previous-dashboard', until);
@@ -44,6 +47,7 @@ try {
     } });
     if (path === '/@rpc/dashboard/services') { reads.push(route); return; }
     if (path === '/@rpc/dashboard/open') { launches.push(route); return; }
+    if (path === '/@rpc/dashboard/place') return route.fulfill({ json: place });
     if (path === '/@rpc/@stop-build') return route.fulfill({ status: 204 });
     return route.fulfill({ status: 404 });
   });
@@ -64,7 +68,7 @@ try {
   const shot = name => page.screenshot({ path: `${output}/${name}.png`, fullPage: true });
   const filter = page.getByRole('textbox', { name: 'Filter apps' });
   const serviceFilter = page.getByRole('textbox', { name: 'Filter services and tools' });
-  const file = page.getByTitle('Open .koapp/apps/todo.ts in a new tab');
+  const file = page.getByTitle('Open .koapp/apps/todo.ts beside the dashboard. ⌘-click opens a new tab.');
   const services = page.getByRole('button', { name: 'Services', exact: true });
   const back = page.getByRole('button', { name: 'Back to Apps' });
   const status = page.getByRole('status');
@@ -83,7 +87,7 @@ try {
   await filter.press('ArrowDown');
   await verify(file).toBeFocused();
   await file.press('Space');
-  const launched = await request(launches, 0, '/@rpc/dashboard/open', '["todo.ts"]');
+  const launched = await request(launches, 0, '/@rpc/dashboard/open', '["todo.ts","beside"]');
   await verify(file).toHaveAttribute('aria-disabled', 'true');
   await filter.focus();
   await filter.press('ArrowLeft');
@@ -163,6 +167,19 @@ try {
   await verify(page.getByText('This dashboard no longer has a service feed.')).toBeVisible();
   await verify(page.locator('.totals, .service, .inspector')).toHaveCount(0);
   assert.equal(starts, 1);
+  await back.press('Enter');
+  place = { open: 'todo.ts', kept: { id: 'notes', reason: 'Todo asks before it closes. Close it, then open Notes again.' } };
+  await filter.fill('notes');
+  await filter.press('Meta+Enter');
+  await (await request(launches, 1, '/@rpc/dashboard/open', '["notes","tab"]')).fulfill({ json: { pane: 'pane_9' } });
+  await verify.poll(() => page.evaluate(() => window.focused)).toEqual(['pane_9']);
+  await verify(page.getByText(place.kept.reason)).toBeVisible();
+  await verify(page.getByText('Cannot open notes.')).toHaveCount(0);
+  await page.setViewportSize({ width: 400, height: 600 });
+  await shot('apps-kept-400-light');
+  await dark(true);
+  await shot('apps-kept-400-dark');
+  await dark(false);
   await page.keyboard.press('Control+d');
   await verify.poll(() => requests.at(-1)?.path).toBe('/@rpc/@stop-build');
   assert.deepEqual(requests.at(-1), { path: '/@rpc/@stop-build', build, method: 'POST', body: null });

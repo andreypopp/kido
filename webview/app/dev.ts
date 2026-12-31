@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { documentHash } from "../document.ts";
 import { appDocument, assemble, buildApp, checkApp, schemaPath, writeApp } from "./build.ts";
 import { prepareAppRestart, start } from "./lifecycle.ts";
+import type { PageOnlyInput } from "./build.ts";
 import type { RunInput } from "./run.ts";
 import { buildFlags, slot, sweep, watchDirectory } from "./slot.ts";
 import { formatCheck, type Diagnostic } from "./dev-diagnostics.ts";
@@ -12,9 +13,9 @@ import { devOverlay } from "./dev-page.ts";
 import { devRuntime, register, type RestartMode } from "./server.ts";
 import { buildErrors, failedInputs, inputsChanged, watchApp } from "./watch.ts";
 
-type State = Parameters<typeof checkApp>[1] & { build: string; server: string };
+type State = Parameters<typeof checkApp>[1] & { build: string; server: string; types: string };
 
-export async function watchRun(o: RunInput, args: string[],
+export async function watchRun(o: RunInput | PageOnlyInput, args: string[],
   prepared: string | undefined, report: (error: unknown) => string): Promise<void> {
   const appSlot = resolve(slot(o));
   const work = await watchDirectory(appSlot, prepared);
@@ -34,17 +35,25 @@ export async function watchRun(o: RunInput, args: string[],
   let builtGeneration = 0;
   const entry = resolve(o.root, o.entry);
   const appPath = (file: string) => relative(o.root, resolve(o.root, file));
-  const inputs = ({ browserInputs, serverInputs, config }: State) => [...browserInputs, ...serverInputs.map(({ path }) => path), ...config.declarations];
-  const { candidateHtml } = o;
-  const updateInputs = [candidateHtml, schemaPath(o.root), join(o.root, "tsconfig.json"), ...o.plugins];
-  const pluginHash = async () => JSON.stringify(await Promise.all(o.plugins.map(path =>
+  const bundled = ({ browserInputs, serverInputs, config }: Parameters<typeof checkApp>[1]) =>
+    [...browserInputs, ...serverInputs.map(({ path }) => path), ...config.declarations];
+  const inputs = (state: State) => [...bundled(state), ...state.appSources];
+  // A page-only app has no companion file.
+  const candidateHtml = o.pageOnly ? undefined : o.candidateHtml;
+  const updateInputs = [...candidateHtml === undefined ? [] : [candidateHtml], schemaPath(o.root), join(o.root, "tsconfig.json"), ...o.plugins ?? []];
+  const pluginHash = async () => JSON.stringify(await Promise.all((o.plugins ?? []).map(path =>
     readFile(path).then(data => documentHash([data]), () => null))));
   async function build() {
-    const html = await stat(candidateHtml).then(() => candidateHtml, () => undefined);
-    const app = { ...options, html };
-    const { script: page, style, code, serverMap, dir, ...graph } = await buildApp(app);
+    const html = candidateHtml === undefined ? undefined : await stat(candidateHtml).then(() => candidateHtml, () => undefined);
+    const app = o.pageOnly ? { ...o, runtime: "external" as const, dir: work.path } : { ...o, html, runtime: "external" as const, dir: work.path };
+    // esbuild's idle service costs each watched app about 25 MiB; the next build starts it again.
+    const { script: page, style, code, serverMap, dir, ...graph } = await buildApp(app)
+      .finally(async () => (await import("esbuild")).stop());
     const assembled = await assemble(app, { ...graph, style, code, serverMap, dir, script: script + page });
-    const newer: State = { ...graph, build: assembled.build, server: assembled.server };
+    const inBundle = new Set(bundled(graph));
+    const types = JSON.stringify(await Promise.all(graph.appSources.filter(path => !inBundle.has(path))
+      .map(path => readFile(path).then(data => documentHash([data]), () => null))));
+    const newer: State = { ...graph, build: assembled.build, server: assembled.server, types };
     return { assembled, newer };
   }
   function buildError(error: unknown) {
@@ -105,7 +114,7 @@ export async function watchRun(o: RunInput, args: string[],
         restart();
         return;
       }
-      if (newer.build !== state.build) {
+      if (newer.build !== state.build || newer.types !== state.types) {
         await writeApp(dir, assembled, { type: "page" });
         runtime.replace(assembled.build, assembled.document);
       }
@@ -137,6 +146,7 @@ export async function watchRun(o: RunInput, args: string[],
     await sweeping;
     watcher.update([...files, ...updateInputs], "replace");
     const watching = {
+      entry,
       async stop() {
         const rebuilding = watcher.close();
         const pending = checking;

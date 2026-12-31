@@ -30,23 +30,25 @@ export async function appView(project: Approved, edge: {
     throw new Error("Invalid app launch binding.");
   }
   const postIfCurrent = edge.postIfCurrent.bind(edge);
-  const kindsOf = (apps: Awaited<ReturnType<typeof listApps>>["apps"]) => new Map(apps.map(({ id, kind }) => [id, kind]));
+  const byId = (apps: Awaited<ReturnType<typeof listApps>>["apps"]) => new Map(apps.map(app => [app.id, { ...app }]));
   const inventory = await listApps(project);
   // `open` takes the apps of the last list which the view got.
-  let kinds = kindsOf(inventory.apps);
+  let listed = byId(inventory.apps);
   return {
     ...inventory,
     async list() {
       const next = await listApps(project);
-      kinds = kindsOf(next.apps);
+      listed = byId(next.apps);
       return next;
     },
-    async open(id: string, signal?: AbortSignal): Promise<Placement> {
+    name: (id: string) => listed.get(id)?.name,
+    /** Gives the pane of the new app. */
+    async open(id: string, signal?: AbortSignal): Promise<string> {
       signal?.throwIfAborted();
       if (typeof id !== "string" || !id || id === "." || id === ".." || id.includes("/") || id.includes("\0")) {
         throw new Error("Invalid app ID.");
       }
-      const kind = kinds.get(id);
+      const kind = listed.get(id)?.kind;
       if (!kind) throw new Error("App was not in this view.");
       const { apps } = await listApps(project);
       const app = apps.find(app => app.id === id && app.kind === kind);
@@ -74,6 +76,7 @@ export async function appView(project: Approved, edge: {
         process.execPath, "--require", join(import.meta.dirname, "start.cjs"), join(import.meta.dirname, "cli.ts"), "run", entry,
       ];
       if (app.kind === "file") argv.push("--ko-page-only");
+      argv.push("--ko-watch");
       const placement = await postIfCurrent({
         session, parent: owner, name: app.name, cwd, command: { type: "page", argv },
         env: [{ name: "NODE_OPTIONS", value: "" }, { name: "NODE_PATH", value: "" }],
@@ -81,7 +84,7 @@ export async function appView(project: Approved, edge: {
       if (!placement || placement.session !== session || !wireId(placement.window, "window_") || !wireId(placement.pane, "pane_")) {
         throw new Error("Invalid app placement.");
       }
-      return placement;
+      return placement.pane;
     },
   };
 }

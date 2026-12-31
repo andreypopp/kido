@@ -4,7 +4,7 @@ type Item = { help: string };
 type Option = Item & { short?: string } & ({ type: "flag" } | { type: "value" | "values"; value: string });
 type Positional = Item & { name: string; type: "one" | "optional" | "rest" };
 export type Command = { usage: string; help: string; run(args: string[], ctx: { env: NodeJS.ProcessEnv; cwd: string; write(text: string): void }): Promise<number> };
-export type ArgSpec = { take?: readonly string[]; options?: Record<string, Option>; positionals?: readonly Positional[]; commands?: Record<string, Command> };
+export type ArgSpec = { take?: readonly string[]; options?: Record<string, Option>; positionals?: readonly Positional[]; commands?: Record<string, Command>; title?: false };
 export type Args<S extends ArgSpec> = {
   [K in keyof S["options"]]: S["options"][K] extends { type: "flag" } ? boolean
     : S["options"][K] extends { type: "values" } ? string[] : string | undefined;

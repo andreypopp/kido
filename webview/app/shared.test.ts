@@ -169,6 +169,7 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   const nextSocket = join(dir, "next.sock"), bin = join(dir, "next-bin");
   await mkdir(bin);
   await writeFile(join(bin, "ko"), `#!${process.execPath}
+    if (process.argv[2] !== "webview") process.exit(0);
     const { NEXT_SOCKET, ...env } = process.env, args = process.argv.slice(process.argv.indexOf("--") + 1);
     if (!NEXT_SOCKET) { console.error("no host"); process.exit(1); }
     process.stdin.on("end", () => process.exit(0)).resume();

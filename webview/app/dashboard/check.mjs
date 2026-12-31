@@ -27,6 +27,7 @@ try {
   await page.setContent('<!doctype html><html lang="en"><head></head><body><div id="root"></div></body></html>');
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: bundle });
+  const tip = path => `Open .koapp/apps/${path} beside the dashboard. ⌘-click opens a new tab.`;
   const heading = name => page.getByRole('heading', { name });
   const services = page.getByRole('button', { name: 'Services', exact: true });
   const back = page.getByRole('button', { name: 'Back to Apps' });
@@ -58,10 +59,10 @@ try {
   for (const dark of [false, true]) {
     await page.evaluate(dark => document.documentElement.toggleAttribute('data-browser-dark', dark), dark);
     await update('duplicates');
-    await verify(page.getByTitle('Open .koapp/apps/todo.ts in a new tab')).toBeVisible();
+    await verify(page.getByTitle(tip('todo.ts'))).toBeVisible();
     await shot(`apps-520-${dark ? 'dark' : 'light'}`);
     await update('initial');
-    await verify(page.getByTitle('Open .koapp/apps/todo.ts in a new tab')).toHaveCount(0);
+    await verify(page.getByTitle(tip('todo.ts'))).toHaveCount(0);
     await services.click();
     await verify(serviceFilter).toBeFocused();
     await verify(page.locator('.dir')).toHaveAttribute('title', '/Users/user/Workspace/agenda/.koapp/db');
@@ -186,7 +187,7 @@ try {
   await verify(appFilter).toBeFocused();
   await appFilter.fill('YESTERDAY');
   await appFilter.press('Enter');
-  assert.deepEqual(await opened(), ['standup']);
+  assert.deepEqual(await opened(), [['standup', 'beside']]);
   await services.click();
   await verify(selected).toHaveText(/Todo/);
   await page.keyboard.press('/');
@@ -310,7 +311,7 @@ try {
   await shot('apps-empty');
   await update('whitespaceApp');
   await appFilter.press('Escape');
-  const whitespace = page.locator('[title="Open .koapp/apps/  spaced.ts  /page.ts in a new tab"]');
+  const whitespace = page.locator(`[title="${tip('  spaced.ts  /page.ts')}"]`);
   await verify(whitespace).toBeVisible();
   assert.equal(await whitespace.locator('.app-name').textContent(), '  spaced.ts  ');
   await update('issues');
@@ -324,8 +325,8 @@ try {
   await verify(appFilter).toBeFocused();
   await update('duplicates');
   await appFilter.fill('todo.ts');
-  const file = page.getByTitle('Open .koapp/apps/todo.ts in a new tab');
-  const directory = page.getByTitle('Open .koapp/apps/todo/page.ts in a new tab');
+  const file = page.getByTitle(tip('todo.ts'));
+  const directory = page.getByTitle(tip('todo/page.ts'));
   await verify(file.locator('code')).toHaveText('todo.ts');
   await verify(directory).toHaveCount(0);
   await appFilter.press('Escape');
@@ -347,7 +348,7 @@ try {
   await appFilter.press('Enter');
   await verify(file).toHaveAttribute('aria-disabled', 'true');
   await appFilter.press('Enter');
-  assert.deepEqual(await opened(), ['standup', 'todo.ts']);
+  assert.deepEqual(await opened(), [['standup', 'beside'], ['todo.ts', 'beside']]);
   await page.evaluate(() => window.fixture.rejectLaunch());
   await verify(page.getByRole('alert')).toContainText('Cannot open this app: <example>');
   await shot('apps-launch-error');
@@ -356,8 +357,33 @@ try {
   await page.keyboard.down('Enter');
   await page.keyboard.down('Enter');
   await page.keyboard.up('Enter');
-  assert.deepEqual(await opened(), ['standup', 'todo.ts', 'todo']);
+  assert.deepEqual(await opened(), [['standup', 'beside'], ['todo.ts', 'beside'], ['todo', 'beside']]);
   await verify(heading('Apps')).toBeVisible();
+
+  const tile = page.locator('[data-entry="standup"]');
+  await tile.click({ modifiers: ['Meta'] });
+  await verify(tile).toHaveAttribute('aria-disabled', 'false');
+  await tile.press('Meta+Enter');
+  await appFilter.fill('YESTERDAY');
+  await appFilter.press('Meta+Enter');
+  await appFilter.press('Escape');
+  await tile.click({ modifiers: ['Shift'] });
+  await verify(tile).toHaveAttribute('aria-disabled', 'false');
+  assert.deepEqual((await opened()).slice(3), [['standup', 'tab'], ['standup', 'tab'], ['standup', 'tab'], ['standup', 'beside']]);
+
+  await update('kept');
+  await verify(page.getByRole('alert').last()).toHaveText('Todo asks before it closes. Close it, then open Calendar again.');
+  await verify(page.locator('.issues')).not.toContainText('Cannot open calendar');
+  await page.setViewportSize({ width: 400, height: 600 });
+  await overflow(400);
+  for (const dark of [false, true]) {
+    await page.evaluate(dark => document.documentElement.toggleAttribute('data-browser-dark', dark), dark);
+    await shot(`apps-kept-400-${dark ? 'dark' : 'light'}`);
+  }
+  await page.evaluate(() => document.documentElement.toggleAttribute('data-browser-dark', false));
+  await page.setViewportSize({ width: 520, height: 600 });
+  await update('initial');
+  await firstTile.focus();
 
   for (const width of [280, 320, 1440]) {
     await page.setViewportSize({ width, height: 600 });
@@ -444,7 +470,7 @@ try {
   // A new apps list, and a failed read, leave the search, the focus and the scroll position.
   await update('initial');
   await appFilter.fill('a');
-  const kept = page.getByTitle('Open .koapp/apps/standup/page.ts in a new tab');
+  const kept = page.getByTitle(tip('standup/page.ts'));
   await kept.focus();
   await page.setViewportSize({ width: 520, height: 240 });
   await inViewport(kept);
@@ -455,7 +481,7 @@ try {
   await verify(appFilter).toHaveValue('a');
   assert.equal(await page.evaluate(() => window.scrollY), scrolled);
   await update('appsAdded');
-  await verify(page.getByTitle('Open .koapp/apps/agenda/page.ts in a new tab')).toBeVisible();
+  await verify(page.getByTitle(tip('agenda/page.ts'))).toBeVisible();
   await verify(page.locator('.issues')).toHaveCount(0);
   await verify(kept).toBeFocused();
   await verify(appFilter).toHaveValue('a');

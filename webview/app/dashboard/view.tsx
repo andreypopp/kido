@@ -6,14 +6,14 @@ import { Page } from '../../ui/page.tsx';
 import { TextButton } from '../../ui/text-button.tsx';
 import './view.css';
 
-import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot, LogEntry, LogTarget } from '../dashboard-types.ts';
+import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot, LaunchPlace, LogEntry, LogTarget } from '../dashboard-types.ts';
 
 type FileRow = Extract<Entry, { path: string }>;
 type Connection = Exclude<Entry, FileRow>;
 const isFile = (row: Entry): row is FileRow => row.kind === 'failed' || row.kind === 'starting';
 
 type Actions = {
-  launch(id: string): Promise<void>;
+  launch(id: string, place: LaunchPlace): Promise<void>;
   logs(target: LogTarget, signal: AbortSignal): Promise<readonly LogEntry[]>;
 };
 const appIdLabel = (app: App) => app.id + (app.kind === 'directory' ? '/' : '');
@@ -278,7 +278,7 @@ function Dashboard({ snapshot, launchApp, readLogs }: { snapshot: DashboardSnaps
     return () => window.removeEventListener('keydown', shortcut);
   }, []);
 
-  const { project, apps, issues, services } = snapshot;
+  const { project, apps, issues, services, place } = snapshot;
   const home = view === 'apps';
   const query = home ? appsQuery : servicesQuery;
   const filter = home ? setAppsQuery : setServicesQuery;
@@ -304,8 +304,17 @@ function Dashboard({ snapshot, launchApp, readLogs }: { snapshot: DashboardSnaps
     setView(home ? 'services' : 'apps');
   }
   function moveFocus(event: ReactKeyboardEvent) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (event.altKey || event.ctrlKey || event.nativeEvent.isComposing || event.defaultPrevented) return;
     const target = event.target;
+    if (event.metaKey) {
+      // WebKit gives no click for ⌘-Return on a button.
+      const id = home && event.key === 'Enter' && !event.shiftKey && !event.repeat && target instanceof HTMLButtonElement ? target.dataset.entry : undefined;
+      if (id !== undefined) {
+        event.preventDefault();
+        void launch(id, 'tab');
+      }
+      return;
+    }
     if (event.key === 'Tab') {
       const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:enabled,input:enabled,[tabindex="0"]'));
       const index = controls.findIndex(control => control === target);
@@ -339,13 +348,13 @@ function Dashboard({ snapshot, launchApp, readLogs }: { snapshot: DashboardSnaps
     next?.focus({ preventScroll: true });
     next?.scrollIntoView({ block: 'nearest' });
   }
-  async function launch(id: string) {
+  async function launch(id: string, place: LaunchPlace) {
     if (launching.current.has(id)) return;
     launching.current.add(id);
     setPending(new Set(launching.current));
     setLaunchIssue(undefined);
     try {
-      await launchApp(id);
+      await launchApp(id, place);
     } catch (error) {
       setLaunchIssue({ id, reason: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -379,14 +388,18 @@ function Dashboard({ snapshot, launchApp, readLogs }: { snapshot: DashboardSnaps
     </div>}
     {(home ? apps.length > 0 : rows.length > 0) && <>
       <div className="filter"><LineField key={view} state="rest" kind="exact" value={query} inputRef={field} onChange={filter} placeholder={filterLabel} label={filterLabel} hint="/" onKeyDown={event => {
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+        if (event.altKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
+        if (event.metaKey) {
+          if (event.key === 'Enter' && !event.repeat && home && appMatches[0]) void launch(appMatches[0].id, 'tab');
+          return;
+        }
         if (event.key === 'Escape') filter('');
         if (event.key === 'ArrowDown' && previous.current[0]) {
           event.preventDefault();
           previous.current[0].focus();
         }
         if (event.key === 'Enter' && !event.repeat) {
-          if (home && appMatches[0]) void launch(appMatches[0].id);
+          if (home && appMatches[0]) void launch(appMatches[0].id, 'beside');
           else if (!home && serviceMatches[0]) setSelection(serviceMatches[0].id);
         }
       }} /></div>
@@ -396,14 +409,15 @@ function Dashboard({ snapshot, launchApp, readLogs }: { snapshot: DashboardSnaps
       {apps.length === 0 && <div className="empty"><strong>No apps yet</strong><div>Add an app to <code>.koapp/apps</code>.<br />For example, use <code>todo.ts</code> or <code>todo/page.ts</code>.</div></div>}
       {appMatches.length > 0 && <div className="tiles">{appMatches.map(app => {
         const name = app.name;
-        return <button type="button" key={app.id} className="ko-row launch" data-entry={app.id} title={`Open ${appPath(app)} in a new tab`} aria-disabled={pending.has(app.id)} tabIndex={pending.has(app.id) ? -1 : undefined} onClick={() => { void launch(app.id); }}>
+        return <button type="button" key={app.id} className="ko-row launch" data-entry={app.id} title={`Open ${appPath(app)} beside the dashboard. ⌘-click opens a new tab.`} aria-disabled={pending.has(app.id)} tabIndex={pending.has(app.id) ? -1 : undefined} onClick={event => { void launch(app.id, event.metaKey ? 'tab' : 'beside'); }}>
           <span><span className="app-name">{name}{duplicateApps.has(name.toLowerCase()) && <code>{appIdLabel(app)}</code>}</span>
             {app.kind === 'directory' && app.description && <span className="app-info secondary">{app.description}</span>}</span>
         </button>;
       })}</div>}
-      {(issues.length > 0 || launchIssue) && <div className="issues"><Band tint="neutral" bar="warning" width="pane">
+      {(issues.length > 0 || launchIssue || place?.kept) && <div className="issues"><Band tint="neutral" bar="warning" width="pane">
         {issues.map(issue => <div key={issue.id}><strong>{issue.id}</strong><div className="reason">{issue.message}</div></div>)}
         {launchIssue && <div role="alert"><strong>Cannot open {launchIssue.id}.</strong><div className="reason">{launchIssue.reason}</div></div>}
+        {place?.kept && <div role="alert" className="reason">{place.kept.reason}</div>}
       </Band></div>}
     </> : services.kind === 'live' ? <>
       {rows.length === 0 && <div className="empty"><strong>No services are connected.</strong><div>koapp loads services from <code>.koapp/services</code>.</div></div>}
