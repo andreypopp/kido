@@ -1025,6 +1025,7 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
 
     use crate::ivm_plan::logical::Relation;
     let plan = |nodes: Vec<Node>| Plan {
+        inserts: Vec::new(),
         sources: (0..4)
             .map(|_| {
                 Relation::Table(Source {

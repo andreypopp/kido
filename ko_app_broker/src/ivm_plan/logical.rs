@@ -93,6 +93,12 @@ pub(super) enum Node {
         input: usize,
         columns: Vec<usize>,
     },
+    /// The output is the columns of the input, then the values of the
+    /// functions.
+    Window {
+        input: usize,
+        window: Box<Windowing>,
+    },
     Distinct {
         input: usize,
     },
@@ -108,6 +114,64 @@ pub(super) enum Node {
         input: usize,
         program: usize,
     },
+}
+
+/// A function and the positions of its arguments in an input row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowFunction {
+    RowNumber,
+    Rank,
+    DenseRank,
+    /// The value `offset` rows before, or after if negative, else that of the
+    /// second argument.
+    Lag {
+        value: usize,
+        offset: isize,
+        other: Option<usize>,
+    },
+    First(usize),
+    Last(usize),
+    /// `None` counts the rows.
+    Count(Option<usize>),
+    Sum(usize),
+    Average(usize),
+    Total(usize),
+    Min(usize),
+    Max(usize),
+}
+
+impl WindowFunction {
+    /// The columns that it reads.
+    pub(super) fn arguments(self) -> impl Iterator<Item = usize> {
+        let (first, second) = match self {
+            Self::RowNumber | Self::Rank | Self::DenseRank => (None, None),
+            Self::Lag { value, other, .. } => (Some(value), other),
+            Self::Count(value) => (value, None),
+            Self::First(value)
+            | Self::Last(value)
+            | Self::Sum(value)
+            | Self::Average(value)
+            | Self::Total(value)
+            | Self::Min(value)
+            | Self::Max(value) => (Some(value), None),
+        };
+        first.into_iter().chain(second)
+    }
+}
+
+/// The functions of one window. The positions are of the columns of the input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Windowing {
+    pub partition: Vec<usize>,
+    /// The terms of the window, then those that tell each two rows apart.
+    pub order: Vec<SortColumn>,
+    /// How many of them are of the window.
+    pub peers: usize,
+    /// The frame is the whole partition.
+    pub whole: bool,
+    pub functions: Vec<WindowFunction>,
+    /// Whether the value of each function is from a sum of reals.
+    pub inexact: Vec<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +209,9 @@ pub(super) struct Plan {
     pub nodes: Vec<Node>,
     pub programs: Vec<Program>,
     pub sink: Sink,
+    /// The text to add at a byte of the statement, so that SQLite orders tied
+    /// rows of a window as the plan does.
+    pub inserts: Vec<(usize, String)>,
 }
 
 /// What gives the rows of a source.

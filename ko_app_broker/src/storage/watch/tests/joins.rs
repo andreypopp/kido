@@ -146,7 +146,7 @@ pub(super) fn commits() -> Vec<Vec<String>> {
 
 pub(super) struct Watched {
     who: u64,
-    query: Statement,
+    pub(super) query: Statement,
     pub(super) client: Client,
 }
 
@@ -440,6 +440,11 @@ const PARENTS: &str = "SELECT c.id c_id, count(o.id) FROM customer c LEFT JOIN o
 /// Prints a one-row refresh of a statement over parents and their orders, on a
 /// plan and on SQLite. `change` gives the statement that changes one order.
 pub(super) fn release_one_row(text: &str, change: impl Fn(usize) -> String) {
+    release_orders(text, 10, change);
+}
+
+/// [`release_one_row`] with `per_parent` orders for each parent.
+pub(super) fn release_orders(text: &str, per_parent: usize, change: impl Fn(usize) -> String) {
     use std::io::Write as _;
     use std::time::Instant;
 
@@ -450,7 +455,7 @@ pub(super) fn release_one_row(text: &str, change: impl Fn(usize) -> String) {
     for children in [10_000, 1_000_000] {
         for sqlite in [false, true] {
             let mut f = fixture();
-            let parents = children / 10;
+            let parents = (children / per_parent).max(1);
             f.db.store
                 .transaction(long, |tx| {
                     tx.execute_batch(&format!(
@@ -489,7 +494,7 @@ pub(super) fn release_one_row(text: &str, change: impl Fn(usize) -> String) {
             let plan = f.registry.plan(peer(1), watched.client.watch).unwrap();
             writeln!(
                 std::io::stderr(),
-                "{children} children: {plan:?}, one row {:?}: {text}",
+                "{children} children, {per_parent} a parent: {plan:?}, one row {:?}: {text}",
                 times.get(10)
             )
             .unwrap();

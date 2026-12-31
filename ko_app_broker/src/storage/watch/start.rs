@@ -468,7 +468,7 @@ impl Registry {
         let fits = flight
             .seed
             .as_mut()
-            .map(|seed| seed.answered(&answer.columns, &answer.sources));
+            .map(|seed| seed.answered(&answer.columns, answer.rows.len(), &answer.sources));
         if fits != Some(true) {
             flight.seed = None;
         }
@@ -721,6 +721,20 @@ impl Registry {
     ) -> Progress {
         let limit = self.time_limit;
         self.advance(run, |seed, _, _| seed.portion(portion, limit))
+    }
+
+    /// Whether the run has work to do with [`Registry::flush`] between its
+    /// scans and its check.
+    pub(in crate::storage) fn flushing(&self, run: Run) -> bool {
+        self.runs
+            .get(&run)
+            .and_then(|flight| flight.seed.as_ref())
+            .is_some_and(|seed| seed.flushing())
+    }
+
+    pub(in crate::storage) fn flush(&mut self, run: Run) -> Progress {
+        let limit = self.time_limit.map(|limit| limit.min(STEP_LIMIT));
+        self.advance(run, |seed, _, _| seed.flush(limit))
     }
 
     pub(in crate::storage) fn check(&mut self, run: Run, rows: CheckRows) -> Progress {

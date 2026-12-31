@@ -24,6 +24,7 @@ mod multi_group;
 mod prefix;
 mod sort;
 mod step;
+mod window;
 
 pub(crate) use candidates::near;
 pub use compile::Seed;
@@ -595,6 +596,7 @@ enum Operator {
     First {
         state: first::First,
     },
+    Window(Box<window::Window>),
 }
 
 /// What reads the pairs of a pair join.
@@ -626,6 +628,11 @@ pub struct Executable {
     ties: usize,
     /// The statement without its window.
     unwindowed: Option<String>,
+    /// The statement that SQLite runs for the comparison, if tied rows of a
+    /// window would make the statement itself differ.
+    compared: Option<String>,
+    /// The window node that the finish of a seed computes now.
+    flushing: Option<usize>,
     /// Row keys start after this one.
     last_key: u64,
     limits: Limits,

@@ -151,6 +151,17 @@ pub(super) fn prepare(
     if !accepts(&sources, reads.as_ref(), stats) {
         return Ok(Err(Why::Unsupported));
     }
+    // The changed text of the comparison can read more than the statement.
+    if let Some(sql) = executable.compared() {
+        let compared = Statement {
+            sql: sql.to_owned(),
+            params: statement.params.clone(),
+        };
+        let reads = context.reads(&compared).map_err(QueryError::into_sql)?;
+        if !accepts(&sources, reads.as_ref(), stats) {
+            return Ok(Err(Why::Unsupported));
+        }
+    }
     if !executable.programs().is_empty() {
         // Each user of the plan sets the deadline that it has.
         let now = Instant::now();
@@ -244,6 +255,35 @@ impl Incremental {
         executable.set_deadline(deadline.at());
         executable.set_last_key(last_key);
         let approximate = executable.approximate().to_vec();
+        // The plan is compared with the rows of the changed text, if it has one.
+        let compared = match executable.compared() {
+            Some(sql) => {
+                let statement = Statement {
+                    sql: sql.to_owned(),
+                    params: statement.params.clone(),
+                };
+                let mut rows = Vec::new();
+                context
+                    .watch_rows(&statement, &mut |row| {
+                        rows.push(row.to_vec());
+                        if rows.len() > oracle.rows.len() || deadline.expired() {
+                            return ControlFlow::Break(());
+                        }
+                        ControlFlow::Continue(())
+                    })
+                    .map_err(QueryError::into_sql)?;
+                let width = oracle.columns.len();
+                if deadline.expired() {
+                    return Ok(Err(Why::Time));
+                }
+                if rows.len() != oracle.rows.len() || rows.iter().any(|row| row.len() != width) {
+                    return Ok(Err(Why::Unsupported));
+                }
+                Some(rows)
+            }
+            None => None,
+        };
+        let theirs = compared.as_ref().unwrap_or(&oracle.rows);
         let order = executable.seed_order();
         let mut portions = 0;
         let live = read_changes(
@@ -261,8 +301,8 @@ impl Incremental {
             Err(failure) => return deadline.why(failure).map(Err),
         };
         let len = live.rows().count();
-        let strict = len == oracle.rows.len()
-            && live.rows().zip(&oracle.rows).all(|((_, row), expected)| {
+        let strict = len == theirs.len()
+            && live.rows().zip(theirs).all(|((_, row), expected)| {
                 row.len() == expected.len()
                     && row
                         .iter()
@@ -296,7 +336,7 @@ impl Incremental {
             match near_tie::agree(
                 live.tied_rows(),
                 live.window(),
-                &oracle.rows,
+                theirs,
                 &approximate,
                 room,
                 full,
@@ -310,7 +350,7 @@ impl Incremental {
             if deadline.expired() {
                 return Ok(Err(Why::Time));
             }
-            match near_rows(&mut live, &oracle.rows, &approximate, available) {
+            match near_rows(&mut live, theirs, &approximate, available) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Err(Why::Unsupported)),
                 Err(failure) => return Why::of(failure).map(Err),
@@ -518,6 +558,14 @@ impl Seeding {
 
     pub(super) fn portion(self, rows: Vec<Change>) -> Result<Self, Failure> {
         self.0.portion(rows.into_iter().map(Ok)).map(Self)
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.0.pending()
+    }
+
+    pub(super) fn flush(self) -> Result<Self, Failure> {
+        self.0.flush().map(Self)
     }
 
     fn work(&self) -> usize {

@@ -4,6 +4,7 @@ use std::time::Instant;
 use super::first::First;
 use super::multi_group::{self, Finish, Groups};
 use super::sort::Sort;
+use super::window::{Spec, Window};
 use super::{
     Aggregation, Aggregator, Change, Computation, Consumer, Executable, Failure, Field, Filters,
     Form, Input, JOINED, Limits, Live, Node, Operator, Projection, Seen, SetNode, Stream, Value,
@@ -22,20 +23,29 @@ use crate::ivm_plan::{
 enum Reads {
     Column(Column),
     Group(Field),
+    /// A column of the rows of a window.
+    Window(usize),
 }
 
 impl Reads {
     fn column(self) -> Option<Column> {
         match self {
             Self::Column(column) => Some(column),
-            Self::Group(_) => None,
+            Self::Group(_) | Self::Window(_) => None,
+        }
+    }
+
+    fn window(self) -> Option<usize> {
+        match self {
+            Self::Window(at) => Some(at),
+            _ => None,
         }
     }
 
     fn field(self) -> Option<Field> {
         match self {
             Self::Group(field) => Some(field),
-            Self::Column(_) => None,
+            Self::Column(_) | Self::Window(_) => None,
         }
     }
 }
@@ -75,6 +85,11 @@ struct Parts {
     scans: BTreeMap<usize, Computation<usize>>,
     joined: Option<Computation<Column>>,
     post: Option<Computation<Field>>,
+    /// The windows, and the program after the last one.
+    windows: Vec<logical::Windowing>,
+    over: Option<Computation<usize>>,
+    /// The columns that the first window reads.
+    windowed: Vec<Reads>,
 }
 
 /// The programs of a plan start at `first` among those of the statement.
@@ -123,6 +138,7 @@ fn keeps_order(plan: &logical::Plan) -> bool {
     let nodes = &plan.nodes;
     let last_join = nodes.iter().rposition(|node| matches!(node, Join { .. }));
     let (mut aggregated, mut mapped, mut distinct) = (false, false, false);
+    let mut windowed = false;
     // It is the last node.
     if nodes
         .iter()
@@ -158,12 +174,21 @@ fn keeps_order(plan: &logical::Plan) -> bool {
                         }
                     );
                 if mapped
+                    || windowed
                     || distinct
                     || before_join && !scanned
                     || matches!(nodes.get(input), Some(Compute { .. }))
                 {
                     return false;
                 }
+                [Some(input), None]
+            }
+            logical::Node::Window { input, .. } => {
+                if distinct || before_join {
+                    return false;
+                }
+                // The projection before it gives the columns that it reads.
+                (windowed, mapped) = (true, false);
                 [Some(input), None]
             }
             Compute { input, .. } => {
@@ -189,7 +214,7 @@ fn keeps_order(plan: &logical::Plan) -> bool {
                 [Some(left), Some(right)]
             }
             Aggregate { input, .. } => {
-                if aggregated || distinct {
+                if aggregated || distinct || windowed {
                     return false;
                 }
                 aggregated = true;
@@ -266,7 +291,22 @@ fn parts(plan: &logical::Plan, params: &[Value], first: usize) -> Option<(Parts,
                 let origin = origins.get(input).copied()?;
                 origins.push(origin);
                 let read = |at: &usize| columns.get(*at).copied();
-                if parts.grouping.is_some() {
+                if !parts.windows.is_empty() {
+                    let args = spec
+                        .args
+                        .iter()
+                        .map(|at| read(at)?.window())
+                        .collect::<Option<_>>()?;
+                    if parts
+                        .over
+                        .replace(computation(plan, first, program, args)?)
+                        .is_some()
+                    {
+                        return None;
+                    }
+                    let base = columns.len();
+                    columns.extend((0..outputs).map(|at| Reads::Window(base.saturating_add(at))));
+                } else if parts.grouping.is_some() {
                     let args = spec
                         .args
                         .iter()
@@ -471,6 +511,18 @@ fn parts(plan: &logical::Plan, params: &[Value], first: usize) -> Option<(Parts,
                     .collect::<Option<_>>()?
             }
             logical::Node::Set { .. } => return None,
+            logical::Node::Window { input, window } => {
+                origins.push(None);
+                let input = nodes.get(*input)?;
+                if parts.windows.is_empty() {
+                    parts.windowed.clone_from(input);
+                } else if parts.over.is_some() {
+                    return None;
+                }
+                let width = input.len().checked_add(window.functions.len())?;
+                parts.windows.push(logical::Windowing::clone(window));
+                (0..width).map(Reads::Window).collect()
+            }
             logical::Node::First { input, keys } => {
                 origins.push(None);
                 parts.first = Some(keys.clone());
@@ -518,6 +570,33 @@ fn tables(plan: &logical::Plan, depth: usize, sources: &mut Vec<Source>, depths:
             }
         }
     }
+}
+
+/// The statement with the inserts of the plan and of its nested queries.
+fn compared(plan: &logical::Plan, sql: &str) -> Option<String> {
+    fn collect<'a>(plan: &'a logical::Plan, inserts: &mut BTreeMap<usize, &'a str>) {
+        for (at, text) in &plan.inserts {
+            inserts.insert(*at, text);
+        }
+        for source in &plan.sources {
+            if let logical::Relation::Query(nested) = source {
+                collect(&nested.plan, inserts);
+            }
+        }
+    }
+    let mut inserts = BTreeMap::new();
+    collect(plan, &mut inserts);
+    if inserts.is_empty() {
+        return None;
+    }
+    let mut compared = sql.to_owned();
+    for (&at, &text) in inserts.iter().rev() {
+        if !compared.is_char_boundary(at) {
+            return None;
+        }
+        compared.insert_str(at, text);
+    }
+    Some(compared)
 }
 
 /// The nodes of a statement as they are built. The first ones are the scans of
@@ -819,7 +898,7 @@ impl Graph<'_> {
                 *aggregate = multi_group::Aggregate::RealSum(finish);
             }
         }
-        let real_sums = grouping
+        let mut real_sums = grouping
             .iter()
             .flat_map(|group| &group.metrics)
             .any(|(_, aggregate)| aggregate.inexact());
@@ -849,8 +928,20 @@ impl Graph<'_> {
             *self.nodes.get_mut(leaf.at)? = Some(node);
             reads.push(leaf.at);
         }
-        let order = &plan.sink.order;
-        let visible = last.get(..plan.sink.names.len())?;
+        let mut order = plan.sink.order.as_slice();
+        let mut visible = last.get(..plan.sink.names.len())?;
+        // Before a window, the consumer gives the columns that the window
+        // reads, and the last window gives those of the sink.
+        let windows = std::mem::take(&mut parts.windows);
+        let windowed = std::mem::take(&mut parts.windowed);
+        if !windows.is_empty() {
+            if parts.first.is_some() {
+                return None;
+            }
+            visible = &windowed;
+            order = &[];
+            approximate = vec![false; windowed.len()];
+        }
         let mut width = visible.len().checked_add(order.len())?;
         if let Some(Grouping { keys, metrics }) = &grouping {
             width = width.checked_add(keys.len())?.checked_add(metrics.len())?;
@@ -972,6 +1063,69 @@ impl Graph<'_> {
             inputs: reads,
             operator,
         }));
+        let count = windows.len();
+        for (at, window) in windows.into_iter().enumerate() {
+            let last_one = at.checked_add(1)? == count;
+            for (function, &inexact) in window.functions.iter().zip(&window.inexact) {
+                let read = function
+                    .arguments()
+                    .any(|column| approximate.get(column) == Some(&true));
+                real_sums |= inexact;
+                approximate.push(inexact || read);
+            }
+            let program = if last_one { parts.over.take() } else { None };
+            if let Some(program) = &program {
+                let inexact = program
+                    .args
+                    .iter()
+                    .any(|&column| approximate.get(column) == Some(&true));
+                let outputs = self.programs.get(program.program)?.expressions.len();
+                approximate.extend(std::iter::repeat_n(inexact, outputs));
+            }
+            let outputs: Vec<usize> = if last_one {
+                last.get(..plan.sink.names.len())?
+                    .iter()
+                    .map(|reads| reads.window())
+                    .collect::<Option<_>>()?
+            } else {
+                (0..approximate.len()).collect()
+            };
+            let sink = if last_one {
+                sorts(&plan.sink.order, &last, Reads::window)?
+            } else {
+                Vec::new()
+            };
+            width = width.max(approximate.len().checked_add(sink.len())?);
+            if last_one {
+                approximate = outputs
+                    .iter()
+                    .map(|&column| approximate.get(column).copied())
+                    .collect::<Option<_>>()?;
+            }
+            let from = self.nodes.len().checked_sub(1)?;
+            self.nodes.push(Some(Node {
+                inputs: vec![from],
+                operator: Operator::Window(Box::new(Window::new(Spec {
+                    partition: window.partition,
+                    order: window
+                        .order
+                        .iter()
+                        .map(|term| Sort {
+                            slot: term.column,
+                            descending: term.descending,
+                            nulls_first: term.nulls_first,
+                            computed: term.computed,
+                        })
+                        .collect(),
+                    peers: window.peers,
+                    whole: window.whole,
+                    functions: window.functions,
+                    program,
+                    sink,
+                    outputs,
+                }))),
+            }));
+        }
         if let Some(keys) = parts.first {
             let consumer = self.nodes.len().checked_sub(1)?;
             self.nodes.push(Some(Node {
@@ -1054,6 +1208,7 @@ impl Executable {
         let sink_cost = 4096usize
             .checked_add(width.checked_mul(256)?)?
             .checked_add(having_cost.checked_mul(2)?)?;
+        let compared = compared(&plan, sql);
         let columns = plan.sink.names;
         for name in &columns {
             metadata = metadata.checked_add(label_charge(name)?)?;
@@ -1081,7 +1236,9 @@ impl Executable {
             nodes,
             prefix,
             ties: plan.sink.ties,
-            unwindowed: crate::ivm_plan::syntax::unwindowed(sql),
+            unwindowed: crate::ivm_plan::syntax::unwindowed(compared.as_deref().unwrap_or(sql)),
+            compared,
+            flushing: None,
             last_key: 0,
             limits,
             deadline: None,
@@ -1194,6 +1351,11 @@ impl Executable {
         })
     }
 
+    /// The changed statement of the comparison, if it has one.
+    pub fn compared(&self) -> Option<&str> {
+        self.compared.as_deref()
+    }
+
     /// The statement without its window, if it has one.
     pub fn unwindowed(&self) -> Option<&str> {
         self.unwindowed.as_deref()
@@ -1265,12 +1427,41 @@ impl Seed {
         self.work
     }
 
+    /// Whether a window has rows that it has not computed.
+    pub(crate) fn pending(&self) -> bool {
+        self.live
+            .plan
+            .nodes
+            .iter()
+            .any(|node| matches!(&node.operator, Operator::Window(window) if window.pending()))
+    }
+
+    /// Computes one batch of whole partitions of the first such window. The
+    /// portions only keep their rows, and a window over another one is computed
+    /// after all of that.
+    pub(crate) fn flush(self) -> Result<Self, Failure> {
+        let mut live = self.live;
+        live.plan.flushing = live.plan.nodes.iter().position(
+            |node| matches!(&node.operator, Operator::Window(window) if window.pending()),
+        );
+        let (mut live, _) = live.apply([], true, BatchMode::Tree)?;
+        live.plan.flushing = None;
+        Ok(Self {
+            work: self.work.saturating_add(live.work),
+            live,
+            fed: self.fed,
+        })
+    }
+
     /// Reads the window and checks the result limits, which a part of the rows
     /// can exceed.
     pub fn finish(self) -> Result<Live, Failure> {
-        let fed = if self.fed { self } else { self.portion([])? };
-        let mut live = fed.live;
-        live.work = fed.work;
+        let mut fed = if self.fed { self } else { self.portion([])? };
+        while fed.pending() {
+            fed = fed.flush()?;
+        }
+        let (mut live, work) = (fed.live, fed.work);
+        live.work = work;
         if let Some(prefix) = &mut live.plan.prefix {
             let mut scratch = live.plan.limits.scratch_bytes;
             prefix.walk(&live.ordered, &mut live.next_key, &mut scratch)?;

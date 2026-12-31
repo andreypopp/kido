@@ -52,6 +52,10 @@ pub(super) struct Pending {
     columns: Vec<String>,
     /// Without the window, if the statement has one.
     unwindowed: Option<String>,
+    /// The changed text of the comparison, if the statement has one.
+    compared: Option<String>,
+    /// The number of rows of the answer.
+    answered: usize,
     approximate: Vec<bool>,
     real_sums: bool,
     order: Vec<usize>,
@@ -109,6 +113,7 @@ impl Registry {
         };
         executable.set_last_key(last_key);
         let unwindowed = executable.unwindowed().map(str::to_owned);
+        let compared = executable.compared().map(str::to_owned);
         let approximate = executable.approximate().to_vec();
         let real_sums = executable.real_sums();
         let order = executable.seed_order();
@@ -126,6 +131,8 @@ impl Registry {
             sources,
             columns,
             unwindowed,
+            compared,
+            answered: 0,
             approximate,
             real_sums,
             order,
@@ -230,7 +237,7 @@ impl Pending {
     /// check reads them in one stream.
     pub(super) fn check_statement(&self, statement: &Statement) -> Option<Statement> {
         Some(Statement {
-            sql: self.unwindowed.clone()?,
+            sql: self.unwindowed.clone().or_else(|| self.compared.clone())?,
             params: statement.params.clone(),
         })
     }
@@ -254,7 +261,13 @@ impl Pending {
     }
 
     /// Whether the query has the columns of the plan, and only its tables.
-    pub(super) fn answered(&mut self, columns: &[String], tables: &BTreeSet<TableName>) -> bool {
+    pub(super) fn answered(
+        &mut self,
+        columns: &[String],
+        rows: usize,
+        tables: &BTreeSet<TableName>,
+    ) -> bool {
+        self.answered = rows;
         self.columns == columns && self.tables == *tables
     }
 
@@ -343,6 +356,25 @@ impl Pending {
         Ok(Progress::Continue)
     }
 
+    /// Whether the plan has work of its scans left.
+    pub(super) fn flushing(&self) -> bool {
+        matches!(&self.phase, Some(Phase::Scanning(seeding)) if seeding.pending())
+    }
+
+    /// Does one part of that work.
+    pub(super) fn flush(&mut self, limit: Option<Duration>) -> Result<Progress, Ended> {
+        if self.useless() {
+            return Err(Ended::Again);
+        }
+        let Some(Phase::Scanning(mut seeding)) = self.phase.take() else {
+            return Err(Ended::Sqlite(Why::Unsupported));
+        };
+        seeding.set_deadline(limit.and_then(|limit| Instant::now().checked_add(limit)));
+        let seeding = seeding.flush().map_err(ended)?;
+        self.phase = Some(Phase::Scanning(seeding));
+        Ok(Progress::Continue)
+    }
+
     /// Makes the plan from the scanned rows, ready to be checked.
     fn seeded(&mut self, available: usize) -> Result<(), Ended> {
         match self.phase.take() {
@@ -378,7 +410,12 @@ impl Pending {
         let Some(Phase::Checking(_, check)) = &mut self.phase else {
             return Err(Ended::Sqlite(Why::Unsupported));
         };
+        let changed = self.compared.is_some();
         for row in rows.0.rows {
+            // The change of the text is wrong if it changes the columns.
+            if changed && row.len() != self.columns.len() {
+                return Err(Ended::Sqlite(Why::Unsupported));
+            }
             // The rows after the answer is known are ignored.
             if check.settled() {
                 break;
@@ -412,6 +449,10 @@ impl Pending {
         }
         let plan = match self.phase.take() {
             Some(Phase::Checking(mut plan, check)) => {
+                // Nor can it change the number of the rows.
+                if self.compared.is_some() && plan.live.rows().count() != self.answered {
+                    return Ok(Err(Ended::Sqlite(Why::Unsupported)));
+                }
                 if !check.agreed() {
                     let near = match check.shown() {
                         Some(shown) => incremental::near_rows(

@@ -140,6 +140,13 @@ impl Fixture {
                 }
             }
         }
+        while self.registry.flushing(run) {
+            between(self);
+            match self.registry.flush(run) {
+                Progress::Continue => {}
+                progress => return progress,
+            }
+        }
         let mut check = CheckRows::new(check);
         while check.rows() > 0 {
             between(self);
@@ -522,4 +529,61 @@ fn near_sums_of_reals_in_the_order_can_change_their_places() {
     assert_eq!(f.deliver(snapshot, 1, &mut |_| {}), Progress::Live);
     assert_eq!(f.plan(watch), WatchPlan::Incremental);
     assert_eq!(f.registry.stats().near_ties, 1);
+}
+
+#[test]
+fn a_seed_computes_its_windows_in_parts() {
+    const LATEST: &str = r#"SELECT id, row_number() OVER (PARTITION BY customerId
+        ORDER BY amountCents DESC, id) n FROM "sales.order" ORDER BY id LIMIT 20"#;
+    for cancel in [false, true] {
+        let mut f = Fixture::seeded();
+        for n in 4..=200 {
+            f.customer(n);
+        }
+        f.write(
+            r#"WITH RECURSIVE c(n) AS (SELECT 1000 UNION ALL SELECT n + 1 FROM c WHERE n < 13999)
+               INSERT INTO "sales.order" (id, customerId, amountCents, status)
+               SELECT 'order_' || printf('%020d', n), 'customer_' || printf('%020d', n % 200 + 1),
+               n, 's' FROM c"#,
+        );
+        let before = f.registry.stats().retained_bytes;
+        let (watch, opened) = f.open(1, LATEST);
+        let read = read(opened);
+        let Snapshot {
+            run,
+            answer,
+            portions,
+            check,
+        } = f.snapshot(&read);
+        assert_eq!(
+            f.registry.answered(run, answer).unwrap(),
+            Progress::Continue
+        );
+        for (slot, portion) in portions {
+            assert_eq!(f.registry.portion(run, slot, portion), Progress::Continue);
+        }
+        assert!(f.registry.flushing(run));
+        assert_eq!(f.registry.flush(run), Progress::Continue);
+        assert!(f.registry.flushing(run), "one call computes a part");
+        // It is staged, and applied after the windows.
+        f.order(20, 1, 1_000_000);
+        if cancel {
+            f.registry.cancel(run);
+            assert!(!f.registry.flushing(run));
+            assert_eq!(f.registry.flush(run), Progress::Gone);
+            f.registry.unwatch(peer(1), watch);
+            assert_eq!(f.registry.stats().retained_bytes, before);
+            continue;
+        }
+        while f.registry.flushing(run) {
+            assert_eq!(f.registry.flush(run), Progress::Continue);
+        }
+        let mut progress = f.registry.check(run, CheckRows::new(check));
+        while matches!(progress, Progress::Continue | Progress::Enough) {
+            progress = f.finish(run, 100);
+        }
+        assert_eq!(progress, Progress::Live);
+        assert_eq!(f.plan(watch), WatchPlan::Incremental);
+        f.same_as_sqlite(watch, LATEST);
+    }
 }

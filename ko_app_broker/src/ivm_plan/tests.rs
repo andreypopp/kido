@@ -259,7 +259,7 @@ fn rejects_unmodeled_semantics() {
         "SELECT title AS x, id AS X FROM todo ORDER BY todo.id",
         "SELECT id, COUNT(*) FROM todo",
         "SELECT SUM(done) FROM todo",
-        "SELECT COUNT(*) OVER () FROM todo",
+        "SELECT COUNT(*) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) FROM todo",
         "SELECT title, COUNT(*) FROM todo GROUP BY done ORDER BY done",
         "SELECT COUNT(*) FROM todo GROUP BY done ORDER BY id",
         "SELECT DISTINCT title FROM todo ORDER BY id",

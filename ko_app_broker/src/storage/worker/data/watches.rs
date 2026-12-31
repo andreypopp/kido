@@ -649,7 +649,16 @@ impl Child<'_> {
         };
         #[cfg(test)]
         let hooked = format!("storage {}", flight.peer);
-        let progress = if let Some(mut piece) = flight.pieces.pop_front() {
+        // The scans are over, and the plan computes its windows part by part
+        // before it takes the check.
+        let scanned = match flight.pieces.front() {
+            Some(Piece::Rows(_)) => false,
+            Some(Piece::Check(_)) => true,
+            None => flight.complete,
+        };
+        let progress = if scanned && self.registry.flushing(run) {
+            self.registry.flush(run)
+        } else if let Some(mut piece) = flight.pieces.pop_front() {
             #[cfg(test)]
             hook::run(&hooked, hook::Phase::Portion);
             let part = if piece.rows() > flight.rows {

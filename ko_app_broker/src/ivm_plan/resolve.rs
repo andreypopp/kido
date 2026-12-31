@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::logical::{
     Cell, Fold, Guard, Metric, Nested, Node, Plan, Program, Relation as PlanSource, Sink,
-    SortColumn,
+    SortColumn, WindowFunction, Windowing,
 };
 use super::scalar::{ALIAS, Affinity, Input};
 use super::syntax::{
@@ -26,6 +26,88 @@ enum Expr {
     Metric(usize),
     /// An expression that SQLite computes.
     Computed(usize),
+    /// A window function, as its position in [`Resolver::calls`].
+    Window(usize),
+}
+
+/// One `OVER` of the statement.
+#[derive(Clone, Copy, Debug)]
+struct Occurrence {
+    /// Its function in [`Resolver::calls`].
+    call: usize,
+    /// Where its ORDER BY ends.
+    end: usize,
+    framed: bool,
+}
+
+/// A window function and its window.
+#[derive(Clone, Debug, PartialEq)]
+struct Call {
+    partition: Vec<Expr>,
+    /// The terms of the window: descending, NULLs first.
+    order: Vec<(Expr, bool, bool)>,
+    /// The frame is the whole partition.
+    whole: bool,
+    function: Over,
+    arguments: Vec<Expr>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    RowNumber,
+    Rank,
+    DenseRank,
+    Lag(isize),
+    First,
+    Last,
+    Count,
+    Sum,
+    Average,
+    Total,
+    Min,
+    Max,
+}
+
+impl Call {
+    fn terms(&self) -> impl Iterator<Item = Expr> {
+        let order = self.order.iter().map(|term| term.0);
+        self.partition
+            .iter()
+            .copied()
+            .chain(order)
+            .chain(self.arguments.iter().copied())
+    }
+
+    fn same_window(&self, other: &Self) -> bool {
+        (&self.partition, &self.order, self.whole) == (&other.partition, &other.order, other.whole)
+    }
+
+    /// The function with the positions of its arguments.
+    fn function(&self, position: impl Fn(Expr) -> Option<usize>) -> Option<WindowFunction> {
+        let at = |index: usize| position(*self.arguments.get(index)?);
+        Some(match self.function {
+            Over::RowNumber => WindowFunction::RowNumber,
+            Over::Rank => WindowFunction::Rank,
+            Over::DenseRank => WindowFunction::DenseRank,
+            Over::Lag(offset) => WindowFunction::Lag {
+                value: at(0)?,
+                offset,
+                other: match self.arguments.get(1) {
+                    Some(&other) => Some(position(other)?),
+                    None => None,
+                },
+            },
+            Over::First => WindowFunction::First(at(0)?),
+            Over::Last => WindowFunction::Last(at(0)?),
+            Over::Count if self.arguments.is_empty() => WindowFunction::Count(None),
+            Over::Count => WindowFunction::Count(Some(at(0)?)),
+            Over::Sum => WindowFunction::Sum(at(0)?),
+            Over::Average => WindowFunction::Average(at(0)?),
+            Over::Total => WindowFunction::Total(at(0)?),
+            Over::Min => WindowFunction::Min(at(0)?),
+            Over::Max => WindowFunction::Max(at(0)?),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +130,8 @@ enum Place {
     Joined,
     /// After the aggregate.
     Grouped,
+    /// After the windows.
+    Windowed,
 }
 
 /// A text for SQLite and what it reads.
@@ -555,6 +639,10 @@ fn any(query: &Query<'_>, id: Id, test: &impl Fn(&syntax::Node<'_>) -> bool) -> 
         .is_some_and(|node| test(node) || node.args.iter().any(|&arg| any(query, arg, test)))
 }
 
+fn windows(query: &Query<'_>, id: Id) -> bool {
+    any(query, id, &|node| matches!(node.kind, Syntax::Over { .. }))
+}
+
 fn collated(query: &Query<'_>, id: Id) -> bool {
     any(query, id, &|node| matches!(node.kind, Syntax::Collate(_)))
 }
@@ -629,6 +717,10 @@ struct Resolver<'a, 'q> {
     computed: Vec<Computed>,
     /// The filter of each program.
     filters: BTreeMap<Place, Text>,
+    calls: Vec<Call>,
+    overs: Vec<Occurrence>,
+    /// Only the output and ORDER BY can have a window.
+    windowable: bool,
 }
 
 impl<'a> Resolver<'a, '_> {
@@ -820,6 +912,7 @@ impl<'a> Resolver<'a, '_> {
                 let at = match expr {
                     Expr::Computed(at) => at.checked_mul(3)?,
                     Expr::Metric(at) => at.checked_mul(3)?.checked_add(1)?,
+                    Expr::Window(at) => at.checked_add(1)?.checked_mul(3)?.checked_add(2)?,
                     _ => 2,
                 };
                 (ALIAS.to_owned(), format!("v{at}"), Affinity::None)
@@ -847,6 +940,10 @@ impl<'a> Resolver<'a, '_> {
             return None;
         }
         let (kind, span, args) = (node.kind, node.span, node.args.clone());
+        if matches!(kind, Syntax::Over { .. }) {
+            let expr = self.over(id, grouped)?;
+            return self.input(expr);
+        }
         if self.values.contains_key(&id) {
             return match self.value(id, grouped)? {
                 (expr, None) => self.input(expr),
@@ -1076,6 +1173,13 @@ impl<'a> Resolver<'a, '_> {
                 Some(Expr::Column(column))
             };
         }
+        if matches!(kind, Syntax::Over { .. }) {
+            return self.over(id, grouped);
+        }
+        if windows(self.query, id) {
+            let text = self.render(id, grouped, alias)?;
+            return Some(Expr::Computed(self.intern(Place::Windowed, text)));
+        }
         if self.values.contains_key(&id) {
             let (expr, text) = self.value(id, grouped)?;
             return Some(match text {
@@ -1098,6 +1202,107 @@ impl<'a> Resolver<'a, '_> {
         })
     }
 
+    /// The value of a window function.
+    fn over(&mut self, id: Id, grouped: bool) -> Option<Expr> {
+        if !self.windowable {
+            return None;
+        }
+        let node = self.node(id)?;
+        let Syntax::Over {
+            name,
+            star,
+            args,
+            window,
+        } = node.kind
+        else {
+            return None;
+        };
+        let ids = node.args.clone();
+        let spec = self.query.windows.get(window)?.clone();
+        let is = |other: &str| name.eq_ignore_ascii_case(other);
+        let count = if star { 0 } else { args };
+        let function = match count {
+            0 if star && is("count") => Over::Count,
+            0 if !star && is("row_number") => Over::RowNumber,
+            0 if !star && is("rank") => Over::Rank,
+            0 if !star && is("dense_rank") => Over::DenseRank,
+            1 if is("first_value") => Over::First,
+            1 if is("last_value") => Over::Last,
+            1 if is("count") => Over::Count,
+            1 if is("sum") => Over::Sum,
+            1 if is("avg") => Over::Average,
+            1 if is("total") => Over::Total,
+            1 if is("min") => Over::Min,
+            1 if is("max") => Over::Max,
+            1..=3 if is("lag") || is("lead") => {
+                let offset = match ids.get(1) {
+                    Some(&at) if count > 1 => match self.node(at)?.kind {
+                        Syntax::Literal(Literal::Integer(offset)) => {
+                            isize::try_from(offset).ok().filter(|&offset| offset >= 0)?
+                        }
+                        _ => return None,
+                    },
+                    _ => 1,
+                };
+                Over::Lag(if is("lag") {
+                    offset
+                } else {
+                    offset.checked_neg()?
+                })
+            }
+            _ => return None,
+        };
+        let mut arguments = Vec::new();
+        for (at, &argument) in ids.iter().take(args).enumerate() {
+            // The offset is a constant of the function.
+            if matches!(function, Over::Lag(_)) && at == 1 {
+                continue;
+            }
+            arguments.push(self.window_term(argument, grouped)?);
+        }
+        let mut partition = Vec::new();
+        for &term in &spec.partition {
+            let expr = self.window_term(term, grouped)?;
+            // 1 and 1.0 are one partition.
+            self.guard(expr, |guard| guard.equal = true);
+            partition.push(expr);
+        }
+        let mut order = Vec::new();
+        for term in &spec.order {
+            let expr = self.window_term(term.expr, grouped)?;
+            order.push((expr, term.descending, term.nulls_first));
+        }
+        let call = Call {
+            partition,
+            order,
+            whole: spec.whole?,
+            function,
+            arguments,
+        };
+        let found = self.calls.iter().position(|old| *old == call);
+        let at = found.unwrap_or_else(|| {
+            self.calls.push(call);
+            self.calls.len().saturating_sub(1)
+        });
+        self.overs.push(Occurrence {
+            call: at,
+            end: spec.end,
+            framed: spec.framed,
+        });
+        Some(Expr::Window(at))
+    }
+
+    /// An argument or a term of a window, which is computed before it.
+    fn window_term(&mut self, id: Id, grouped: bool) -> Option<Expr> {
+        if windows(self.query, id) || collated(self.query, id) {
+            return None;
+        }
+        self.windowable = false;
+        let expr = self.term(id, grouped, false);
+        self.windowable = true;
+        expr
+    }
+
     /// The kind that a simple condition compares with.
     fn kind(&self, expr: Expr) -> Option<Kind> {
         match expr {
@@ -1108,7 +1313,7 @@ impl<'a> Resolver<'a, '_> {
                 (Function::Extreme(_), _) => None,
                 _ => Some(INTEGER),
             },
-            Expr::Computed(_) => None,
+            Expr::Computed(_) | Expr::Window(_) => None,
         }
     }
 
@@ -1601,6 +1806,8 @@ struct Order {
 
 #[derive(Debug)]
 struct Block<'a> {
+    /// As [`Plan::inserts`].
+    inserts: Vec<(usize, String)>,
     /// The columns of the query around and of this one that must be equal.
     correlated: Vec<(Column, Column)>,
     /// The query takes the first row in its order for each key.
@@ -1621,6 +1828,7 @@ struct Block<'a> {
     aggregates: Vec<(Function, Expr)>,
     computed: Vec<Computed>,
     programs: BTreeMap<Place, Text>,
+    calls: Vec<Call>,
     having: Vec<Predicate<Atom<Expr, Operand>>>,
     distinct: bool,
     order: Vec<Order>,
@@ -1642,6 +1850,91 @@ impl Block<'_> {
                     .map(move |&index| Expr::Column(Column { source, index }))
             })
             .collect()
+    }
+
+    /// What tells the rows that a window reads apart.
+    fn identity(&self) -> Vec<Expr> {
+        if self.grouped {
+            self.group.iter().take(self.written).copied().collect()
+        } else {
+            self.keys()
+        }
+    }
+
+    /// The name of a column in SQL, if it has one.
+    fn named(&self, expr: Expr) -> Option<String> {
+        let Expr::Column(column) = expr else {
+            return None;
+        };
+        let scope = self.scopes.0.get(column.source)?;
+        let visible = scope.fields.get(..scope.visible)?;
+        let name = &visible.get(column.index)?.name;
+        let same = |field: &&Field| field.name.eq_ignore_ascii_case(name);
+        if name.is_empty() || visible.iter().filter(same).count() != 1 {
+            return None;
+        }
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        if !scope.name.is_empty() {
+            Some(format!("{}.{}", quoted(scope.name), quoted(name)))
+        } else {
+            (self.scopes.0.len() == 1).then(|| quoted(name))
+        }
+    }
+
+    /// The terms to add to the windows whose functions give another value if
+    /// tied rows change places. SQLite then orders them as the plan does.
+    /// Without them, the first result can differ, and SQLite answers.
+    fn ties(&self, overs: &[Occurrence]) -> Vec<(usize, String)> {
+        let identity = self.identity();
+        let Some(names) = identity
+            .iter()
+            .map(|&expr| Some(format!("{} ASC NULLS FIRST", self.named(expr)?)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Vec::new();
+        };
+        let names = names.join(", ");
+        let mut inserts = BTreeMap::new();
+        for &Occurrence { end, framed, .. } in overs {
+            // A named window has several functions at one place.
+            let calls = || {
+                overs
+                    .iter()
+                    .filter(move |over| over.end == end)
+                    .filter_map(|over| self.calls.get(over.call))
+            };
+            let depends = calls().any(|call| {
+                let total = identity.iter().all(|&expr| {
+                    call.partition.contains(&expr) || call.order.iter().any(|term| term.0 == expr)
+                });
+                !total
+                    && matches!(
+                        call.function,
+                        Over::RowNumber | Over::Lag(_) | Over::First | Over::Last
+                    )
+            });
+            // The terms would change the value of these.
+            let changes = calls().any(|call| match call.function {
+                Over::Rank | Over::DenseRank => true,
+                Over::RowNumber | Over::Lag(_) | Over::First => false,
+                _ => !call.whole,
+            });
+            if !depends || changes {
+                continue;
+            }
+            let ordered = calls().any(|call| !call.order.is_empty());
+            let text = if ordered {
+                format!(", {names}")
+            } else if framed {
+                format!(" ORDER BY {names} ")
+            } else {
+                format!(
+                    " ORDER BY {names} RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
+                )
+            };
+            inserts.insert(end, text);
+        }
+        inserts.into_iter().collect()
     }
 
     /// Takes the output of a correlated aggregate apart: the block gives the
@@ -1714,6 +2007,7 @@ impl Block<'_> {
         let (kind, affinity) = match expr {
             Expr::Column(at) => column(at)?,
             Expr::Rows => (Some(INTEGER), Affinity::None),
+            Expr::Window(at) => (self.window_kind(self.calls.get(at)?), Affinity::None),
             Expr::Metric(at) => match *self.aggregates.get(at)? {
                 (Function::Count | Function::Distinct, _) => (Some(INTEGER), Affinity::None),
                 (Function::Sum, Expr::Column(at)) => (
@@ -1748,6 +2042,38 @@ impl Block<'_> {
         })
     }
 
+    /// The kind of the value of a window function, which has no affinity.
+    fn window_kind(&self, call: &Call) -> Option<Kind> {
+        let argument = |at: usize| match *call.arguments.get(at)? {
+            Expr::Column(column) => match self.scopes.kind(column)? {
+                Kind::Bool => Some(INTEGER),
+                kind => Some(kind),
+            },
+            Expr::Rows => Some(INTEGER),
+            _ => None,
+        };
+        match call.function {
+            Over::RowNumber | Over::Rank | Over::DenseRank | Over::Count => Some(INTEGER),
+            Over::Sum => argument(0).filter(|&kind| kind == INTEGER),
+            Over::First | Over::Last | Over::Min | Over::Max => argument(0),
+            Over::Lag(_) if call.arguments.len() == 1 => argument(0),
+            Over::Lag(_) => argument(0).filter(|&kind| argument(1) == Some(kind)),
+            Over::Average | Over::Total => None,
+        }
+    }
+
+    /// Whether the value of a window function is from a sum of reals.
+    fn inexact(&self, call: &Call) -> bool {
+        matches!(call.function, Over::Sum | Over::Average | Over::Total)
+            && !call.arguments.iter().all(|&argument| match argument {
+                Expr::Column(column) => {
+                    matches!(self.scopes.kind(column), Some(Kind::Integer | Kind::Bool))
+                }
+                Expr::Rows => true,
+                _ => false,
+            })
+    }
+
     /// Whether the value is from a sum of reals: of a nested query, or of this
     /// block if `own`.
     fn approximate(&self, expr: Expr, own: bool) -> bool {
@@ -1772,6 +2098,7 @@ impl Block<'_> {
                     .iter()
                     .any(|input| self.approximate(input.1, own))
             }),
+            Expr::Window(at) => self.calls.get(at).is_some_and(|call| self.inexact(call)),
             expr => column(expr),
         }
     }
@@ -1789,6 +2116,11 @@ impl Block<'_> {
                     }
                 }
             }
+        }
+        // No window compares or adds such a value again.
+        let mut terms = self.calls.iter().flat_map(Call::terms);
+        if terms.any(|expr| self.approximate(expr, true)) {
+            return true;
         }
         let mut used = self.group.clone();
         used.extend(self.aggregates.iter().map(|aggregate| aggregate.1));
@@ -2202,6 +2534,9 @@ impl<'a> Statement<'a> {
             return None;
         }
         let mut block = block(self, query, with, Some(outer), None)?;
+        if !block.calls.is_empty() {
+            return None;
+        }
         block.window = None;
         let correlated = std::mem::take(&mut block.correlated);
         let mut inner: Vec<Expr> = Vec::new();
@@ -2793,6 +3128,7 @@ impl Compound {
     fn plan(self, window: Option<Window>) -> Plan {
         let names = self.fields.iter().take(self.visible);
         Plan {
+            inserts: Vec::new(),
             sink: Sink {
                 names: names.map(|field| field.name.clone()).collect(),
                 order: self.order,
@@ -3069,6 +3405,9 @@ fn block<'a, 'q>(
         aggregates: Vec::new(),
         computed: Vec::new(),
         filters: BTreeMap::new(),
+        calls: Vec::new(),
+        overs: Vec::new(),
+        windowable: false,
     };
     let outputs = outputs(&mut resolver)?;
     let filters = resolver.joined()?;
@@ -3105,6 +3444,7 @@ fn block<'a, 'q>(
     }
     let written = resolver.group.len();
     resolver.decide();
+    resolver.windowable = true;
     let shown = outputs
         .iter()
         .map(|output| match output.of {
@@ -3124,7 +3464,9 @@ fn block<'a, 'q>(
             resolver.guard(expr, |guard| guard.equal = true);
         }
     }
+    resolver.windowable = false;
     let having = resolver.having(query.having, grouped)?;
+    resolver.windowable = true;
     let (window, terms) = if query.compound.is_empty() {
         (
             window(query, resolver.marks, params)?,
@@ -3192,7 +3534,9 @@ fn block<'a, 'q>(
     if query.distinct && !order.iter().all(|order| shown.contains(&order.expr)) {
         return None;
     }
-    Some(Block {
+    let overs = resolver.overs;
+    let mut block = Block {
+        inserts: Vec::new(),
         correlated: resolver.correlated,
         first: false,
         scopes: resolver.scopes,
@@ -3208,11 +3552,14 @@ fn block<'a, 'q>(
         aggregates: resolver.aggregates,
         computed: resolver.computed,
         programs: resolver.filters,
+        calls: resolver.calls,
         having,
         distinct: query.distinct,
         order,
         window,
-    })
+    };
+    block.inserts = block.ties(&overs);
+    Some(block)
 }
 
 /// Where each column and computed cell is in the rows of the nodes.
@@ -3223,6 +3570,10 @@ struct Layout {
     cells: Vec<usize>,
     /// The position of each computed expression among those of its place.
     ranks: Vec<usize>,
+    /// The columns that the windows read, and the calls in the order of their
+    /// values, which follow those columns.
+    windowed: Vec<Expr>,
+    calls: Vec<usize>,
 }
 
 impl Layout {
@@ -3261,10 +3612,10 @@ impl Block<'_> {
                         .checked_add(layout.required.get(source)?.len())?
                         .checked_add(rank),
                     Place::Joined => layout.start(layout.required.len()).checked_add(rank),
-                    Place::On(_) | Place::Grouped => None,
+                    Place::On(_) | Place::Grouped | Place::Windowed => None,
                 }
             }
-            Expr::Rows | Expr::Metric(_) => None,
+            Expr::Rows | Expr::Metric(_) | Expr::Window(_) => None,
         }
     }
 
@@ -3279,6 +3630,18 @@ impl Block<'_> {
                 .checked_add(self.aggregates.len())?
                 .checked_add(*layout.ranks.get(at)?),
             key => self.group.iter().position(|&old| old == key),
+        }
+    }
+
+    /// The position of an expression after the windows.
+    fn windowed(&self, layout: &Layout, expr: Expr) -> Option<usize> {
+        let calls = layout.windowed.len();
+        match expr {
+            Expr::Window(at) => calls.checked_add(layout.calls.iter().position(|&c| c == at)?),
+            Expr::Computed(at) if self.computed.get(at)?.place == Place::Windowed => calls
+                .checked_add(layout.calls.len())?
+                .checked_add(*layout.ranks.get(at)?),
+            expr => layout.windowed.iter().position(|&old| old == expr),
         }
     }
 
@@ -3312,6 +3675,7 @@ impl Block<'_> {
             program.args.push(match (place, expr) {
                 (Place::Scan(_), Expr::Column(column)) => layout.local(column)?,
                 (Place::Grouped, expr) => self.group(layout, expr)?,
+                (Place::Windowed, expr) => self.windowed(layout, expr)?,
                 (_, expr) => self.row(layout, expr)?,
             });
             program.inputs.push(input);
@@ -3391,7 +3755,7 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
             rank.saturating_sub(1)
         })
         .collect();
-    let layout = Layout {
+    let mut layout = Layout {
         required: block
             .scopes
             .0
@@ -3400,12 +3764,24 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
             .collect(),
         cells,
         ranks,
+        windowed: Vec::new(),
+        calls: Vec::new(),
     };
+    // What tells the rows that a window reads apart.
+    let identity = block.identity();
+    let kindless: Vec<bool> = block
+        .calls
+        .iter()
+        .map(|call| block.window_kind(call).is_none())
+        .collect();
+    let inexact: Vec<bool> = block.calls.iter().map(|call| block.inexact(call)).collect();
     let loose: Vec<Column> = block
         .order
         .iter()
         .map(|order| order.expr)
         .chain(hidden.iter().copied())
+        .chain(identity.iter().copied())
+        .chain(block.calls.iter().flat_map(Call::terms))
         .filter_map(|expr| match expr {
             Expr::Column(column) if block.scopes.kind(column).is_none() => Some(column),
             _ => None,
@@ -3426,6 +3802,7 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
         })
         .collect();
     let mut plan = Plan {
+        inserts: std::mem::take(&mut block.inserts),
         sources: sources_of,
         nodes: Vec::new(),
         programs: Vec::new(),
@@ -3516,28 +3893,6 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
     }
     let program = block.program(&layout, Place::Joined, numbered)?;
     top = compute(&mut plan, top, program);
-    let position = |expr| {
-        if block.grouped {
-            block.group(&layout, expr)
-        } else {
-            block.row(&layout, expr)
-        }
-    };
-    let mut columns = block
-        .outputs
-        .iter()
-        .map(|&expr| position(expr))
-        .collect::<Option<Vec<_>>>()?;
-    let ordered: Vec<Expr> = block
-        .order
-        .iter()
-        .map(|order| order.expr)
-        .chain(hidden.iter().copied())
-        .collect();
-    let order_columns = ordered
-        .iter()
-        .map(|&expr| position(expr))
-        .collect::<Option<Vec<_>>>()?;
     if block.grouped {
         let keys = block
             .group
@@ -3578,6 +3933,13 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
         let program = block.program(&layout, Place::Grouped, numbered)?;
         top = compute(&mut plan, top, program);
     }
+    let plain = |expr| {
+        if block.grouped {
+            block.group(&layout, expr)
+        } else {
+            block.row(&layout, expr)
+        }
+    };
     // Whether the values of a term can be of any class.
     let computed = |expr| match expr {
         Expr::Computed(_) => true,
@@ -3589,8 +3951,124 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
             ))
         ),
         Expr::Column(column) => loose.contains(&column),
+        Expr::Window(at) => kindless.get(at) == Some(&true),
         Expr::Rows => false,
     };
+    let ordered: Vec<Expr> = block
+        .order
+        .iter()
+        .map(|order| order.expr)
+        .chain(hidden.iter().copied())
+        .collect();
+    if !block.calls.is_empty() {
+        let later = |expr: &Expr| match *expr {
+            Expr::Window(_) => true,
+            Expr::Computed(at) => block
+                .computed
+                .get(at)
+                .is_some_and(|computed| computed.place == Place::Windowed),
+            _ => false,
+        };
+        let after = block
+            .computed
+            .iter()
+            .filter(|computed| computed.place == Place::Windowed)
+            .flat_map(|computed| computed.text.inputs.iter().map(|input| input.1));
+        let mut needed = Vec::new();
+        for expr in block
+            .calls
+            .iter()
+            .flat_map(Call::terms)
+            .chain(identity.iter().copied())
+            .chain(block.outputs.iter().copied())
+            .chain(ordered.iter().copied())
+            .chain(after)
+        {
+            if !later(&expr) && !needed.contains(&expr) {
+                needed.push(expr);
+            }
+        }
+        let columns = needed
+            .iter()
+            .map(|&expr| plain(expr))
+            .collect::<Option<_>>()?;
+        top = plan.push(Node::Map {
+            input: top,
+            columns,
+        });
+        let at = |expr| needed.iter().position(|&old| old == expr);
+        let mut calls: Vec<usize> = Vec::new();
+        for (first, window) in block.calls.iter().enumerate() {
+            if calls.contains(&first) {
+                continue;
+            }
+            let group: Vec<(usize, &Call)> = block
+                .calls
+                .iter()
+                .enumerate()
+                .filter(|(_, call)| call.same_window(window))
+                .collect();
+            let ties = identity.iter().map(|&expr| (expr, false, true));
+            let order = window
+                .order
+                .iter()
+                .copied()
+                .chain(ties)
+                .map(|(expr, descending, nulls_first)| {
+                    Some(SortColumn {
+                        column: at(expr)?,
+                        descending,
+                        nulls_first,
+                        computed: computed(expr),
+                    })
+                })
+                .collect::<Option<_>>()?;
+            top = plan.push(Node::Window {
+                input: top,
+                window: Box::new(Windowing {
+                    partition: window
+                        .partition
+                        .iter()
+                        .map(|&e| at(e))
+                        .collect::<Option<_>>()?,
+                    order,
+                    peers: window.order.len(),
+                    whole: window.whole,
+                    functions: group
+                        .iter()
+                        .map(|(_, call)| call.function(at))
+                        .collect::<Option<_>>()?,
+                    inexact: group
+                        .iter()
+                        .map(|&(index, _)| inexact.get(index).copied())
+                        .collect::<Option<_>>()?,
+                }),
+            });
+            calls.extend(group.iter().map(|call| call.0));
+        }
+        layout.windowed = needed;
+        layout.calls = calls;
+        let program = block.program(&layout, Place::Windowed, numbered)?;
+        top = compute(&mut plan, top, program);
+    }
+    let position = |expr| {
+        if !block.calls.is_empty() {
+            block.windowed(&layout, expr)
+        } else if block.grouped {
+            block.group(&layout, expr)
+        } else {
+            block.row(&layout, expr)
+        }
+    };
+    let mut columns = block
+        .outputs
+        .iter()
+        .map(|&expr| position(expr))
+        .collect::<Option<Vec<_>>>()?;
+    let order_columns = ordered
+        .iter()
+        .map(|&expr| position(expr))
+        .collect::<Option<Vec<_>>>()?;
     let directions = block
         .order
         .iter()

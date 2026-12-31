@@ -438,6 +438,43 @@ arm with a `FULL` or `RIGHT JOIN`. The plan then has the right rows, but the fir
 comparison fails if the rows differ at that time. In tests with 3.55.0 the
 rows were right.
 
+## Window functions
+
+The plan computes `row_number`, `rank`, `dense_rank`, `lag`, `lead`,
+`first_value`, `last_value`, and `count`, `sum`, `avg`, `total`, `min` and
+`max` with `OVER`. The windows can be inline or in a `WINDOW` clause, also in
+nested queries and arms. The usual form is the latest rows for each parent:
+`row_number() OVER (PARTITION BY ... ORDER BY ...)` with `WHERE n <= 3` around
+it.
+
+One node for each different window (`ivm_plan/execute/window.rs`) stands after
+the joins, `GROUP BY` and `HAVING`, and before `DISTINCT`, the order and
+`LIMIT`. It keeps its input rows by partition. A step computes each partition
+that a change touches again, and passes on the rows whose value differs. Sums
+of reals are computed new from the rows, so no error adds up.
+
+The portions of a seed only store the rows. The last part of the seed computes
+the partitions in several calls, and other work of the storage thread can run
+between them.
+
+A step on a very large partition would make each write of the app wait. It
+stops before this work if the partitions that it touches have more than 100,000
+rows, or more than 10,000 rows and also more than a third of all rows. A seed
+stops at such a partition. The view then uses SQLite, and tries a plan again by
+the third row of the table in [Seeds, work and the return to a
+plan](#seeds-work-and-the-return-to-a-plan).
+
+These forms use SQLite:
+
+- a frame other than the default one or the whole partition, `FILTER`,
+  `DISTINCT` and `COLLATE` in a window
+- other functions, for example `ntile`, `nth_value` and `group_concat`
+- an offset of `lag` or `lead` that is not a constant and at least zero, and
+  a default of another type than the value
+- a window name that occurs two times. SQLite takes the last one
+- a window in a query in an expression
+- a window function over reals that adds them, but for the output
+
 ## Expressions
 
 The compiler collects the expressions of a query into at most one
@@ -463,9 +500,9 @@ an error and is no reason to use SQLite.
 
 These forms use SQLite:
 
-- window functions and table functions, and the nested and compound
-  queries that [Nested queries](#nested-queries) and
-  [Compound queries](#compound-queries) list
+- table functions, and the forms that [Nested queries](#nested-queries),
+  [Compound queries](#compound-queries) and
+  [Window functions](#window-functions) list
 - the other aggregates, and `DISTINCT` in an aggregate other than `COUNT`
 - functions that read the clock or the time zone or give random values.
   The rows show the values of the last refresh, which only a change of a
@@ -576,6 +613,25 @@ To remove the window, replace a limit `v` with `-1-0*(v)` and an offset
 When a view changes between a plan and SQLite, it can show other tied
 rows. An application that needs a certain order must add a unique column
 to `ORDER BY`.
+
+### Ties in a window
+
+Rows with an equal window order have no order either, so `row_number()` can
+number them in several right ways. The plan orders them by the identity of the
+input row: the hidden terms of the table above. `rank`, `dense_rank` and the
+sums with the default frame give all tied rows one value, and do not depend on
+this.
+
+SQLite can number the rows in another way, and a right plan would then fail the
+comparison. If a function depends on the order of tied rows, the comparison
+thus runs a changed text, which adds the identity to the terms of that `OVER`.
+It does not do this for a window that also has a rank or a running sum, whose
+values would change, or if SQL cannot name the identity. It then runs the
+original text, and SQLite answers if the rows differ.
+
+The changed text goes through the same authorizer and the same check of the
+opened tables as the original. It is only compared: an application never gets
+its rows.
 
 ## Seeds, work and the return to a plan
 

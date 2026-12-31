@@ -2070,7 +2070,7 @@ fn table_and_new_functions_use_the_sqlite_plan() {
         "SELECT value FROM json_each('[2,1]') ORDER BY value",
         r#"SELECT c.id, j.value FROM "sales.customer" c, json_each(json_array(c.region)) j ORDER BY c.id"#,
         r#"SELECT id FROM "sales.customer" WHERE region IN (SELECT value FROM json_each('["North"]')) ORDER BY id"#,
-        r#"SELECT id, row_number() OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, ntile(2) OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, random() AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, datetime('now') AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT median(length(id)) AS r FROM "sales.customer""#,
@@ -4253,3 +4253,4 @@ fn check_index_watches(direct: bool) {
 }
 
 mod scale;
+mod window;

@@ -143,6 +143,7 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
             Node::Map { input, columns } => format!("map n{input} {columns:?}"),
             Node::Distinct { input } => format!("distinct n{input}"),
             Node::First { input, keys } => format!("first n{input} {keys:?}"),
+            Node::Window { input, window } => format!("window n{input} {window:?}"),
             Node::Compute { input, program } => {
                 let program = plan.programs.get(*program).unwrap();
                 format!(

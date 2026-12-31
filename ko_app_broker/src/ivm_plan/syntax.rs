@@ -7,6 +7,7 @@ pub(super) use lex::{Span, Token, lex};
 use super::scalar;
 use super::{Comparison, JoinKind, execute::Real};
 use crate::ivm::SetKind;
+use std::collections::BTreeSet;
 
 const RESERVED: [&str; 37] = [
     "SELECT",
@@ -132,6 +133,14 @@ pub(super) enum Kind<'a> {
     Literal(Literal<'a>),
     /// A number or a blob that only SQLite reads.
     Opaque,
+    /// A window function. Its node has the arguments, then the partition and
+    /// order terms of the window at `window` in [`Query::windows`].
+    Over {
+        name: &'a str,
+        star: bool,
+        args: usize,
+        window: usize,
+    },
     /// `filter`: the last argument is that of `FILTER (WHERE …)`.
     Call {
         name: &'a str,
@@ -217,6 +226,23 @@ pub(super) struct Query<'a> {
     /// The bytes of each bound, in the order of the text.
     pub bound_spans: Vec<Span>,
     pub nodes: Vec<Node<'a>>,
+    /// The window of each [`Kind::Over`].
+    pub windows: Vec<Window<'a>>,
+}
+
+/// What `OVER` says. A frame that is not the default one has no plan.
+#[derive(Clone, Debug)]
+pub(super) struct Window<'a> {
+    /// The name in the `WINDOW` clause, until that is read.
+    pub name: Option<&'a str>,
+    pub partition: Vec<Id>,
+    pub order: Vec<Order>,
+    /// The frame is the whole partition, also with an ORDER BY.
+    pub whole: Option<bool>,
+    /// The byte after the terms of ORDER BY, or where they would be.
+    pub end: usize,
+    /// The text has a frame.
+    pub framed: bool,
 }
 
 /// SQLite's limit on the depth of an expression.
@@ -315,6 +341,7 @@ struct Parser<'a> {
     /// The `+` and `||` chains that can still take a term.
     chains: Vec<(Id, Chain)>,
     subqueries: Vec<Query<'a>>,
+    windows: Vec<Window<'a>>,
     /// How many queries are around the one that the parser reads.
     depth: usize,
 }
@@ -695,8 +722,11 @@ impl<'a> Parser<'a> {
             });
             return Some(Next::Operand);
         }
-        if self.is_keyword("OVER") {
-            return None;
+        if self.keyword("OVER") {
+            if distinct {
+                return None;
+            }
+            return self.over(name, star, args, start).map(Next::Operator);
         }
         let kind = Kind::Call {
             name,
@@ -705,6 +735,118 @@ impl<'a> Parser<'a> {
             filter: false,
         };
         self.push(kind, args, start).map(Next::Operator)
+    }
+
+    fn over(&mut self, name: &'a str, star: bool, mut args: Vec<Id>, start: usize) -> Option<Id> {
+        // Its terms are expressions of their own inside the one that is read.
+        let chains = std::mem::take(&mut self.chains);
+        let window = if self.take(Token::Open) {
+            let window = self.window()?;
+            self.take(Token::Close).then_some(())?;
+            window
+        } else {
+            Window {
+                name: Some(self.identifier(false)?),
+                partition: Vec::new(),
+                order: Vec::new(),
+                whole: None,
+                end: 0,
+                framed: false,
+            }
+        };
+        self.chains = chains;
+        let kind = Kind::Over {
+            name,
+            star,
+            args: args.len(),
+            window: self.windows.len(),
+        };
+        args.extend(&window.partition);
+        args.extend(window.order.iter().map(|order| order.expr));
+        self.windows.push(window);
+        self.push(kind, args, start)
+    }
+
+    /// What is between the parentheses of a window.
+    fn window(&mut self) -> Option<Window<'a>> {
+        let partition = if self.keyword("PARTITION") {
+            self.keyword("BY").then_some(())?;
+            self.list(Parser::expr)?
+        } else {
+            Vec::new()
+        };
+        let order = self.by("ORDER", Parser::order)?;
+        let mut whole = Some(order.is_empty());
+        let end = self.end;
+        let mut framed = false;
+        let rows = self.keyword("ROWS");
+        if rows || self.keyword("RANGE") {
+            let between = self.keyword("BETWEEN");
+            self.keyword("UNBOUNDED").then_some(())?;
+            self.keyword("PRECEDING").then_some(())?;
+            let mut all = false;
+            if between {
+                self.keyword("AND").then_some(())?;
+                if self.keyword("CURRENT") {
+                    self.keyword("ROW").then_some(())?;
+                } else {
+                    self.keyword("UNBOUNDED").then_some(())?;
+                    self.keyword("FOLLOWING").then_some(())?;
+                    all = true;
+                }
+            }
+            // ROWS to the current row is not the default: it has no peers.
+            (all || !rows && !order.is_empty()).then_some(())?;
+            whole = Some(all);
+            framed = true;
+        }
+        Some(Window {
+            name: None,
+            partition,
+            order,
+            whole,
+            end,
+            framed,
+        })
+    }
+
+    /// The WINDOW clause, and its windows in the calls that name them.
+    fn named(&mut self) -> Option<()> {
+        let mut named: Vec<(&str, Window<'a>)> = Vec::new();
+        if self.keyword("WINDOW") {
+            named = self.list(|p| {
+                let name = p.identifier(false)?;
+                p.keyword("AS").then_some(())?;
+                p.take(Token::Open).then_some(())?;
+                let window = p.window()?;
+                p.take(Token::Close).then_some(())?;
+                Some((name, window))
+            })?;
+        }
+        // SQLite takes the last window of a repeated name.
+        let mut names = BTreeSet::new();
+        if !named
+            .iter()
+            .all(|named| names.insert(named.0.to_ascii_lowercase()))
+        {
+            return None;
+        }
+        for node in &mut self.nodes {
+            let Kind::Over { window, .. } = node.kind else {
+                continue;
+            };
+            let call = self.windows.get_mut(window)?;
+            let Some(name) = call.name else {
+                continue;
+            };
+            let found = named
+                .iter()
+                .find(|named| named.0.eq_ignore_ascii_case(name))?;
+            *call = found.1.clone();
+            node.args.extend(&call.partition);
+            node.args.extend(call.order.iter().map(|order| order.expr));
+        }
+        Some(())
     }
 
     /// Reads one expression with a stack of its own, so that no depth of
@@ -1023,6 +1165,7 @@ impl<'a> Parser<'a> {
         }
         let nodes = std::mem::take(&mut self.nodes);
         let subqueries = std::mem::take(&mut self.subqueries);
+        let windows = std::mem::take(&mut self.windows);
         let chains = std::mem::take(&mut self.chains);
         let with = if self.keyword("WITH") {
             self.list(Parser::cte)?
@@ -1043,8 +1186,10 @@ impl<'a> Parser<'a> {
             // Each arm has its own expressions.
             let nodes = std::mem::take(&mut self.nodes);
             let subqueries = std::mem::take(&mut self.subqueries);
+            let windows = std::mem::take(&mut self.windows);
             let chains = std::mem::take(&mut self.chains);
             let mut arm = self.select()?;
+            arm.windows = std::mem::replace(&mut self.windows, windows);
             arm.later = true;
             arm.nodes = std::mem::replace(&mut self.nodes, nodes);
             arm.subqueries = std::mem::replace(&mut self.subqueries, subqueries);
@@ -1062,6 +1207,7 @@ impl<'a> Parser<'a> {
         query.bound_spans = bound_spans;
         query.subqueries = std::mem::replace(&mut self.subqueries, subqueries);
         query.nodes = std::mem::replace(&mut self.nodes, nodes);
+        query.windows = std::mem::replace(&mut self.windows, windows);
         Some(query)
     }
 
@@ -1079,6 +1225,7 @@ impl<'a> Parser<'a> {
         let filter = self.condition("WHERE")?;
         let group = self.by("GROUP", Parser::expr)?;
         let having = self.condition("HAVING")?;
+        self.named()?;
         Some(Query {
             with: Vec::new(),
             subqueries: Vec::new(),
@@ -1095,6 +1242,7 @@ impl<'a> Parser<'a> {
             bounds: None,
             bound_spans: Vec::new(),
             nodes: Vec::new(),
+            windows: Vec::new(),
         })
     }
 
@@ -1232,6 +1380,7 @@ pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
         nodes: Vec::new(),
         chains: Vec::new(),
         subqueries: Vec::new(),
+        windows: Vec::new(),
         depth: 0,
     };
     let query = p.query()?;

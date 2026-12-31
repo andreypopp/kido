@@ -79,7 +79,7 @@ const SQLITE: &[(&str, &[&str])] = &[
         "subqueries and windows",
         &[
             "SELECT id FROM item WHERE qty IN (SELECT 1) ORDER BY id",
-            "SELECT id, count(*) OVER () FROM item ORDER BY id",
+            "SELECT id, count(*) FILTER (WHERE done) OVER () FROM item ORDER BY id",
         ],
     ),
     (

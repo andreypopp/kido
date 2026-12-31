@@ -53,7 +53,7 @@ impl Ledger {
     }
 
     /// The values of a program for one row, or `None` if its filter drops it.
-    fn compute(
+    pub(super) fn compute(
         &mut self,
         program: usize,
         seen: &mut [Seen],
@@ -986,6 +986,18 @@ impl Live {
                         return Err(ivm::Error::InvalidValue);
                     };
                     Stream::Sorted(state.step(&delta, ledger)?)
+                }
+                Operator::Window(window) => {
+                    let delta = match take() {
+                        Some(Stream::Sorted(delta)) => delta,
+                        Some(Stream::Empty) => Batch::new(),
+                        _ => return Err(ivm::Error::InvalidValue),
+                    };
+                    Stream::Sorted(if self.plan.flushing == Some(at) {
+                        window.flush(ledger)?
+                    } else {
+                        window.step(&delta, seed, ledger)?
+                    })
                 }
                 Operator::Distinct { state } => {
                     let Some(Stream::Sorted(delta)) = take() else {
