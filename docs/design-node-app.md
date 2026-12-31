@@ -897,6 +897,25 @@ The lifetime signal or `close()` ends the scope, including a connection
 that is still opening. No new `get()` can succeed. Await `close()` to
 wait for the socket and any credential writes to finish.
 
+## Data commands
+
+`koapp query`, `watch`, `search`, `describe` and `call`
+(`webview/app/data-commands.ts`) use the running dashboard from a host
+pane. Each makes one `paneClient` with the environment of its pane, does
+one operation and ends the process. The guide describes their use.
+
+- All of them are the service `koapp:cli`, also in `ctx.caller`. The name
+  of a service belongs to a database, so many commands at once share one
+  credential, and each has its own connection.
+- A parameter is JSON. There is no guess of a type from bare text.
+- No command connects again or repeats an operation. After a signal, a
+  command that has sent a statement or a call says that it can have run.
+- `watch` compares each snapshot with the one before
+  (`webview/app/row-diff.ts`). It does not use the keys of the broker,
+  because they are positions when the query runs on SQLite.
+- `watching, N rows` appears on stderr only in a terminal, because a job of
+  koa has one log for stdout and stderr.
+
 ## Page tools
 
 A value import from `ko:app/data` in the browser graph selects the
