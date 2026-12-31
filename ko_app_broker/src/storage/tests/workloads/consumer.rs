@@ -1,3 +1,4 @@
+use crate::storage::tests::js;
 use std::collections::BTreeSet;
 
 use ko_wire::protocol::tools::data::{Cell, Item, Key, Outcome, Row, Version, Watch};
@@ -123,7 +124,7 @@ impl Consumer {
                     .collect()
             })
             .collect();
-        assert_eq!(&actual, expected, "{label}");
+        assert_eq!(js::table(&actual), js::table(expected), "{label}");
     }
 }
 

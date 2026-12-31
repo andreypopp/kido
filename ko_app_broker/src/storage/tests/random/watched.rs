@@ -7,7 +7,9 @@ use super::nested::Nested;
 use super::query::{Expected, Query, Reason};
 use super::reduce;
 use super::single::Single;
+use super::ties::Asked;
 use super::using::Using;
+use super::window::Windows;
 use super::written::{UNDECIDED, Written};
 use crate::storage::sql::{Scalar, Statement};
 
@@ -20,6 +22,7 @@ pub(super) enum Watched {
     Using(Box<Using>),
     Compound(Box<Compound>),
     Single(Box<Single>),
+    Windows(Box<Windows>),
 }
 
 impl Watched {
@@ -39,6 +42,7 @@ impl Watched {
             Watched::Using(query) => query.statement(),
             Watched::Compound(query) => query.statement(),
             Watched::Single(query) => query.statement(),
+            Watched::Windows(query) => query.statement(),
         }
     }
 
@@ -52,6 +56,7 @@ impl Watched {
             Watched::Using(query) => query.full(),
             Watched::Compound(query) => query.full(),
             Watched::Single(query) => query.full(),
+            Watched::Windows(query) => query.full(),
         }
     }
 
@@ -65,6 +70,7 @@ impl Watched {
             Watched::Using(query) => query.identity(),
             Watched::Compound(query) => query.identity(),
             Watched::Single(query) => query.full(),
+            Watched::Windows(query) => query.full(),
         }
     }
 
@@ -77,7 +83,7 @@ impl Watched {
             Watched::Nested(query) => query.hidden().len(),
             Watched::Using(query) => query.hidden().len(),
             Watched::Compound(query) => query.hidden_count(),
-            Watched::Single(_) => 0,
+            Watched::Single(_) | Watched::Windows(_) => 0,
         }
     }
 
@@ -91,6 +97,7 @@ impl Watched {
             Watched::Using(query) => query.sorted(),
             Watched::Compound(query) => query.sorted(),
             Watched::Single(query) => query.sorted(),
+            Watched::Windows(query) => query.sorted(),
         }
     }
 
@@ -116,6 +123,7 @@ impl Watched {
             Watched::Using(query) => query.window(),
             Watched::Compound(query) => query.window(),
             Watched::Single(_) => (0, None),
+            Watched::Windows(query) => query.window(),
         }
     }
 
@@ -129,6 +137,30 @@ impl Watched {
             Watched::Compound(query) => query.total(),
             Watched::Single(_) => true,
             // Another peer's value can give a version the oracle does not see.
+            Watched::Windows(query) => !query.ties().iter().any(|tie| tie.0.planned),
+        }
+    }
+
+    /// Whether a window order can have ties that SQLite numbers on its own.
+    pub(super) fn tied(&self) -> bool {
+        match self {
+            Watched::Written(query) => query.tied.is_some(),
+            Watched::Windows(query) => query.tied(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn tie_probe(&self) -> Option<Statement> {
+        match self {
+            Watched::Windows(query) => Some(query.tie_probe()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn ties(&self) -> Vec<Asked> {
+        match self {
+            Watched::Windows(query) => query.ties(),
+            _ => Vec::new(),
         }
     }
 
@@ -139,9 +171,11 @@ impl Watched {
             Watched::Expr(query) => nul && query.order.iter().any(|o| o.nocase),
             Watched::Written(query) => query.either(),
             Watched::Single(query) => query.either(),
-            Watched::Tree(_) | Watched::Nested(_) | Watched::Using(_) | Watched::Compound(_) => {
-                false
-            }
+            Watched::Tree(_)
+            | Watched::Nested(_)
+            | Watched::Using(_)
+            | Watched::Compound(_)
+            | Watched::Windows(_) => false,
         }
     }
 
@@ -154,6 +188,7 @@ impl Watched {
             Watched::Using(query) => query.expected(),
             Watched::Compound(query) => query.expected(),
             Watched::Single(query) => query.expected(),
+            Watched::Windows(query) => query.expected(),
         }
     }
 
@@ -166,6 +201,7 @@ impl Watched {
             Watched::Using(query) => query.undecided_outputs(),
             Watched::Compound(_) => 0,
             Watched::Single(query) => query.skipped(),
+            Watched::Windows(_) => 0,
             Watched::Tree(_) => 0,
         }
     }
@@ -187,6 +223,7 @@ impl Watched {
             Watched::Using(query) => query.reads(),
             Watched::Compound(query) => query.reads(),
             Watched::Single(query) => query.reads(),
+            Watched::Windows(query) => query.reads(),
         }
     }
 
@@ -211,6 +248,11 @@ impl Watched {
                 .simpler()
                 .into_iter()
                 .map(|q| Watched::Single(Box::new(q)))
+                .collect(),
+            Watched::Windows(query) => query
+                .simpler()
+                .into_iter()
+                .map(|q| Watched::Windows(Box::new(q)))
                 .collect(),
             Watched::Using(query) => query
                 .simpler()

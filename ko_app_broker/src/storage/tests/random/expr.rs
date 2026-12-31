@@ -18,7 +18,7 @@ use tree::{COMPARISONS, constant_term, folded, plain_aggregate, plain_condition}
 /// The stage of `plans/koapp-ivm-next.md` whose SQL has incremental plans: 0
 /// for none, 1 for "expressions in each clause", 2 for joins too, 3 for
 /// subqueries, derived tables and CTEs, 4 for compound queries too.
-pub(super) const STAGE: u8 = 4;
+pub(super) const STAGE: u8 = 5;
 
 /// The use of a computed value, which decides which kinds it may mix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

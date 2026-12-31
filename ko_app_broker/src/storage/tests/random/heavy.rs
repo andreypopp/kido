@@ -47,6 +47,13 @@ pub(super) struct Seen {
     pub lost: bool,
     /// Cells equal in number and of another kind.
     pub kind_cells: u64,
+    /// Cells of tied rows with another right value than the oracle's.
+    pub tie_cells: u64,
+    /// Whether a window order had tied rows at the open, and after a commit.
+    pub tie_open: bool,
+    pub tie_later: bool,
+    /// Whether SQLite numbered tied rows otherwise at the open.
+    pub otherwise: bool,
     /// The expected plan, the plan of the view, whether at the open, and
     /// whether after a value error.
     pub unplanned: Option<(

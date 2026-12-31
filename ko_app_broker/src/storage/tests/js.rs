@@ -1,8 +1,10 @@
 //! The values that an app receives: tests compare rows as the SDK decodes them
 //! (`webview/app/tools/data-values.ts`). Equality is that of `===`.
 
-use ko_wire::protocol::tools::data::Cell;
+use ko_wire::protocol::tools::data::{Cell, Row};
+use rusqlite::types::Value;
 
+use crate::ivm_plan::execute::Value as Shown;
 use crate::storage::sql::Scalar;
 
 /// `Number.MAX_SAFE_INTEGER`.
@@ -36,6 +38,41 @@ impl From<&Cell> for Js {
     fn from(cell: &Cell) -> Self {
         Self::from(&Scalar::try_from(cell.clone()).expect("a cell of the broker"))
     }
+}
+
+impl From<&Value> for Js {
+    fn from(value: &Value) -> Self {
+        Self::from(&match value {
+            Value::Null => Scalar::Null,
+            Value::Integer(n) => Scalar::Integer(*n),
+            Value::Real(n) => Scalar::Real(*n),
+            Value::Text(text) => Scalar::Text(text.clone()),
+            Value::Blob(_) => panic!("no app receives a blob"),
+        })
+    }
+}
+
+impl From<&Shown> for Js {
+    fn from(value: &Shown) -> Self {
+        Self::from(&match value {
+            Shown::Null => Scalar::Null,
+            Shown::Bool(value) => Scalar::Boolean(*value),
+            Shown::Integer(n) => Scalar::Integer(*n),
+            Shown::Real(n) => Scalar::Real(n.get()),
+            Shown::Text(text) => Scalar::Text(text.to_string()),
+        })
+    }
+}
+
+pub(crate) fn table<'a, T: 'a, R: AsRef<[T]>>(rows: &'a [R]) -> Vec<Vec<Js>>
+where
+    Js: From<&'a T>,
+{
+    rows.iter().map(|values| row(values.as_ref())).collect()
+}
+
+pub(crate) fn cells(rows: &[Row]) -> Vec<Vec<Js>> {
+    rows.iter().map(|cells| row(&cells.0)).collect()
 }
 
 pub(crate) fn row<'a, T>(values: &'a [T]) -> Vec<Js>

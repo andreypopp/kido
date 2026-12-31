@@ -18,6 +18,8 @@ pub(super) enum Plan {
     Joins,
     /// Needs stage 3, derived tables, CTEs and subqueries.
     Nested,
+    /// Needs stage 5, window functions.
+    Window,
     /// Needs stage 4, compound queries.
     Compound,
     /// The rules do not say.
@@ -50,6 +52,13 @@ pub(super) struct Written {
     compound: bool,
     /// The outputs of which SQL does not decide the value.
     pub skipped: u64,
+    /// The oracle's outputs when a window order has ties, with the identity as
+    /// last terms of `row_number`.
+    pub tied: Option<&'static str>,
+    /// The tables are empty at the open.
+    empty: bool,
+    /// The rows at the open are inserted from the last id to the first.
+    pub reversed: bool,
 }
 
 impl Written {
@@ -58,6 +67,9 @@ impl Written {
     }
 
     pub(super) fn expected(&self) -> Expected {
+        if self.tied.is_some() && STAGE < 5 {
+            return Expected::Sqlite(Reason::Never("window functions, before stage 5"));
+        }
         match self.plan {
             Plan::Today => Expected::Incremental,
             Plan::Expressions | Plan::Either if STAGE != 0 => Expected::Incremental,
@@ -66,6 +78,8 @@ impl Written {
             Plan::Joins => Expected::Sqlite(Reason::On),
             Plan::Nested if STAGE >= 3 => Expected::Incremental,
             Plan::Nested => Expected::Sqlite(Reason::Never("nested queries, before stage 3")),
+            Plan::Window if STAGE >= 5 => Expected::Incremental,
+            Plan::Window => Expected::Sqlite(Reason::Never("window functions, before stage 5")),
             Plan::Compound if STAGE >= 4 => Expected::Incremental,
             Plan::Compound => Expected::Sqlite(Reason::Never("compound queries, before stage 4")),
             Plan::Never(why) => Expected::Sqlite(Reason::Never(why)),
@@ -91,8 +105,9 @@ impl Written {
     /// A plan that types a `NULL` arm wrong, or that sorts by another column
     /// than SQLite, is dropped at an open with rows.
     pub(super) fn starts_empty(&self) -> bool {
-        self.compound
-            && (self.from.contains("SELECT NULL") || self.from.contains("SELECT ko, k FROM"))
+        self.empty
+            || self.compound
+                && (self.from.contains("SELECT NULL") || self.from.contains("SELECT ko, k FROM"))
     }
 
     fn text(&self, values: bool) -> Statement {
@@ -123,7 +138,11 @@ impl Written {
                 params: Vec::new(),
             };
         }
-        let mut sql = format!("{}SELECT {}", self.with, self.select);
+        let select = match self.tied {
+            Some(oracle) if values => oracle,
+            _ => self.select,
+        };
+        let mut sql = format!("{}SELECT {select}", self.with);
         if values {
             for (at, order) in self.order.iter().enumerate() {
                 sql += &format!(", {} AS o{at}", order.1);
@@ -184,11 +203,30 @@ const fn of(
         plan,
         compound: false,
         skipped: 0,
+        tied: None,
+        empty: false,
+        reversed: false,
     }
 }
 
 const fn window(mut query: Written, limit: usize, offset: usize) -> Written {
     query.window = Some((limit, offset));
+    query
+}
+
+const fn tied(mut query: Written, oracle: &'static str, empty: bool) -> Written {
+    query.tied = Some(oracle);
+    query.empty = empty;
+    query
+}
+
+const fn empty(mut query: Written) -> Written {
+    query.empty = true;
+    query
+}
+
+const fn reversed(mut query: Written) -> Written {
+    query.reversed = true;
     query
 }
 
@@ -219,6 +257,7 @@ mod joins;
 mod nested;
 mod single;
 mod using;
+mod windows;
 
 /// The statements of all stages, in the order of the stages.
 pub(super) static WRITTEN: LazyLock<Vec<&'static Written>> = LazyLock::new(|| {
@@ -229,5 +268,6 @@ pub(super) static WRITTEN: LazyLock<Vec<&'static Written>> = LazyLock::new(|| {
         .chain(&using::STATEMENTS)
         .chain(&compound::STATEMENTS)
         .chain(&single::STATEMENTS)
+        .chain(&windows::STATEMENTS)
         .collect()
 });

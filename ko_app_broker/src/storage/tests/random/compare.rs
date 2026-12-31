@@ -9,6 +9,7 @@ use std::{
 use ko_wire::protocol::tools::data::{Cell, Item, Outcome, Version, Watch};
 use rusqlite::Transaction;
 
+use super::ties::Full;
 use super::watched::Watched;
 use super::{End, Failure, Kind, failure, invalid};
 use crate::storage::{
@@ -104,10 +105,7 @@ fn cells(row: &[Scalar]) -> Option<Row> {
 
 /// The whole result of SQLite on this snapshot, with the sort values, or why the
 /// case ends here.
-pub(super) fn oracle(
-    tx: &Transaction<'_>,
-    query: &Watched,
-) -> Result<Result<Vec<Keyed>, End>, Failure> {
+pub(super) fn oracle(tx: &Transaction<'_>, query: &Watched) -> Result<Result<Full, End>, Failure> {
     let run = |statement| match sql::execute(tx, &statement, sql::Mode::Watch) {
         Ok(result) => Ok(Ok(result.rows)),
         // An expression can fail on a value, and then the watch must fail too.
@@ -123,19 +121,51 @@ pub(super) fn oracle(
         Err(error) if error.to_string().contains("overflow") => Ok(Err(End::Unrepresentable)),
         Err(error) => Err(invalid(format!("oracle: {error}"))),
     };
-    let full = match (run(query.full())?, run(query.statement())?) {
-        (Ok(full), Ok(_)) => full,
+    let (full, native) = match (run(query.full())?, run(query.statement())?) {
+        (Ok(full), Ok(native)) => (full, native),
         (Err(end), _) | (_, Err(end)) => return Ok(Err(end)),
     };
-    Ok(full
+    let mut ties = Vec::new();
+    for (tie, statement) in query.ties() {
+        match run(statement)? {
+            Ok(rows) => match rows.iter().map(|row| cells(row)).collect() {
+                Some(rows) => ties.push((tie, rows)),
+                None => return Ok(Err(End::Unrepresentable)),
+            },
+            Err(end) => return Ok(Err(end)),
+        }
+    }
+    let has_ties = match query.tie_probe() {
+        Some(statement) => match run(statement)? {
+            Ok(rows) => rows.first().and_then(|row| cells(row)).is_some_and(|row| {
+                row.first() != Cell::try_from(&Scalar::Integer(0)).ok().as_ref()
+            }),
+            Err(end) => return Ok(Err(end)),
+        },
+        None => false,
+    };
+    let native = if query.tied() {
+        native.iter().map(|row| cells(row)).collect()
+    } else {
+        Some(Vec::new())
+    };
+    let rows = full
         .iter()
         .map(|row| {
             let mut row = cells(row)?;
             let key = row.split_off(row.len() - query.sorted());
             Some((key, row))
         })
-        .collect::<Option<_>>()
-        .ok_or(End::Unrepresentable))
+        .collect::<Option<_>>();
+    Ok(match (rows, native) {
+        (Some(rows), Some(native)) => Ok(Full {
+            rows,
+            native,
+            ties,
+            has_ties,
+        }),
+        _ => Err(End::Unrepresentable),
+    })
 }
 
 pub(super) fn bounds(query: &Watched) -> Bounds {
@@ -149,6 +179,8 @@ pub(super) struct Client {
     pub watch: Watch,
     pub version: Version,
     pub items: Vec<Item>,
+    /// Its view is on SQLite.
+    pub sqlite: bool,
 }
 
 impl Client {
@@ -166,6 +198,7 @@ impl Client {
             watch,
             version,
             items,
+            sqlite: false,
         }
     }
 
@@ -220,7 +253,21 @@ impl Client {
     }
 }
 
-pub(super) fn rows_match(client: &Client, full: &[Keyed], query: &Watched) -> Result<(), Failure> {
+pub(super) fn rows_match(client: &Client, full: &Full, query: &Watched) -> Result<(), Failure> {
+    let mut rows = client.rows();
+    if client.sqlite && full.is_native(&rows) {
+        // The cells that SQLite numbers or takes in another way.
+        let other = rows
+            .iter()
+            .zip(bounds(query).of(full))
+            .flat_map(|(row, oracle)| row.iter().zip(&oracle.1))
+            .filter(|(a, b)| js::row(std::slice::from_ref(*a)) != js::row(std::slice::from_ref(*b)))
+            .count();
+        super::heavy::seen(|seen| seen.tie_cells += other as u64);
+        return Ok(());
+    }
+    let settled = full.settle(&mut rows, client.sqlite);
+    super::heavy::seen(|seen| seen.tie_cells += settled);
     let skipped = query.skipped();
     // A column of which SQL does not decide the value counts as `NULL`.
     let decided = |row: &Row| -> Row {
@@ -235,7 +282,7 @@ pub(super) fn rows_match(client: &Client, full: &[Keyed], query: &Watched) -> Re
             })
             .collect()
     };
-    let rows: Vec<Row> = client.rows().iter().map(decided).collect();
+    let rows: Vec<Row> = rows.iter().map(decided).collect();
     let full: Vec<Keyed> = full
         .iter()
         .map(|(key, row)| (key.clone(), decided(row)))

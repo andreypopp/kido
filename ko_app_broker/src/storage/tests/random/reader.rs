@@ -10,7 +10,7 @@ use rusqlite::Connection;
 
 mod drive;
 
-use super::compare::Keyed;
+use super::ties::Full;
 use super::*;
 use crate::storage::{
     sql::{Changes, QueryContext, QueryResult, Scalar, TableChanges},
@@ -32,7 +32,7 @@ struct Flight {
     /// `None` for a step, which has no reader.
     snapshot: Option<Snapshot>,
     /// The result of SQLite at the snapshot.
-    full: Vec<Keyed>,
+    full: Full,
     seed: bool,
 }
 
@@ -89,7 +89,7 @@ fn broken(detail: String) -> Stop {
 }
 
 impl Reader<'_> {
-    fn full(&mut self) -> Result<Vec<Keyed>, Stop> {
+    fn full(&mut self) -> Result<Full, Stop> {
         let query = &self.case.query;
         match self.db.store.transaction(GUARD, |tx| Ok(oracle(tx, query))) {
             Ok(Ok(Ok(full))) => Ok(full),
@@ -150,7 +150,7 @@ impl Reader<'_> {
                 seed: !read.scans.is_empty(),
                 read: Some(read),
                 snapshot: None,
-                full: Vec::new(),
+                full: Full::default(),
             }),
             Opened::Step(run) => {
                 self.seen.steps += 1;
@@ -160,7 +160,7 @@ impl Reader<'_> {
                     seed: false,
                     read: None,
                     snapshot: None,
-                    full: Vec::new(),
+                    full: Full::default(),
                 });
             }
             Opened::Wait(run) => {
@@ -177,7 +177,7 @@ impl Reader<'_> {
 
     /// The rows of each of `waiters`, and of the first client, against `full`.
     /// `fresh` says that the view was just brought up to date.
-    fn serve(&mut self, waiters: &[usize], full: &[Keyed], fresh: bool) -> Result<(), Stop> {
+    fn serve(&mut self, waiters: &[usize], full: &Full, fresh: bool) -> Result<(), Stop> {
         let stats = self.registry.stats();
         let counted = (stats.reseeds, stats.changed_reseeds, stats.work_reseeds);
         if counted != self.counted {
@@ -206,12 +206,13 @@ impl Reader<'_> {
                 }
                 (None, next) => return Err(broken(format!("first outcome: {next:?}"))),
             }
-            let held = &self.clients[client].as_ref().unwrap().0;
+            let plan = self.registry.plan(peer(client), watch).unwrap();
+            let held = &mut self.clients[client].as_mut().unwrap().0;
+            held.sqlite = plan == WatchPlan::Sqlite;
             if old.is_some_and(|old| held.version < old) {
                 return Err(Err(failure(Kind::Version, "the version went back")));
             }
             let query = &self.case.query;
-            let plan = self.registry.plan(peer(client), watch).unwrap();
             rows_match(held, full, query).map_err(Err)?;
             // A plan that any client saw can be lost before the first one reads.
             if plan != WatchPlan::Sqlite {
@@ -238,7 +239,7 @@ impl Reader<'_> {
                 // An old version has no identities of now.
                 self.from_sqlite = false;
                 // The identities are of now, so only a current result has them.
-                if self.full()? != full {
+                if self.full()? != *full {
                     return Err(broken("a plan serves an old result".to_owned()));
                 }
                 let all = self

@@ -24,6 +24,7 @@ use super::{
     watch::{Next, Peer, Registry, WatchPlan},
 };
 use crate::ipc::GUARD;
+use crate::storage::tests::js;
 use consumer::Consumer;
 use sales::{End, Rows, Statement, WORKLOADS, int, read, trace};
 
@@ -317,7 +318,12 @@ fn authorized_rows(
     let authorized = sql::execute(tx, &bind(query), sql::Mode::Watch)?;
     let raw = read(tx, query)?;
     assert_eq!(authorized.columns, columns, "{}", query.sql);
-    assert_eq!(authorized.rows, typed_rows(&raw), "{}", query.sql);
+    assert_eq!(
+        js::table(&authorized.rows),
+        js::table(&typed_rows(&raw)),
+        "{}",
+        query.sql
+    );
     assert_eq!(authorized.row_count, raw.len());
     Ok(raw)
 }
@@ -331,7 +337,12 @@ fn verify_query(
     consumer: &Consumer,
 ) -> rusqlite::Result<()> {
     let raw = authorized_rows(tx, query, columns)?;
-    assert_eq!(&raw, expected, "{label}: {}", query.sql);
+    assert_eq!(
+        js::table(&raw),
+        js::table(expected),
+        "{label}: {}",
+        query.sql
+    );
     consumer.verify(columns, &raw, label);
     Ok(())
 }

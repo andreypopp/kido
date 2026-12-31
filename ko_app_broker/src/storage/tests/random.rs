@@ -42,8 +42,10 @@ mod reader;
 mod reduce;
 mod single;
 mod sums;
+mod ties;
 mod using;
 mod watched;
+mod window;
 mod written;
 
 use reduce::{reduce, report};
@@ -67,6 +69,9 @@ const USING: u64 = 1 << 37;
 const COMPOUND: u64 = 1 << 38;
 /// One row beside an aggregate, and the other forms that gained a plan later.
 const SINGLE: u64 = 1 << 39;
+const WINDOW: u64 = 1 << 40;
+/// Window functions over rows that are tied at the open.
+const TIES: u64 = 1 << 41;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,8 +210,35 @@ fn columns_of(sql: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Shuffles the inserts, and inserts some rows a second time after a delete.
+fn out_of_order(setup: &mut Vec<Statement>, rng: &mut Rng) {
+    for at in (1..setup.len()).rev() {
+        setup.swap(at, rng.below(at + 1));
+    }
+    let mut again = Vec::new();
+    for insert in setup.iter() {
+        if rng.chance(30)
+            && let Some(table) = insert.sql.split_whitespace().nth(2)
+            && let Some(id) = insert.params.first()
+        {
+            again.push(Statement {
+                sql: format!("DELETE FROM {table} WHERE id = ?"),
+                params: vec![id.clone()],
+            });
+            again.push(insert.clone());
+        }
+    }
+    setup.extend(again);
+}
+
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
-    let query = if seed >= SINGLE {
+    let query = if seed >= TIES {
+        rng.1 = IDS;
+        Watched::Windows(Box::new(window::generate_tied(rng)))
+    } else if seed >= WINDOW {
+        rng.1 = IDS;
+        Watched::Windows(Box::new(window::generate(rng)))
+    } else if seed >= SINGLE {
         rng.1 = IDS;
         Watched::Single(Box::new(single::generate(rng)))
     } else if seed >= COMPOUND {
@@ -235,11 +267,22 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     let mut model = Model::default();
     let mut setup = model.seed(rng);
     // Tables that are empty at the start.
-    if rng.chance(12) {
+    let reversed = matches!(&query, Watched::Written(query) if query.reversed);
+    if rng.chance(12) && seed < TIES && !reversed {
         (model, setup) = (Model::default(), Vec::new());
     }
     // The first comparison drops a plan that is wrong, so it must see no row.
-    if matches!(query, Watched::Using(_) | Watched::Compound(_)) && rng.chance(30) {
+    if matches!(
+        query,
+        Watched::Using(_) | Watched::Compound(_) | Watched::Windows(_)
+    ) && rng.chance(30)
+        && seed < TIES
+    {
+        (model, setup) = (Model::default(), Vec::new());
+    }
+    // Ties that come only in a later commit keep the plan of a shared window.
+    if matches!(&query, Watched::Windows(query) if query.shared()) && rng.chance(60) && seed < TIES
+    {
         (model, setup) = (Model::default(), Vec::new());
     }
     // One row also over empty tables.
@@ -259,6 +302,16 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
         if rng.chance(percent) {
             setup.extend(model.clear(expr.from).statements);
         }
+    }
+    // SQLite reads tied rows as they were inserted, which is not the order of
+    // their ids here.
+    if matches!(query, Watched::Windows(_)) && (seed >= TIES || rng.chance(50)) {
+        out_of_order(&mut setup, rng);
+    }
+    // Rowid order against id order.
+    if reversed {
+        setup.sort_by_cached_key(|insert| format!("{:?}", insert.params.first()));
+        setup.reverse();
     }
     let used = query.reads();
     let read = columns_of(&query.statement().sql);
@@ -321,7 +374,9 @@ fn open_other(
         Err(end) => return Ok(Err(end)),
     };
     let outcome = outcome.map_err(|e| failure(Kind::Watch, format!("open second: {e:?}")))?;
-    let client = Client::new(outcome);
+    let mut client = Client::new(outcome);
+    let peer = Peer::new(NonZeroU64::new(OTHER).unwrap());
+    client.sqlite = matches!(registry.plan(peer, client.watch), Ok(WatchPlan::Sqlite));
     rows_match(&client, &full, query)?;
     Ok(Ok(client))
 }
@@ -349,6 +404,8 @@ fn pull_other(
     };
     let next = next.map_err(|e| failure(Kind::Watch, format!("next of second: {e:?}")))?;
     client.apply(next)?;
+    let peer = Peer::new(NonZeroU64::new(OTHER).unwrap());
+    client.sqlite = matches!(registry.plan(peer, client.watch), Ok(WatchPlan::Sqlite));
     rows_match(client, &full, query).map_err(|mut f| {
         f.detail = format!("second watch: {}", f.detail);
         f
@@ -659,8 +716,9 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
                 format!("opens {tables:?}, sources {sources:?}"),
             ));
         }
-        let client = Client::new(watch);
+        let mut client = Client::new(watch);
         let plan = registry.plan(peer(who), client.watch).unwrap();
+        client.sqlite = plan == WatchPlan::Sqlite;
         decided_plan(query, plan)?;
         rows_match(&client, &full, query)?;
         // The third profile takes each plan.
@@ -679,7 +737,11 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             unplanned(expected, plan, true, registry.stats().value_errors > 0);
         }
         if who == LEADER {
-            heavy::seen(|seen| seen.opened = plan == WatchPlan::Incremental);
+            heavy::seen(|seen| {
+                seen.opened = plan == WatchPlan::Incremental;
+                seen.tie_open = full.has_ties;
+                seen.otherwise = full.otherwise(query.window().0);
+            });
             held = remember(&client, &full, query);
             if plan == WatchPlan::Sqlite {
                 history.record(&Shown::new(&client, Vec::new(), query));
@@ -843,10 +905,13 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             seen.back |= seen.lost && plan != WatchPlan::Sqlite;
             seen.lost |= seen.opened && plan == WatchPlan::Sqlite;
         });
+        leader.sqlite = plan == WatchPlan::Sqlite;
+        heavy::seen(|seen| seen.tie_later |= full.has_ties);
         rows_match(&leader, &full, query).map_err(here)?;
         if let Some(next) = lagger_next {
             let next = next.map_err(|e| here(failure(Kind::Watch, format!("next: {e:?}"))))?;
             lagger.apply(next).map_err(here)?;
+            lagger.sqlite = leader.sqlite;
             rows_match(&lagger, &full, query).map_err(here)?;
         }
         let stats = registry.stats();
@@ -1109,6 +1174,8 @@ struct Counts {
     zero_returns: [u64; 2],
     /// Cells equal in number and of another kind, and the cases with one.
     kinds: [u64; 2],
+    /// Cells of tied rows that the check took by their peer group.
+    tie_cells: u64,
     /// Runs without the plan of the rules, by how they differ.
     unplanned: BTreeMap<String, u64>,
     expected_incremental: u64,
@@ -1157,6 +1224,7 @@ fn check(
                     Watched::Using(query) => query.forms(),
                     Watched::Compound(query) => query.forms(),
                     Watched::Single(query) => query.forms(),
+                    Watched::Windows(query) => query.forms(),
                     Watched::Expr(query) if query.joins.is_empty() => ["none".to_owned()].into(),
                     Watched::Expr(query) => query
                         .joins
@@ -1165,6 +1233,23 @@ fn check(
                         .collect(),
                     _ => ["written".to_owned()].into(),
                 };
+                let mut kinds = kinds;
+                if seen.otherwise {
+                    let shared = match &case.query {
+                        Watched::Windows(query) => query.shared(),
+                        query => query.expected() != Expected::Incremental,
+                    };
+                    let how = if shared { "shared name" } else { "inline OVER" };
+                    kinds.insert(format!("numbered otherwise at the open, {how}"));
+                }
+                if seen.tie_open && !seen.opened {
+                    kinds.insert("ties at the open, no plan".to_owned());
+                }
+                if seen.tie_open {
+                    kinds.insert("ties at the open".to_owned());
+                } else if seen.tie_later {
+                    kinds.insert("ties that come only later".to_owned());
+                }
                 for kind in kinds {
                     counts.joins.entry(kind).or_default().add(incremental, seen);
                 }
@@ -1179,6 +1264,7 @@ fn check(
                 counts.plans.add(expected, seen);
                 counts.kinds[0] += seen.kind_cells;
                 counts.kinds[1] += u64::from(seen.kind_cells > 0);
+                counts.tie_cells += seen.tie_cells;
             }
             if let Some((
                 expected @ Expected::Sqlite(Reason::Never(_)),

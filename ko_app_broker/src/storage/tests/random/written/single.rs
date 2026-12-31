@@ -1,10 +1,10 @@
 //! One row beside an aggregate or without `FROM`, sums of reals that only the
 //! output reads, and groups by the key of a padded derived table.
 
-use super::{Param, Plan, UNDECIDED, Written, compound, of, params, unstable};
+use super::{Param, Plan, UNDECIDED, Written, compound, empty, of, params, unstable};
 use Plan::{Nested as N, Never};
 
-pub(super) static STATEMENTS: [Written; 22] = [
+pub(super) static STATEMENTS: [Written; 24] = [
     of(
         "COUNT(*) AS n, (SELECT COUNT(*) FROM \"s1.t\") AS m",
         "\"s0.t\" AS a0 HAVING COUNT(*) > 1",
@@ -162,4 +162,17 @@ pub(super) static STATEMENTS: [Written; 22] = [
         &[("d.id", "d.id")],
         Never("a paddable derived column the key does not decide"),
     ),
+    // The column, not the alias, which shows in the rows after commits.
+    empty(of(
+        "count(*) AS i, sum(i) AS m, EXISTS (SELECT 1 FROM \"s1.t\") AS e",
+        "\"s0.t\" HAVING i > 1",
+        &[("i", "count(*)")],
+        Never("an alias that is a column, in HAVING"),
+    )),
+    empty(of(
+        "count(*) AS i, sum(i) AS m, EXISTS (SELECT 1 FROM \"s1.t\") AS e",
+        "\"s0.t\" HAVING i + 0 > 1",
+        &[("i", "count(*)")],
+        Never("an alias that is a column, in HAVING"),
+    )),
 ];
