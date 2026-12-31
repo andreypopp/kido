@@ -3,10 +3,17 @@
 
 use std::collections::BTreeSet;
 
-use super::data::Rng;
 use super::expr::STAGE;
 use super::query::{Expected, Reason, TABLES};
+use super::written::UNDECIDED;
 use crate::storage::sql::Statement;
+
+mod generate;
+
+pub(super) use generate::generate;
+
+/// A query with one row takes no subquery.
+pub(super) const BESIDE_AGGREGATE: &str = "a subquery beside an aggregate without GROUP BY";
 
 /// The columns of each derived table, also of a table. `id` is not one of
 /// `Distinct`.
@@ -21,15 +28,27 @@ enum Source {
         id: bool,
     },
     Grouped(usize),
+    /// Grouped by a key that can be `NULL`.
+    GroupedNullable(usize),
     Distinct(usize),
+    /// Columns that are expressions, grouped by `k` or not.
+    Computed(usize, bool),
+    /// An ungrouped aggregate, which is one row.
+    Counted(usize),
     Joined(usize, usize),
     Over(Box<Source>),
+    /// A chain of CTEs, each one reading the one before once or twice.
+    Chain {
+        table: usize,
+        length: usize,
+        twice: bool,
+    },
 }
 
 impl Source {
     fn has_id(&self) -> bool {
         match self {
-            Source::Distinct(_) => false,
+            Source::Distinct(_) | Source::GroupedNullable(_) | Source::Counted(_) => false,
             Source::Plain { id, .. } => *id,
             Source::Over(inner) => inner.has_id(),
             _ => true,
@@ -42,15 +61,46 @@ impl Source {
             Source::Table(_) | Source::Grouped(_) => vec![("id", true)],
             Source::Plain { id: true, .. } => vec![("id", true)],
             Source::Plain { id: false, .. } => vec![("hk", false)],
+            Source::GroupedNullable(_) => vec![("g", true)],
+            Source::Counted(_) => Vec::new(),
+            Source::Computed(..) => vec![("id", true)],
             Source::Distinct(_) => COLUMNS.iter().map(|&c| (c, true)).collect(),
             Source::Joined(..) => vec![("id", true), ("id2", true)],
             Source::Over(inner) => inner.keys(),
+            // Both reads of a member have the same row.
+            Source::Chain { .. } => vec![("id", true)],
         }
+    }
+
+    /// The members of a chain before its last one, and the last one.
+    fn chain(table: usize, length: usize, twice: bool, at: usize) -> Vec<(String, String)> {
+        let columns = COLUMNS.join(", ");
+        let mut members = vec![(
+            format!("e{at}_1"),
+            format!("(SELECT id, {columns} FROM \"s{table}.t\")"),
+        )];
+        let read = COLUMNS.map(|c| format!("x.{c}")).join(", ");
+        for n in 2..=length {
+            let before = format!("e{at}_{}", n - 1);
+            let join = if twice {
+                format!(" JOIN {before} AS y ON y.id = x.id")
+            } else {
+                String::new()
+            };
+            members.push((
+                format!("e{at}_{n}"),
+                format!("(SELECT x.id, {read} FROM {before} AS x{join})"),
+            ));
+        }
+        members.last_mut().unwrap().0 = format!("d{at}");
+        members
     }
 
     fn sql(&self, identity: bool) -> String {
         let columns = COLUMNS.join(", ");
         match self {
+            // Only as a CTE.
+            Source::Chain { .. } => unreachable!(),
             Source::Table(table) => format!("\"s{table}.t\""),
             Source::Plain { table, id } => {
                 let key = match (id, identity) {
@@ -63,6 +113,21 @@ impl Source {
             Source::Grouped(table) => format!(
                 "(SELECT k AS id, k, MIN(ko) AS ko, COUNT(*) AS i, SUM(io) AS io, MAX(s) AS s \
                  FROM \"s{table}.t\" GROUP BY k)"
+            ),
+            Source::GroupedNullable(table) => format!(
+                "(SELECT ko AS g, ko, MIN(k) AS k, COUNT(*) AS i, SUM(io) AS io, MAX(s) AS s \
+                 FROM \"s{table}.t\" GROUP BY ko)"
+            ),
+            Source::Counted(table) => format!(
+                "(SELECT MAX(k) AS k, MIN(ko) AS ko, COUNT(*) AS i, SUM(io) AS io, MAX(s) AS s \
+                 FROM \"s{table}.t\")"
+            ),
+            Source::Computed(table, false) => format!(
+                "(SELECT id, k, ko, i + 1 AS i, io - k AS io, s || 'x' AS s FROM \"s{table}.t\")"
+            ),
+            Source::Computed(table, true) => format!(
+                "(SELECT k AS id, k, MIN(ko) - 1 AS ko, COUNT(*) + 1 AS i, SUM(io) - k AS io, \
+                 MAX(s) || 'x' AS s FROM \"s{table}.t\" GROUP BY k)"
             ),
             Source::Distinct(table) => {
                 format!("(SELECT DISTINCT {columns} FROM \"s{table}.t\")")
@@ -111,12 +176,18 @@ fn plain(text: &str) -> Part {
 pub(super) struct Nested {
     /// The sources with these positions are CTEs.
     with: bool,
+    materialized: bool,
     sources: Vec<Source>,
     /// The position in `sources` of each input `a0`, `a1`; twice is one CTE
     /// used twice.
     inputs: Vec<usize>,
     left: bool,
-    grouped: bool,
+    /// The condition of a left join that is not by a key.
+    on: Option<String>,
+    /// The group key.
+    group: Option<String>,
+    /// An aggregate without a group key: one row.
+    single: bool,
     outputs: Vec<Part>,
     filter: Vec<Part>,
     order: Vec<(Part, bool)>,
@@ -133,8 +204,11 @@ enum Text {
 impl Nested {
     /// The terms that make a row of the outer query its own.
     fn identity_terms(&self) -> Vec<(String, bool)> {
-        if self.grouped {
-            return vec![("a0.k".to_owned(), true)];
+        if self.single {
+            return Vec::new();
+        }
+        if let Some(key) = &self.group {
+            return vec![(key.clone(), true)];
         }
         self.inputs
             .iter()
@@ -154,6 +228,15 @@ impl Nested {
             .map(|term| term.0)
             .filter(|term| !self.order.iter().any(|o| o.0.text == *term))
             .collect()
+    }
+
+    /// A bit for each output that SQLite takes from any row of its group.
+    pub(super) fn undecided_outputs(&self) -> u64 {
+        self.outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| part.refused == Some(UNDECIDED))
+            .fold(0, |bits, (at, _)| bits | 1 << at)
     }
 
     pub(super) fn total(&self) -> bool {
@@ -183,6 +266,19 @@ impl Nested {
             let kind = name.split(['(', ' ']).next().unwrap_or_default();
             forms.insert(format!("source {kind}"));
         }
+        if self.single {
+            forms.insert("a single row".to_owned());
+        }
+        if self.on.is_some() {
+            let plain = self.group.as_deref() == Some("a1.id")
+                && matches!(self.sources[self.inputs[1]], Source::Plain { .. });
+            forms.insert(if plain {
+                // Has no plan yet, although the rules give it one.
+                "c group by the key of a plain derived table".to_owned()
+            } else {
+                "c group over a left join".to_owned()
+            });
+        }
         if self.with {
             forms.insert("cte".to_owned());
         }
@@ -194,6 +290,8 @@ impl Nested {
             Expected::Sqlite(Reason::Never("nested queries, before stage 3"))
         } else if let Some(why) = self.parts().find_map(|p| p.refused) {
             Expected::Sqlite(Reason::Never(why))
+        } else if self.single {
+            Expected::Sqlite(Reason::Never(BESIDE_AGGREGATE))
         } else {
             Expected::Incremental
         }
@@ -202,16 +300,27 @@ impl Nested {
     fn text(&self, kind: Text) -> Statement {
         let identity = kind == Text::Identity;
         let mut sql = String::new();
-        if self.with {
-            let tables: Vec<String> = self
-                .sources
-                .iter()
-                .enumerate()
-                .filter(|(_, source)| !matches!(source, Source::Table(_)))
-                .map(|(at, source)| format!("d{at} AS {}", source.sql(identity)))
-                .collect();
-            if !tables.is_empty() {
-                sql = format!("WITH {} ", tables.join(", "));
+        let mut tables: Vec<String> = Vec::new();
+        for (at, source) in self.sources.iter().enumerate() {
+            match *source {
+                Source::Chain {
+                    table,
+                    length,
+                    twice,
+                } => tables.extend(
+                    Source::chain(table, length, twice, at)
+                        .into_iter()
+                        .map(|(name, sql)| format!("{name} AS {sql}")),
+                ),
+                Source::Table(_) => {}
+                _ if self.with => tables.push(format!("d{at} AS {}", source.sql(identity))),
+                _ => {}
+            }
+        }
+        if !tables.is_empty() {
+            sql = format!("WITH {} ", tables.join(", "));
+            if self.materialized {
+                sql = sql.replace(" AS (", " AS MATERIALIZED (");
             }
         }
         let mut outputs: Vec<String> = self
@@ -231,11 +340,13 @@ impl Nested {
         for (at, &source) in self.inputs.iter().enumerate() {
             let from = match &self.sources[source] {
                 table @ Source::Table(_) => table.sql(identity),
+                Source::Chain { .. } => format!("d{source}"),
                 _ if self.with => format!("d{source}"),
                 derived => derived.sql(identity),
             };
             sql += &match at {
                 0 => format!(" FROM {from} AS a0"),
+                _ if let Some(on) = &self.on => format!(" LEFT JOIN {from} AS a{at} ON {on}"),
                 _ if self.left => format!(" LEFT JOIN {from} AS a{at} ON a{at}.id = a0.k"),
                 _ => format!(" JOIN {from} AS a{at} ON a{at}.id = a0.k"),
             };
@@ -244,8 +355,8 @@ impl Nested {
             let word = if at == 0 { " WHERE" } else { " AND" };
             sql += &format!("{word} ({})", part.text);
         }
-        if self.grouped {
-            sql += " GROUP BY a0.k";
+        if let Some(key) = &self.group {
+            sql += &format!(" GROUP BY {key}");
         }
         let terms: Vec<String> = self
             .order
@@ -314,242 +425,4 @@ impl Nested {
         }
         all
     }
-}
-
-fn pick<'a>(rng: &mut Rng, values: &[&'a str]) -> &'a str {
-    values[rng.below(values.len())]
-}
-
-fn source(rng: &mut Rng, depth: usize) -> Source {
-    let table = rng.below(TABLES);
-    match rng.below(12) {
-        0..=3 => Source::Table(table),
-        4 | 5 => Source::Plain {
-            table,
-            id: rng.chance(60),
-        },
-        6 | 7 => Source::Grouped(table),
-        8 => Source::Distinct(table),
-        9 => Source::Joined(table, rng.below(TABLES)),
-        _ if depth < 2 => Source::Over(Box::new(source(rng, depth + 1))),
-        _ => Source::Grouped(table),
-    }
-}
-
-/// A subquery as a value, and whether it is a truth value.
-fn subquery(rng: &mut Rng, has_id: bool) -> (Part, bool) {
-    let table = format!("\"s{}.t\"", rng.below(TABLES));
-    // Sometimes the inner name hides the outer one, without a correlation.
-    let hides = rng.chance(8);
-    let q = if hides { "a0" } else { "q" };
-    let mut refused = None;
-    let mut terms = Vec::new();
-    if !hides {
-        let correlation = match rng.below(12) {
-            0..=3 if has_id => Some(("k", "id")),
-            4 | 5 => Some(("ko", "ko")),
-            6 | 7 => Some(("id", "k")),
-            8 => {
-                refused = Some("another correlation");
-                terms.push("q.i > a0.i".to_owned());
-                None
-            }
-            9 => None,
-            _ => Some(("k", "k")),
-        };
-        if let Some((inner, outer)) = correlation {
-            terms.push(format!("q.{inner} = a0.{outer}"));
-        }
-    }
-    if rng.chance(30) {
-        // `> 5` leaves no row.
-        let extra = pick(rng, &["i > 0", "s = 'a'", "io IS NULL", "i > 5", "b"]);
-        terms.push(format!("{q}.{extra}"));
-    }
-    let condition = if terms.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", terms.join(" AND "))
-    };
-    let from = format!("FROM {table} AS {q}{condition}");
-    let not = if rng.chance(45) { "NOT " } else { "" };
-    let (text, form, truth) = match rng.below(12) {
-        0..=2 => (format!("{not}EXISTS (SELECT 1 {from})"), "exists", true),
-        3..=5 => {
-            let (outer, inner) = [
-                ("id", "k"),
-                ("k", "id"),
-                ("ko", "ko"),
-                ("ko", "id"),
-                ("i", "io"),
-                ("io", "i"),
-                ("io", "io"),
-            ][rng.below(7)];
-            let outer = if outer == "id" && !has_id { "k" } else { outer };
-            let mut left = format!("a0.{outer}");
-            if rng.chance(6) {
-                left = format!("+{left}");
-                refused = Some("IN without two plain columns");
-            }
-            (
-                format!("{left} {not}IN (SELECT {q}.{inner} {from})"),
-                "in",
-                true,
-            )
-        }
-        6..=8 => {
-            let aggregate = pick(
-                rng,
-                &[
-                    "COUNT(*)",
-                    "COUNT(q.io)",
-                    "COUNT(DISTINCT q.io)",
-                    "SUM(q.io)",
-                    "coalesce(SUM(q.io), 0)",
-                    "MIN(q.i)",
-                    "MAX(q.s)",
-                    "TOTAL(q.io)",
-                ],
-            )
-            .replace("q.", &format!("{q}."));
-            (
-                format!("(SELECT {aggregate} {from})"),
-                "scalar aggregate",
-                false,
-            )
-        }
-        9 => {
-            let text = format!("(SELECT {q}.s FROM {table} AS {q} WHERE {q}.id = a0.k)");
-            refused = None;
-            (text, "scalar by key", false)
-        }
-        10 => {
-            let column = pick(rng, &["s", "i", "ko"]);
-            let desc = if rng.chance(50) { " DESC" } else { "" };
-            let text =
-                format!("(SELECT {q}.{column} {from} ORDER BY {q}.i{desc}, {q}.s, {q}.id LIMIT 1)");
-            (text, "scalar first", false)
-        }
-        _ => {
-            let (text, why) = match rng.below(3) {
-                0 => (
-                    format!("(SELECT COUNT(*) {from} GROUP BY {q}.k ORDER BY 1 LIMIT 1)"),
-                    "a scalar subquery with GROUP BY",
-                ),
-                1 => (
-                    format!("EXISTS (SELECT COUNT(*) {from})"),
-                    "EXISTS over an aggregate",
-                ),
-                _ => (
-                    format!("(SELECT {q}.s FROM {table} AS {q} WHERE {q}.id = a0.k LIMIT 1)"),
-                    "LIMIT 1 without ORDER BY",
-                ),
-            };
-            refused = Some(why);
-            (text, "refused", why.starts_with("EXISTS"))
-        }
-    };
-    let part = Part {
-        text,
-        form,
-        refused,
-    };
-    (part, truth)
-}
-
-/// A subquery alone or inside of an expression.
-fn value(rng: &mut Rng, has_id: bool) -> Part {
-    let (mut part, truth) = subquery(rng, has_id);
-    if rng.chance(30) {
-        let text = &part.text;
-        part.text = match (truth, rng.below(3)) {
-            (true, 0) => format!("CASE WHEN {text} THEN a0.i END"),
-            (true, _) => format!("coalesce({text}, FALSE) OR a0.i > 0"),
-            (false, 0) => format!("coalesce({text}, 0)"),
-            (false, 1) => format!("{text} IS NULL"),
-            (false, _) => format!("a0.i || '-' || {text}"),
-        };
-    }
-    part
-}
-
-pub(super) fn generate(rng: &mut Rng) -> Nested {
-    let mut sources = vec![source(rng, 0)];
-    let mut inputs = vec![0];
-    if rng.chance(30) {
-        let second = if rng.chance(30) {
-            sources[0].clone()
-        } else {
-            source(rng, 0)
-        };
-        // One source twice is one CTE used twice.
-        if second.has_id() {
-            let at = if second == sources[0] {
-                0
-            } else {
-                sources.push(second);
-                1
-            };
-            inputs.push(at);
-        }
-    }
-    let has_id = sources[0].has_id();
-    let grouped = rng.chance(12);
-    let mut outputs = Vec::new();
-    let mut filter = Vec::new();
-    let mut order = Vec::new();
-    if grouped {
-        outputs = vec![plain("a0.k"), plain("COUNT(*)"), plain("SUM(a0.io)")];
-    } else {
-        if has_id {
-            outputs.push(plain("a0.id"));
-        }
-        for at in 0..inputs.len() {
-            let column = pick(rng, &COLUMNS);
-            outputs.push(plain(&format!("a{at}.{column}")));
-        }
-        for _ in 0..rng.below(3) {
-            outputs.push(value(rng, has_id));
-        }
-        if rng.chance(55) {
-            let (part, truth) = subquery(rng, has_id);
-            filter.push(if truth {
-                part
-            } else {
-                let test = pick(rng, &["IS NULL", "IS NOT NULL", "> 0", "= 0"]);
-                Part {
-                    text: format!("{} {test}", part.text),
-                    ..part
-                }
-            });
-        }
-        if rng.chance(15) {
-            order.push((value(rng, has_id), rng.chance(40)));
-        } else if rng.chance(30) {
-            let column = pick(rng, &COLUMNS);
-            order.push((plain(&format!("a0.{column}")), rng.chance(40)));
-        }
-    }
-    let mut query = Nested {
-        with: rng.chance(35),
-        sources,
-        inputs,
-        left: rng.chance(50),
-        grouped,
-        outputs,
-        filter,
-        order,
-        window: None,
-    };
-    if rng.chance(75) {
-        for (term, shown) in query.identity_terms() {
-            if shown && !query.order.iter().any(|o| o.0.text == term) {
-                query.order.push((plain(&term), false));
-            }
-        }
-    }
-    if rng.chance(if query.order.is_empty() { 3 } else { 25 }) {
-        query.window = Some((1 + rng.below(5), rng.below(3)));
-    }
-    query
 }

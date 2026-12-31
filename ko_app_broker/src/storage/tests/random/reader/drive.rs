@@ -96,6 +96,10 @@ fn check_readers(seeds: std::ops::Range<u64>) -> (Seen, Vec<String>) {
             failures.push(line);
             break;
         }
+        // A long run shows how far it is.
+        if seen.cases % 50 == 0 {
+            println!("{} seeds done", seen.cases);
+        }
     }
     (seen, failures)
 }

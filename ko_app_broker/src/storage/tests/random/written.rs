@@ -16,7 +16,7 @@ pub(super) enum Plan {
     Expressions,
     /// Needs stage 2, joins.
     Joins,
-    /// Needs stage 3, subqueries, derived tables and CTEs.
+    /// Needs stage 3, derived tables, CTEs and subqueries.
     Nested,
     /// The rules do not say.
     Either,

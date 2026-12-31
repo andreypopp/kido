@@ -128,7 +128,8 @@ impl Watched {
         match self {
             Watched::Written(query) => query.skipped,
             Watched::Expr(query) => query.undecided_outputs(),
-            Watched::Tree(_) | Watched::Nested(_) => 0,
+            Watched::Nested(query) => query.undecided_outputs(),
+            Watched::Tree(_) => 0,
         }
     }
 

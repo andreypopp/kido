@@ -501,7 +501,7 @@ impl Reader<'_> {
             self.registry.commit(Changes::Reset);
             self.from_sqlite = false;
             self.ended();
-            if started.elapsed() > Duration::from_secs(20) {
+            if started.elapsed() > Duration::from_secs(2) {
                 println!("PLAN {want:?} never came, {plan:?}");
                 break;
             }
