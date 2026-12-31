@@ -2,7 +2,6 @@
 
 use super::{ID, ID1, Plan, UNDECIDED, Written, of, over, unstable};
 use crate::storage::tests::random::data::Domain::{Digits, Json};
-use crate::storage::tests::random::nested::BESIDE_AGGREGATE;
 use Plan::{Nested as N, Never};
 
 pub(super) static STATEMENTS: [Written; 66] = [
@@ -229,13 +228,13 @@ pub(super) static STATEMENTS: [Written; 66] = [
         "COUNT(*) AS n, (SELECT COUNT(*) FROM \"s1.t\") AS m",
         "\"s0.t\" AS a0 WHERE a0.i > 5",
         &[("n", "COUNT(*)")],
-        Never(BESIDE_AGGREGATE),
+        N,
     ),
     of(
         "SUM(a0.i) AS t, EXISTS (SELECT 1 FROM \"s1.t\") AS e",
         "\"s0.t\" AS a0 WHERE a0.i > 5",
         &[("t", "SUM(a0.i)")],
-        Never(BESIDE_AGGREGATE),
+        N,
     ),
     // (b) A total without rows is 0.0.
     of(
@@ -281,7 +280,7 @@ pub(super) static STATEMENTS: [Written; 66] = [
         "COUNT(*) AS n, (SELECT COUNT(*) FROM \"s1.t\") AS m",
         "\"s0.t\" AS a0",
         &[("n", "COUNT(*)")],
-        Never(BESIDE_AGGREGATE),
+        N,
     ),
     // (c) A derived table with a key that can be NULL.
     Written {

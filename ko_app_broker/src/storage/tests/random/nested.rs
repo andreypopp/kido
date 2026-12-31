@@ -12,9 +12,6 @@ mod generate;
 
 pub(super) use generate::generate;
 
-/// A query with one row takes no subquery.
-pub(super) const BESIDE_AGGREGATE: &str = "a subquery beside an aggregate without GROUP BY";
-
 /// The value of `i` that only the added commit of a case writes.
 pub(super) const TURN: i64 = 77;
 
@@ -294,7 +291,6 @@ impl Nested {
             let plain = self.group.as_deref() == Some("a1.id")
                 && matches!(self.sources[self.inputs[1]], Source::Plain { .. });
             forms.insert(if plain {
-                // Has no plan yet, although the rules give it one.
                 "c group by the key of a plain derived table".to_owned()
             } else {
                 "c group over a left join".to_owned()
@@ -314,8 +310,6 @@ impl Nested {
             Expected::Sqlite(Reason::Never("nested queries, before stage 3"))
         } else if let Some(why) = self.parts().find_map(|p| p.refused) {
             Expected::Sqlite(Reason::Never(why))
-        } else if self.single {
-            Expected::Sqlite(Reason::Never(BESIDE_AGGREGATE))
         } else {
             Expected::Incremental
         }

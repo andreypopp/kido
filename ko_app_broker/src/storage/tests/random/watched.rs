@@ -6,6 +6,7 @@ use super::expr::ExprQuery;
 use super::nested::Nested;
 use super::query::{Expected, Query, Reason};
 use super::reduce;
+use super::single::Single;
 use super::using::Using;
 use super::written::{UNDECIDED, Written};
 use crate::storage::sql::{Scalar, Statement};
@@ -18,6 +19,7 @@ pub(super) enum Watched {
     Nested(Box<Nested>),
     Using(Box<Using>),
     Compound(Box<Compound>),
+    Single(Box<Single>),
 }
 
 impl Watched {
@@ -36,6 +38,7 @@ impl Watched {
             Watched::Nested(query) => query.statement(),
             Watched::Using(query) => query.statement(),
             Watched::Compound(query) => query.statement(),
+            Watched::Single(query) => query.statement(),
         }
     }
 
@@ -48,6 +51,7 @@ impl Watched {
             Watched::Nested(query) => query.full(),
             Watched::Using(query) => query.full(),
             Watched::Compound(query) => query.full(),
+            Watched::Single(query) => query.full(),
         }
     }
 
@@ -60,6 +64,7 @@ impl Watched {
             Watched::Nested(query) => query.identity(),
             Watched::Using(query) => query.identity(),
             Watched::Compound(query) => query.identity(),
+            Watched::Single(query) => query.full(),
         }
     }
 
@@ -72,6 +77,7 @@ impl Watched {
             Watched::Nested(query) => query.hidden().len(),
             Watched::Using(query) => query.hidden().len(),
             Watched::Compound(query) => query.hidden_count(),
+            Watched::Single(_) => 0,
         }
     }
 
@@ -84,6 +90,7 @@ impl Watched {
             Watched::Nested(query) => query.sorted(),
             Watched::Using(query) => query.sorted(),
             Watched::Compound(query) => query.sorted(),
+            Watched::Single(query) => query.sorted(),
         }
     }
 
@@ -108,6 +115,7 @@ impl Watched {
             Watched::Nested(query) => query.window(),
             Watched::Using(query) => query.window(),
             Watched::Compound(query) => query.window(),
+            Watched::Single(_) => (0, None),
         }
     }
 
@@ -119,6 +127,8 @@ impl Watched {
             Watched::Nested(query) => query.total(),
             Watched::Using(query) => query.total(),
             Watched::Compound(query) => query.total(),
+            Watched::Single(_) => true,
+            // Another peer's value can give a version the oracle does not see.
         }
     }
 
@@ -128,6 +138,7 @@ impl Watched {
             // The order of texts with a NUL differs, and the plan is left.
             Watched::Expr(query) => nul && query.order.iter().any(|o| o.nocase),
             Watched::Written(query) => query.either(),
+            Watched::Single(query) => query.either(),
             Watched::Tree(_) | Watched::Nested(_) | Watched::Using(_) | Watched::Compound(_) => {
                 false
             }
@@ -142,6 +153,7 @@ impl Watched {
             Watched::Nested(query) => query.expected(),
             Watched::Using(query) => query.expected(),
             Watched::Compound(query) => query.expected(),
+            Watched::Single(query) => query.expected(),
         }
     }
 
@@ -153,6 +165,7 @@ impl Watched {
             Watched::Nested(query) => query.undecided_outputs(),
             Watched::Using(query) => query.undecided_outputs(),
             Watched::Compound(_) => 0,
+            Watched::Single(query) => query.skipped(),
             Watched::Tree(_) => 0,
         }
     }
@@ -173,6 +186,7 @@ impl Watched {
             Watched::Nested(query) => query.reads(),
             Watched::Using(query) => query.reads(),
             Watched::Compound(query) => query.reads(),
+            Watched::Single(query) => query.reads(),
         }
     }
 
@@ -192,6 +206,11 @@ impl Watched {
                 .simpler()
                 .into_iter()
                 .map(|q| Watched::Compound(Box::new(q)))
+                .collect(),
+            Watched::Single(query) => query
+                .simpler()
+                .into_iter()
+                .map(|q| Watched::Single(Box::new(q)))
                 .collect(),
             Watched::Using(query) => query
                 .simpler()

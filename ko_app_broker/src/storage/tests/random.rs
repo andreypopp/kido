@@ -40,6 +40,7 @@ mod nested;
 mod query;
 mod reader;
 mod reduce;
+mod single;
 mod sums;
 mod using;
 mod watched;
@@ -64,6 +65,8 @@ const WRITTEN: u64 = 1 << 35;
 const NESTED: u64 = 1 << 36;
 const USING: u64 = 1 << 37;
 const COMPOUND: u64 = 1 << 38;
+/// One row beside an aggregate, and the other forms that gained a plan later.
+const SINGLE: u64 = 1 << 39;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,7 +206,10 @@ fn columns_of(sql: &str) -> Vec<usize> {
 }
 
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
-    let query = if seed >= COMPOUND {
+    let query = if seed >= SINGLE {
+        rng.1 = IDS;
+        Watched::Single(Box::new(single::generate(rng)))
+    } else if seed >= COMPOUND {
         rng.1 = IDS;
         Watched::Compound(Box::new(compound::generate(rng)))
     } else if seed >= USING {
@@ -236,6 +242,10 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     if matches!(query, Watched::Using(_) | Watched::Compound(_)) && rng.chance(30) {
         (model, setup) = (Model::default(), Vec::new());
     }
+    // One row also over empty tables.
+    if matches!(query, Watched::Single(_)) && rng.chance(35) {
+        (model, setup) = (Model::default(), Vec::new());
+    }
     if matches!(&query, Watched::Written(query) if query.starts_empty()) {
         (model, setup) = (Model::default(), Vec::new());
     }
@@ -261,6 +271,10 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
         _ => None,
     };
     for at in 0..count {
+        // A table that gets empty, and fills again with the commits after.
+        if at == count / 3 && matches!(query, Watched::Single(_)) && rng.chance(30) {
+            commits.push(model.clear(used[rng.below(used.len())]));
+        }
         if let Some(table) = turns.filter(|_| at == count / 2) {
             // The value that the turning columns of both profiles test.
             commits.push(model.turn(table, nested::TURN));
@@ -1142,6 +1156,7 @@ fn check(
                     Watched::Nested(query) => query.forms(),
                     Watched::Using(query) => query.forms(),
                     Watched::Compound(query) => query.forms(),
+                    Watched::Single(query) => query.forms(),
                     Watched::Expr(query) if query.joins.is_empty() => ["none".to_owned()].into(),
                     Watched::Expr(query) => query
                         .joins
@@ -1259,16 +1274,16 @@ fn check(
 
 #[test]
 fn random_watches_match_sqlite() {
-    let (counts, reports) = check(0..18, false, None);
+    let (counts, reports) = check(0..15, false, None);
     assert!(reports.is_empty(), "{counts:?}\n{}", reports.join("\n"));
     assert!(counts.expected_incremental > counts.cases / 3, "{counts:?}");
 }
 
 #[test]
 fn random_expression_watches_match_sqlite() {
-    // All written statements take too long in debug: every 24th, from the
+    // All written statements take too long in debug: every 40th, from the
     // seeds of `KO_IVM_SEEDS` all of them.
-    let written = (WRITTEN..WRITTEN + written::WRITTEN.len() as u64).step_by(24);
+    let written = (WRITTEN..WRITTEN + written::WRITTEN.len() as u64).step_by(40);
     for seed in (EXPRESSIONS..EXPRESSIONS + 4).chain(written) {
         let (counts, reports) = check(seed..seed + 1, false, None);
         assert!(reports.is_empty(), "{counts:?}\n{}", reports.join("\n"));

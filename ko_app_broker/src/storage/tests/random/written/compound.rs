@@ -206,17 +206,19 @@ pub(super) static STATEMENTS: [Written; 35] = [
         &[("x", "x"), ("y", "y")],
         C,
     )),
+    // Equal values of `x` are told apart by the rows that give them.
     compound(of(
-        "a0.k AS x",
-        "\"s0.t\" AS a0 FULL JOIN \"s1.t\" AS a1 ON a1.id = a0.k UNION ALL SELECT k FROM \"s2.t\"",
-        &[("x", "x")],
+        "a0.k AS x, a0.id AS y, a1.id AS z, 0 AS t",
+        "\"s0.t\" AS a0 FULL JOIN \"s1.t\" AS a1 ON a1.id = a0.k \
+         UNION ALL SELECT k, id, s, 1 FROM \"s2.t\"",
+        &[("x", "x"), ("y", "y"), ("z", "z"), ("t", "t")],
         C,
     )),
     compound(of(
-        "x",
-        "(SELECT a1.k AS x FROM \"s0.t\" AS a0 RIGHT JOIN \"s1.t\" AS a1 ON a1.id = a0.k \
-         UNION ALL SELECT k FROM \"s2.t\")",
-        &[("x", "x")],
+        "x, y, z",
+        "(SELECT a1.k AS x, a0.id AS y, a1.id AS z FROM \"s0.t\" AS a0 RIGHT JOIN \"s1.t\" AS a1 \
+         ON a1.id = a0.k UNION ALL SELECT k, id, s FROM \"s2.t\")",
+        &[("x", "x"), ("y", "y"), ("z", "z")],
         C,
     )),
 ];

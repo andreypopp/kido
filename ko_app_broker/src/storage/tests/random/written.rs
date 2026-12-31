@@ -81,7 +81,9 @@ impl Written {
         (0..super::query::TABLES)
             .filter(|table| {
                 let name = format!("\"s{table}.t\"");
-                self.from.contains(&name) || self.with.contains(&name)
+                self.select.contains(&name)
+                    || self.from.contains(&name)
+                    || self.with.contains(&name)
             })
             .collect()
     }
@@ -127,7 +129,10 @@ impl Written {
                 sql += &format!(", {} AS o{at}", order.1);
             }
         }
-        sql += &format!(" FROM {}", self.from);
+        // Without a source the statement is a `SELECT` without `FROM`.
+        if !self.from.is_empty() {
+            sql += &format!(" FROM {}", self.from);
+        }
         let terms: Vec<&str> = self.order.iter().map(|order| order.0).collect();
         sql += &format!(" ORDER BY {}", terms.join(", "));
         let params = self
@@ -212,6 +217,7 @@ mod compound;
 mod expressions;
 mod joins;
 mod nested;
+mod single;
 mod using;
 
 /// The statements of all stages, in the order of the stages.
@@ -222,5 +228,6 @@ pub(super) static WRITTEN: LazyLock<Vec<&'static Written>> = LazyLock::new(|| {
         .chain(&nested::STATEMENTS)
         .chain(&using::STATEMENTS)
         .chain(&compound::STATEMENTS)
+        .chain(&single::STATEMENTS)
         .collect()
 });
