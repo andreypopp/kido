@@ -1,4 +1,5 @@
 use crate::TableName;
+use crate::storage::hooks::{Authorizer, Guard, Hooks, Transaction};
 use std::ops::ControlFlow;
 use std::{
     cell::Cell,
@@ -7,7 +8,7 @@ use std::{
 };
 
 use rusqlite::{
-    Batch, Connection, Transaction,
+    Batch,
     fallible_iterator::FallibleIterator,
     hooks::{AuthAction, AuthContext, Authorization},
     types::{Null, ValueRef},
@@ -155,17 +156,6 @@ pub(super) fn schema(
         roots: roots(tx)?,
         verdicts: Verdicts::default(),
     }))
-}
-
-struct Authorized<'a>(&'a Connection);
-
-impl Drop for Authorized<'_> {
-    fn drop(&mut self) {
-        // It fails only for a connection that rusqlite does not own, and then the guard stays.
-        let _ = self
-            .0
-            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,14 +401,14 @@ impl Counters {
 }
 
 fn authorize<'db>(
-    db: &'db Connection,
+    hooks: &'db Hooks,
     mode: Mode,
     policy: Arc<Policy>,
     sources: Arc<Mutex<Reads>>,
     counters: Counters,
     refused: Arc<OnceLock<String>>,
-) -> rusqlite::Result<Authorized<'db>> {
-    db.authorizer(Some(move |ctx: AuthContext<'_>| {
+) -> Guard<'db, Authorizer> {
+    hooks.authorize(move |ctx: AuthContext<'_>| {
         use AuthAction::*;
         let database = ctx.database_name;
         let main = database.is_some_and(|db| db.eq_ignore_ascii_case("main"));
@@ -472,8 +462,10 @@ fn authorize<'db>(
                         })
                     } else if (main || empty_read) && table_function(&name) {
                         true
-                    } else if empty_read {
-                        // SQLite sends an empty column and no database for some CTE and table reads.
+                    } else if empty_read || main {
+                        // SQLite sends an empty column and no database for some CTE and table
+                        // reads, and `main` for a CTE or subquery column that `FULL JOIN USING`
+                        // merges. A table, view or module of that name stays refused.
                         !name.has_prefix("sqlite_")
                             && !name.has_prefix("pragma_")
                             && !policy.schema.non_ctes.contains(&name)
@@ -503,8 +495,7 @@ fn authorize<'db>(
             });
             Authorization::Deny
         }
-    }))?;
-    Ok(Authorized(db))
+    })
 }
 
 fn charge(left: &mut usize, bytes: usize) -> rusqlite::Result<()> {
@@ -619,7 +610,6 @@ pub(super) const OPCODES: &[&str] = &[
     "IfEmpty",
     "IfNoHope",
     "IfNot",
-    "IfNotOpen",
     "IfNotZero",
     "IfNullRow",
     "IfPos",
@@ -702,6 +692,7 @@ pub(super) const OPCODES: &[&str] = &[
     "SorterNext",
     "SorterOpen",
     "SorterSort",
+    "Stale",
     "String",
     "String8",
     "Subtract",
@@ -1337,14 +1328,13 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         let reads = Arc::default();
         let refused = Arc::<OnceLock<String>>::default();
         let guard = authorize(
-            self.tx,
+            self.tx.hooks(),
             Mode::Watch,
             self.policy.clone(),
             Arc::clone(&reads),
             Counters::Refused,
             Arc::clone(&refused),
-        )
-        .map_err(QueryError::Storage)?;
+        );
         let opened = self
             .tx
             .prepare(&statement.sql)
@@ -1448,14 +1438,13 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 .map_err(QueryError::Statement)?;
             let refused = Arc::<OnceLock<String>>::default();
             let guard = authorize(
-                self.tx,
+                self.tx.hooks(),
                 Mode::Execute,
                 self.policy.clone(),
                 Arc::default(),
                 counters,
                 Arc::clone(&refused),
-            )
-            .map_err(QueryError::Storage)?;
+            );
             let readonly = self
                 .tx
                 .prepare(&statement.sql)
@@ -1526,14 +1515,13 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         let sources = Arc::default();
         let refused = Arc::<OnceLock<String>>::default();
         let guard = authorize(
-            self.tx,
+            self.tx.hooks(),
             mode,
             self.policy.clone(),
             Arc::clone(&sources),
             counters,
             Arc::clone(&refused),
-        )
-        .map_err(QueryError::Storage)?;
+        );
         let mut opened = None;
         check::clear_refusal();
         let readonly = Cell::new(false);
@@ -1603,13 +1591,13 @@ impl QueryContext<'_, '_> {
         };
         let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
         let _guard = authorize(
-            self.tx,
+            self.tx.hooks(),
             Mode::Watch,
             self.policy.clone(),
             Arc::default(),
             Counters::Refused,
             Arc::default(),
-        )?;
+        );
         let mut statements = Vec::new();
         for source in sources {
             let Some(source) = source else {

@@ -1,8 +1,8 @@
 use crate::TableName;
+use crate::storage::hooks::Transaction;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ko_wire::protocol::tools::Service;
-use rusqlite::{Connection, Transaction};
 
 use super::super::{
     Mode, QueryContext, QueryError, QueryResult, Statement,
@@ -366,7 +366,7 @@ impl CaptureTxn<'_> {
         Ok(())
     }
 
-    fn callback(&mut self, db: &Connection) -> rusqlite::Result<&Callback> {
+    fn callback(&mut self, db: &rusqlite::Connection) -> rusqlite::Result<&Callback> {
         if self.state.callback.is_none() {
             self.state.callback = Some(Callback::register(db)?);
         }
@@ -527,6 +527,7 @@ mod tests {
     use std::{io::ErrorKind, time::Duration};
 
     use super::*;
+    use crate::storage::hooks::Connection;
     use crate::storage::{TxnFailure, tests::Project};
 
     #[test]
@@ -598,9 +599,9 @@ mod tests {
 
     #[test]
     fn reusable_heap_rewinds_saturated_log_to_savepoint() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        crate::storage::configure(&connection, std::fs::File::open("/dev/urandom").unwrap())
-            .unwrap();
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        crate::storage::configure(&mut db, std::fs::File::open("/dev/urandom").unwrap()).unwrap();
+        let mut connection = Connection::new(db).unwrap();
         let tx = connection.transaction().unwrap();
         tx.execute_batch(r#"CREATE TABLE "test.item" (id TEXT PRIMARY KEY NOT NULL) STRICT;"#)
             .unwrap();

@@ -1,6 +1,9 @@
 //! Watches of compound queries: UNION ALL, UNION, INTERSECT and EXCEPT.
 
-use super::joins::{check, commit, first_rows, fixture, follow, sql, update, watch};
+use super::joins::{
+    check, commit, first_rows, fixture, follow, id, item, order, sql, update, watch,
+};
+use super::start::Fixture;
 use super::*;
 
 /// `a` has equal rows and NULL, `b` has some of them, `c` is the customers.
@@ -364,4 +367,94 @@ fn equal_names_in_a_later_arm() {
             .to_vec(),
         WatchPlan::Sqlite,
     );
+}
+
+/// The statement of the app, without a watch.
+fn read(f: &mut Fixture, text: &str) -> Vec<Vec<Scalar>> {
+    let query = statement(&sql(text), vec![]);
+    f.db.store
+        .transaction(WAIT, |tx| sql::execute(tx, &query, sql::Mode::Execute))
+        .unwrap()
+        .rows
+}
+
+/// SQLite 3.53.2 lost this `WHERE`.
+#[test]
+fn a_where_around_a_union_all_with_a_full_join_arm_holds() {
+    const ARMS: &str = "SELECT x.u0, x.u1 FROM (
+        SELECT x.qty u0, i.parent u1 FROM item x LEFT JOIN item i ON x.qty = i.qty
+        UNION ALL
+        SELECT qty, i.id FROM item b FULL JOIN orders i ON i.amountCents = b.qty
+      ) x WHERE x.u0 > 1 OR x.u0 IS NULL";
+    let mut f = fixture();
+    commit(
+        &mut f,
+        &[
+            item(1, Some(1), 0, "1", "1.0"),
+            item(2, Some(2), 0, "2", "1.0"),
+            item(3, Some(3), 0, "NULL", "1.0"),
+            order(1, 1, 1),
+            order(2, 1, 9),
+        ],
+    );
+    let rows = read(&mut f, ARMS);
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row[0] != Scalar::Integer(1)),
+        "{rows:?}"
+    );
+    check(
+        &[&format!("{ARMS} ORDER BY x.u0, x.u1")],
+        WatchPlan::Incremental,
+    );
+}
+
+/// SQLite 3.53.2 gave the whole `REAL` key as an integer.
+#[test]
+fn a_whole_real_group_key_stays_a_real() {
+    const KEYS: &str = r#"SELECT p, p || '' s, p IN (0, '1.0', 1) x FROM "sales.t"
+        GROUP BY p ORDER BY x, p"#;
+    const TABLE: &[u8] = br#"{"name":"t","schema":{"type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","pattern":"^t_[0-9a-hjkmnp-tv-z]{20}$"},
+        "p":{"type":"number"}},"required":["id","p"]}}"#;
+    for readers in [false, true] {
+        let mut f = fixture();
+        let service = &f.service;
+        f.db.store
+            .transaction(WAIT, |tx| sql::define(tx, service, &decode(TABLE).unwrap()))
+            .unwrap();
+        let insert = |n, p: &str| {
+            format!(
+                r#"INSERT INTO "sales.t" (id, p) VALUES ({}, {p})"#,
+                id("t", n)
+            )
+        };
+        commit(&mut f, &[insert(1, "2.0")]);
+        let mut watched = watch(&mut f, 1, statement(KEYS, vec![]), readers);
+        for (commands, texts) in [
+            (vec![], &["2.0"][..]),
+            (vec![insert(2, "2.0"), insert(3, "3.0")], &["2.0", "3.0"]),
+            (
+                vec![format!(
+                    r#"UPDATE "sales.t" SET p = 4.0 WHERE id = {}"#,
+                    id("t", 3)
+                )],
+                &["2.0", "4.0"],
+            ),
+        ] {
+            if !commands.is_empty() {
+                commit(&mut f, &commands);
+            }
+            follow(&mut f, &mut watched, readers, WatchPlan::Incremental);
+            let read: Vec<_> = read(&mut f, KEYS)
+                .into_iter()
+                .map(|row| row[1].clone())
+                .collect();
+            let texts: Vec<_> = texts
+                .iter()
+                .map(|&text| Scalar::Text(text.into()))
+                .collect();
+            assert_eq!(read, texts);
+        }
+    }
 }

@@ -1,3 +1,4 @@
+use crate::storage::hooks::Transaction;
 use ko_wire::protocol::tools::Message;
 use std::io;
 use std::num::NonZeroU64;
@@ -8,7 +9,7 @@ use ko_wire::protocol::tools::{
     Service,
     data::{Operation, Outcome},
 };
-use rusqlite::{Error, ErrorCode, Transaction, TransactionBehavior, TransactionState};
+use rusqlite::{Error, ErrorCode, TransactionBehavior, TransactionState};
 
 use crate::storage::{
     Database, TxnFailure, sql, sql_error,

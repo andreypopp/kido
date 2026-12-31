@@ -1,5 +1,6 @@
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use crate::storage::hooks::Connection;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::num::NonZeroU64;
@@ -14,7 +15,6 @@ use ko_sys::event::{Events, Interest, Mode, Poll, Wake};
 use ko_sys::fd::Queue;
 
 use ko_wire::protocol::tools::data::{Operation, Watch};
-use rusqlite::Connection;
 
 use super::child::{FromStorage, ToStorage, UNSENT, Work, error};
 use super::frame::{Input, Output};
@@ -1847,7 +1847,7 @@ mod tests {
         relay.snapshots.insert(
             number(key),
             Snapshot {
-                connection: Some(rusqlite::Connection::open_in_memory().unwrap()),
+                connection: Some(Connection::open_in_memory().unwrap()),
                 begun: used,
                 used,
             },
@@ -1940,7 +1940,7 @@ mod tests {
     fn an_idle_read_connection_closes_after_a_minute() {
         link_alone(|relay, _| {
             let used = Instant::now();
-            let connection = rusqlite::Connection::open_in_memory().unwrap();
+            let connection = Connection::open_in_memory().unwrap();
             relay.idle.push((connection, used));
             relay.expire(used + Duration::from_secs(59)).unwrap();
             assert_eq!(relay.idle.len(), 1);
@@ -3738,10 +3738,16 @@ mod tests {
             report(name, start.elapsed());
         };
         time("one long read, plain connection");
-        crate::storage::cancel::run(&plain, &Cancel::new(), || {
-            time("one long read, plain connection with the handler");
-        })
-        .unwrap();
+        let hooked = Connection::open_in_memory().unwrap();
+        crate::storage::cancel::run(hooked.hooks(), &Cancel::new(), || {
+            let start = std::time::Instant::now();
+            let found: i64 = hooked.query_row(&long.sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(found.cast_unsigned(), rows);
+            report(
+                "one long read, plain connection with the handler",
+                start.elapsed(),
+            );
+        });
         let start = std::time::Instant::now();
         for peer in 1..=8 {
             worker.run(peer, count(rows));

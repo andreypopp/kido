@@ -100,9 +100,8 @@ or nullable. The SDK sends 1 as an integer, and a `num()` column stores
 it as a real. A read returns a JavaScript number in both cases. The
 SDK sends an integer-valued number outside the safe range, such as 1e20,
 as a real with its exact bits. A `num()` column stores it. An `int()`
-column refuses it. The bundled SQLite does not keep the sign of zero in
-a stored column, so -0 comes back as 0. A parameter or an expression
-can still carry negative zero.
+column refuses it. A `num()` column, a parameter and an expression keep
+the sign of negative zero. JavaScript takes `-0` and `0` as equal.
 
 `define` takes a pi-schema object schema, which
 `webview/app/tools/table-schema.ts` makes canonical. A field is a

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::Connection;
+use crate::storage::hooks::Connection;
 
 mod drive;
 

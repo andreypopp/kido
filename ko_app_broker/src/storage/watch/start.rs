@@ -2,13 +2,13 @@
 //! numbers each read, and the caller reports what the reader did.
 
 use crate::TableName;
+use crate::storage::hooks::Transaction;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::ops::ControlFlow;
 use std::time::Instant;
 
 use ko_wire::protocol::tools::{Service, data::Watch};
-use rusqlite::Transaction;
 
 use crate::ivm_plan::SourceSpec;
 

@@ -7,6 +7,7 @@ use std::{
 
 use ko_sys::clock::thread_cpu_time;
 
+use crate::storage::hooks::Transaction;
 use ko_wire::protocol::{
     decode, json,
     tools::{
@@ -14,7 +15,6 @@ use ko_wire::protocol::{
         data::{self, Outcome, Version},
     },
 };
-use rusqlite::Transaction;
 use rusqlite::types::Value;
 
 use super::super::transactions::{Key, Pool, Slots};

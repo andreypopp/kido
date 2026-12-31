@@ -2519,7 +2519,8 @@ mod tests {
             data::Failure::Refused
         );
         {
-            let mut db = rusqlite::Connection::open(project.state().join("db")).unwrap();
+            let mut db =
+                crate::storage::hooks::Connection::open(project.state().join("db")).unwrap();
             let tx = db.transaction().unwrap();
             let compiled = crate::storage::sql::compiled(&tx);
             let context = crate::storage::sql::QueryContext::reading(&tx, &compiled).unwrap();

@@ -1,11 +1,12 @@
 use crate::TableName;
+use crate::storage::hooks::Transaction;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use rusqlite::{
-    Connection, Transaction,
+    Connection,
     functions::{Context, FunctionFlags},
     limits::Limit,
     types::ValueRef,

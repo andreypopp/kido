@@ -6,8 +6,8 @@ use std::{
     num::NonZeroU64,
 };
 
+use crate::storage::hooks::Transaction;
 use ko_wire::protocol::tools::data::{Cell, Item, Outcome, Version, Watch};
-use rusqlite::Transaction;
 
 use super::ties::Full;
 use super::watched::Watched;

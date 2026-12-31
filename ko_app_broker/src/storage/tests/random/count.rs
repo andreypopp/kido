@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::Transaction;
+use crate::storage::hooks::Transaction;
 
 use super::compare::{Bounds, Keyed, Shown, bounds};
 use super::data::Commit;

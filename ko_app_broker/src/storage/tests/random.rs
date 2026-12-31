@@ -15,11 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::storage::hooks::Transaction;
 use ko_wire::protocol::{
     decode,
     tools::{EnrollmentSecret, Service, ServiceName},
 };
-use rusqlite::Transaction;
+use rusqlite::TransactionBehavior;
 
 use super::Project;
 use crate::ipc::GUARD;
@@ -471,10 +472,7 @@ fn setup(project: &Project, statements: &[Statement]) -> Result<(Database, Servi
         })
         .map_err(invalid)?;
     // The store keeps a schema only from a read transaction, as the reads of production.
-    let tx = db
-        .store
-        .connection
-        .unchecked_transaction()
+    let tx = Transaction::new_unchecked(&db.store.connection, TransactionBehavior::Deferred)
         .map_err(invalid)?;
     db.store.schema.transaction().load(&tx).map_err(invalid)?;
     drop(tx);

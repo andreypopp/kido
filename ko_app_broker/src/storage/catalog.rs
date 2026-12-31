@@ -1,12 +1,13 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use crate::storage::hooks::Transaction;
 use std::{fmt, io, time::Duration};
 
 use ko_wire::protocol::tools::{
     Credential, Description, EnrollmentSecret, Service, ServiceId, ServiceName, Title,
 };
 use rusqlite::{
-    Connection, OptionalExtension, Row, Transaction, TransactionBehavior,
+    Connection, OptionalExtension, Row, TransactionBehavior,
     hooks::{AuthAction, AuthContext, Authorization},
     params,
     types::ValueRef,
@@ -154,48 +155,31 @@ impl Database {
     }
 }
 
-struct CatalogWrites<'a>(&'a Connection);
-
-impl<'a> CatalogWrites<'a> {
-    fn only(db: &'a Connection) -> rusqlite::Result<Self> {
-        db.authorizer(Some(|context: AuthContext<'_>| {
-            let table = |name: &str| {
-                context.database_name == Some("main")
-                    && matches!(name, "koapp_services" | "koapp_tools")
-            };
-            let allowed = match context.action {
-                AuthAction::Select | AuthAction::Read { .. } | AuthAction::Function { .. } => true,
-                AuthAction::Insert { table_name }
-                | AuthAction::Delete { table_name }
-                | AuthAction::Update { table_name, .. } => table(table_name),
-                AuthAction::Pragma {
-                    pragma_name,
-                    pragma_value,
-                } => match pragma_name {
-                    "foreign_key_list" => true,
-                    "database_list" | "user_version" | "schema_version" | "module_list" => {
-                        pragma_value.is_none()
-                    }
-                    _ => false,
-                },
-                _ => false,
-            };
-            if allowed {
-                Authorization::Allow
-            } else {
-                Authorization::Deny
+fn catalog_writes(context: AuthContext<'_>) -> Authorization {
+    let table = |name: &str| {
+        context.database_name == Some("main") && matches!(name, "koapp_services" | "koapp_tools")
+    };
+    let allowed = match context.action {
+        AuthAction::Select | AuthAction::Read { .. } | AuthAction::Function { .. } => true,
+        AuthAction::Insert { table_name }
+        | AuthAction::Delete { table_name }
+        | AuthAction::Update { table_name, .. } => table(table_name),
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value,
+        } => match pragma_name {
+            "foreign_key_list" => true,
+            "database_list" | "user_version" | "schema_version" | "module_list" => {
+                pragma_value.is_none()
             }
-        }))?;
-        Ok(Self(db))
-    }
-}
-
-impl Drop for CatalogWrites<'_> {
-    fn drop(&mut self) {
-        // It fails only for a connection that rusqlite does not own, and then the guard stays.
-        let _ = self
-            .0
-            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+            _ => false,
+        },
+        _ => false,
+    };
+    if allowed {
+        Authorization::Allow
+    } else {
+        Authorization::Deny
     }
 }
 
@@ -207,18 +191,9 @@ impl Store {
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, TxnFailure<E>> {
-        // The outer error is that of the guard, the inner one that of `work`.
         self.checked_transaction(behavior, budget, |tx| {
-            let _catalog = CatalogWrites::only(tx).map_err(Err)?;
-            work(tx).map_err(Ok)
-        })
-        .map_err(|failure| match failure {
-            TxnFailure::Busy => TxnFailure::Busy,
-            TxnFailure::Cancelled => TxnFailure::Cancelled,
-            TxnFailure::Rejected(Ok(error)) => TxnFailure::Rejected(error),
-            TxnFailure::Rejected(Err(error)) => TxnFailure::Storage(sql_error(error)),
-            TxnFailure::Commit(error) => TxnFailure::Commit(error),
-            TxnFailure::Storage(error) => TxnFailure::Storage(error),
+            let _catalog = tx.hooks().authorize(catalog_writes);
+            work(tx)
         })
     }
 

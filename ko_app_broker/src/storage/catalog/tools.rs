@@ -1,3 +1,4 @@
+use crate::storage::hooks::Transaction;
 use std::time::Instant;
 
 use ko_wire::protocol::{
@@ -7,7 +8,7 @@ use ko_wire::protocol::{
         invoke::{Contract, SchemaText, Summaries, Summary},
     },
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::bounded_text;
 use crate::storage::{

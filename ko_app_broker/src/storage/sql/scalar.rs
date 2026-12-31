@@ -14,7 +14,7 @@ use rusqlite::{
     functions::{Context, FunctionFlags},
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
-    types::{ToSqlOutput, ValueRef},
+    types::ValueRef,
 };
 
 use super::super::{configure_expressions, function_error};
@@ -92,7 +92,7 @@ impl Evaluator {
             deadline,
             time,
         };
-        interrupt_at(&evaluator.db, deadline).map_err(storage)?;
+        interrupt_at(&mut evaluator.db, deadline).map_err(storage)?;
         for program in programs {
             let prepared = evaluator.prepare(program, &selects)?;
             evaluator.programs.push(prepared);
@@ -192,7 +192,7 @@ impl Scalars for Evaluator {
         self.deadline = deadline;
         // It fails only for a connection that rusqlite does not own, and then the earlier
         // deadline stays.
-        let _ = interrupt_at(&self.db, deadline);
+        let _ = interrupt_at(&mut self.db, deadline);
     }
 
     fn retained_bytes(&self) -> usize {
@@ -224,8 +224,7 @@ impl Scalars for Evaluator {
             .get(program)
             .filter(|program| program.inputs == args.len())
             .ok_or_else(|| ScalarError::Storage("invalid scalar call".into()))?;
-        // A STRICT table stores 0.0 for -0.0 on this version, and a later one can keep
-        // -0.0. Thus only SQLite can answer.
+        // Only SQLite answers for a -0.0 from a REAL column.
         let negative_zero = |value: &&Value| matches!(value, Value::Real(real) if real.get().to_bits() == (-0.0_f64).to_bits());
         if program
             .reals
@@ -293,13 +292,13 @@ impl Scalars for Evaluator {
     }
 }
 
-fn interrupt_at(db: &Connection, deadline: Instant) -> rusqlite::Result<()> {
+fn interrupt_at(db: &mut Connection, deadline: Instant) -> rusqlite::Result<()> {
     db.progress_handler(PROGRESS_OPS, Some(move || Instant::now() >= deadline))
 }
 
 /// The connection and the number of SELECTs that its authorizer has seen.
 fn open(programs: usize, time: bool) -> rusqlite::Result<(Connection, Arc<AtomicUsize>)> {
-    let db = Connection::open_in_memory()?;
+    let mut db = Connection::open_in_memory()?;
     configure_expressions(&db)?;
     db.execute_batch("PRAGMA cache_size=1")?;
     db.set_prepared_statement_cache_capacity(programs);
@@ -400,7 +399,7 @@ fn built_in(
     let marks = vec!["?"; context.len()].join(",");
     let mut statement = source.prepare_cached(&format!("SELECT {name}({marks})"))?;
     for (index, at) in (1..).zip(0..context.len()) {
-        statement.raw_bind_parameter(index, ToSqlOutput::Borrowed(context.get_raw(at)))?;
+        statement.raw_bind_parameter(index, context.get_raw(at))?;
     }
     let mut rows = statement.raw_query();
     let row = rows
@@ -530,7 +529,7 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
 fn primary(error: &rusqlite::Error) -> Option<i32> {
     match error {
         rusqlite::Error::SqliteFailure(error, _) | rusqlite::Error::SqlInputError { error, .. } => {
-            Some(error.extended_code & 0xff)
+            Some(error.extended_code.get() & 0xff)
         }
         _ => None,
     }
@@ -635,8 +634,8 @@ mod tests {
     }
 
     fn table() -> Connection {
-        let db = Connection::open_in_memory().unwrap();
-        configure(&db, File::open("/dev/urandom").unwrap()).unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        configure(&mut db, File::open("/dev/urandom").unwrap()).unwrap();
         for table in ["t", "u"] {
             db.execute_batch(&format!(
                 "CREATE TABLE {table} (id TEXT, label TEXT, amount INTEGER, flag INT) STRICT"
@@ -1110,22 +1109,24 @@ mod tests {
         };
         for (span, around) in [
             ("json_group_array(label)", "json_array(@)"),
-            ("(SELECT json(label) FROM t)", "json_array(@)"),
             ("max(json(label))", "json_object('k', @)"),
-            ("(SELECT json(label) FROM t)", "subtype(@)"),
-            // The span has Text affinity, and the rule does not refuse it.
-            ("(SELECT CAST(json(label) AS TEXT) FROM t)", "json_array(@)"),
         ] {
             for input in ["?1", "CAST(?1 AS TEXT)"] {
                 assert!(differs(span, around, input), "{span} {around}");
             }
         }
-        // A stored column has no subtype, also through a scalar subquery.
-        assert!(!differs(
-            "(SELECT label FROM t)",
-            "json_array(@)",
-            "CAST(?1 AS TEXT)"
-        ));
+        // A scalar subquery loses the subtype, and a stored column has none.
+        for (span, around) in [
+            ("(SELECT json(label) FROM t)", "json_array(@)"),
+            ("(SELECT json(label) FROM t)", "subtype(@)"),
+            ("(SELECT CAST(json(label) AS TEXT) FROM t)", "json_array(@)"),
+            ("(SELECT label FROM t)", "json_array(@)"),
+        ] {
+            assert!(
+                !differs(span, around, "CAST(?1 AS TEXT)"),
+                "{span} {around}"
+            );
+        }
         // A derived column has lost the subtype already.
         let derived = "SELECT json_array(x) FROM (SELECT json(label) AS x FROM t)";
         let stored = "SELECT json_array(label) FROM t";

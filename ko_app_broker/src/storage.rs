@@ -10,16 +10,18 @@ use std::time::{Duration, Instant};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::limits::Limit;
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::{OpenFlags, TransactionBehavior};
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 use time::{OffsetDateTime, UtcOffset};
 use uuid::{Uuid, Variant, Version};
 
 use crate::admission::{Pinned, Target};
+use hooks::{Connection, Transaction};
 
 mod cancel;
 mod checkpoint;
+mod hooks;
 mod memory;
 pub mod sql;
 pub mod watch;
@@ -201,10 +203,7 @@ impl Database {
             }
             store.files.verify()
         });
-        let closed = store
-            .connection
-            .close()
-            .map_err(|(_, error)| sql_error(error));
+        let closed = store.connection.close().map_err(sql_error);
         checkpoint.and(closed)
     }
 }
@@ -242,13 +241,13 @@ impl Files {
 
     fn connect(&self, entropy: File) -> io::Result<Connection> {
         self.verify()?;
-        let connection = Connection::open_with_flags(
+        let mut connection = rusqlite::Connection::open_with_flags(
             self.state.join("db"),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(sql_error)?;
-        configure(&connection, entropy).map_err(sql_error)?;
-        Ok(connection)
+        configure(&mut connection, entropy).map_err(sql_error)?;
+        Connection::new(connection).map_err(sql_error)
     }
 
     fn verify(&self) -> io::Result<()> {
@@ -360,7 +359,7 @@ fn verify_private(path: &Path, pin: Option<&File>) -> io::Result<()> {
     }
 }
 
-fn read_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
+fn read_id(db: &rusqlite::Connection) -> rusqlite::Result<Option<Uuid>> {
     let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != FORMAT {
         return Ok(None);
@@ -490,8 +489,7 @@ impl Store {
                         if self.cancel.is_cancelled() {
                             return Err(TxnFailure::Cancelled);
                         }
-                        db.progress_handler(10_000, Some(move || Instant::now() >= deadline))
-                            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+                        let _stop = db.hooks().stop_when(move || Instant::now() >= deadline);
                         match commit(db, &self.files.state) {
                             Ok(()) => Ok(value),
                             Err(None) => Err(TxnFailure::Busy),
@@ -499,7 +497,6 @@ impl Store {
                         }
                     },
                 )
-                .map_err(TxnFailure::Storage)?
             });
         finish_transaction(db, Some(tx)).map_err(TxnFailure::Storage)?;
         // `sql_error` gives an interrupt this kind. The caller decides for `Rejected`.
@@ -542,7 +539,7 @@ fn with_stop<T>(stop: cancel::Cancel, work: impl FnOnce() -> T) -> T {
     result
 }
 
-fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> io::Result<T> {
+fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> T {
     let stop = STOP.with_borrow(Clone::clone);
     with_interrupt(
         db,
@@ -552,11 +549,7 @@ fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T
 }
 
 /// Only `cancel` and the end of the process stop the SQL of `work`.
-fn with_cancel<T>(
-    db: &Connection,
-    cancel: &cancel::Cancel,
-    work: impl FnOnce() -> T,
-) -> io::Result<T> {
+fn with_cancel<T>(db: &Connection, cancel: &cancel::Cancel, work: impl FnOnce() -> T) -> T {
     let (stop, cancel) = (STOP.with_borrow(Clone::clone), cancel.clone());
     with_interrupt(
         db,
@@ -650,12 +643,9 @@ fn with_interrupt<T>(
     db: &Connection,
     stop: impl FnMut() -> bool + Send + 'static,
     work: impl FnOnce() -> T,
-) -> io::Result<T> {
-    db.progress_handler(10_000, Some(stop)).map_err(sql_error)?;
-    let result = work();
-    // `work` can commit, so an error here must not replace its result. The old deadline stays.
-    let _ = db.progress_handler(0, None::<fn() -> bool>);
-    Ok(result)
+) -> T {
+    let _stop = db.hooks().stop_when(stop);
+    work()
 }
 
 fn random_id(mut entropy: &File) -> io::Result<Uuid> {
@@ -664,9 +654,10 @@ fn random_id(mut entropy: &File) -> io::Result<Uuid> {
     Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
 }
 
-fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
+fn configure(db: &mut rusqlite::Connection, entropy: File) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     configure_expressions(db)?;
+    checkpoint::watch(db)?;
     // The storage thread never waits inside SQLite: its own transaction can hold the lock.
     db.busy_timeout(Duration::ZERO)?;
     db.execute_batch(
@@ -685,7 +676,7 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
 }
 
 /// Everything that changes the result of an expression.
-fn configure_expressions(db: &Connection) -> rusqlite::Result<()> {
+fn configure_expressions(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
@@ -710,7 +701,6 @@ fn configure_expressions(db: &Connection) -> rusqlite::Result<()> {
         ctx.get_raw(0).as_str_or_null()?.map(timestamp).transpose()
     })?;
     sql::register(db)?;
-    checkpoint::watch(db);
     Ok(())
 }
 

@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_keeps_negative_zero_in_results_but_not_in_storage() {
+    fn sqlite_keeps_negative_zero_in_results_and_in_storage() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE t (x REAL) STRICT").unwrap();
         db.execute("INSERT INTO t VALUES (?1)", [-0.0]).unwrap();
@@ -140,6 +140,6 @@ mod tests {
             .to_bits()
         };
         assert_eq!(bits("SELECT ?1", &[-0.0]), (-0.0f64).to_bits());
-        assert_eq!(bits("SELECT x FROM t", &[]), 0.0f64.to_bits());
+        assert_eq!(bits("SELECT x FROM t", &[]), (-0.0f64).to_bits());
     }
 }

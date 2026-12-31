@@ -2464,8 +2464,8 @@ integer from -9007199254740991 to 9007199254740991, the exact range of
 a JavaScript number. This distinction keeps the SQLite row ID and
 numeric expressions such as a sum numeric, even when the result is zero
 or one. A `number` field declares a `REAL` column with finite values
-only. SQLite stores an integer such as 1 in this column as a real. The
-bundled SQLite returns a stored negative zero as zero.
+only. SQLite stores an integer such as 1 in this column as a real. It
+keeps the sign of a negative zero.
 
 `ko_app_broker/src/storage/sql/query.rs` keeps the SQLite authorizer
 in effect from preparation through execution. Service SQL can read and
