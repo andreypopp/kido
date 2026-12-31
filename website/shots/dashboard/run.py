@@ -36,6 +36,28 @@ def api(path, method='GET', body=None):
 def screen(p): return run(KO, 'api', '--server', S, f'/panes/{p}/screen').stdout
 def text(p, s): api(f'/panes/{p}/input', 'POST', {'type': 'text', 'data': base64.b64encode(s.encode()).decode()})
 
+def page(p, script):
+    r = run(KO, 'page', '--server', S, 'eval', p, script)
+    return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+def shows(p, *words): wait(lambda: all(w in (page(p, 'return document.body.innerText') or '') for w in words), f'{words} in {p}')
+def ask(request):
+    (D / 'done').unlink(missing_ok=True)
+    (D / 'req.tmp').write_text(request); (D / 'req.tmp').rename(D / 'req')
+    wait((D / 'done').exists, request, 20); log(request, (D / 'done').read_text())
+
+def open_todos(dash):
+    """Click the app in the dashboard, then make the dashboard the narrow column. Gives the pane of the app."""
+    ask('click [data-entry="app:todos"]')
+    tree = lambda: api('/layout')['layout']['sessions'][0]['windows'][0]['tree']
+    wait(lambda: len(tree().get('children', [])) == 2, 'the app beside the dashboard')
+    doc = api('/layout'); left, right = doc['layout']['sessions'][0]['windows'][0]['tree']['children']
+    if left['pane'] != dash: raise SystemExit('the dashboard is not at the left')
+    move = left['cols'] - round((left['cols'] + right['cols']) * 0.37)
+    left['cols'] -= move; right['cols'] += move
+    api('/layout', 'PUT', {'revision': doc['revision'], 'layout': doc['layout']})
+    log('split', [(x['pane'], x['cols']) for x in tree()['children']])
+    return right['pane']
+
 def library():
     out = set()
     for a in ('', 'Caches', 'WebKit', 'HTTPStorages', 'Preferences', 'Saved Application State', 'Application Support', 'Containers', 'Logs'):
@@ -82,9 +104,13 @@ def guest():
         wait(lambda: 'y/' in screen(dash).lower() or 'trust' in screen(dash).lower(), 'the trust question')
         log(screen(dash)); text(dash, 'y\n')
         time.sleep(4); log(screen(dash)); log(json.dumps(api(f'/panes/{dash}'))[:1500])
-        t = lambda days, h, m=0: (datetime.datetime.now().astimezone().replace(hour=h, minute=m, second=0, microsecond=0) + datetime.timedelta(days=days)).isoformat()
+        def t(days, h, m=0):                # a working day
+            at = datetime.datetime.now().replace(hour=h, minute=m, second=0, microsecond=0) + datetime.timedelta(days=days)
+            while at.weekday() > 4: at += datetime.timedelta(days=1)
+            return at.astimezone().isoformat()
         calls = [('todo.add', {'title': 'Book the train to Hamburg', 'dueTo': t(1, 10)}), ('todo.add', {'title': 'Water the plants'}),
                  ('todo.add', {'title': 'Dentist', 'dueTo': t(3, 14, 30)}), ('todo.add', {'title': 'Buy coffee beans'}),
+                 ('calendar.schedule', {'title': 'Team lunch', 'startsAt': t(1, 12, 30)}),
                  ('contacts.add', {'name': 'Ana Lima', 'email': 'ana@example.org'}), ('contacts.add', {'name': 'Jonas Beck', 'email': 'jonas@example.org'})]
         (D / 'seed.sh').write_text(''.join(f"koapp call {n} '{json.dumps(a)}'\n" for n, a in calls) + 'koapp search; echo SEEDED\n')
         text(shell, f'sh {D}/seed.sh\n')
@@ -96,10 +122,16 @@ def guest():
             p = subprocess.Popen([APP / 'Contents/MacOS/KidoDev', '-windowFrame', FRAME, '-sidebarCollapsed', 'NO'],
                                  env=env, stdout=open(W / f'app-{look}.log', 'w'), stderr=subprocess.STDOUT)
             procs.append(p)
-            time.sleep(4); log('open', run('open', APP).stderr); time.sleep(5)
-            out = W / f'raw-{look}.png'; (D / 'done').unlink(missing_ok=True)
-            (D / 'req.tmp').write_text(str(out)); (D / 'req.tmp').rename(D / 'req')
-            wait((D / 'done').exists, 'the capture', 20); log(look, (D / 'done').read_text())
+            time.sleep(4); log('open', run('open', APP).stderr)
+            shows(dash, 'Todos', '3 services run')
+            app = open_todos(dash)
+            shows(app, 'Dentist', 'Team lunch')
+            # The sidebar shows the running time of the app: the same in both pictures.
+            age = lambda: (time.clock_gettime_ns(time.CLOCK_MONOTONIC) - api(f'/panes/{app}')['started']) / 1e9
+            if not 0 < age() < 14: raise SystemExit(f'the app is {age()} s old')
+            time.sleep(14.2 - age())
+            ask(str(W / f'raw-{look}.png'))
+            api(f'/panes/{app}', 'DELETE')
             p.terminate(); p.wait(15)
     finally:
         for p in procs:
@@ -114,9 +146,10 @@ def guest():
         for x in sorted(library() - before):
             if ID in x or 'KidoDev' in x or x.endswith('/Logs/Kido'): shutil.rmtree(x, ignore_errors=True) if os.path.isdir(x) else os.unlink(x)
             else: log('new in Library, kept:', x)
+        log('locks:', had_locks, sorted(x.name for x in locks.glob('*')))
         if not had_locks: shutil.rmtree(locks, ignore_errors=True)
         W.unlink()                          # the guest's link to the share, which kido-vm made
-        log('left:', run('pgrep', '-fl', 'KidoDev|koapp-broker|planner').stdout)
+        log('left:', run('pgrep', '-fl', 'KidoDev|koapp|planner').stdout, *Path('/tmp').glob('koapp*'))
 
 def host():
     """Nothing here opens a window on the host. The licensed font is on the share only during the run."""

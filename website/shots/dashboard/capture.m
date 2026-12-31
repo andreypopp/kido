@@ -1,5 +1,6 @@
 // Inserted into KidoDev in the guest: the app takes a picture of its own window, which needs no
-// Screen Recording permission. $SHOT_DIR/req holds the output path.
+// Screen Recording permission. $SHOT_DIR/req holds the output path, or "click SELECTOR": a mouse
+// click on that element of a page.
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #import <ImageIO/ImageIO.h>
@@ -24,6 +25,19 @@ static void take(NSString *dir, NSString *out) {
     answer(dir, [NSString stringWithFormat:@"%d %zux%zu key=%d active=%d scale=%g frame=%@ views=%lu space=%@", ok, CGImageGetWidth(image), CGImageGetHeight(image), w.isKeyWindow, NSApp.isActive, w.backingScaleFactor, NSStringFromRect(w.frame), views.count, CGColorSpaceCopyName(CGImageGetColorSpace(image))]);
   });
 }
+static void click(NSString *dir, NSString *selector) {
+  NSMutableArray *views = [NSMutableArray new];
+  for (NSWindow *x in NSApp.windows) if (x.isVisible) webviews(x.contentView, views);
+  NSString *js = @"const n=document.querySelector(selector);if(!n)return null;const b=n.getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2]";
+  for (WKWebView *v in views) [v callAsyncJavaScript:js arguments:@{@"selector": selector} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id at, NSError *e) {
+    if (![at isKindOfClass:NSArray.class]) return;
+    double y = [at[1] doubleValue];
+    NSPoint p = [v convertPoint:NSMakePoint([at[0] doubleValue], v.isFlipped ? y : v.bounds.size.height - y) toView:nil];
+    for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)])
+      [v.window sendEvent:[NSEvent mouseEventWithType:type.unsignedIntegerValue location:p modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:v.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1]];
+    answer(dir, [NSString stringWithFormat:@"clicked %@", NSStringFromPoint(p)]);
+  }];
+}
 __attribute__((constructor)) static void start(void) {
   const char *d = getenv("SHOT_DIR");
   if (!d) return;
@@ -34,7 +48,7 @@ __attribute__((constructor)) static void start(void) {
       NSString *out = [NSString stringWithContentsOfFile:req encoding:NSUTF8StringEncoding error:nil];
       if (!out) return;
       [NSFileManager.defaultManager removeItemAtPath:req error:nil];
-      take(dir, out);
+      if ([out hasPrefix:@"click "]) click(dir, [out substringFromIndex:6]); else take(dir, out);
     }];
   }];
 }
