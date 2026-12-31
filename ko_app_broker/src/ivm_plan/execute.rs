@@ -19,7 +19,7 @@ use crate::ivm::{
 mod candidates;
 mod chain;
 mod compile;
-mod first;
+mod limit;
 mod multi_group;
 mod prefix;
 mod sort;
@@ -593,9 +593,7 @@ enum Operator {
     Distinct {
         state: Distinct<Sorted>,
     },
-    First {
-        state: first::First,
-    },
+    Limit(limit::Limit),
     Window(Box<window::Window>),
 }
 
@@ -630,7 +628,7 @@ pub struct Executable {
     unwindowed: Option<String>,
     /// The statement that SQLite runs for the comparison, if tied rows of a
     /// window would make the statement itself differ.
-    compared: Option<String>,
+    compared: Option<(String, bool)>,
     /// The window node that the finish of a seed computes now.
     flushing: Option<usize>,
     /// Row keys start after this one.

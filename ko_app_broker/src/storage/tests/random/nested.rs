@@ -1,16 +1,54 @@
 //! Random queries with subqueries, derived tables and CTEs, as text with the
 //! plan that the documented rules give it. Nothing here asks the planner.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use super::expr::STAGE;
 use super::query::{Expected, Reason, TABLES};
 use super::written::UNDECIDED;
-use crate::storage::sql::Statement;
+use crate::storage::sql::{self, Scalar, Statement};
+
+thread_local! {
+    /// The keys of the rows that the first limited source showed last.
+    static SHOWN: RefCell<Option<BTreeSet<String>>> = const { RefCell::new(None) };
+}
+
+/// Starts a run of a case.
+pub(super) fn forget() {
+    SHOWN.set(None);
+}
+
+/// Reads which rows the first limited source shows, and counts a tie at one of
+/// its cuts and a row that came after one of them went.
+pub(super) fn observe(rows: &sql::QueryResult) -> bool {
+    let number = |value: &Scalar| matches!(value, Scalar::Integer(1));
+    let mut all = BTreeSet::new();
+    let mut shown = BTreeSet::new();
+    let mut tie = false;
+    for row in &rows.rows {
+        let Scalar::Text(key) = &row[0] else {
+            continue;
+        };
+        all.insert(key.clone());
+        if number(&row[1]) {
+            shown.insert(key.clone());
+        }
+        tie |= number(&row[2]);
+    }
+    let refill = SHOWN.with_borrow(|before| {
+        before.as_ref().is_some_and(|before| {
+            before.iter().any(|key| !all.contains(key)) && !shown.is_subset(before)
+        })
+    });
+    super::heavy::seen(|seen| seen.refill |= refill);
+    SHOWN.set(Some(shown));
+    tie
+}
 
 mod generate;
 
-pub(super) use generate::generate;
+pub(super) use generate::{generate, generate_limited};
 
 /// The value of `i` that only the added commit of a case writes.
 pub(super) const TURN: i64 = 77;
@@ -48,6 +86,16 @@ enum Source {
     Counted(usize),
     Joined(usize, usize),
     Over(Box<Source>),
+    /// The rows that LIMIT takes: ordered by one column or none, and then by
+    /// the identity, as the plan orders tied rows.
+    Limited {
+        inner: Box<Source>,
+        order: Option<(&'static str, bool)>,
+        limit: usize,
+        offset: usize,
+    },
+    /// The two halves of a table, only in a limited source.
+    Halves(usize),
     /// A chain of CTEs, each one reading the one before once or twice.
     Chain {
         table: usize,
@@ -61,7 +109,7 @@ impl Source {
         match self {
             Source::Distinct(_) | Source::GroupedNullable(_) | Source::Counted(_) => false,
             Source::Plain { id, .. } => *id,
-            Source::Over(inner) => inner.has_id(),
+            Source::Over(inner) | Source::Limited { inner, .. } => inner.has_id(),
             _ => true,
         }
     }
@@ -77,7 +125,8 @@ impl Source {
             Source::Computed(..) | Source::Turning(..) => vec![("id", true)],
             Source::Distinct(_) => COLUMNS.iter().map(|&c| (c, true)).collect(),
             Source::Joined(..) => vec![("id", true), ("id2", true)],
-            Source::Over(inner) => inner.keys(),
+            Source::Over(inner) | Source::Limited { inner, .. } => inner.keys(),
+            Source::Halves(_) => vec![("id", true)],
             // Both reads of a member have the same row.
             Source::Chain { .. } => vec![("id", true)],
         }
@@ -107,9 +156,129 @@ impl Source {
         members
     }
 
-    fn sql(&self, identity: bool) -> String {
+    /// The columns that order the rows, without their ties.
+    fn written_order(&self) -> Option<(&'static str, bool)> {
+        match self {
+            Source::Limited { order, .. } => *order,
+            _ => None,
+        }
+    }
+
+    /// The terms that order all rows of a limited source as the plan does.
+    fn total_order(&self) -> Vec<String> {
+        let Source::Limited { inner, order, .. } = self else {
+            return Vec::new();
+        };
+        let mut terms: Vec<String> = order
+            .iter()
+            .map(|&(by, desc)| format!("{by}{}", if desc { " DESC" } else { "" }))
+            .collect();
+        match &**inner {
+            // A compound query orders by its columns.
+            Source::Halves(_) => terms.extend((1..=COLUMNS.len() + 1).map(|at| at.to_string())),
+            _ => {
+                if let Some((by, desc)) = inner.written_order() {
+                    terms.push(format!("{by}{}", if desc { " DESC" } else { "" }));
+                }
+                terms.extend(inner.keys().iter().map(|key| key.0.to_owned()));
+            }
+        }
+        terms
+    }
+
+    /// The query of a limited source. `ties` writes the order of tied rows,
+    /// which is left to SQLite in the watched statement.
+    fn limited(&self, ties: bool, bounded: bool) -> String {
+        let Source::Limited {
+            inner,
+            order,
+            limit,
+            offset,
+        } = self
+        else {
+            unreachable!()
+        };
+        let mut names = COLUMNS.to_vec();
+        if inner.has_id() {
+            names.insert(0, "id");
+        }
+        let columns = names.join(", ");
+        let mut sql = match &**inner {
+            Source::Halves(table) => format!(
+                "SELECT {columns} FROM \"s{table}.t\" WHERE i > 0 UNION ALL \
+                 SELECT {columns} FROM \"s{table}.t\" WHERE i IS NULL OR i <= 0"
+            ),
+            inner => format!("SELECT {columns} FROM {} AS l", inner.sql(false, ties)),
+        };
+        let terms: Vec<String> = if ties {
+            self.total_order()
+        } else {
+            order
+                .iter()
+                .map(|&(by, desc)| format!("{by}{}", if desc { " DESC" } else { "" }))
+                .collect()
+        };
+        if bounded {
+            if !terms.is_empty() {
+                sql += &format!(" ORDER BY {}", terms.join(", "));
+            }
+            sql += &format!(" LIMIT {limit} OFFSET {offset}");
+        }
+        sql
+    }
+
+    /// Each row of the source before LIMIT: its key, whether it is taken, and
+    /// whether it is tied with the row behind one of the cuts.
+    fn probe(&self) -> Option<Statement> {
+        let Source::Limited {
+            inner,
+            order,
+            limit,
+            offset,
+        } = self
+        else {
+            return None;
+        };
+        let key = if inner.has_id() {
+            "quote(id)".to_owned()
+        } else {
+            COLUMNS
+                .map(|column| format!("quote({column})"))
+                .join(" || ")
+        };
+        let value = order.map_or("1", |order| order.0);
+        let end = offset + limit;
+        let terms = self.total_order().join(", ");
+        // The window function orders by names, not by the numbers of columns.
+        let terms = if matches!(**inner, Source::Halves(_)) {
+            let mut names = vec!["id"];
+            names.extend(COLUMNS);
+            order
+                .iter()
+                .map(|&(by, desc)| format!("{by}{}", if desc { " DESC" } else { "" }))
+                .chain(names.iter().map(|&name| name.to_owned()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            terms
+        };
+        let all = self.limited(true, false);
+        Some(Statement {
+            sql: format!(
+                "SELECT key, n > {offset} AND n <= {end}, n IN ({offset}, {end}) AND n < c AND nx IS v \
+                 FROM (SELECT {key} AS key, {value} AS v, lead({value}) OVER w AS nx, \
+                 row_number() OVER w AS n, count(*) OVER () AS c FROM ({all}) \
+                 WINDOW w AS (ORDER BY {terms}))"
+            ),
+            params: Vec::new(),
+        })
+    }
+
+    fn sql(&self, identity: bool, ties: bool) -> String {
         let columns = COLUMNS.join(", ");
         match self {
+            Source::Limited { .. } => format!("({})", self.limited(ties, true)),
+            Source::Halves(_) => unreachable!(),
             // Only as a CTE.
             Source::Chain { .. } => unreachable!(),
             Source::Table(table) => format!("\"s{table}.t\""),
@@ -160,7 +329,7 @@ impl Source {
                 let names = names.join(", ");
                 format!(
                     "(SELECT {names} FROM {} AS z WHERE z.i IS NOT 2)",
-                    inner.sql(identity)
+                    inner.sql(identity, ties)
                 )
             }
         }
@@ -236,12 +405,60 @@ impl Nested {
             .collect()
     }
 
-    pub(super) fn hidden(&self) -> Vec<String> {
-        self.identity_terms()
-            .into_iter()
-            .map(|term| term.0)
-            .filter(|term| !self.order.iter().any(|o| o.0.text == *term))
-            .collect()
+    /// The terms after those of ORDER BY that give each row its place by
+    /// values that can change while it stays: the ORDER BY of a limited source,
+    /// and the half that a row is in.
+    pub(super) fn moving(&self) -> Vec<(String, bool)> {
+        if self.group.is_some() || self.single || self.identity_is_ordered() {
+            return Vec::new();
+        }
+        let mut terms = Vec::new();
+        for (at, &source) in self.inputs.iter().enumerate() {
+            if let Some((by, desc)) = self.sources[source].written_order() {
+                terms.push((format!("a{at}.{by}"), desc));
+            }
+        }
+        for (at, &source) in self.inputs.iter().enumerate() {
+            if matches!(&self.sources[source], Source::Limited { inner, .. } if matches!(**inner, Source::Halves(_)))
+            {
+                terms.push((format!("(a{at}.i IS NULL OR a{at}.i <= 0)"), false));
+            }
+        }
+        terms.retain(|term| !self.order.iter().any(|o| o.0.text == term.0));
+        terms
+    }
+
+    /// Whether ORDER BY has all of the identity.
+    fn identity_is_ordered(&self) -> bool {
+        let halves = self.inputs.iter().any(|&source| {
+            matches!(&self.sources[source], Source::Limited { inner, .. } if matches!(**inner, Source::Halves(_)))
+        });
+        !halves
+            && self
+                .identity_terms()
+                .iter()
+                .all(|term| self.order.iter().any(|o| o.0.text == term.0))
+    }
+
+    /// The terms after those of ORDER BY that give each row its place, and
+    /// whether each is descending.
+    pub(super) fn hidden(&self) -> Vec<(String, bool)> {
+        let mut hidden = self.moving();
+        for (term, _) in self.identity_terms() {
+            if !self.order.iter().any(|o| o.0.text == term) && hidden.iter().all(|h| h.0 != term) {
+                hidden.push((term, false));
+            }
+        }
+        hidden
+    }
+
+    pub(super) fn probe(&self) -> Option<Statement> {
+        self.sources.iter().find_map(Source::probe)
+    }
+
+    /// Whether SQLite can take other tied rows than a plan does.
+    pub(super) fn limited(&self) -> bool {
+        self.probe().is_some()
     }
 
     /// A bit for each output that SQLite takes from any row of its group.
@@ -317,6 +534,7 @@ impl Nested {
 
     fn text(&self, kind: Text) -> Statement {
         let identity = kind == Text::Identity;
+        let ties = kind != Text::Watch;
         let mut sql = String::new();
         let mut tables: Vec<String> = Vec::new();
         for (at, source) in self.sources.iter().enumerate() {
@@ -331,7 +549,7 @@ impl Nested {
                         .map(|(name, sql)| format!("{name} AS {sql}")),
                 ),
                 Source::Table(_) => {}
-                _ if self.with => tables.push(format!("d{at} AS {}", source.sql(identity))),
+                _ if self.with => tables.push(format!("d{at} AS {}", source.sql(identity, ties))),
                 _ => {}
             }
         }
@@ -352,15 +570,15 @@ impl Nested {
             let sorted = self.order.iter().enumerate();
             outputs.extend(sorted.map(|(at, o)| format!("{} AS o{at}", o.0.text)));
             let kept = hidden.iter().enumerate();
-            outputs.extend(kept.map(|(at, term)| format!("{term} AS h{at}")));
+            outputs.extend(kept.map(|(at, term)| format!("{} AS h{at}", term.0)));
         }
         sql += &format!("SELECT {}", outputs.join(", "));
         for (at, &source) in self.inputs.iter().enumerate() {
             let from = match &self.sources[source] {
-                table @ Source::Table(_) => table.sql(identity),
+                table @ Source::Table(_) => table.sql(identity, ties),
                 Source::Chain { .. } => format!("d{source}"),
                 _ if self.with => format!("d{source}"),
-                derived => derived.sql(identity),
+                derived => derived.sql(identity, ties),
             };
             sql += &match at {
                 0 => format!(" FROM {from} AS a0"),
@@ -380,7 +598,12 @@ impl Nested {
             .order
             .iter()
             .map(|(part, desc)| format!("{}{}", part.text, if *desc { " DESC" } else { "" }))
-            .chain((0..hidden.len()).map(|at| format!("h{at}")))
+            .chain(
+                hidden
+                    .iter()
+                    .enumerate()
+                    .map(|(at, term)| format!("h{at}{}", if term.1 { " DESC" } else { "" })),
+            )
             .collect();
         if !terms.is_empty() {
             sql += &format!(" ORDER BY {}", terms.join(", "));

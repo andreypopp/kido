@@ -110,6 +110,33 @@ pub(super) fn params(statement: &Statement) -> Option<Vec<Value>> {
     statement.params.iter().map(value).collect()
 }
 
+/// Whether the statement compiles to a plan, and then whether its compared
+/// text has an insert for a LIMIT.
+#[cfg(test)]
+pub(in crate::storage) fn planned_limit(
+    context: &QueryContext<'_, '_>,
+    statement: &Statement,
+) -> rusqlite::Result<Option<bool>> {
+    let Some(params) = params(statement) else {
+        return Ok(None);
+    };
+    let room = 1 << 30;
+    let prepared = prepare(
+        context,
+        statement,
+        &params,
+        room,
+        room,
+        &mut WatchStats::default(),
+    )?;
+    Ok(prepared.ok().map(|prepared| {
+        prepared
+            .executable
+            .compared()
+            .is_some_and(|(_, limit)| limit)
+    }))
+}
+
 /// Compiles the statement and checks what it reads. It reads no row.
 pub(super) fn prepare(
     context: &QueryContext<'_, '_>,
@@ -152,7 +179,7 @@ pub(super) fn prepare(
         return Ok(Err(Why::Unsupported));
     }
     // The changed text of the comparison can read more than the statement.
-    if let Some(sql) = executable.compared() {
+    if let Some((sql, _)) = executable.compared() {
         let compared = Statement {
             sql: sql.to_owned(),
             params: statement.params.clone(),
@@ -259,35 +286,9 @@ impl Incremental {
         executable.set_deadline(deadline.at());
         executable.set_last_key(last_key);
         let approximate = executable.approximate().to_vec();
-        // The plan is compared with the rows of the changed text, if it has one.
-        let compared = match executable.compared() {
-            Some(sql) => {
-                let statement = Statement {
-                    sql: sql.to_owned(),
-                    params: statement.params.clone(),
-                };
-                let mut rows = Vec::new();
-                context
-                    .watch_rows(&statement, &mut |row| {
-                        rows.push(row.to_vec());
-                        if rows.len() > oracle.rows.len() || deadline.expired() {
-                            return ControlFlow::Break(());
-                        }
-                        ControlFlow::Continue(())
-                    })
-                    .map_err(QueryError::into_sql)?;
-                let width = oracle.columns.len();
-                if deadline.expired() {
-                    return Ok(Err(Why::Time));
-                }
-                if rows.len() != oracle.rows.len() || rows.iter().any(|row| row.len() != width) {
-                    return Ok(Err(Why::Unsupported));
-                }
-                Some(rows)
-            }
-            None => None,
-        };
-        let theirs = compared.as_ref().unwrap_or(&oracle.rows);
+        let changed = executable
+            .compared()
+            .map(|(sql, limit)| (sql.to_owned(), limit));
         let order = executable.seed_order();
         let mut portions = 0;
         let live = read_changes(
@@ -305,6 +306,39 @@ impl Incremental {
             Err(failure) => return deadline.why(failure).map(Err),
         };
         let len = live.rows().count();
+        // The plan is compared with the rows of the changed text, if it has one.
+        let compared = match changed {
+            Some((sql, limit)) => {
+                let statement = Statement {
+                    sql,
+                    params: statement.params.clone(),
+                };
+                let mut rows = Vec::new();
+                context
+                    .watch_rows(&statement, &mut |row| {
+                        rows.push(row.to_vec());
+                        if rows.len() > len || deadline.expired() {
+                            return ControlFlow::Break(());
+                        }
+                        ControlFlow::Continue(())
+                    })
+                    .map_err(QueryError::into_sql)?;
+                let width = oracle.columns.len();
+                if deadline.expired() {
+                    return Ok(Err(Why::Time));
+                }
+                // Only a LIMIT can change the number of the rows.
+                if rows.len() != len
+                    || !limit && len != oracle.rows.len()
+                    || rows.iter().any(|row| row.len() != width)
+                {
+                    return Ok(Err(Why::Unsupported));
+                }
+                Some(rows)
+            }
+            None => None,
+        };
+        let theirs = compared.as_ref().unwrap_or(&oracle.rows);
         let strict = len == theirs.len()
             && live.rows().zip(theirs).all(|((_, row), expected)| {
                 row.len() == expected.len()
@@ -564,12 +598,12 @@ impl Seeding {
         self.0.portion(rows.into_iter().map(Ok)).map(Self)
     }
 
-    pub(super) fn pending(&self) -> bool {
-        self.0.pending()
+    pub(super) fn pending(&self, next: Option<usize>) -> bool {
+        self.0.pending(next)
     }
 
-    pub(super) fn flush(self) -> Result<Self, Failure> {
-        self.0.flush().map(Self)
+    pub(super) fn flush(self, next: Option<usize>) -> Result<Self, Failure> {
+        self.0.flush(next).map(Self)
     }
 
     fn work(&self) -> usize {
@@ -593,10 +627,18 @@ fn seed_in_portions(
     let mut seeding = Seeding::new(executable)?;
     // Fewer rows after a portion that needed much work.
     let mut size = PORTION_ROWS;
+    let mut changes = changes.peekable();
     loop {
-        let mut rows = Vec::new();
+        let mut rows: Vec<Change> = Vec::new();
         let mut bytes = 0_usize;
-        for change in &mut *changes {
+        // A portion has the rows of one source.
+        while let Some(change) = changes.next_if(|change| {
+            rows.first().is_none_or(|first| {
+                change
+                    .as_ref()
+                    .is_ok_and(|change| change.source == first.source)
+            })
+        }) {
             let change = change?;
             bytes = bytes.saturating_add(change_bytes(&change));
             rows.push(change);
@@ -604,8 +646,15 @@ fn seed_in_portions(
                 break;
             }
         }
-        if rows.is_empty() {
+        let Some(source) = rows.first().map(|change| change.source) else {
+            // An error of a row ends the portion before it.
+            if let Some(change) = changes.next() {
+                change?;
+            }
             return seeding.finish();
+        };
+        while seeding.pending(Some(source)) {
+            seeding = seeding.flush(Some(source))?;
         }
         let before = seeding.work();
         seeding = seeding.portion(rows)?;

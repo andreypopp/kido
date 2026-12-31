@@ -23,6 +23,7 @@ mod compound;
 mod expressions;
 mod joins;
 mod json;
+mod limited;
 mod lists;
 mod nested;
 mod start;

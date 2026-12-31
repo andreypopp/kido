@@ -87,6 +87,19 @@ impl Watched {
         }
     }
 
+    /// How many of the first hidden values can change while their row stays.
+    pub(super) fn moving_count(&self) -> usize {
+        match self {
+            Watched::Nested(query) => query.moving().len(),
+            _ => 0,
+        }
+    }
+
+    /// Whether a source has a LIMIT.
+    pub(super) fn limited(&self) -> bool {
+        matches!(self, Watched::Nested(query) if query.probe().is_some())
+    }
+
     /// The number of sort values.
     pub(super) fn sorted(&self) -> usize {
         match self {
@@ -145,8 +158,16 @@ impl Watched {
     pub(super) fn tied(&self) -> bool {
         match self {
             Watched::Written(query) => query.tied.is_some(),
+            Watched::Nested(query) => query.limited(),
             Watched::Windows(query) => query.tied(),
             _ => false,
+        }
+    }
+
+    pub(super) fn probe(&self) -> Option<Statement> {
+        match self {
+            Watched::Nested(query) => query.probe(),
+            _ => None,
         }
     }
 

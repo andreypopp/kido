@@ -52,6 +52,11 @@ pub(super) struct Seen {
     /// Whether a window order had tied rows at the open, and after a commit.
     pub tie_open: bool,
     pub tie_later: bool,
+    /// Whether a row came into a limited source after one of its rows went.
+    pub refill: bool,
+    /// Whether a limited view with a tie at a cut opened on SQLite because the
+    /// compared text could not be written.
+    pub unwritten: bool,
     /// Whether SQLite numbered tied rows otherwise at the open.
     pub otherwise: bool,
     /// The expected plan, the plan of the view, whether at the open, and

@@ -36,7 +36,14 @@ const QUERIES: [(&str, &str); 5] = [
 
 /// Shapes that only the benchmark measures: a join with one row for each key
 /// on both sides, and a long text.
-const SHAPES: [(&str, &str, usize, usize, usize); 11] = [
+const SHAPES: [(&str, &str, usize, usize, usize); 12] = [
+    (
+        "newest-joined",
+        r#"SELECT o.id, o.amountCents, c.region FROM (SELECT * FROM "sales.order" ORDER BY amountCents DESC, id LIMIT 50) AS o JOIN "sales.customer" AS c ON o.customerId = c.id ORDER BY o.amountCents DESC, o.id"#,
+        1_000_000,
+        100_000,
+        0,
+    ),
     (
         "latest-per-customer",
         r#"SELECT t.id FROM (SELECT o.id, row_number() OVER (PARTITION BY o.customerId ORDER BY o.amountCents DESC, o.id) AS n FROM "sales.order" AS o) AS t WHERE t.n <= 1 ORDER BY t.id LIMIT 100"#,
@@ -139,7 +146,7 @@ fn footprint() -> usize {
 }
 
 /// `name` is the least length of the name of a customer.
-fn fill(db: &mut Database, orders: usize, customers: usize, name: usize) {
+pub(super) fn fill(db: &mut Database, orders: usize, customers: usize, name: usize) {
     db.store
         .transaction(LONG, |tx| {
             tx.execute_batch(&format!(
@@ -391,6 +398,10 @@ fn release_calls_of_a_seed_at_a_million_orders() {
         registry.answered(read.run, answer).unwrap();
         let mut longest_portion = Duration::ZERO;
         for (slot, mut portion) in portions {
+            let source = Some(portion.slot());
+            while registry.flushing(read.run, source) {
+                assert_eq!(registry.flush(read.run, source), Progress::Continue);
+            }
             while portion.rows() > 0 {
                 let head = portion.split(4_096);
                 let start = Instant::now();

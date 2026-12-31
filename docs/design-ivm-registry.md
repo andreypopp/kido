@@ -376,8 +376,9 @@ has the same tolerance as in a query without nesting.
 
 These forms use SQLite:
 
-- a query in `ON`, `LIMIT` in a query in `FROM`, `RECURSIVE`, and a member
-  that reads itself or a later one
+- a query in `ON`, `RECURSIVE`, and a member that reads itself or a later one
+- in a query in `FROM`, a `LIMIT` or `OFFSET` that is an expression, negative
+  or `NULL`, and one after an `ORDER BY` of a sum or an average of reals
 - a condition with the query around that is not such an equality, or that
   skips a level
 - `GROUP BY` or `HAVING` in a query in an expression, and an aggregate
@@ -403,6 +404,32 @@ These forms use SQLite:
   uses in its programs
 - more than 12 levels or 64 nested queries, with each member of `WITH`
   counted at each place that reads it
+
+### LIMIT in a query in `FROM`
+
+A query in `FROM` or `JOIN`, a member of `WITH` and a nested compound query
+can have `LIMIT` and `OFFSET`. `ivm_plan/execute/limit.rs` keeps all input
+rows of that `LIMIT` in order, as the outermost `LIMIT` does, and passes on
+only the changes of its window. A deleted row is thus replaced by the next one
+without a read of the table. A change behind the window costs no walk. A
+change in it or before it walks `OFFSET` and `LIMIT` rows. The latest-row form
+`(SELECT col ... ORDER BY ... LIMIT 1)` uses the same node, with one window
+for each key.
+
+The portions of a seed only store the rows. When all tables below the node are
+read, and before the rows of the next table, the seed gives the window in
+parts. A row that is in the window of the first portion only thus does not
+reach a join or a program, where a bad value would end the plan, and the rows
+around it are not first joined without their match. The windows of "Window
+functions" are computed at the same point.
+
+Rows that are tied at the edge go by the hidden terms of "Tied rows", so the
+choice is stable. Without `ORDER BY`, these terms alone are the order. The
+first comparison adds them to the `ORDER BY` of that query, as it does for
+windows, and the rows of this changed text never go to the client. Other tied
+rows can change the number of the rows around them, so the plan must have as
+many rows as the changed text, not as the statement. If SQL cannot name a term, the text stays as it is, and SQLite answers if a tie at the
+edge gives other rows.
 
 A seed reads the tables of the deepest queries first.
 
@@ -433,7 +460,7 @@ These forms use SQLite:
   or in any arm of a nested query. SQLite then shows the boolean as a number
 - a literal `NULL` in an arm of another operator than `UNION ALL`
 - a sum of reals, but for the output of `UNION ALL`
-- `COLLATE`, and `LIMIT` in a nested compound query
+- `COLLATE`
 - `ORDER BY` with an expression, with a name of a later arm, or with a
   column name without an alias if the first arm has several sources
 
@@ -588,7 +615,8 @@ ascending order:
 | Grouping | The group keys as written, not the columns that they decide |
 | `DISTINCT` | The selected columns |
 | Source that is a query | The hidden terms of that query, at each level |
-| `UNION ALL` | The number of the arm, then the hidden terms of this arm |
+| Projection of a source with `LIMIT` | The `ORDER BY` terms of that source, then the primary keys. The rows thus keep the order of the source, which SQLite usually shows too. |
+| `UNION ALL` | The number of the arm, then the hidden terms of this arm. In a nested query with `LIMIT`, the visible columns come first. |
 | `UNION`, `INTERSECT`, `EXCEPT` | The visible columns |
 
 A query in an expression adds no hidden term.

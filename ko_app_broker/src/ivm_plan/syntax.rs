@@ -244,6 +244,8 @@ pub(super) struct Query<'a> {
     pub bounds: Option<Bounds<'a>>,
     /// The bytes of each bound, in the order of the text.
     pub bound_spans: Vec<Span>,
+    /// The byte after the terms of ORDER BY, or where they would be.
+    pub order_end: usize,
     pub nodes: Vec<Node<'a>>,
     /// The window of each [`Kind::Over`].
     pub windows: Vec<Window<'a>>,
@@ -1364,12 +1366,18 @@ impl<'a> Parser<'a> {
             query.compound.push((kind, arm));
         }
         let order = self.by("ORDER", Parser::order)?;
+        let order_end = if order.is_empty() {
+            self.start()
+        } else {
+            self.end
+        };
         let mut bound_spans = Vec::new();
         let bounds = self.bounds(&mut bound_spans)?;
         self.chains = chains;
         self.depth = self.depth.checked_sub(1)?;
         query.with = with;
         query.order = order;
+        query.order_end = order_end;
         query.bounds = bounds;
         query.bound_spans = bound_spans;
         query.subqueries = std::mem::replace(&mut self.subqueries, subqueries);
@@ -1408,6 +1416,7 @@ impl<'a> Parser<'a> {
             order: Vec::new(),
             bounds: None,
             bound_spans: Vec::new(),
+            order_end: 0,
             nodes: Vec::new(),
             windows: Vec::new(),
         })

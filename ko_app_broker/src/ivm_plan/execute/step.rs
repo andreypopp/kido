@@ -981,11 +981,17 @@ impl Live {
                     let mode = node_mode(mode, input.tuples());
                     Stream::Sorted(projection.step(&input, ledger, sink_cost, mode)?)
                 }
-                Operator::First { state } => {
-                    let Some(Stream::Sorted(delta)) = take() else {
-                        return Err(ivm::Error::InvalidValue);
+                Operator::Limit(limit) => {
+                    let delta = match take() {
+                        Some(Stream::Sorted(delta)) => delta,
+                        Some(Stream::Empty) => Batch::new(),
+                        _ => return Err(ivm::Error::InvalidValue),
                     };
-                    Stream::Sorted(state.step(&delta, ledger)?)
+                    Stream::Sorted(if self.plan.flushing == Some(at) {
+                        limit.flush(ledger)?
+                    } else {
+                        limit.step(&delta, seed, ledger)?
+                    })
                 }
                 Operator::Window(window) => {
                     let delta = match take() {

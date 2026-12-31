@@ -382,6 +382,9 @@ struct Scope<'a> {
     solid: bool,
     /// A nested query with exactly one row.
     always: bool,
+    /// The ORDER BY terms of the limited queries that give the rows, which the
+    /// order of a query around it starts with.
+    order: Vec<(usize, bool, bool)>,
     /// The fields that `USING` compares with a source before this one, and
     /// the kind of that join.
     merged: Vec<(usize, JoinKind)>,
@@ -440,6 +443,7 @@ impl<'a> Scopes<'a> {
             subquery: false,
             solid: false,
             always: false,
+            order: Vec::new(),
             merged: Vec::new(),
         })
     }
@@ -1821,7 +1825,7 @@ fn outputs(resolver: &mut Resolver<'_, '_>) -> Option<Vec<Output>> {
     Some(outputs)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Order {
     expr: Expr,
     descending: bool,
@@ -1831,7 +1835,7 @@ struct Order {
 #[derive(Debug)]
 struct Block<'a> {
     /// As [`Plan::inserts`].
-    inserts: Vec<(usize, String)>,
+    inserts: Vec<(usize, String, bool)>,
     /// The columns of the query around and of this one that must be equal.
     correlated: Vec<(Column, Column)>,
     /// The query takes the first row in its order for each key.
@@ -1898,7 +1902,11 @@ impl Block<'_> {
             return None;
         }
         let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let namesake = |other: &&Scope<'_>| other.name.eq_ignore_ascii_case(scope.name);
         if !scope.name.is_empty() {
+            if self.scopes.0.iter().filter(namesake).count() != 1 {
+                return None;
+            }
             Some(format!("{}.{}", quoted(scope.name), quoted(name)))
         } else {
             (self.scopes.0.len() == 1).then(|| quoted(name))
@@ -1908,7 +1916,7 @@ impl Block<'_> {
     /// The terms to add to the windows whose functions give another value if
     /// tied rows change places. SQLite then orders them as the plan does.
     /// Without them, the first result can differ, and SQLite answers.
-    fn ties(&self, overs: &[Occurrence]) -> Vec<(usize, String)> {
+    fn ties(&self, overs: &[Occurrence]) -> Vec<(usize, String, bool)> {
         let identity = self.identity();
         let Some(names) = identity
             .iter()
@@ -1958,7 +1966,88 @@ impl Block<'_> {
             };
             inserts.insert(end, text);
         }
-        inserts.into_iter().collect()
+        inserts
+            .into_iter()
+            .map(|(end, text)| (end, text, false))
+            .collect()
+    }
+
+    /// The terms of the limited queries that give the rows, in the order of the
+    /// sources.
+    fn source_order(&self) -> Vec<Order> {
+        self.scopes
+            .0
+            .iter()
+            .enumerate()
+            .flat_map(|(source, scope)| {
+                scope
+                    .order
+                    .iter()
+                    .map(move |&(index, descending, nulls_first)| Order {
+                        expr: Expr::Column(Column { source, index }),
+                        descending,
+                        nulls_first,
+                    })
+            })
+            .collect()
+    }
+
+    /// The terms after those of the statement, which give each row of the sink
+    /// its own place.
+    fn hidden(&self) -> Option<Vec<Order>> {
+        if self.total()? {
+            return Some(Vec::new());
+        }
+        let ascending = |expr| Order {
+            expr,
+            descending: false,
+            nulls_first: true,
+        };
+        let terms: Vec<Order> = if self.distinct {
+            self.outputs.iter().copied().map(ascending).collect()
+        } else if self.grouped {
+            let keys = self.group.iter().take(self.written);
+            keys.copied().map(ascending).collect()
+        } else {
+            let mut terms = self.source_order();
+            terms.extend(self.keys().into_iter().map(ascending));
+            terms
+        };
+        let mut hidden: Vec<Order> = Vec::new();
+        for term in terms {
+            if !self
+                .order
+                .iter()
+                .chain(&hidden)
+                .any(|o| o.expr == term.expr)
+            {
+                hidden.push(term);
+            }
+        }
+        Some(hidden)
+    }
+
+    /// The text that makes SQLite take the rows of a LIMIT as the plan does.
+    /// Without it, the first result can differ at tied rows, and SQLite
+    /// answers. The first `outputs` outputs are the columns of the statement.
+    fn insert(&self, query: &Query<'_>, outputs: usize) -> Option<(usize, String, bool)> {
+        let terms = self
+            .hidden()?
+            .iter()
+            .map(|term| {
+                let shown = self.outputs.iter().take(outputs);
+                let name = match shown.into_iter().position(|&old| old == term.expr) {
+                    Some(at) => at.saturating_add(1).to_string(),
+                    None => self
+                        .named(term.expr)
+                        .filter(|name| name.contains("\".\""))?,
+                };
+                let direction = if term.descending { "DESC" } else { "ASC" };
+                let nulls = if term.nulls_first { "FIRST" } else { "LAST" };
+                Some(format!("{name} {direction} NULLS {nulls}"))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        order_insert(query, terms)
     }
 
     /// Takes the output of a correlated aggregate apart: the block gives the
@@ -2206,6 +2295,20 @@ impl Block<'_> {
     }
 }
 
+/// Adds `terms` to the ORDER BY of a query.
+fn order_insert(query: &Query<'_>, terms: Vec<String>) -> Option<(usize, String, bool)> {
+    if terms.is_empty() {
+        return None;
+    }
+    let terms = terms.join(", ");
+    let text = if query.order.is_empty() {
+        format!(" ORDER BY {terms} ")
+    } else {
+        format!(", {terms}")
+    };
+    Some((query.order_end, text, true))
+}
+
 fn window(
     query: &Query<'_>,
     marks: &BTreeMap<usize, usize>,
@@ -2305,13 +2408,25 @@ impl<'a> Statement<'a> {
         columns: &[&str],
         name: &'a str,
     ) -> Option<Scope<'a>> {
-        if query.bounds.is_some() {
-            return None;
-        }
         let mut scope = if query.compound.is_empty() {
             self.arm(query, with, name, true)?
         } else {
-            self.compound(query, with, true)?.scope(name)
+            let window = window(query, &self.marks, self.params)?;
+            let chain = self.compound(query, with, true)?;
+            let insert = window.and_then(|_| chain.insert(query));
+            let mut scope = chain.scope(name);
+            if let Some(window) = window
+                && let Err(plan) = &mut scope.from
+            {
+                let input = plan.nodes.len().checked_sub(1)?;
+                plan.push(Node::Limit {
+                    input,
+                    keys: Vec::new(),
+                    window,
+                });
+                plan.inserts.extend(insert);
+            }
+            scope
         };
         if !columns.is_empty() {
             if columns.len() != scope.visible {
@@ -2334,7 +2449,9 @@ impl<'a> Statement<'a> {
     ) -> Option<Scope<'a>> {
         let mut block = block(self, query, with, None, None)?;
         // The ORDER BY of a query without LIMIT decides nothing.
-        block.order.clear();
+        if block.window.is_none() {
+            block.order.clear();
+        }
         let identity: Vec<Expr> = if block.distinct {
             block.outputs.clone()
         } else if block.grouped {
@@ -2454,7 +2571,8 @@ impl<'a> Statement<'a> {
             ties: 0,
         };
         chain.join(query, arms, nested)?;
-        chain.finish(if nested { &[] } else { &order })?;
+        let limited = nested && query.bounds.is_some();
+        chain.finish(if nested && !limited { &[] } else { &order }, limited)?;
         Some(chain)
     }
 
@@ -2496,6 +2614,32 @@ impl<'a> Statement<'a> {
                 key.push(at);
             }
         }
+        // A query around starts its order with the one of the rows that LIMIT
+        // takes, as SQLite shows them.
+        let window = block.window.take();
+        let written = if window.is_some() {
+            if let Some(insert) = block.insert(query, visible) {
+                block.inserts.push(insert);
+            }
+            block.order.clone()
+        } else if block.grouped || block.distinct {
+            Vec::new()
+        } else {
+            block.source_order()
+        };
+        let mut order = Vec::new();
+        for term in written {
+            let at = match block.outputs.iter().position(|&old| old == term.expr) {
+                Some(at) => at,
+                None => {
+                    block.outputs.push(term.expr);
+                    fields.push(block.field("", term.expr)?);
+                    block.names.push(String::new());
+                    fields.len().checked_sub(1)?
+                }
+            };
+            order.push((at, term.descending, term.nulls_first));
+        }
         // The values that a program or a sum gives can be of several classes,
         // and a sum of them is not exact.
         // Those of an arm are guarded where its rows meet the others.
@@ -2517,15 +2661,25 @@ impl<'a> Statement<'a> {
                     scope.from.is_ok() && scope.key == [column.index]
                 }))
             });
-        let always = block.grouped && block.group.is_empty();
-        // The first row needs the whole order, so it is no nested query to
-        // `build`.
-        let mut plan = build(block, self.numbered, !first)?;
-        if first {
+        let always = block.grouped && block.group.is_empty() && window.is_none();
+        // The rows that LIMIT takes need the whole order, so such a query is no
+        // nested query to `build`.
+        let bounds = if first {
+            let limit = Window {
+                limit: WindowValue::Constant(1),
+                offset: WindowValue::Constant(0),
+            };
+            Some((key.clone(), limit))
+        } else {
+            window.map(|window| (Vec::new(), window))
+        };
+        let mut plan = build(block, self.numbered, bounds.is_none())?;
+        if let Some((keys, window)) = bounds {
             let input = plan.nodes.len().checked_sub(1)?;
-            plan.push(Node::First {
+            plan.push(Node::Limit {
                 input,
-                keys: key.clone(),
+                keys,
+                window,
             });
         }
         Some(Scope {
@@ -2538,6 +2692,7 @@ impl<'a> Statement<'a> {
             subquery: false,
             solid,
             always,
+            order,
             merged: Vec::new(),
         })
     }
@@ -3113,7 +3268,7 @@ impl Compound {
 
     /// Ends the nodes with the named columns and those that tell rows apart,
     /// and orders the rows by `order`.
-    fn finish(&mut self, order: &[(usize, bool, bool)]) -> Option<()> {
+    fn finish(&mut self, order: &[(usize, bool, bool)], limited: bool) -> Option<()> {
         let mut columns: Vec<usize> = (0..self.visible).collect();
         columns.extend(self.key.iter().copied().filter(|&at| at >= self.visible));
         let place = |at| columns.iter().position(|&column| column == at);
@@ -3127,10 +3282,13 @@ impl Compound {
             .map(|&at| self.fields.get(at).cloned())
             .collect::<Option<_>>()?;
         self.ties = order.len();
-        let hidden = key
-            .iter()
-            .filter(|&&at| !order.iter().any(|term| term.0 == at))
-            .map(|&at| (at, false, true));
+        // The number of an arm has no text for the comparison, so the rows that
+        // LIMIT takes are ordered by their values first.
+        let values = if limited { self.visible } else { 0 };
+        let hidden = (0..values)
+            .chain(key.iter().copied().filter(|&at| at >= values))
+            .filter(|&at| !order.iter().any(|term| term.0 == at))
+            .map(|at| (at, false, true));
         self.order = order
             .iter()
             .copied()
@@ -3148,6 +3306,16 @@ impl Compound {
         let input = self.nodes.len().checked_sub(1)?;
         self.nodes.push(Node::Map { input, columns });
         Some(())
+    }
+
+    /// As [`Block::insert`], for the columns that the text can name.
+    fn insert(&self, query: &Query<'_>) -> Option<(usize, String, bool)> {
+        let written = self.order.get(..self.ties)?;
+        let terms = (0..self.visible)
+            .filter(|&at| !written.iter().any(|term| term.column == at))
+            .map(|at| format!("{} ASC NULLS FIRST", at.saturating_add(1)))
+            .collect();
+        order_insert(query, terms)
     }
 
     fn plan(self, window: Option<Window>) -> Plan {
@@ -3171,6 +3339,12 @@ impl Compound {
         let fields = self.fields.to_vec();
         let key = std::mem::take(&mut self.key);
         let visible = self.visible;
+        let order = self
+            .order
+            .iter()
+            .take(self.ties)
+            .map(|term| (term.column, term.descending, term.nulls_first))
+            .collect();
         let mut plan = self.plan(None);
         plan.sink.names = fields.iter().map(|field| field.name.clone()).collect();
         Scope {
@@ -3183,6 +3357,7 @@ impl Compound {
             subquery: false,
             solid: false,
             always: false,
+            order,
             merged: Vec::new(),
         }
     }
@@ -3753,16 +3928,7 @@ fn compute(plan: &mut Plan, input: usize, program: Option<Program>) -> usize {
 fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
     // What gives each row one place, after the order of the statement. The
     // rows of a nested query have no order.
-    let mut hidden: Vec<Expr> = if nested || block.total()? {
-        Vec::new()
-    } else if block.distinct {
-        block.outputs.clone()
-    } else if block.grouped {
-        block.group.iter().take(block.written).copied().collect()
-    } else {
-        block.keys()
-    };
-    hidden.retain(|expr| !block.order.iter().any(|order| order.expr == *expr));
+    let hidden = if nested { Vec::new() } else { block.hidden()? };
     for scope in &mut block.scopes.0 {
         scope.required.sort_unstable();
     }
@@ -3807,7 +3973,7 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
         .order
         .iter()
         .map(|order| order.expr)
-        .chain(hidden.iter().copied())
+        .chain(hidden.iter().map(|order| order.expr))
         .chain(identity.iter().copied())
         .chain(block.calls.iter().flat_map(Call::terms))
         .filter_map(|expr| match expr {
@@ -3985,8 +4151,8 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
     let ordered: Vec<Expr> = block
         .order
         .iter()
+        .chain(&hidden)
         .map(|order| order.expr)
-        .chain(hidden.iter().copied())
         .collect();
     if !block.calls.is_empty() {
         let later = |expr: &Expr| match *expr {
@@ -4100,8 +4266,8 @@ fn build(mut block: Block<'_>, numbered: bool, nested: bool) -> Option<Plan> {
     let directions = block
         .order
         .iter()
-        .map(|order| (order.descending, order.nulls_first))
-        .chain(std::iter::repeat((false, true)));
+        .chain(&hidden)
+        .map(|order| (order.descending, order.nulls_first));
     for ((&column, &expr), (descending, nulls_first)) in
         order_columns.iter().zip(&ordered).zip(directions)
     {

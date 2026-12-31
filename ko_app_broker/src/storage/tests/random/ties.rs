@@ -39,9 +39,9 @@ pub(super) struct Full {
     pub rows: Vec<Keyed>,
     /// A window order has tied rows on this snapshot.
     pub has_ties: bool,
-    /// The rows of the statement itself, only when a window order can have
-    /// ties: a view on SQLite numbers tied rows as SQLite does.
-    pub native: Vec<Row>,
+    /// The rows of the statement itself, only when its order can have ties
+    /// that SQLite decides on its own: a view on SQLite has those.
+    pub native: Option<Vec<Row>>,
     /// Each tie with, of each input row: its identity, partition, peer group,
     /// own value, position in the partition and the default of the call.
     pub ties: Vec<(Tie, Vec<Row>)>,
@@ -140,14 +140,15 @@ impl Full {
     pub(super) fn otherwise(&self, offset: usize) -> bool {
         self.native
             .iter()
+            .flatten()
             .zip(self.rows.iter().skip(offset))
             .any(|(native, oracle)| !same_all(native, &oracle.1))
     }
 
     pub(super) fn is_native(&self, client: &[Row]) -> bool {
-        !self.native.is_empty()
-            && client.len() == self.native.len()
-            && client.iter().zip(&self.native).all(|(a, b)| same_all(a, b))
+        self.native.as_ref().is_some_and(|native| {
+            client.len() == native.len() && client.iter().zip(native).all(|(a, b)| same_all(a, b))
+        })
     }
 
     /// Puts the oracle's value where the client has another right one, and

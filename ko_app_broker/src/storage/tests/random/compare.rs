@@ -135,7 +135,14 @@ pub(super) fn oracle(tx: &Transaction<'_>, query: &Watched) -> Result<Result<Ful
             Err(end) => return Ok(Err(end)),
         }
     }
-    let has_ties = match query.tie_probe() {
+    let cut_tie = match query.probe() {
+        Some(statement) => match sql::execute(tx, &statement, sql::Mode::Watch) {
+            Ok(rows) => super::nested::observe(&rows),
+            Err(error) => return Err(invalid(format!("probe: {error}"))),
+        },
+        None => false,
+    };
+    let other_ties = match query.tie_probe() {
         Some(statement) => match run(statement)? {
             Ok(rows) => rows.first().and_then(|row| cells(row)).is_some_and(|row| {
                 row.first() != Cell::try_from(&Scalar::Integer(0)).ok().as_ref()
@@ -144,10 +151,15 @@ pub(super) fn oracle(tx: &Transaction<'_>, query: &Watched) -> Result<Result<Ful
         },
         None => false,
     };
+    let has_ties = cut_tie || other_ties;
     let native = if query.tied() {
-        native.iter().map(|row| cells(row)).collect()
+        native
+            .iter()
+            .map(|row| cells(row))
+            .collect::<Option<_>>()
+            .map(Some)
     } else {
-        Some(Vec::new())
+        Some(None)
     };
     let rows = full
         .iter()
@@ -340,6 +352,7 @@ pub(super) fn identities(tx: &Transaction<'_>, query: &Watched) -> Result<Vec<Id
         .map_err(|error| invalid(format!("identity: {error}")))?;
     let sorted = query.sorted();
     let hidden = query.hidden_count();
+    let moving = query.moving_count();
     result
         .rows
         .iter()
@@ -349,8 +362,10 @@ pub(super) fn identities(tx: &Transaction<'_>, query: &Watched) -> Result<Vec<Id
             Ok(Identity {
                 cells: format!("{:?}", js::row(&row[..outputs])),
                 sort: format!("{:?}", js::row(&row[outputs..outputs + sorted])),
-                hidden: format!("{:?}", js::row(&row[outputs + sorted..])),
-                exact: format!("{:?}", &row[outputs..outputs + sorted]),
+                hidden: format!("{:?}", js::row(&row[outputs + sorted + moving..])),
+                // A hidden value that can change while its row stays is like a
+                // kind: a new version, and the row can keep its key.
+                exact: format!("{:?}", &row[outputs..outputs + sorted + moving]),
             })
         })
         .collect()

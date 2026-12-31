@@ -131,6 +131,14 @@ impl Fixture {
             Progress::Continue
         );
         for (slot, mut portion) in portions {
+            let source = Some(portion.slot());
+            while self.registry.flushing(run, source) {
+                between(self);
+                match self.registry.flush(run, source) {
+                    Progress::Continue => {}
+                    progress => return progress,
+                }
+            }
             while portion.rows() > 0 {
                 between(self);
                 let head = portion.split(part);
@@ -140,9 +148,9 @@ impl Fixture {
                 }
             }
         }
-        while self.registry.flushing(run) {
+        while self.registry.flushing(run, None) {
             between(self);
-            match self.registry.flush(run) {
+            match self.registry.flush(run, None) {
                 Progress::Continue => {}
                 progress => return progress,
             }
@@ -560,23 +568,27 @@ fn a_seed_computes_its_windows_in_parts() {
             Progress::Continue
         );
         for (slot, portion) in portions {
+            let source = Some(portion.slot());
+            while f.registry.flushing(run, source) {
+                assert_eq!(f.registry.flush(run, source), Progress::Continue);
+            }
             assert_eq!(f.registry.portion(run, slot, portion), Progress::Continue);
         }
-        assert!(f.registry.flushing(run));
-        assert_eq!(f.registry.flush(run), Progress::Continue);
-        assert!(f.registry.flushing(run), "one call computes a part");
+        assert!(f.registry.flushing(run, None));
+        assert_eq!(f.registry.flush(run, None), Progress::Continue);
+        assert!(f.registry.flushing(run, None), "one call computes a part");
         // It is staged, and applied after the windows.
         f.order(20, 1, 1_000_000);
         if cancel {
             f.registry.cancel(run);
-            assert!(!f.registry.flushing(run));
-            assert_eq!(f.registry.flush(run), Progress::Gone);
+            assert!(!f.registry.flushing(run, None));
+            assert_eq!(f.registry.flush(run, None), Progress::Gone);
             f.registry.unwatch(peer(1), watch);
             assert_eq!(f.registry.stats().retained_bytes, before);
             continue;
         }
-        while f.registry.flushing(run) {
-            assert_eq!(f.registry.flush(run), Progress::Continue);
+        while f.registry.flushing(run, None) {
+            assert_eq!(f.registry.flush(run, None), Progress::Continue);
         }
         let mut progress = f.registry.check(run, CheckRows::new(check));
         while matches!(progress, Progress::Continue | Progress::Enough) {

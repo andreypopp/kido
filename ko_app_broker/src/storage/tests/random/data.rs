@@ -351,6 +351,42 @@ impl Model {
         }))
     }
 
+    /// A commit that deletes some of the first rows of one order of `table`.
+    pub(super) fn cut(&mut self, rng: &mut Rng, table: usize, read: &[usize]) -> Option<Commit> {
+        let column = *read.get(rng.below(read.len().max(1)))?;
+        let mut ids: Vec<(String, String)> = self.0[table]
+            .iter()
+            .map(|(id, row)| {
+                let value = match &row[column] {
+                    Scalar::Null => String::new(),
+                    Scalar::Integer(value) => format!("{:020}", value + (1 << 62)),
+                    value => format!("{value:?}"),
+                };
+                (value, id.clone())
+            })
+            .collect();
+        ids.sort();
+        if rng.chance(50) {
+            ids.reverse();
+        }
+        let statements: Vec<Statement> = ids
+            .iter()
+            .skip(rng.below(2))
+            .take(1 + rng.below(2))
+            .map(|(_, id)| delete(table, id))
+            .collect();
+        for statement in &statements {
+            if let Some(Scalar::Text(id)) = statement.params.first() {
+                self.0[table].remove(id);
+            }
+        }
+        (!statements.is_empty()).then_some(Commit {
+            statements,
+            rollback: false,
+            reseed: None,
+        })
+    }
+
     /// A commit that sets `i` of two rows of `table` to `value`.
     pub(super) fn turn(&mut self, table: usize, value: i64) -> Commit {
         let column = FIELDS.iter().position(|field| field.name == "i");

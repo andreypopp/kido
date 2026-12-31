@@ -73,6 +73,8 @@ const SINGLE: u64 = 1 << 39;
 const WINDOW: u64 = 1 << 40;
 /// Window functions over rows that are tied at the open.
 const TIES: u64 = 1 << 41;
+/// Queries in FROM with LIMIT.
+const LIMITED: u64 = 1 << 42;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,7 +235,10 @@ fn out_of_order(setup: &mut Vec<Statement>, rng: &mut Rng) {
 }
 
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
-    let query = if seed >= TIES {
+    let query = if seed >= LIMITED {
+        rng.1 = IDS;
+        Watched::Nested(Box::new(nested::generate_limited(rng)))
+    } else if seed >= TIES {
         rng.1 = IDS;
         Watched::Windows(Box::new(window::generate_tied(rng)))
     } else if seed >= WINDOW {
@@ -269,7 +274,7 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     let mut setup = model.seed(rng);
     // Tables that are empty at the start.
     let reversed = matches!(&query, Watched::Written(query) if query.reversed);
-    if rng.chance(12) && seed < TIES && !reversed {
+    if rng.chance(12) && !(TIES..LIMITED).contains(&seed) && !reversed {
         (model, setup) = (Model::default(), Vec::new());
     }
     // The first comparison drops a plan that is wrong, so it must see no row.
@@ -306,7 +311,7 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     }
     // SQLite reads tied rows as they were inserted, which is not the order of
     // their ids here.
-    if matches!(query, Watched::Windows(_)) && (seed >= TIES || rng.chance(50)) {
+    if seed >= LIMITED || matches!(query, Watched::Windows(_)) && (seed >= TIES || rng.chance(50)) {
         out_of_order(&mut setup, rng);
     }
     // Rowid order against id order.
@@ -332,6 +337,11 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
         if let Some(table) = turns.filter(|_| at == count / 2) {
             // The value that the turning columns of both profiles test.
             commits.push(model.turn(table, nested::TURN));
+        }
+        // The rows that LIMIT takes go often, so that others come.
+        if seed >= LIMITED && at % 2 == 1 {
+            let table = used[rng.below(used.len())];
+            commits.extend(model.cut(rng, table, &read));
         }
         let table = used[rng.below(used.len())];
         let column = read.get(rng.below(read.len().max(1))).copied();
@@ -719,6 +729,29 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         client.sqlite = plan == WatchPlan::Sqlite;
         decided_plan(query, plan)?;
         rows_match(&client, &full, query)?;
+        let stats = registry.stats();
+        let failed = stats.value_errors + stats.work_errors + stats.no_memory + stats.timeouts;
+        // A tie at a cut alone may not lose the plan.
+        if plan == WatchPlan::Sqlite && full.has_ties && failed == 0 && query.limited() {
+            let planned = db
+                .store
+                .transaction(GUARD, |tx| {
+                    let compiled = crate::storage::sql::compiled(tx);
+                    let context = crate::storage::sql::QueryContext::reading(tx, &compiled)?;
+                    crate::storage::watch::planned_limit(&context, &statement)
+                })
+                .map_err(invalid)?;
+            match planned {
+                Some(true) => {
+                    return Err(failure(
+                        Kind::Watch,
+                        "a tie at a cut: a plan, and the view opens on SQLite",
+                    ));
+                }
+                Some(false) => heavy::seen(|seen| seen.unwritten = true),
+                None => {}
+            }
+        }
         // The third profile takes each plan.
         let first = if limited || either || unsure {
             if limited {
@@ -1205,6 +1238,7 @@ fn check(
                 .filter(|_| path == Path::Images)
                 .map(|[small, big]| if large(seed) { big } else { small });
             heavy::SEEN.set(heavy::Seen::default());
+            nested::forget();
             let counted = counted.filter(|_| case.heavy.is_none());
             let result = attempt(&case, counted);
             if path == Path::Images && seed >= EXPRESSIONS {
@@ -1242,6 +1276,20 @@ fn check(
                 }
                 if seen.tie_open && !seen.opened {
                     kinds.insert("ties at the open, no plan".to_owned());
+                }
+                if seed >= LIMITED {
+                    if seen.opened {
+                        kinds.insert("limited: plan at the open".to_owned());
+                    }
+                    if seen.tie_open || seen.tie_later {
+                        kinds.insert("limited: tie at a cut".to_owned());
+                    }
+                    if seen.unwritten {
+                        kinds.insert("limited: tie at a cut, text not written".to_owned());
+                    }
+                    if seen.refill {
+                        kinds.insert("limited: refill".to_owned());
+                    }
                 }
                 if seen.tie_open {
                     kinds.insert("ties at the open".to_owned());

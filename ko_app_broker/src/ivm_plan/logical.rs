@@ -103,11 +103,12 @@ pub(super) enum Node {
     Distinct {
         input: usize,
     },
-    /// The first row in the order of the sink for each value of the columns at
-    /// `keys`.
-    First {
+    /// The rows that the window takes, in the order of the sink, for each
+    /// value of the columns at `keys`.
+    Limit {
         input: usize,
         keys: Vec<usize>,
+        window: crate::ivm_plan::Window,
     },
     /// The output is the columns of the input, then the values of the program,
     /// whose filter can drop the row.
@@ -212,7 +213,7 @@ pub(super) struct Plan {
     pub sink: Sink,
     /// The text to add at a byte of the statement, so that SQLite orders tied
     /// rows of a window as the plan does.
-    pub inserts: Vec<(usize, String)>,
+    pub inserts: Vec<(usize, String, bool)>,
 }
 
 /// What gives the rows of a source.

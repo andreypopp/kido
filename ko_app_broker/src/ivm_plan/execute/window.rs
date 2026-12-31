@@ -11,7 +11,7 @@ use crate::ivm_plan::logical::WindowFunction as Function;
 /// The fixed memory of a kept row: its entry, its keys and the headers.
 const ROW_BYTES: usize = 192;
 /// About how many rows a batch of a seed computes.
-const FLUSH_ROWS: usize = 4096;
+pub(super) const FLUSH_ROWS: usize = 4096;
 
 /// A step must not go through most of a large table, because each write of the
 /// app waits for it: it stops before the work if the partitions that it touches

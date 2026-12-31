@@ -298,7 +298,10 @@ impl Reader<'_> {
             }
             return Ok(());
         }
-        let progress = if let Some((slot, portion)) = snapshot.portions.first_mut() {
+        let next = snapshot.portions.first().map(|(_, portion)| portion.slot());
+        let progress = if self.registry.flushing(run, next) {
+            self.registry.flush(run, next)
+        } else if let Some((slot, portion)) = snapshot.portions.first_mut() {
             let slot = *slot;
             let head = portion.split(part);
             if portion.rows() == 0 {

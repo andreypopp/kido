@@ -649,15 +649,16 @@ impl Child<'_> {
         };
         #[cfg(test)]
         let hooked = format!("storage {}", flight.peer);
-        // The scans are over, and the plan computes its windows part by part
-        // before it takes the check.
-        let scanned = match flight.pieces.front() {
-            Some(Piece::Rows(_)) => false,
-            Some(Piece::Check(_)) => true,
-            None => flight.complete,
+        // The plan computes its windows part by part before the rows of the
+        // next source, and before it takes the check.
+        let next = match flight.pieces.front() {
+            Some(Piece::Rows(rows)) => Some(Some(rows.slot())),
+            Some(Piece::Check(_)) => Some(None),
+            None => flight.complete.then_some(None),
         };
-        let progress = if scanned && self.registry.flushing(run) {
-            self.registry.flush(run)
+        let due = next.filter(|&next| self.registry.flushing(run, next));
+        let progress = if let Some(next) = due {
+            self.registry.flush(run, next)
         } else if let Some(mut piece) = flight.pieces.pop_front() {
             #[cfg(test)]
             hook::run(&hooked, hook::Phase::Portion);
