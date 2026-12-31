@@ -821,14 +821,14 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_drops_the_sign_of_a_stored_zero() {
+    fn sqlite_keeps_the_sign_of_a_stored_zero() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE t(x REAL) STRICT").unwrap();
         db.execute("INSERT INTO t VALUES (?)", [-0.0_f64]).unwrap();
         let stored: f64 = db
             .query_row("SELECT x FROM t", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(stored.to_bits(), 0);
+        assert_eq!(stored.to_bits(), (-0.0_f64).to_bits());
         db.execute("INSERT INTO t VALUES (?)", [0.0_f64]).unwrap();
         let groups: (i64, i64) = db
             .query_row(

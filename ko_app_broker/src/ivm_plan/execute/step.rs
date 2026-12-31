@@ -3,12 +3,18 @@ use std::time::Instant;
 
 use super::sort::{Rows, SortKey, charge_groups, sum_value};
 use super::{
-    Aggregation, Aggregator, CACHE_ROW_BYTES, Change, Clock, Column, Consumer, Delta, Edits,
-    Failure, Field, Filters, Form, INDEX_KEY_BYTES, INDEX_ROW_BYTES, INPUT_DELTA_BYTES,
-    JOIN_STAGE_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, SINK_ROW_BYTES, Sorted,
-    Stream, Value, allocate_key, chain, charge, spend, text_len,
+    Aggregation, Aggregator, CACHE_ROW_BYTES, Change, Clock, Column, Consumer, Delta, Edits, Error,
+    Failure, Field, Filters, Form, INDEX_KEY_BYTES, INDEX_ROW_BYTES, INPUT_DELTA_BYTES, Input,
+    JOIN_STAGE_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, SET_ROW_BYTES,
+    SINK_ROW_BYTES, Seen, SetNode, Sorted, Stream, Value, allocate_key, chain, charge, spend,
+    text_len,
 };
 use crate::ivm::{self, Batch, BatchBuilder, BatchMode, JoinIndex, JoinSide, Snapshot, join_sides};
+use crate::ivm_plan::logical::Cell;
+use crate::ivm_plan::scalar::{ScalarError, Scalars};
+
+/// The work of one call of a program, apart from the bytes of its values.
+const EVALUATION_WORK: usize = 256;
 
 /// The parts of a step that the benchmark times.
 #[derive(Clone, Copy)]
@@ -35,12 +41,46 @@ pub(super) struct Ledger {
     pub(super) used: usize,
     pub(super) limits: Limits,
     pub(super) clock: Clock,
+    pub(super) scalars: Option<Box<dyn Scalars>>,
+    /// Why the evaluator failed.
+    pub(super) failed: Option<Failure>,
 }
 
 impl Ledger {
-    fn spend(&mut self, cost: usize) -> Result<(), ivm::Error> {
+    pub(super) fn spend(&mut self, cost: usize) -> Result<(), ivm::Error> {
         self.clock.tick()?;
         spend(&mut self.scratch, cost)
+    }
+
+    /// The values of a program for one row, or `None` if its filter drops it.
+    pub(super) fn compute(
+        &mut self,
+        program: usize,
+        seen: &mut [Seen],
+        args: &[&Value],
+    ) -> Result<Option<Vec<Value>>, ivm::Error> {
+        let bytes = args.iter().map(|arg| text_len(arg));
+        self.spend(bytes.fold(EVALUATION_WORK, usize::saturating_add))?;
+        let scalars = self.scalars.as_mut().ok_or(ivm::Error::InvalidValue)?;
+        let mut values = Vec::with_capacity(seen.len());
+        match scalars.eval(program, args, &mut self.scratch, &mut values) {
+            Ok(true) => {
+                for (seen, value) in seen.iter_mut().zip(&values) {
+                    seen.see(value)?;
+                }
+                Ok(Some(values))
+            }
+            Ok(false) => Ok(None),
+            Err(error) => {
+                self.failed = Some(match error {
+                    ScalarError::Evaluation => Failure::Value(ivm::Error::InvalidValue),
+                    ScalarError::Budget => Failure::Work,
+                    ScalarError::Deadline => Failure::Time,
+                    ScalarError::Storage(error) => Failure::Storage(error.to_string()),
+                });
+                Err(ivm::Error::InvalidValue)
+            }
+        }
     }
 
     /// The retained bytes if the step ended now, without the limit.
@@ -59,14 +99,37 @@ impl Ledger {
 }
 
 impl Filters {
-    fn accepts(&self, rows: Rows<'_>, ledger: &mut Ledger) -> Result<bool, ivm::Error> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.equal.is_empty() && self.terms.is_empty() && self.program.is_none()
+    }
+
+    /// The computed cells of a tuple, or `None` if a condition drops it.
+    pub(super) fn apply(
+        &mut self,
+        rows: Rows<'_>,
+        ledger: &mut Ledger,
+    ) -> Result<Option<Vec<Value>>, ivm::Error> {
         ledger.spend(self.cost)?;
-        for filter in &self.terms {
-            if !filter.matches(&mut |atom| Ok(atom.test.accepts(rows.get(atom.column)?)))? {
-                return Ok(false);
+        for &(left, right) in &self.equal {
+            let left = rows.get(left)?;
+            if matches!(left, Value::Null) || left != rows.get(right)? {
+                return Ok(None);
             }
         }
-        Ok(true)
+        for filter in &self.terms {
+            if !filter.matches(&mut |atom| Ok(atom.test.accepts(rows.get(atom.column)?)))? {
+                return Ok(None);
+            }
+        }
+        let Some(program) = &mut self.program else {
+            return Ok(Some(Vec::new()));
+        };
+        let args = program
+            .args
+            .iter()
+            .map(|&column| rows.get(column))
+            .collect::<Result<Vec<_>, _>>()?;
+        ledger.compute(program.program, &mut program.seen, &args)
     }
 }
 
@@ -197,6 +260,7 @@ impl Aggregation {
             keys,
             aggregator,
             having,
+            program,
             outputs,
             sort,
             input_cost,
@@ -209,22 +273,46 @@ impl Aggregation {
                 .map(|&column| rows.get(column).cloned())
                 .collect::<Result<Row, _>>()
         };
-        let mut emit = |retained: &mut Delta,
+        let mut emit = |ledger: &mut Ledger,
                         key: &Row,
                         count: i64,
                         metric: &dyn Fn(usize) -> Result<Value, ivm::Error>,
                         weight: i64| {
-            retained.record(weight, charge(key.iter(), *state_cost, 2)?)?;
-            let read = |field| match field {
+            ledger
+                .retained
+                .record(weight, charge(key.iter(), *state_cost, 2)?)?;
+            let group = |field| match field {
                 Field::Key(index) => key.get(index).cloned().ok_or(ivm::Error::InvalidGroupKey),
                 Field::Count => Ok(Value::Integer(count)),
                 Field::Metric(index) => metric(index),
+                Field::Computed(_) => Err(ivm::Error::InvalidGroupKey),
             };
             for filter in having.iter() {
-                if !filter.matches(&mut |atom| Ok(atom.test.accepts(&read(atom.column)?)))? {
+                if !filter.matches(&mut |atom| Ok(atom.test.accepts(&group(atom.column)?)))? {
                     return Ok::<_, ivm::Error>(());
                 }
             }
+            let cells = match program {
+                Some(program) => {
+                    let args = program
+                        .args
+                        .iter()
+                        .map(|&field| group(field))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let args: Vec<_> = args.iter().collect();
+                    match ledger.compute(program.program, &mut program.seen, &args)? {
+                        Some(cells) => cells,
+                        None => return Ok(()),
+                    }
+                }
+                None => Vec::new(),
+            };
+            let read = |field| match field {
+                Field::Computed(index) => {
+                    cells.get(index).cloned().ok_or(ivm::Error::InvalidGroupKey)
+                }
+                field => group(field),
+            };
             let row = outputs
                 .iter()
                 .copied()
@@ -237,9 +325,11 @@ impl Aggregation {
             Aggregator::Single { sum, state } => {
                 let mut delta = BatchBuilder::new(mode, *input_cost)?;
                 input.each(ledger, |rows, weight, ledger| {
-                    if !filters.accepts(rows, ledger)? {
+                    let Some(cells) = filters.apply(rows, ledger)? else {
                         return Ok(());
-                    }
+                    };
+                    let tuple = rows;
+                    let rows = tuple.with(&cells);
                     ledger.spend(*input_cost)?;
                     let key = key(rows)?;
                     let value = match *sum {
@@ -257,22 +347,18 @@ impl Aggregation {
                 )?;
                 for ((key, totals), weight) in state.step(&delta)?.iter() {
                     let sum = totals.sum.map_or(Value::Null, Value::Integer);
-                    emit(
-                        &mut ledger.retained,
-                        key,
-                        totals.count,
-                        &|_| Ok(sum.clone()),
-                        weight,
-                    )?;
+                    emit(ledger, key, totals.count, &|_| Ok(sum.clone()), weight)?;
                 }
             }
             Aggregator::Multi { metrics, state } => {
                 use super::multi_group::Aggregate;
                 let mut delta = BatchBuilder::new(mode, *input_cost)?;
                 input.each(ledger, |rows, weight, ledger| {
-                    if !filters.accepts(rows, ledger)? {
+                    let Some(cells) = filters.apply(rows, ledger)? else {
                         return Ok(());
-                    }
+                    };
+                    let tuple = rows;
+                    let rows = tuple.with(&cells);
                     ledger.spend(*input_cost)?;
                     let key = key(rows)?;
                     let values = metrics
@@ -281,10 +367,12 @@ impl Aggregation {
                             let value = rows.get(column)?;
                             Ok(match kind {
                                 // The groups check the type of a sum.
-                                Aggregate::Sum(_) | Aggregate::RealSum(_) => value.clone(),
+                                Aggregate::Sum(_) | Aggregate::RealSum(_) | Aggregate::Mixed(_) => {
+                                    value.clone()
+                                }
                                 Aggregate::Count if matches!(value, Value::Null) => Value::Null,
                                 Aggregate::Count => Value::Integer(0),
-                                Aggregate::Extreme(_) => {
+                                Aggregate::Extreme(_) | Aggregate::Distinct => {
                                     let work = text_len(value)
                                         .checked_mul(16)
                                         .ok_or(ivm::Error::Overflow)?;
@@ -314,12 +402,14 @@ impl Aggregation {
                         let &(_, kind) = metrics.get(index).ok_or(ivm::Error::InvalidGroupKey)?;
                         Ok(match kind {
                             Aggregate::Count => Value::Integer(*count),
-                            Aggregate::Sum(_) | Aggregate::RealSum(_) | Aggregate::Extreme(_) => {
-                                value.clone().unwrap_or(Value::Null)
-                            }
+                            Aggregate::Sum(_)
+                            | Aggregate::RealSum(_)
+                            | Aggregate::Mixed(_)
+                            | Aggregate::Extreme(_)
+                            | Aggregate::Distinct => value.clone().unwrap_or(Value::Null),
                         })
                     };
-                    emit(&mut ledger.retained, key, totals.count, &metric, weight)?;
+                    emit(ledger, key, totals.count, &metric, weight)?;
                 }
             }
         }
@@ -333,7 +423,7 @@ impl Aggregation {
 
 impl Projection {
     fn step(
-        &self,
+        &mut self,
         input: impl Feed,
         ledger: &mut Ledger,
         sink_cost: usize,
@@ -342,9 +432,11 @@ impl Projection {
         let mut projected =
             BatchBuilder::new(mode, sink_cost.checked_div(4).ok_or(ivm::Error::Overflow)?)?;
         input.each(ledger, |rows, weight, ledger| {
-            if !self.filters.accepts(rows, ledger)? {
+            let Some(cells) = self.filters.apply(rows, ledger)? else {
                 return Ok(());
-            }
+            };
+            let tuple = rows;
+            let rows = tuple.with(&cells);
             ledger.spend(sink_cost)?;
             let row = self
                 .outputs
@@ -356,6 +448,104 @@ impl Projection {
         })?;
         projected.finish()
     }
+}
+
+impl SetNode {
+    /// The change of the output for the changes of the inputs.
+    fn step(&mut self, sides: Vec<Batch<Row>>, ledger: &mut Ledger) -> Result<Batch<Row>, Error> {
+        let mut mapped = Vec::new();
+        // UNION ALL has one output for all inputs, the others one side each.
+        let mut rows = BatchBuilder::new(BatchMode::Tree, INPUT_DELTA_BYTES)?;
+        for (side, cells) in sides.iter().zip(&self.cells) {
+            for (row, weight) in side.iter() {
+                let row = cells
+                    .iter()
+                    .map(|&cell| match cell {
+                        Cell::Column(at) => row.get(at).cloned().ok_or(Error::InvalidValue),
+                        Cell::Null => Ok(Value::Null),
+                        Cell::Arm(arm) => Ok(Value::Integer(arm)),
+                    })
+                    .collect::<Result<Row, _>>()?;
+                for (seen, value) in self.seen.iter_mut().zip(row.iter()) {
+                    seen.see(value)?;
+                }
+                ledger.spend(charge(row.iter(), SET_ROW_BYTES, 1)?)?;
+                rows.add(row, weight)?;
+            }
+            if self.state.is_some() {
+                let empty = BatchBuilder::new(BatchMode::Tree, INPUT_DELTA_BYTES)?;
+                mapped.push(std::mem::replace(&mut rows, empty).finish()?);
+            }
+        }
+        let Some(state) = &mut self.state else {
+            return rows.finish();
+        };
+        let [left, right] = mapped.as_slice() else {
+            return Err(Error::InvalidValue);
+        };
+        // The state keeps one entry for a row, also one that no output has.
+        let rows: BTreeSet<&Row> = left
+            .iter()
+            .chain(right.iter())
+            .map(|(row, _)| row)
+            .collect();
+        let held: Vec<bool> = rows.iter().map(|row| state.holds(row)).collect();
+        let output = state.step(left, right)?;
+        for (row, held) in rows.into_iter().zip(held) {
+            if state.holds(row) != held {
+                let weight = if held { -1 } else { 1 };
+                ledger
+                    .retained
+                    .record(weight, charge(row.iter(), SET_ROW_BYTES, 1)?)?;
+            }
+        }
+        Ok(output)
+    }
+}
+
+/// The delta of a nested plan as the rows of a source, with its filters and
+/// its program. A join keeps them, so it pays for their memory.
+fn source_rows(
+    spec: &mut Input,
+    form: Form,
+    delta: &Batch<Sorted>,
+    ledger: &mut Ledger,
+) -> Result<Batch<Row>, ivm::Error> {
+    let mut rows = BatchBuilder::new(BatchMode::Tree, INPUT_DELTA_BYTES)?;
+    for ((_, row), weight) in delta.iter() {
+        ledger.spend(spec.filter_cost.saturating_add(INPUT_DELTA_BYTES))?;
+        if !spec.filters.iter().all(|atom| {
+            row.get(atom.column)
+                .is_some_and(|value| atom.test.accepts(value))
+        }) {
+            continue;
+        }
+        let row = match &mut spec.program {
+            Some(program) => {
+                let args = program
+                    .args
+                    .iter()
+                    .map(|&at| row.get(at).ok_or(ivm::Error::InvalidValue))
+                    .collect::<Result<Vec<_>, _>>()?;
+                match ledger.compute(program.program, &mut program.seen, &args)? {
+                    Some(cells) => row.iter().cloned().chain(cells).collect(),
+                    None => continue,
+                }
+            }
+            None => row.clone(),
+        };
+        if matches!(form, Form::Chain) {
+            let fixed = INDEX_KEY_BYTES
+                .checked_add(INDEX_ROW_BYTES)
+                .ok_or(ivm::Error::Overflow)?;
+            ledger
+                .retained
+                .record(weight, charge(row.iter(), fixed, 1)?)?;
+            chain::charge_input(&mut ledger.scratch, &row)?;
+        }
+        rows.add(row, weight)?;
+    }
+    rows.finish()
 }
 
 /// The finished deltas of the two sides of a join.
@@ -456,7 +646,7 @@ impl Live {
         scratch_bytes: usize,
         deadline: Option<Instant>,
     ) {
-        self.plan.deadline = deadline;
+        self.plan.set_deadline(deadline);
         self.plan.limits.retained_bytes = retained_bytes;
         self.plan.limits.scratch_bytes = scratch_bytes;
     }
@@ -499,8 +689,15 @@ impl Live {
             used: self.retained,
             limits,
             clock: Clock::new(self.plan.deadline),
+            scalars: self.plan.scalars.take(),
+            failed: None,
         };
-        match self.operate(changes, seed, mode, &mut ledger) {
+        let result = self.operate(changes, seed, mode, &mut ledger);
+        self.plan.scalars = ledger.scalars.take();
+        if let Some(failure) = ledger.failed.take() {
+            return Err(failure);
+        }
+        match result {
             Ok(edits) => {
                 // A part of the rows of a seed can show rows that the whole
                 // does not, so a seed checks its result when it has all rows.
@@ -545,7 +742,7 @@ impl Live {
         ledger: &mut Ledger,
     ) -> Result<usize, ivm::Error> {
         let limits = ledger.limits;
-        let (nodes, cache, streams) = (&self.plan.nodes, &mut self.cache, &mut self.streams);
+        let (nodes, cache, streams) = (&mut self.plan.nodes, &mut self.cache, &mut self.streams);
         for (node, stream) in nodes.iter().zip(streams.iter_mut()) {
             if let Operator::Scan { form, .. } = &node.operator {
                 *stream = match form {
@@ -572,7 +769,7 @@ impl Live {
                 .and_then(|size| size.checked_add(id.len()))
                 .ok_or(ivm::Error::Overflow)?;
             let Some(Operator::Scan { input: spec, form }) =
-                nodes.get(source).map(|node| &node.operator)
+                nodes.get_mut(source).map(|node| &mut node.operator)
             else {
                 return Err(ivm::Error::InvalidValue);
             };
@@ -588,6 +785,30 @@ impl Live {
                 Some(row) if spec.accepts(&id, &row)? => Some(row),
                 _ => None,
             };
+            // The computed cells follow the columns, which decide them.
+            let current = match &mut spec.program {
+                Some(program) => {
+                    if cache.get(&id).and_then(|row| row.get(..spec.columns.len()))
+                        == current.as_deref()
+                    {
+                        continue;
+                    }
+                    match current {
+                        Some(row) => {
+                            let args = program
+                                .args
+                                .iter()
+                                .map(|&at| row.get(at).ok_or(ivm::Error::InvalidValue))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            ledger
+                                .compute(program.program, &mut program.seen, &args)?
+                                .map(|cells| row.iter().cloned().chain(cells).collect())
+                        }
+                        None => None,
+                    }
+                }
+                None => current,
+            };
             if cache.get(&id) == current.as_ref() {
                 continue;
             }
@@ -600,7 +821,7 @@ impl Live {
             {
                 // A pair join charges its keys when it has them. A chain does
                 // not show its keys, so each of its rows pays for one.
-                let index = match form {
+                let index = match *form {
                     Form::Rows => 0,
                     Form::Keyed(_) => INDEX_ROW_BYTES,
                     Form::Chain => INDEX_KEY_BYTES
@@ -625,7 +846,7 @@ impl Live {
                 spend(&mut available, seen_bytes)?;
                 overdraft = working.saturating_sub(limits.retained_bytes);
                 ledger.spend_overdraft(&mut available, overdraft)?;
-                match (&mut *stream, form) {
+                match (&mut *stream, &*form) {
                     (Stream::Collect(rows), _) => rows.add(row.clone(), weight)?,
                     (Stream::Rows(rows), _) => rows.add(row.clone(), weight)?,
                     (Stream::CollectKeyed(rows), &Form::Keyed(at)) => {
@@ -677,37 +898,44 @@ impl Live {
         for (at, node) in self.plan.nodes.iter_mut().enumerate().skip(sources) {
             let (before, rest) = self.streams.split_at_mut(at);
             let output = rest.first_mut().ok_or(ivm::Error::InvalidValue)?;
-            let input = before
-                .get_mut(node.input..)
-                .ok_or(ivm::Error::InvalidValue)?;
-            let reads = match node.operator {
-                Operator::PairJoin { .. } | Operator::ChainJoin { .. } => sources,
-                _ => 1,
-            };
-            let input = input.get_mut(..reads).ok_or(ivm::Error::InvalidValue)?;
-            if !seed && input.iter().all(Stream::is_empty) {
+            let empty = |&from: &usize| before.get(from).is_some_and(Stream::is_empty);
+            if !seed && node.inputs.iter().all(empty) {
                 // A global aggregate charges its one group in every step.
                 if matches!(&node.operator, Operator::Aggregate(aggregation) if aggregation.global())
                 {
                     ledger.spend(sink_cost)?;
                 }
-                input.fill_with(Stream::default);
                 continue;
             }
+            let mut inputs = node.inputs.iter();
+            let mut take = || {
+                inputs
+                    .next()
+                    .and_then(|&from| before.get_mut(from))
+                    .map(std::mem::take)
+            };
             *output = match &mut node.operator {
                 Operator::Scan { .. } => return Err(ivm::Error::InvalidValue),
-                Operator::ChainJoin { stages } => {
-                    let rows = input
-                        .iter_mut()
-                        .map(|stream| match std::mem::take(stream) {
+                Operator::Source { input: spec, form } => {
+                    let delta = match take() {
+                        Some(Stream::Sorted(delta)) => delta,
+                        Some(Stream::Empty) => Batch::new(),
+                        _ => return Err(ivm::Error::InvalidValue),
+                    };
+                    Stream::Rows(source_rows(spec, *form, &delta, ledger)?)
+                }
+                Operator::ChainJoin { stages, width } => {
+                    let rows = std::iter::from_fn(&mut take)
+                        .map(|stream| match stream {
                             Stream::Rows(rows) => Ok(rows),
+                            Stream::Empty => Ok(Batch::new()),
                             _ => Err(ivm::Error::InvalidValue),
                         })
                         .collect::<Result<Vec<_>, _>>()?;
-                    Stream::Tuples(chain::step(stages, rows, ledger, self.plan.width)?)
+                    Stream::Tuples(chain::step(stages, rows, ledger, *width)?)
                 }
                 Operator::Aggregate(aggregation) => {
-                    let input = input.first_mut().map(std::mem::take).unwrap_or_default();
+                    let input = take().unwrap_or_default();
                     // Not by the entries: an aggregate turns many tuples into
                     // few, which a tree does without a list of all of them.
                     Stream::Sorted(aggregation.step(&input, ledger, sink_cost, mode)?)
@@ -717,13 +945,13 @@ impl Live {
                     right,
                     consumer,
                 } => {
-                    let [left_input, right_input] = input else {
+                    let (Some(mut left_input), Some(mut right_input)) = (take(), take()) else {
                         return Err(ivm::Error::InvalidValue);
                     };
                     let joined = Joined {
                         left,
                         right,
-                        deltas: keyed(left_input, right_input)?,
+                        deltas: keyed(&mut left_input, &mut right_input)?,
                         rows: join_deltas,
                     };
                     Stream::Sorted(match consumer {
@@ -738,13 +966,41 @@ impl Live {
                         }
                     })
                 }
+                Operator::Set(set) => {
+                    let sides = std::iter::from_fn(&mut take)
+                        .map(|stream| match stream {
+                            Stream::Rows(rows) => Ok(rows),
+                            Stream::Empty => Ok(Batch::new()),
+                            _ => Err(ivm::Error::InvalidValue),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Stream::Rows(set.step(sides, ledger)?)
+                }
                 Operator::Project(projection) => {
-                    let input = input.first_mut().map(std::mem::take).unwrap_or_default();
+                    let input = take().unwrap_or_default();
                     let mode = node_mode(mode, input.tuples());
                     Stream::Sorted(projection.step(&input, ledger, sink_cost, mode)?)
                 }
+                Operator::First { state } => {
+                    let Some(Stream::Sorted(delta)) = take() else {
+                        return Err(ivm::Error::InvalidValue);
+                    };
+                    Stream::Sorted(state.step(&delta, ledger)?)
+                }
+                Operator::Window(window) => {
+                    let delta = match take() {
+                        Some(Stream::Sorted(delta)) => delta,
+                        Some(Stream::Empty) => Batch::new(),
+                        _ => return Err(ivm::Error::InvalidValue),
+                    };
+                    Stream::Sorted(if self.plan.flushing == Some(at) {
+                        window.flush(ledger)?
+                    } else {
+                        window.step(&delta, seed, ledger)?
+                    })
+                }
                 Operator::Distinct { state } => {
-                    let Some(Stream::Sorted(delta)) = input.first_mut().map(std::mem::take) else {
+                    let Some(Stream::Sorted(delta)) = take() else {
                         return Err(ivm::Error::InvalidValue);
                     };
                     let delta = state.step(&delta)?;

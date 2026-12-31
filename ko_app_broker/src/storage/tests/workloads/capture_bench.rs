@@ -1,4 +1,5 @@
 use crate::TableName;
+use crate::storage::tests::js;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -125,9 +126,12 @@ impl Run {
                 sql::execute(tx, &bind(query), sql::Mode::Watch)
             })
             .unwrap();
-            assert_eq!(writer_rows.rows, typed_rows(initial));
+            assert_eq!(
+                js::table(&writer_rows.rows),
+                js::table(&typed_rows(initial))
+            );
             let mut follower = Follower::open(project);
-            assert_eq!(&follower.read(query).0, initial);
+            assert_eq!(js::table(&follower.read(query).0), js::table(initial));
             Reader::Follower(follower)
         } else {
             let peer = Peer::new(NonZeroU64::MIN);
@@ -287,7 +291,13 @@ impl Run {
             Reader::Follower(follower) => {
                 let query = &queries()[index];
                 let ((rows, _), select) = timed(|| follower.read(query));
-                assert_eq!(&rows, expected, "{} {:?}", workload.name, case.sample);
+                assert_eq!(
+                    js::table(&rows),
+                    js::table(expected),
+                    "{} {:?}",
+                    workload.name,
+                    case.sample
+                );
                 measurement.phases.extend([
                     ("prepared_select", select),
                     ("write_plus_read", write.add(select)),

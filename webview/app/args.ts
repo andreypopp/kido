@@ -124,3 +124,85 @@ export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
   if (i < positional.length) throw new UsageError(`Extra positional argument: ${positional[i]}`);
   return { type: "run" as const, args, argv };
 }
+
+export const dataCommands = {
+  query: { usage: "[--] SQL [PARAM...]", help: "Run one SQL statement. Prints one row on each line." },
+  watch: { usage: "[--initial] [--no-removed] [--] SQL [PARAM...]", help: "Print the rows of a query when they change." },
+  search: { usage: "[TEXT]", help: "Find tools and tables." },
+  describe: { usage: "NAME", help: "Show a tool or a table." },
+  call: { usage: "TOOL [JSON]", help: "Call a tool. JSON is an object, or - for stdin." },
+};
+export type DataCommandName = keyof typeof dataCommands;
+export type SqlParam = null | boolean | string | number;
+export type DataCommand =
+  | { name: "query"; sql: string; params: SqlParam[] }
+  | { name: "watch"; sql: string; params: SqlParam[]; initial: boolean; removed: boolean }
+  | { name: "search"; text: string }
+  | { name: "describe"; target: string }
+  | { name: "call"; tool: string; args: Record<string, unknown> | "-" };
+
+export const MAX_SQL_BYTES = 64 * 1024;
+export const MAX_JSON_BYTES = 1024 * 1024;
+
+export const isDataCommand = (name: string | undefined): name is DataCommandName => name !== undefined && Object.hasOwn(dataCommands, name);
+
+export function usageError(name: DataCommandName, text: string): UsageError {
+  return new UsageError(`${text}\nUsage: koapp ${name} ${dataCommands[name].usage}`);
+}
+
+/** The value of a JSON text, or undefined if it is not JSON or has a number which would change. */
+function parseJson(text: string): unknown {
+  const reviver = (_key: string, value: unknown, { source }: { source: string }) => {
+    if (typeof value === "number" && !(Number.isFinite(value) && (!/^-?\d+$/.test(source) || Number.isSafeInteger(value)))) throw new Error();
+    return value;
+  };
+  try { return JSON.parse(text, reviver as (key: string, value: unknown) => unknown); } catch { return undefined; }
+}
+
+function sqlParam(name: DataCommandName, text: string): SqlParam {
+  const value = parseJson(text);
+  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string" && value.isWellFormed()) return value;
+  throw usageError(name, `The parameter ${text} is not a JSON string, safe number, boolean or null. Write text with JSON quotes inside shell quotes: '"ana"'.`);
+}
+
+export function checkSql(name: DataCommandName, sql: string): string {
+  if (Buffer.byteLength(sql) > MAX_SQL_BYTES) throw usageError(name, "The statement is longer than 64 KiB.");
+  return sql;
+}
+
+export function parseJsonObject(text: string): Record<string, unknown> {
+  const value = parseJson(text);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw usageError("call", "The arguments are not one JSON object with safe numbers. Write a large integer as a string.");
+  }
+  return value as Record<string, unknown>;
+}
+
+export function parseDataCommand(name: DataCommandName, argv: readonly string[]): DataCommand {
+  const words: string[] = [], flags = new Set<string>();
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--") { words.push(...argv.slice(i + 1)); break; }
+    if (!arg.startsWith("--")) words.push(arg);
+    else if (name === "watch" && (arg === "--initial" || arg === "--no-removed")) flags.add(arg);
+    else throw usageError(name, `Unknown option: ${arg}`);
+  }
+  const [first, ...rest] = words;
+  if (name === "search") {
+    if (rest.length) throw usageError(name, "Too many arguments.");
+    return { name, text: first ?? "" };
+  }
+  if (first === undefined) throw usageError(name, "An argument is missing.");
+  if (name === "describe") {
+    if (rest.length) throw usageError(name, "Too many arguments.");
+    return { name, target: first };
+  }
+  if (name === "call") {
+    const [json = "{}", ...more] = rest;
+    if (more.length) throw usageError(name, "Too many arguments.");
+    return { name, tool: first, args: json === "-" ? json : parseJsonObject(json) };
+  }
+  if (rest.length > 256) throw usageError(name, "Too many parameters.");
+  const sql = checkSql(name, first), params = rest.map(text => sqlParam(name, text));
+  return name === "query" ? { name, sql, params } : { name, sql, params, initial: flags.has("--initial"), removed: !flags.has("--no-removed") };
+}

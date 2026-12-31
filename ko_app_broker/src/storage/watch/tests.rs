@@ -11,6 +11,7 @@ use ko_wire::protocol::{
 use rusqlite::types::Value as SqlValue;
 
 use super::*;
+use crate::storage::tests::js;
 use crate::storage::{Database, function_error, tests::Project};
 
 use crate::storage::tests::sales;
@@ -18,6 +19,10 @@ use crate::storage::tests::sales;
 use crate::ivm_plan::SourceSpec;
 use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 
+mod compound;
+mod expressions;
+mod joins;
+mod nested;
 mod start;
 mod ties;
 
@@ -309,11 +314,7 @@ fn oracle(tx: &Transaction<'_>, query: &Statement, client: &Client) -> rusqlite:
     assert_eq!(client.columns, result.columns);
     assert_eq!(client.items.len(), result.rows.len(), "{}", query.sql);
     for (item, expected) in client.items.iter().zip(&result.rows) {
-        let expected = expected
-            .iter()
-            .map(|value| Cell::try_from(value).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(item.row.0, expected, "{}", query.sql);
+        assert_eq!(js::row(&item.row.0), js::row(expected), "{}", query.sql);
     }
     Ok(())
 }
@@ -533,7 +534,7 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
         query.clone(),
     ));
     let fallback = statement(
-        r#"SELECT upper(region) AS region FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT upper(region) AS region FROM "sales.customer" WHERE EXISTS (SELECT 1) ORDER BY id"#,
         vec![],
     );
     let mut sqlite = Client::new(open_watch(
@@ -1029,14 +1030,15 @@ fn interrupted_projection_preserves_subscription() {
     batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
     let query = statement(r#"SELECT id FROM "sales.customer" ORDER BY id"#, vec![]);
     let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+    db.store.connection.steps(1);
     db.store.transaction(WAIT, |tx| {
         let context = QueryContext::new(tx)?;
         let sources = sqlite::source_specs(context.definitions());
         let error = context.with_projections(sources.iter().map(Some), sql::Projection::Scan, |statements| {
             let stmt = statements.first_mut().unwrap().as_mut().unwrap();
-            tx.progress_handler(1, Some(|| true)).unwrap();
+            let stop = tx.hooks().stop_when(|| true);
             let result = stmt.raw_query().next().map(|_| ());
-            tx.progress_handler(0, None::<fn() -> bool>).unwrap();
+            drop(stop);
             result
         }).unwrap_err();
         assert!(matches!(WatchError::from(error), WatchError::Interrupted));
@@ -1307,7 +1309,7 @@ fn extremes_retract_and_match_sqlite() {
                     r#"SELECT min(amountCents, 5) AS low FROM "sales.order" ORDER BY id"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
             (
                 statement(
@@ -1328,7 +1330,7 @@ fn extremes_retract_and_match_sqlite() {
 
 #[test]
 fn having_crossings_and_hidden_order_metrics_match_sqlite() {
-    use WatchPlan::{Incremental, Sqlite};
+    use WatchPlan::Incremental;
     check_sql_extensions(
         [
             (
@@ -1356,14 +1358,14 @@ fn having_crossings_and_hidden_order_metrics_match_sqlite() {
                     r#"SELECT status, count(*) AS n FROM "sales.order" GROUP BY status HAVING n > '4' ORDER BY status"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
             (
                 statement(
                     r#"SELECT status AS label, count(*) AS status FROM "sales.order" GROUP BY "sales.order".status HAVING status = 'open' ORDER BY "sales.order".status"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
         ],
         &[
@@ -1376,7 +1378,7 @@ fn having_crossings_and_hidden_order_metrics_match_sqlite() {
 
 #[test]
 fn aggregate_ordering_and_windows_match_sqlite() {
-    use WatchPlan::{Incremental, Sqlite};
+    use WatchPlan::Incremental;
     check_sql_extensions(
         [
             (
@@ -1405,7 +1407,7 @@ fn aggregate_ordering_and_windows_match_sqlite() {
                     r#"SELECT status AS label, count(*) AS status FROM "sales.order" GROUP BY "sales.order".status ORDER BY status,label"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
         ],
         &[
@@ -1541,7 +1543,7 @@ fn offset_window_preserves_survivors_and_retires_skipped_keys() {
 
 #[test]
 fn typed_predicates_match_sqlite_including_left_padding() {
-    use WatchPlan::{Incremental, Sqlite};
+    use WatchPlan::Incremental;
     check_sql_extensions(
         [
             (
@@ -1577,7 +1579,7 @@ fn typed_predicates_match_sqlite_including_left_padding() {
                     r#"SELECT id FROM "sales.order" WHERE amountCents = '100' ORDER BY id"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
         ],
         &[
@@ -1595,7 +1597,7 @@ fn typed_predicates_match_sqlite_including_left_padding() {
 
 #[test]
 fn multi_aggregate_watches_match_sqlite_through_null_and_empty_groups() {
-    use WatchPlan::{Incremental, Sqlite};
+    use WatchPlan::Incremental;
     check_sql_extensions(
         [
             (
@@ -1617,7 +1619,7 @@ fn multi_aggregate_watches_match_sqlite_through_null_and_empty_groups() {
                     r#"SELECT count(DISTINCT amountCents) AS sizes FROM "sales.order""#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
         ],
         &[
@@ -1906,7 +1908,7 @@ fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
         true,
     );
     let query = statement(
-        r#"SELECT done, 9223372036854775807 AS wide, -1.5 AS real, NULL AS absent FROM "sales.flag" ORDER BY id"#,
+        r#"SELECT done, 9223372036854775807 AS wide, -1.5 AS real, NULL AS absent FROM "sales.flag" WHERE EXISTS (SELECT 1) ORDER BY id"#,
         vec![],
     );
     let mut client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
@@ -1928,7 +1930,10 @@ fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
         )
         .unwrap()
     };
-    assert_eq!(client.items.first().unwrap().row, expected(true));
+    assert_eq!(
+        js::row(&client.items.first().unwrap().row.0),
+        js::row(&expected(true).0)
+    );
     publish(
         &mut db,
         &mut registry,
@@ -1944,7 +1949,10 @@ fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
     );
     assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
     client.apply(next);
-    assert_eq!(client.items.first().unwrap().row, expected(false));
+    assert_eq!(
+        js::row(&client.items.first().unwrap().row.0),
+        js::row(&expected(false).0)
+    );
     assert_eq!(registry.stats().sqlite_queries, 2);
 }
 
@@ -2066,14 +2074,9 @@ fn table_and_new_functions_use_the_sqlite_plan() {
         "SELECT value FROM json_each('[2,1]') ORDER BY value",
         r#"SELECT c.id, j.value FROM "sales.customer" c, json_each(json_array(c.region)) j ORDER BY c.id"#,
         r#"SELECT id FROM "sales.customer" WHERE region IN (SELECT value FROM json_each('["North"]')) ORDER BY id"#,
-        r#"SELECT id, printf('%s', region) AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, concat(region, name) AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, sign(length(region)) AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, json_set('{}', '$.r', region) AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, row_number() OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, ntile(2) OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, random() AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, datetime('now') AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, sqrt(length(id)) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT median(length(id)) AS r FROM "sales.customer""#,
     ] {
         let query = statement(sql, vec![]);
@@ -2336,7 +2339,7 @@ fn number_columns_stay_incremental_and_compare_by_value() {
                 reading(1, "a", "1", "1"),
                 reading(2, "a", "2", "2.0"),
                 reading(3, "b", "NULL", "1.5"),
-                reading(4, "b", "-1", "-0.0"),
+                reading(4, "b", "-1", "0.0"),
                 reading(5, "c", "0", "NULL"),
             ],
             vec![r#"UPDATE "sales.reading" SET x=-3.25 WHERE tag='a'"#.into()],
@@ -2350,10 +2353,55 @@ fn number_columns_stay_incremental_and_compare_by_value() {
                 r#"UPDATE "sales.reading" SET tag='c' WHERE id='reading_00000000000000000005'"#
                     .into(),
             ],
-            vec![r#"UPDATE "sales.reading" SET x=-0.0, n=NULL WHERE tag='b'"#.into()],
+            vec![r#"UPDATE "sales.reading" SET x=0.0, n=NULL WHERE tag='b'"#.into()],
             vec![r#"DELETE FROM "sales.reading" WHERE tag!='c'"#.into()],
         ],
     );
+}
+
+#[test]
+fn a_stored_negative_zero_ends_the_plan() {
+    let (_project, mut db, service, mut registry) = readings();
+    let queries = [
+        r#"SELECT id, x FROM "sales.reading" ORDER BY id"#,
+        r#"SELECT id FROM "sales.reading" WHERE x = 0 ORDER BY id"#,
+        r#"SELECT count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY c"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let mut clients = queries
+        .clone()
+        .map(|query| Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query)));
+    for (commit, plan) in [
+        (reading(1, "a", "1", "0.0"), WatchPlan::Incremental),
+        (reading(2, "a", "2", "-0.0"), WatchPlan::Sqlite),
+        (
+            r#"UPDATE "sales.reading" SET x=1 WHERE n=2"#.into(),
+            WatchPlan::Sqlite,
+        ),
+    ] {
+        publish(&mut db, &mut registry, &[statement(&commit, vec![])], true);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in queries.iter().zip(&mut clients) {
+                    client.apply(
+                        registry
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                client.watch,
+                                Some(client.version),
+                            )
+                            .unwrap(),
+                    );
+                    let now = registry.plan(peer(1), client.watch).unwrap();
+                    assert_eq!(now, plan, "{} after {commit}", query.sql);
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
 }
 
 #[test]
@@ -2830,7 +2878,26 @@ fn a_join_with_using_refreshes_after_each_change() {
     let mut clients = queries
         .clone()
         .map(|query| Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query)));
-    for (query, client) in queries.iter().zip(&clients) {
+    // NATURAL stays on SQLite, and so does a LEFT JOIN that SQLite leaves out
+    // of its program, as no column of it is read.
+    use WatchPlan::{Incremental, Sqlite};
+    let plans: Vec<_> = clients
+        .iter()
+        .map(|client| registry.plan(peer(1), client.watch).unwrap())
+        .collect();
+    assert_eq!(
+        plans,
+        [
+            Incremental,
+            Incremental,
+            Sqlite,
+            Incremental,
+            Sqlite,
+            Incremental,
+            Incremental
+        ]
+    );
+    for query in &queries {
         for mode in [sql::Mode::Execute, sql::Mode::Watch] {
             let sources = db
                 .store
@@ -2845,10 +2912,6 @@ fn a_join_with_using_refreshes_after_each_change() {
             );
             assert!(sources.contains(&"sales.customer".into()), "{}", query.sql);
         }
-        assert_eq!(
-            registry.plan(peer(1), client.watch).unwrap(),
-            WatchPlan::Sqlite
-        );
     }
     let id = "customer_00000000000000000001";
     let insert =
@@ -2881,7 +2944,9 @@ fn a_join_with_using_refreshes_after_each_change() {
                 for query in &queries[1..4] {
                     let result = sql::execute(tx, query, sql::Mode::Watch)?;
                     let found = match result.rows.as_slice() {
-                        [row] if query.sql.contains("count") => row == &[Scalar::Integer(joined)],
+                        [row] if query.sql.contains("count") => {
+                            js::row(row) == js::row(&[Scalar::Integer(joined)])
+                        }
                         rows => rows.len() == usize::try_from(joined).unwrap(),
                     };
                     assert!(found, "{commit}: {} {:?}", query.sql, result.rows);
@@ -3111,7 +3176,7 @@ fn equal_sums_that_differ_in_sqlite_stay_incremental() {
             .collect::<Vec<_>>();
         assert_eq!(shown, tags(ours), "{window}");
         for item in &client.items {
-            assert_eq!(item.row.0[1], sum, "{window}");
+            assert_eq!(js::Js::from(&item.row.0[1]), js::Js::from(&sum), "{window}");
         }
         db.store
             .transaction(WAIT, |tx| {
@@ -3418,7 +3483,7 @@ fn only_a_new_schema_gives_an_unsupported_statement_a_new_try() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
     let query = statement(
-        r#"SELECT id FROM "sales.order" WHERE amountCents NOT IN (1) ORDER BY id"#,
+        r#"SELECT id FROM "sales.order" WHERE amountCents NOT IN (SELECT 1) ORDER BY id"#,
         vec![],
     );
     let mut client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
@@ -4239,3 +4304,4 @@ fn check_index_watches(direct: bool) {
 }
 
 mod scale;
+mod window;

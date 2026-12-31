@@ -242,7 +242,12 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> Query {
     };
     unaliased(&mut g, &mut query);
     order(&mut g, &mut query);
-    let chance = if query.order.is_empty() { 4 } else { 40 };
+    // Mostly a window where it can cut a tie group.
+    let chance = match (query.total(), query.order.is_empty()) {
+        (true, _) => 40,
+        (false, true) => 45,
+        (false, false) => 85,
+    };
     if g.rng.chance(chance) {
         let bound = |g: &mut Generator<'_>, values: usize| Operand {
             value: Scalar::Integer(i64::try_from(g.rng.below(values)).unwrap()),
@@ -336,7 +341,9 @@ fn order(g: &mut Generator<'_>, query: &mut Query) {
         terms.push(term);
     }
     // Mostly a total order.
-    if g.rng.chance(82) {
+    // A large result with a partial order is slow to compare.
+    let total = if g.rng.large() { 82 } else { 55 };
+    if g.rng.chance(total) {
         let needed: Vec<Term> = if grouped {
             query.group.iter().map(|&c| Term::Column(c)).collect()
         } else if query.distinct {

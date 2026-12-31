@@ -14,13 +14,13 @@ thread_local! {
 }
 
 /// For each connection that writes. It replaces the automatic checkpoint of SQLite.
-pub(super) fn watch(db: &Connection) {
-    fn committed(_: &Wal, pages: std::ffi::c_int) -> rusqlite::Result<()> {
+pub(super) fn watch(db: &mut Connection) -> rusqlite::Result<()> {
+    fn committed(_: &mut Wal, pages: std::ffi::c_int) -> rusqlite::Result<()> {
         let pages = u32::try_from(pages).unwrap_or(0);
         WAL.with(|wal| wal.set((pages, wal.get().1.wrapping_add(1))));
         Ok(())
     }
-    db.wal_hook(Some(committed));
+    db.wal_hook(Some(committed))
 }
 
 /// What the link thread and the storage thread both see of the read threads.
@@ -48,6 +48,8 @@ pub(super) struct Limits {
     pub(super) force: u32,
     /// Above this number of pages an idle read transaction ends.
     pub(super) expire: u32,
+    /// Above this number of pages the reads that seed plans stop.
+    pub(super) stop: u32,
     /// The silence after which a transaction can end: the holder of the write lock while
     /// another job waits for it, or a read transaction while the WAL is large.
     pub(super) silence: Duration,
@@ -62,6 +64,8 @@ impl Default for Limits {
             // 256 MiB in pages of 4 KiB.
             force: 64 * 1024,
             expire: 64 * 1024,
+            // 4 GiB.
+            stop: 1024 * 1024,
             silence: Duration::from_secs(10),
         }
     }
@@ -93,6 +97,11 @@ impl Checkpoint {
     /// Whether an attempt did not restart, so the end of a read can matter.
     pub(super) fn waits(&self) -> bool {
         self.kept.is_some()
+    }
+
+    /// Whether the WAL is so large that the reads that seed plans stop.
+    pub(super) fn past_stop(&self) -> bool {
+        WAL.get().0 > self.limits.stop
     }
 
     /// The next `run` tries again, also without a commit.
@@ -272,14 +281,15 @@ mod tests {
         force: 64,
         expire: 64,
         silence: Duration::from_secs(10),
+        stop: u32::MAX,
     };
 
     fn open(path: &Path) -> Connection {
-        let db = Connection::open(path).unwrap();
+        let mut db = Connection::open(path).unwrap();
         db.busy_timeout(Duration::ZERO).unwrap();
         db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
             .unwrap();
-        watch(&db);
+        watch(&mut db).unwrap();
         db
     }
 
@@ -506,13 +516,13 @@ mod benchmark {
     }
 
     fn open(path: &std::path::Path) -> Connection {
-        let db = Connection::open(path).unwrap();
+        let mut db = Connection::open(path).unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
         db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
             .unwrap();
         db.pragma_update(None, "synchronous", "FULL").unwrap();
         db.pragma_update(None, "cache_size", -16 * 1024).unwrap();
-        watch(&db);
+        watch(&mut db).unwrap();
         db
     }
 

@@ -56,8 +56,8 @@ enum Form {
 
 fn code(error: rusqlite::Error) -> i32 {
     match error {
-        rusqlite::Error::SqliteFailure(error, _) => error.extended_code,
-        rusqlite::Error::SqlInputError { error, .. } => error.extended_code,
+        rusqlite::Error::SqliteFailure(error, _) => error.extended_code.get(),
+        rusqlite::Error::SqlInputError { error, .. } => error.extended_code.get(),
         error => panic_with(error),
     }
 }
@@ -226,15 +226,6 @@ fn rows() -> Vec<Vec<Value>> {
         .collect()
 }
 
-/// The typed row binds a REAL input as the STRICT table stores it: -0.0 as 0.0.
-fn stored(row: &[Value]) -> Vec<Value> {
-    let mut row = row.to_vec();
-    if matches!(row[SCORE], Value::Real(n) if n == 0.0) {
-        row[SCORE] = Value::Real(0.0);
-    }
-    row
-}
-
 const PER_COLUMN: &str = "\
     @;@ IS NULL;@ IS NOT NULL;@ IS 5;@ IS NOT 'a';@ IS ?8;@ IS DISTINCT FROM ?8;@ = ?8;\
     ?8 = @;@ < ?8;?8 < @;+@;-@;+@ = '5';'5' = +@;+@ = 5;-@ = -5;-@ = '-5';\
@@ -389,8 +380,6 @@ fn join_and_filter(db: &Connection, rows: &[Vec<Value>]) {
         let other = &rows[(i * 7 + 3) % rows.len()];
         replace_row(db, "o", row);
         replace_row(db, "c", other);
-        let row = &stored(row);
-        let other = &stored(other);
         let mut values = row.clone();
         values.extend_from_slice(&other[..COLUMNS.len()]);
         let mut unmatched = row.clone();
@@ -427,27 +416,23 @@ fn join_and_filter(db: &Connection, rows: &[Vec<Value>]) {
 
 /// Without a collation on the column, an explicit collation on the other operand wins.
 const EXPECTED_BARE_CAST: &[&str] = &[
-    "note IN (label COLLATE NOCASE)",
     "max(note, label COLLATE NOCASE)",
     "nullif(note, label COLLATE NOCASE)",
-    "note IN (label COLLATE RTRIM)",
     "max(note, label COLLATE RTRIM)",
     "nullif(note, label COLLATE RTRIM)",
 ];
 
 #[test]
 fn typed_row_matches_strict_table() {
-    assert_eq!(rusqlite::version(), "3.53.2");
+    assert_eq!(rusqlite::version(), "3.55.0");
     let rows = rows();
-    let typed = rows.iter().map(|row| stored(row)).collect::<Vec<_>>();
     let db = database(&rows);
     let mut exprs = expressions();
     exprs.extend(["(flag)", "((flag))", "flag COLLATE BINARY"].map(str::to_owned));
     let prepare = |form, exprs: &str| db.prepare(&sql(form, exprs)).map_err(code);
     let differs = |form, expr: &str, control: &[Outcome]| {
         let mut statement = prepare(form, expr);
-        typed
-            .iter()
+        rows.iter()
             .zip(control)
             .position(|(row, expected)| evaluate(&mut statement, row) != *expected)
     };
@@ -458,7 +443,15 @@ fn typed_row_matches_strict_table() {
     let mut clean = Vec::new();
     for expr in &exprs {
         let mut table = prepare(Form::Table, expr);
-        if table.as_ref().unwrap().columns()[0].decl_type() == Some("INT") {
+        if table
+            .as_ref()
+            .unwrap()
+            .columns()
+            .next()
+            .unwrap()
+            .decl_type()
+            == Some("INT")
+        {
             booleans.push(expr.as_str());
         }
         let control = rows
@@ -466,7 +459,7 @@ fn typed_row_matches_strict_table() {
             .map(|row| evaluate(&mut table, row))
             .collect::<Vec<_>>();
         if let Some(i) = differs(Form::TypedRow, expr, &control) {
-            let actual = evaluate(&mut prepare(Form::TypedRow, expr), &typed[i]);
+            let actual = evaluate(&mut prepare(Form::TypedRow, expr), &rows[i]);
             mismatches.push((expr, rows[i].clone(), control[i].clone(), actual));
         }
         let broker =
@@ -486,7 +479,7 @@ fn typed_row_matches_strict_table() {
         let list = chunk.iter().map(|c| c.0).collect::<Vec<_>>().join(", ");
         for form in [Form::Table, Form::TypedRow] {
             let mut statement = prepare(form, &list);
-            for (i, row) in typed.iter().enumerate() {
+            for (i, row) in rows.iter().enumerate() {
                 let together = evaluate(&mut statement, row).unwrap().unwrap();
                 for ((expr, alone), cell) in chunk.iter().zip(&together) {
                     assert_eq!(
@@ -499,19 +492,22 @@ fn typed_row_matches_strict_table() {
         }
     }
 
-    // Without the normalization the sign of -0.0 stays.
     let raw = rows
         .iter()
         .find(|row| matches!(row[SCORE], Value::Real(n) if n.to_bits() == (-0.0_f64).to_bits()))
         .unwrap();
     let score = |form, row| evaluate(&mut prepare(form, "score"), row);
     let real = |n: f64| Ok(Some(vec![Cell::Real(n.to_bits())]));
-    assert_eq!(score(Form::Table, raw), real(0.0));
+    assert_eq!(score(Form::Table, raw), real(-0.0));
     assert_eq!(score(Form::TypedRow, raw), real(-0.0));
 
     for (name, ty, _) in COLUMNS {
         let decl = |form| {
-            prepare(form, name).unwrap().columns()[0]
+            prepare(form, name)
+                .unwrap()
+                .columns()
+                .next()
+                .unwrap()
                 .decl_type()
                 .map(str::to_owned)
         };
@@ -562,14 +558,14 @@ fn real_bits_in_triggers_and_reads() {
             actual.push((std::mem::take(&mut *seen.lock().unwrap()), read));
         }
     }
-    // The trigger and the read both get 0.0 for a bound -0.0.
-    let expected = [0.0, 5.0, 0.0, 5.0]
+    // The trigger and the read both get a bound -0.0.
+    let expected = [-0.0, 5.0, 0.0, 5.0]
         .iter()
         .flat_map(|&n| [(vec![real(n)], real(n)), (vec![real(n), real(n)], real(n))])
         .collect::<Vec<_>>();
     assert_eq!(actual, expected);
-    // No write of a zero with a sign keeps the sign.
-    for zero in ["-0.0", "round(-0.1)", "0.0 * -1"] {
+    // A write keeps the sign of its zero. `round` gives 0.0 without one.
+    for (zero, stored) in [("-0.0", -0.0), ("round(-0.1)", 0.0), ("0.0 * -1", -0.0)] {
         for sql in [
             format!("INSERT OR REPLACE INTO r VALUES (1, {zero})"),
             format!("UPDATE r SET score = {zero}"),
@@ -581,7 +577,7 @@ fn real_bits_in_triggers_and_reads() {
                 })
                 .unwrap();
             let seen = std::mem::take(&mut *seen.lock().unwrap());
-            assert_eq!(read, Cell::Real(0), "{sql}");
+            assert_eq!(read, real(stored), "{sql}");
             assert!(seen.iter().all(|cell| *cell == read), "{sql}: {seen:?}");
         }
     }

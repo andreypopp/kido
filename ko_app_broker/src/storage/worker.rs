@@ -586,7 +586,7 @@ fn serve(
     let relay = data::Relay::new(
         sockets,
         (record_timeout, limits),
-        to_storage,
+        to_storage.clone(),
         replies,
         (Arc::clone(&wake), Arc::clone(&unsent)),
         stop.clone(),
@@ -596,6 +596,7 @@ fn serve(
                 database.store.schema.clone(),
                 database.id(),
                 Arc::clone(&wake),
+                to_storage,
             ),
             Arc::clone(&gauge),
         ),
@@ -629,6 +630,7 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::tests::js;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::net::Shutdown;
@@ -972,14 +974,7 @@ mod tests {
                     statement: text_of(sql),
                 };
                 let watched = said(&mut link, peer, watch);
-                // A watch has no text for a result which only its run refuses.
-                if text.starts_with("the result") || text.starts_with("a column name") {
-                    assert_eq!(watched, (data::Failure::Refused, None), "{sql}");
-                } else if sql == "-- nothing" {
-                    assert_eq!(watched.1.as_deref(), Some("incomplete input"));
-                } else {
-                    assert_eq!(watched, one, "{sql}");
-                }
+                assert_eq!(watched, one, "{sql}");
             }
             assert!(
                 text.len() <= 1024 && !text.chars().any(char::is_control),
@@ -1567,10 +1562,10 @@ mod tests {
         };
         let expect_empty = |link: &mut data::DataLink| {
             assert_eq!(
-                count(link),
-                vec![Row(vec![Cell::Integer {
+                js::cells(&count(link)),
+                js::cells(&[Row(vec![Cell::Integer {
                     value: "0".to_owned().try_into().unwrap()
-                }])]
+                }])])
             );
         };
         let Outcome::Reset { watch, version, .. } = execute_data(
@@ -2057,8 +2052,8 @@ mod tests {
             panic!("expected fresh snapshot")
         };
         assert_eq!(
-            items.into_iter().map(|item| item.row).collect::<Vec<_>>(),
-            result.rows
+            js::cells(&items.into_iter().map(|item| item.row).collect::<Vec<_>>()),
+            js::cells(&result.rows)
         );
         assert_eq!(result.rows.len(), 2);
         send(&mut client, &Request::Close {});
@@ -2438,7 +2433,7 @@ mod tests {
     /// A private table that no READ callback shows, and a defined table in its place.
     #[test]
     fn each_entry_point_refuses_a_private_table_behind_using() {
-        use wire::data::{Cell, Operation, Outcome, Row, Statement};
+        use wire::data::{Operation, Outcome, Statement};
 
         let project = Project::new();
         let (mut client, stream, _worker, _) = open(&project);
@@ -2479,22 +2474,18 @@ mod tests {
         let batch = |sql: &[&str]| Operation::ExecuteBatch {
             statements: sql.iter().map(|sql| statement(sql)).collect(),
         };
-        let number = |n: u8| {
-            vec![Row(vec![Cell::Integer {
-                value: n.to_string().try_into().unwrap(),
-            }])]
-        };
+        let number = |n: u8| vec![vec![js::Js::Number(n.into())]];
         let rows = |link: &mut data::DataLink, sql: &str| {
             let Outcome::Executed { result } = execute_data(link, peer, one(sql)).unwrap() else {
                 panic!("expected rows")
             };
-            result.rows
+            js::cells(&result.rows)
         };
         let items = r#"SELECT count(*) FROM "example.item""#;
 
         let private = "SELECT hex(digest) AS id FROM (SELECT 'n' AS digest)
             FULL JOIN koapp_services USING (digest)";
-        let allowed = r#"SELECT count(*) AS n FROM "example.item" JOIN "other.item" USING (id)"#;
+        let allowed = r#"SELECT count(*) AS n FROM "example.item" NATURAL JOIN "other.item""#;
         let private_writes = [
             r#"INSERT INTO "example.item" (id) SELECT 'item_00000000000000000009'
                FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
@@ -2528,7 +2519,8 @@ mod tests {
             data::Failure::Refused
         );
         {
-            let mut db = rusqlite::Connection::open(project.state().join("db")).unwrap();
+            let mut db =
+                crate::storage::hooks::Connection::open(project.state().join("db")).unwrap();
             let tx = db.transaction().unwrap();
             let compiled = crate::storage::sql::compiled(&tx);
             let context = crate::storage::sql::QueryContext::reading(&tx, &compiled).unwrap();
@@ -2549,7 +2541,7 @@ mod tests {
             panic!("expected Reset")
         };
         assert_eq!(
-            first.into_iter().map(|item| item.row).collect::<Vec<_>>(),
+            js::cells(&first.into_iter().map(|item| item.row).collect::<Vec<_>>()),
             number(0)
         );
         let mut refreshed = |link: &mut data::DataLink, count: u8| {
@@ -2567,7 +2559,7 @@ mod tests {
             };
             version = to;
             let rows = items.into_iter().map(|item| item.row);
-            assert_eq!(rows.collect::<Vec<_>>(), number(count));
+            assert_eq!(js::cells(&rows.collect::<Vec<_>>()), number(count));
         };
 
         // The watch is open, so these writes run with capture.
@@ -2585,7 +2577,7 @@ mod tests {
         else {
             panic!("expected a batch")
         };
-        assert_eq!(results.last().unwrap().rows, number(1));
+        assert_eq!(js::cells(&results.last().unwrap().rows), number(1));
         refreshed(&mut link, 1);
         for sql in private_writes {
             assert_eq!(
@@ -2640,7 +2632,7 @@ mod tests {
         let data::TxResult::Executed { result } = in_tx(&mut link, allowed).unwrap() else {
             panic!("expected rows")
         };
-        assert_eq!(result.rows, number(2));
+        assert_eq!(js::cells(&result.rows), number(2));
         in_tx(&mut link, &insert("other", 5)).unwrap();
         control(&mut link, data::TxOp::Commit).unwrap();
         assert_eq!(rows(&mut link, items), number(3));

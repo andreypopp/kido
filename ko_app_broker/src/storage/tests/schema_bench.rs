@@ -14,11 +14,12 @@ use ko_wire::protocol::{
     tools::data::{Cell, Definition, Statement},
 };
 
+use super::direct::{Next, execute, next};
 use super::*;
 use crate::storage::{
     tests::Project,
     transactions::{Key, Pool, Slots},
-    watch::WatchPlan,
+    watch::{Peer, WatchPlan},
 };
 
 const WARMUP: usize = 200;
@@ -178,7 +179,6 @@ impl Server {
             self.peer,
             &self.actor,
             op,
-            &crate::storage::cancel::Cancel::new(),
         )
         .unwrap()
     }

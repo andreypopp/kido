@@ -28,7 +28,9 @@ fn sales_workloads_after_each_transaction() -> rusqlite::Result<()> {
         for workload in &WORKLOADS {
             let name = workload.name;
             assert_eq!(
-                tx.prepare_cached(workload.select)?.column_names(),
+                tx.prepare_cached(workload.select)?
+                    .column_names()
+                    .collect::<Vec<_>>(),
                 workload.columns,
                 "{name}"
             );

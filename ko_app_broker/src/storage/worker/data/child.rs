@@ -1,20 +1,20 @@
-use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::time::Instant;
 
 use ko_sys::event::Wake;
 use ko_wire::protocol::tools::{
     Service,
-    data::{Operation, Outcome, Version, Watch},
+    data::{Operation, Outcome},
 };
 use uuid::Uuid;
 
 use super::frame::Output;
-use super::job::{self, Next};
+use super::job;
+use super::watches::{Report, Watches};
 use super::{Failure, Reply, ToolOp, TxOp, TxResult, invalid};
 use crate::storage::{
     Database,
@@ -23,11 +23,10 @@ use crate::storage::{
     checkpoint::{Checkpoint, Gauge, Limits, Step},
     memory, sql, sql_error,
     transactions::{Key, Slots},
-    watch::{Peer, Registry},
+    watch::{Peer, Read, Registry, Run},
     worker,
 };
 
-const WAIT_TIME: Duration = Duration::from_secs(20);
 /// No new work makes output while the link holds more than this.
 pub(super) const UNSENT: usize = 64 * 1024 * 1024;
 
@@ -54,6 +53,8 @@ pub(in crate::storage::worker) enum Work {
     Catalog(worker::Request),
     /// Ends the write transaction of `key`, which was silent while a job waited for the lock.
     Expire { key: NonZeroU64 },
+    /// A read of the watch of `actor`.
+    Run { actor: Service, read: Read },
 }
 
 /// From the link thread.
@@ -63,13 +64,22 @@ pub(in crate::storage::worker) enum ToStorage {
     Queued(Work, Cancel),
     /// An `Unwatch` or a rollback that does not wait for the schedule.
     Direct(Work),
-    /// Cancels a parked `Next`.
+    /// Cancels a parked `Watch` or `Next`.
     Cancel(NonZeroU64),
     Retire(NonZeroU64),
     /// The unsent output is below the limit again.
     Resume,
     /// A read ended while a checkpoint waits.
     ReadEnded,
+    /// A reader is ready to start the snapshot of `run`.
+    Snapshot {
+        run: Run,
+        go: SyncSender<()>,
+        acknowledged: Receiver<()>,
+        /// A portion of the run takes one credit, and gets it back when it is used.
+        credit: Sender<()>,
+    },
+    Report(Run, Report),
 }
 
 /// To the link thread.
@@ -77,7 +87,7 @@ pub(in crate::storage::worker) enum ToStorage {
 pub(in crate::storage::worker) enum FromStorage {
     Data(Output),
     Parked(NonZeroU64, Output),
-    /// The end of a parked `Next`.
+    /// The end of a parked `Watch` or `Next`.
     Answered(NonZeroU64, Output),
     Catalog(worker::Reply),
     Done {
@@ -89,15 +99,9 @@ pub(in crate::storage::worker) enum FromStorage {
     /// Start no new read for a time, so that a checkpoint can restart the WAL.
     Hold,
     Release,
-}
-
-#[derive(Debug)]
-struct Waiter {
-    peer: NonZeroU64,
-    actor: Service,
-    watch: Watch,
-    after: Option<Version>,
-    cutoff: Instant,
+    /// Post this `Work::Run` to the schedule.
+    Run(Box<Work>),
+    StopRun(Run),
 }
 
 /// A statement that makes the storage thread panic.
@@ -110,9 +114,8 @@ pub(super) const READ_PANIC: &str = "SELECT 'koapp test panic'";
 /// The part of the storage process that runs SQL.
 pub(in crate::storage::worker) struct Child<'pool> {
     slots: Slots<'pool>,
-    registry: Registry,
-    parked: BTreeMap<NonZeroU64, Waiter>,
-    refreshed: Option<NonZeroU64>,
+    pub(super) registry: Registry,
+    pub(super) watches: Watches,
     link: Sender<FromStorage>,
     wake: Arc<Wake>,
     unsent: Arc<AtomicUsize>,
@@ -137,8 +140,7 @@ impl<'pool> Child<'pool> {
         Self {
             slots,
             registry: Registry::with_allowance(database, allowance),
-            parked: BTreeMap::new(),
-            refreshed: None,
+            watches: Watches::default(),
             link,
             wake,
             unsent,
@@ -169,29 +171,33 @@ impl<'pool> Child<'pool> {
             if let Some(message) = message {
                 self.handle(database, message)?;
             }
+            // After each call which can end runs, before the next report of a reader.
+            self.ended(database)?;
             self.checkpoint(database)?;
-            if self.refresh_one(database)? || busy {
+            let refreshed = self.refresh_one(database)?;
+            self.ended(database)?;
+            let sliced = self.slice(database)?;
+            self.ended(database)?;
+            if refreshed || sliced || busy {
                 continue;
             }
-            let deadline = self
-                .parked
-                .values()
-                .map(|waiter| waiter.cutoff)
-                .min()
-                .filter(|_| self.has_room());
+            let deadline = self.watches.cutoff().filter(|_| self.has_room());
             let message = match deadline {
                 Some(end) => inbox.recv_timeout(end.saturating_duration_since(Instant::now())),
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
-                Ok(message) => self.handle(database, message)?,
+                Ok(message) => {
+                    self.handle(database, message)?;
+                    self.ended(database)?;
+                }
                 Err(RecvTimeoutError::Timeout) => (),
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
     }
 
-    fn checkpoint(&mut self, database: &Database) -> io::Result<()> {
+    fn checkpoint(&mut self, database: &mut Database) -> io::Result<()> {
         let transaction = self.slots.active();
         let large = self.gauge.large.load(Ordering::SeqCst);
         let step = self
@@ -201,6 +207,9 @@ impl<'pool> Child<'pool> {
         self.gauge
             .wanted
             .store(self.checkpoint.waits(), Ordering::SeqCst);
+        if self.checkpoint.past_stop() {
+            self.stop_scans(database)?;
+        }
         if !large && self.gauge.large.load(Ordering::SeqCst) {
             self.post(FromStorage::Large)?;
         }
@@ -242,12 +251,17 @@ impl<'pool> Child<'pool> {
                 Ok(())
             }
             ToStorage::Direct(work) => self.run(database, work, &Cancel::new()),
-            ToStorage::Cancel(sequence) => {
-                if self.parked.remove(&sequence).is_some() {
-                    self.answer(sequence, error(sequence, Failure::Cancelled))?;
-                }
+            ToStorage::Cancel(sequence) => self.cancel_waiter(sequence),
+            ToStorage::Snapshot {
+                run,
+                go,
+                acknowledged,
+                credit,
+            } => {
+                self.snapshot(run, &go, &acknowledged, credit);
                 Ok(())
             }
+            ToStorage::Report(run, report) => self.report(database, run, report),
             ToStorage::Retire(peer) => {
                 self.registry.retire_peer(Peer::new(peer));
                 self.cancel_waiters(peer, None)
@@ -284,6 +298,7 @@ impl<'pool> Child<'pool> {
                 self.transaction(database, sequence, Key::new(key), op)
             }
             Work::Expire { key } => self.slots.expire(database, Key::new(key)),
+            Work::Run { .. } => Err(invalid()),
             Work::Job {
                 sequence,
                 peer,
@@ -314,67 +329,16 @@ impl<'pool> Child<'pool> {
                 })
             }
             Operation::Next { watch, after } => {
-                if self
-                    .parked
-                    .values()
-                    .any(|entry| entry.peer == peer && entry.watch == watch)
-                {
-                    return self.queue(error(sequence, Failure::Busy)?);
-                }
-                match job::next(
-                    database,
-                    &mut self.registry,
-                    Peer::new(peer),
-                    &actor,
-                    sequence,
-                    (watch, after),
-                )? {
-                    Next::Current(_) => {
-                        self.parked.insert(
-                            sequence,
-                            Waiter {
-                                peer,
-                                actor,
-                                watch,
-                                after,
-                                cutoff: super::super::until(WAIT_TIME)?,
-                            },
-                        );
-                        let output = Output::record(&Reply::Parked { sequence })?;
-                        self.count(&output);
-                        self.post(FromStorage::Parked(sequence, output))
-                    }
-                    Next::Ready(output) => self.queue(output),
-                    Next::Error(kind) => self.queue(error(sequence, kind)?),
-                }
+                self.next_watch(database, (sequence, peer), actor, (watch, after))
+            }
+            Operation::Watch { statement } => {
+                self.open_watch(database, (sequence, peer), actor, statement)
             }
             op => {
-                let output = job::execute(
-                    database,
-                    &mut self.registry,
-                    sequence,
-                    Peer::new(peer),
-                    &actor,
-                    op,
-                    cancel,
-                )?;
+                let output = job::execute(database, &mut self.registry, sequence, &actor, op)?;
                 self.queue(output)
             }
         }
-    }
-
-    fn cancel_waiters(&mut self, peer: NonZeroU64, watch: Option<Watch>) -> io::Result<()> {
-        let gone: Vec<_> = self
-            .parked
-            .extract_if(.., |_, entry| {
-                entry.peer == peer && watch.is_none_or(|watch| entry.watch == watch)
-            })
-            .map(|(sequence, _)| sequence)
-            .collect();
-        for sequence in gone {
-            self.answer(sequence, error(sequence, Failure::Cancelled))?;
-        }
-        Ok(())
     }
 
     fn transaction(
@@ -424,66 +388,19 @@ impl<'pool> Child<'pool> {
         }
     }
 
-    fn needs_refresh(&self, waiter: &Waiter) -> bool {
-        self.registry
-            .needs_refresh(Peer::new(waiter.peer), waiter.watch, waiter.after)
-            .unwrap_or(true)
-    }
-
-    fn has_room(&self) -> bool {
+    pub(super) fn has_room(&self) -> bool {
         self.unsent.load(Ordering::SeqCst) <= UNSENT
     }
 
-    /// Looks at one parked `Next` that can have a result, in turn.
-    fn refresh_one(&mut self, database: &mut Database) -> io::Result<bool> {
-        if !self.has_room() {
-            return Ok(false);
-        }
-        let now = Instant::now();
-        let ready =
-            |(_, entry): &(&NonZeroU64, &Waiter)| entry.cutoff <= now || self.needs_refresh(entry);
-        let after = self.refreshed;
-        let Some(sequence) = self
-            .parked
-            .iter()
-            .filter(|(sequence, _)| Some(**sequence) > after)
-            .find(ready)
-            .or_else(|| self.parked.iter().find(ready))
-            .map(|(sequence, _)| *sequence)
-        else {
-            return Ok(false);
-        };
-        self.refreshed = Some(sequence);
-        let entry = self.parked.get(&sequence).ok_or_else(invalid)?;
-        let output = match job::next(
-            database,
-            &mut self.registry,
-            Peer::new(entry.peer),
-            &entry.actor,
-            sequence,
-            (entry.watch, entry.after),
-        )? {
-            Next::Current(version) if entry.cutoff <= now => Output::record(&Reply::Result {
-                sequence,
-                outcome: Outcome::Idle {
-                    watch: entry.watch,
-                    version,
-                },
-            })?,
-            Next::Current(_) => return Ok(true),
-            Next::Ready(output) => output,
-            Next::Error(kind) => error(sequence, kind)?,
-        };
-        self.parked.remove(&sequence);
-        self.answer(sequence, Ok(output))?;
-        Ok(true)
-    }
-
-    fn count(&self, output: &Output) {
+    pub(super) fn count(&self, output: &Output) {
         self.unsent.fetch_add(output.len(), Ordering::SeqCst);
     }
 
-    fn answer(&self, sequence: NonZeroU64, output: io::Result<Output>) -> io::Result<()> {
+    pub(super) fn answer(
+        &self,
+        sequence: NonZeroU64,
+        output: io::Result<Output>,
+    ) -> io::Result<()> {
         let output = output?;
         self.count(&output);
         self.post(FromStorage::Answered(sequence, output))
@@ -493,12 +410,12 @@ impl<'pool> Child<'pool> {
         self.queue(Output::record(reply)?)
     }
 
-    fn queue(&self, output: Output) -> io::Result<()> {
+    pub(super) fn queue(&self, output: Output) -> io::Result<()> {
         self.count(&output);
         self.post(FromStorage::Data(output))
     }
 
-    fn post(&self, message: FromStorage) -> io::Result<()> {
+    pub(super) fn post(&self, message: FromStorage) -> io::Result<()> {
         // A link thread that ended closes the inbox: `serve` then returns.
         if self.link.send(message).is_ok() {
             self.wake.wake();
@@ -557,8 +474,10 @@ mod tests {
 
     use std::sync::mpsc;
 
+    use ko_wire::protocol::tools::{Message, data::Watch};
+
     use super::*;
-    use crate::storage::{tests::Project, transactions::Pool};
+    use crate::storage::{sql::QueryResult, tests::Project, transactions::Pool};
 
     fn database(project: &Project) -> (Database, Service) {
         let mut database = project.open();
@@ -579,120 +498,473 @@ mod tests {
         ko_wire::protocol::decode(json.as_bytes()).unwrap()
     }
 
-    #[test]
-    fn a_cancelled_watch_is_removed_and_leaves_other_watches_alone() {
-        let project = Project::new();
-        let (mut db, actor) = database(&project);
-        let mut registry = Registry::new(db.id());
-        let peer = |n: u64| Peer::new(NonZeroU64::new(n).unwrap());
-        let mut run = |registry: &mut Registry, n: u64, op, cancel: &Cancel| {
-            job::execute(
-                &mut db,
-                registry,
-                NonZeroU64::MIN,
-                peer(n),
-                &actor,
-                op,
-                cancel,
-            )
-            .unwrap()
-        };
-        let live = Cancel::new();
-        let define = operation(
-            r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}}"#,
-        );
-        run(&mut registry, 1, define, &live);
-        let watch =
-            r#"{"type":"watch","statement":{"sql":"SELECT id FROM \"sales.item\"","params":[]}}"#;
-        let mut output = run(&mut registry, 1, operation(watch), &live);
+    fn decoded(mut output: Output) -> Reply {
         let (sender, receiver) = std::os::unix::net::UnixStream::pair().unwrap();
         assert!(output.write(&sender).unwrap());
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(receiver), &mut line).unwrap();
-        let Ok(Reply::Result {
-            outcome:
-                Outcome::Reset {
-                    watch: token,
-                    version,
-                    ..
-                },
-            ..
-        }) = ko_wire::protocol::decode(line.as_bytes())
-        else {
-            panic!("expected a watch")
+        ko_wire::protocol::decode(line.as_bytes()).unwrap()
+    }
+
+    /// A storage thread without readers, on which a test reports the end of each run.
+    fn with_child(
+        test: impl FnOnce(&mut Child<'_>, &mut Database, &Service, &Receiver<FromStorage>),
+    ) {
+        let project = Project::new();
+        let (mut database, actor) = database(&project);
+        let mut pool = Pool::open(&mut database).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let mut child = Child::new(
+            database.id(),
+            pool.slots(),
+            sender,
+            (Arc::new(Wake::new().unwrap()), Arc::default()),
+            Cancel::new(),
+            Arc::default(),
+            Limits::default(),
+        );
+        test(&mut child, &mut database, &actor, &receiver);
+        child.close().unwrap();
+        pool.close().unwrap();
+        database.close().unwrap();
+    }
+
+    fn job(actor: &Service, sequence: u64, peer: u64, op: Operation) -> ToStorage {
+        let work = Work::Job {
+            sequence: NonZeroU64::new(sequence).unwrap(),
+            peer: NonZeroU64::new(peer).unwrap(),
+            actor: actor.clone(),
+            op,
         };
-        let before = registry.stats();
-        let cancelled = Cancel::new();
-        cancelled.cancel();
-        let output = run(&mut registry, 2, operation(watch), &cancelled);
-        let expected = error(NonZeroU64::MIN, Failure::Cancelled).unwrap();
-        assert_eq!(output.len(), expected.len());
-        let after = registry.stats();
-        // One reset is the first result of the watch that is then removed.
-        assert_eq!(
-            (after.resets, after.reseeds, after.retained_bytes),
-            (before.resets + 1, before.reseeds, before.retained_bytes)
-        );
-        assert!(
-            !registry
-                .needs_refresh(peer(1), token, Some(version))
-                .unwrap()
-        );
-        db.close().unwrap();
+        ToStorage::Queued(work, Cancel::new())
+    }
+
+    /// The replies, and the run that the storage thread started.
+    fn said(receiver: &Receiver<FromStorage>) -> (Vec<Reply>, Option<Run>) {
+        let mut run = None;
+        let replies = receiver
+            .try_iter()
+            .filter_map(|message| match message {
+                FromStorage::Data(output) | FromStorage::Answered(_, output) => {
+                    Some(decoded(output))
+                }
+                FromStorage::Run(work) => {
+                    if let Work::Run { read, .. } = *work {
+                        run = Some(read.run);
+                    }
+                    None
+                }
+                _ => None,
+            })
+            .collect();
+        (replies, run)
+    }
+
+    fn answered() -> Report {
+        Report::Answered(QueryResult {
+            columns: vec!["1".to_owned()],
+            rows: Vec::new(),
+            row_count: 0,
+            sources: Default::default(),
+        })
+    }
+
+    fn opened(reply: &Reply) -> Watch {
+        match reply {
+            Reply::Result {
+                outcome: Outcome::Reset { watch, .. },
+                ..
+            } => *watch,
+            other => panic!("expected a watch: {other:?}"),
+        }
+    }
+
+    fn watch(sql: &str) -> Operation {
+        operation(&format!(
+            r#"{{"type":"watch","statement":{{"sql":"{sql}","params":[]}}}}"#
+        ))
+    }
+
+    #[test]
+    fn a_cancelled_watch_is_removed_and_leaves_other_watches_alone() {
+        with_child(|child, database, actor, receiver| {
+            child
+                .handle(database, job(actor, 1, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            let first = opened(&said(receiver).0[0]);
+            child
+                .handle(database, job(actor, 2, 2, watch("SELECT 2")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child
+                .handle(database, ToStorage::Cancel(NonZeroU64::new(2).unwrap()))
+                .unwrap();
+            assert!(matches!(
+                said(receiver).0[..],
+                [Reply::Error {
+                    kind: Failure::Cancelled,
+                    ..
+                }]
+            ));
+            assert_eq!(child.registry.take_ended(), [run]);
+            let peer = Peer::new(NonZeroU64::MIN);
+            assert!(child.registry.unwatch(peer, first));
+        });
+    }
+
+    #[test]
+    fn a_cancel_of_one_waiter_leaves_the_run_to_the_other() {
+        with_child(|child, database, actor, receiver| {
+            for (sequence, peer) in [(1, 1), (2, 2)] {
+                child
+                    .handle(database, job(actor, sequence, peer, watch("SELECT 1")))
+                    .unwrap();
+            }
+            let run = said(receiver).1.unwrap();
+            child
+                .handle(database, ToStorage::Cancel(NonZeroU64::MIN))
+                .unwrap();
+            child.ended(database).unwrap();
+            said(receiver);
+            child.registry.acknowledged(run);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            opened(&said(receiver).0[0]);
+        });
+    }
+
+    #[test]
+    fn a_statement_error_reaches_each_waiter_of_its_run() {
+        with_child(|child, database, actor, receiver| {
+            for (sequence, peer) in [(1, 1), (2, 2)] {
+                child
+                    .handle(database, job(actor, sequence, peer, watch("SELECT 1")))
+                    .unwrap();
+            }
+            let run = said(receiver).1.unwrap();
+            let text = Message::try_from("no such thing".to_owned()).unwrap();
+            let failed = Report::Failed(Failure::Invalid, Some(text.clone()));
+            child
+                .handle(database, ToStorage::Report(run, failed))
+                .unwrap();
+            let replies = said(receiver).0;
+            assert_eq!(replies.len(), 2);
+            for reply in replies {
+                assert!(matches!(
+                    reply,
+                    Reply::Error {
+                        kind: Failure::Invalid,
+                        message: Some(said),
+                        ..
+                    } if said == text
+                ));
+            }
+        });
+    }
+
+    #[test]
+    fn an_error_after_the_answer_of_a_run_reaches_no_waiter() {
+        with_child(|child, database, actor, receiver| {
+            let define = operation(
+                r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}}"#,
+            );
+            child.handle(database, job(actor, 1, 1, define)).unwrap();
+            said(receiver);
+            let scanned = watch(r#"SELECT id FROM \"sales.item\""#);
+            child.handle(database, job(actor, 2, 1, scanned)).unwrap();
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            let answer = Report::Answered(QueryResult {
+                columns: vec!["id".to_owned()],
+                rows: Vec::new(),
+                row_count: 0,
+                sources: ["sales.item".into()].into(),
+            });
+            child
+                .handle(database, ToStorage::Report(run, answer))
+                .unwrap();
+            let first = opened(&said(receiver).0[0]);
+            let next = Operation::Next {
+                watch: first,
+                after: Some(NonZeroU64::MIN.into()),
+            };
+            child.handle(database, job(actor, 3, 1, next)).unwrap();
+            said(receiver);
+            assert!(child.watches.holds(run), "the seed goes on");
+            // The registry gives no such waiter today.
+            child.watches.join(NonZeroU64::new(3).unwrap(), run, false);
+            let failed = Report::Failed(Failure::Invalid, None);
+            child
+                .handle(database, ToStorage::Report(run, failed))
+                .unwrap();
+            let replies = said(receiver).0;
+            assert!(replies.is_empty(), "{replies:?}");
+        });
+    }
+
+    #[test]
+    fn a_run_without_a_reader_gives_each_waiter_busy_and_a_later_watch_works() {
+        with_child(|child, database, actor, receiver| {
+            for sequence in [1, 2] {
+                child
+                    .handle(database, job(actor, sequence, sequence, watch("SELECT 1")))
+                    .unwrap();
+            }
+            let run = said(receiver).1.unwrap();
+            // What the link reports for `NoThread`, or for an open error it can try again.
+            let busy = Report::Failed(Failure::Busy, None);
+            child
+                .handle(database, ToStorage::Report(run, busy))
+                .unwrap();
+            let replies = said(receiver).0;
+            assert!(
+                matches!(
+                    replies[..],
+                    [
+                        Reply::Error {
+                            kind: Failure::Busy,
+                            ..
+                        },
+                        Reply::Error {
+                            kind: Failure::Busy,
+                            ..
+                        }
+                    ]
+                ),
+                "{replies:?}"
+            );
+            child
+                .handle(database, job(actor, 3, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            opened(&said(receiver).0[0]);
+        });
+    }
+
+    #[test]
+    fn a_next_whose_time_ended_during_a_run_is_idle_when_it_is_current() {
+        with_child(|child, database, actor, receiver| {
+            child
+                .handle(database, job(actor, 1, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            let next = Operation::Next {
+                watch: opened(&said(receiver).0[0]),
+                after: Some(NonZeroU64::MIN.into()),
+            };
+            child.handle(database, job(actor, 2, 1, next)).unwrap();
+            said(receiver);
+            let sequence = NonZeroU64::new(2).unwrap();
+            child.watches.expire(sequence);
+            child.deliver(sequence, false).unwrap();
+            let replies = said(receiver).0;
+            assert!(
+                matches!(
+                    replies[..],
+                    [Reply::Result {
+                        outcome: Outcome::Idle { .. },
+                        ..
+                    }]
+                ),
+                "{replies:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn the_answer_of_a_run_which_ended_is_dropped() {
+        with_child(|child, database, actor, receiver| {
+            child
+                .handle(database, job(actor, 1, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            // The reader has its answer ready, and the run ends before it arrives.
+            child
+                .handle(database, ToStorage::Cancel(NonZeroU64::MIN))
+                .unwrap();
+            child.ended(database).unwrap();
+            said(receiver);
+            let before = child.registry.stats().sqlite_queries;
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            assert!(said(receiver).0.is_empty());
+            assert_eq!(child.registry.stats().sqlite_queries, before);
+        });
+    }
+
+    #[test]
+    fn a_storage_fault_of_a_run_which_ended_stays_fatal() {
+        with_child(|child, database, actor, receiver| {
+            child
+                .handle(database, job(actor, 1, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child
+                .handle(database, ToStorage::Cancel(NonZeroU64::MIN))
+                .unwrap();
+            child.ended(database).unwrap();
+            let fault = Report::Fatal(io::ErrorKind::InvalidData.into());
+            let result = child.handle(database, ToStorage::Report(run, fault));
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        });
+    }
+
+    #[test]
+    fn a_reader_of_a_run_which_ended_gets_no_go() {
+        with_child(|child, database, actor, receiver| {
+            child
+                .handle(database, job(actor, 1, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child
+                .handle(database, ToStorage::Cancel(NonZeroU64::MIN))
+                .unwrap();
+            child.ended(database).unwrap();
+            let (go, started) = mpsc::sync_channel(1);
+            let (_acknowledge, acknowledged) = mpsc::sync_channel(0);
+            let snapshot = ToStorage::Snapshot {
+                run,
+                go,
+                acknowledged,
+                credit: mpsc::channel().0,
+            };
+            child.handle(database, snapshot).unwrap();
+            assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        });
+    }
+
+    #[test]
+    fn answers_wait_while_the_link_has_no_room() {
+        with_child(|child, database, actor, receiver| {
+            for (sequence, peer) in [(1, 1), (2, 2)] {
+                child
+                    .handle(database, job(actor, sequence, peer, watch("SELECT 1")))
+                    .unwrap();
+            }
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            // Room for one answer.
+            child.unsent.store(UNSENT, Ordering::SeqCst);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            assert_eq!(said(receiver).0.len(), 1);
+            assert!(!child.refresh_one(database).unwrap());
+            child.unsent.store(0, Ordering::SeqCst);
+            assert!(child.refresh_one(database).unwrap());
+            opened(&said(receiver).0[0]);
+        });
+    }
+
+    #[test]
+    fn a_result_which_does_not_fit_takes_the_watch_of_each_waiter() {
+        with_child(|child, database, actor, receiver| {
+            child.registry =
+                Registry::with_allowance(database.id(), sql::Allowance::with_reserve(1_000_000, 0));
+            child
+                .handle(database, job(actor, 1, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            let first = opened(&said(receiver).0[0]);
+            child.registry.invalidate();
+            let next = Operation::Next {
+                watch: first,
+                after: None,
+            };
+            child.handle(database, job(actor, 2, 1, next)).unwrap();
+            let run = said(receiver).1.unwrap();
+            let large = Report::Answered(QueryResult {
+                columns: vec!["x".repeat(2_000_000)],
+                rows: Vec::new(),
+                row_count: 0,
+                sources: Default::default(),
+            });
+            child
+                .handle(database, ToStorage::Report(run, large))
+                .unwrap();
+            assert!(matches!(
+                said(receiver).0[..],
+                [Reply::Error {
+                    kind: Failure::Busy,
+                    ..
+                }]
+            ));
+            let peer = Peer::new(NonZeroU64::MIN);
+            assert!(!child.registry.unwatch(peer, first));
+            let close = Operation::Unwatch { watch: first };
+            child.handle(database, job(actor, 3, 1, close)).unwrap();
+            assert!(matches!(
+                said(receiver).0[..],
+                [Reply::Result {
+                    outcome: Outcome::Unwatched { .. },
+                    ..
+                }]
+            ));
+        });
     }
 
     #[test]
     fn a_connection_at_the_watch_guard_gets_its_text_until_it_closes_a_watch() {
-        let project = Project::new();
-        let (mut db, actor) = database(&project);
-        let mut registry = Registry::new(db.id());
-        registry.watch_guard(2);
-        let mut run = |registry: &mut Registry, n: u64, op| {
-            let mut output = job::execute(
-                &mut db,
-                registry,
-                NonZeroU64::MIN,
-                Peer::new(NonZeroU64::new(n).unwrap()),
-                &actor,
-                op,
-                &Cancel::new(),
-            )
-            .unwrap();
-            let (sender, receiver) = std::os::unix::net::UnixStream::pair().unwrap();
-            assert!(output.write(&sender).unwrap());
-            let mut line = String::new();
-            std::io::BufRead::read_line(&mut std::io::BufReader::new(receiver), &mut line).unwrap();
-            ko_wire::protocol::decode::<Reply>(line.as_bytes()).unwrap()
-        };
-        let watch = || operation(r#"{"type":"watch","statement":{"sql":"SELECT 1","params":[]}}"#);
-        let opened = |reply| match reply {
-            Reply::Result {
-                outcome: Outcome::Reset { watch, .. },
-                ..
-            } => watch,
-            other => panic!("expected a watch: {other:?}"),
-        };
-        let first = opened(run(&mut registry, 1, watch()));
-        opened(run(&mut registry, 1, watch()));
-        let Reply::Error { kind, message, .. } = run(&mut registry, 1, watch()) else {
-            panic!("expected a refusal")
-        };
-        assert_eq!(
-            (
-                kind,
-                message
-                    .as_ref()
-                    .map(|text| AsRef::<String>::as_ref(text).as_str())
-            ),
-            (
-                Failure::Busy,
-                Some("this connection has 2 open watches, which is the limit; close some")
-            )
-        );
-        opened(run(&mut registry, 2, watch()));
-        registry.unwatch(Peer::new(NonZeroU64::MIN), first);
-        opened(run(&mut registry, 1, watch()));
-        db.close().unwrap();
+        with_child(|child, database, actor, receiver| {
+            child.registry.watch_guard(2);
+            for sequence in [1, 2] {
+                child
+                    .handle(database, job(actor, sequence, 1, watch("SELECT 1")))
+                    .unwrap();
+            }
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            let first = opened(&said(receiver).0[0]);
+            child
+                .handle(database, job(actor, 3, 1, watch("SELECT 1")))
+                .unwrap();
+            let (replies, _) = said(receiver);
+            let [Reply::Error { kind, message, .. }] = &replies[..] else {
+                panic!("expected a refusal: {replies:?}")
+            };
+            let text = message
+                .as_ref()
+                .map(|text| AsRef::<String>::as_ref(text).as_str());
+            assert_eq!(
+                (*kind, text),
+                (
+                    Failure::Busy,
+                    Some("this connection has 2 open watches, which is the limit; close some")
+                )
+            );
+            child
+                .handle(database, job(actor, 4, 2, watch("SELECT 1")))
+                .unwrap();
+            opened(&said(receiver).0[0]);
+            let close = Operation::Unwatch { watch: first };
+            child.handle(database, job(actor, 5, 1, close)).unwrap();
+            said(receiver);
+            child
+                .handle(database, job(actor, 6, 1, watch("SELECT 1")))
+                .unwrap();
+            opened(&said(receiver).0[0]);
+        });
     }
 
     #[test]
@@ -707,15 +979,7 @@ mod tests {
         db.store.cancel = cancel.clone();
         let mut registry = Registry::new(db.id());
         let op = operation(r#"{"type":"execute","statement":{"sql":"SELECT 1","params":[]}}"#);
-        let result = job::execute(
-            &mut db,
-            &mut registry,
-            NonZeroU64::MIN,
-            Peer::new(NonZeroU64::MIN),
-            &actor,
-            op,
-            &cancel,
-        );
+        let result = job::execute(&mut db, &mut registry, NonZeroU64::MIN, &actor, op);
         assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
     }
 

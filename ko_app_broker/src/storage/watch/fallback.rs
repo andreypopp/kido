@@ -17,14 +17,19 @@ pub(super) enum Why {
     Time,
 }
 
-impl From<Failure> for Why {
-    fn from(failure: Failure) -> Self {
-        match failure {
+impl Why {
+    /// A failure of the storage is an error, not a reason to use SQLite.
+    pub(super) fn of(failure: Failure) -> rusqlite::Result<Self> {
+        Ok(match failure {
             Failure::Memory => Self::Memory,
             Failure::Work => Self::Work,
             Failure::Time => Self::Time,
             Failure::Value(_) => Self::Value,
-        }
+            Failure::Storage(error) => {
+                let error = std::io::Error::other(error);
+                return Err(rusqlite::Error::UserFunctionError(Box::new(error)));
+            }
+        })
     }
 }
 
@@ -51,6 +56,27 @@ impl Fallback {
             wait: twice.saturating_mul(1_u32.checked_shl(failures).unwrap_or(u32::MAX)),
             waited: Duration::ZERO,
             failures: failures.saturating_add(1),
+        }
+    }
+
+    /// No plan failed yet.
+    pub(super) const fn fresh() -> Self {
+        Self {
+            why: Why::Value,
+            room: 0,
+            wait: Duration::ZERO,
+            waited: Duration::ZERO,
+            failures: 0,
+        }
+    }
+
+    /// The history of a plan that was dropped, which can be seeded at once.
+    pub(super) const fn of_plan(failures: u32, after_work: bool) -> Self {
+        let why = if after_work { Why::Work } else { Why::Value };
+        Self {
+            why,
+            failures,
+            ..Self::fresh()
         }
     }
 

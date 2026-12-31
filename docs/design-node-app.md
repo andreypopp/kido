@@ -112,12 +112,31 @@ an `<img>`. Without a budget, a page with 6 open streams makes every
 call wait with no error. So the client runtime holds:
 
 - at most 4 open streams for each document (`MAX_STREAMS` in
-  `client.ts`); the fifth open fails at once, and 2 slots stay for
-  calls;
+  `client.ts`); the fifth open fails at once;
 - one active upload call for each document (`MAX_UPLOADS`); a
   further upload call waits in the page, with no request, until the
   active one ends. Two upload calls whose functions wait on each
   other could otherwise hold every free slot.
+
+The full count of the 6 slots:
+
+| Use | Slots |
+| --- | --- |
+| App streams | at most 4 |
+| The data stream of `ko:app/data` ("Page tools") | 1, from the first operation |
+| The dev stream of `--ko-watch` | 1 |
+| One active upload call | 1 |
+| Short data POSTs | at most 2, one for each lane |
+| Ordinary `/@rpc/` calls, byte calls and images | the rest |
+
+Four app streams and the data stream leave one free slot, which is
+sufficient for all data operations, because each POST ends as soon as
+the server admits it. With `--ko-watch`, the dev stream takes that slot,
+so a page that uses `ko:app/data` can have only 3 app streams there.
+The overlay and the data module each set a flag on `globalThis` for
+this. Long `/@rpc/` calls or an upload can still take the last slot and
+thus delay a transaction. This is not solved: a call that takes long
+does not fail, but it holds its fetch.
 
 The server's cap, `MAX_IN_FLIGHT` for each pane
 (`ko_wire/src/protocol/webview.rs`), does not change. It counts all
@@ -619,6 +638,8 @@ wait for different things:
   because the broker refuses a second one. A tool that the transaction
   calls gets a handle of its own. A rollback does not wait: the client
   rejects the requests of the handle that it did not send.
+- **Opening watches** have a window of their own with the same size as the common
+  one, so slow first queries do not hold back the writes.
 - **Everything else** goes at once: `next` of each watch, a cancel, a tool
   return and a tool call outside a transaction. Such a call does not wait
   in a queue, because its own caller can hold the place that it needs.
@@ -626,7 +647,7 @@ wait for different things:
 The broker accepts far more open requests than the client sends. Its
 limit stops only a faulty client.
 
-A connection has up to 16 watches and eight open tool calls; one more is
+A connection has up to eight open tool calls; one more is
 refused as busy and leaves the connection usable. Tool returns have eight
 separate slots. Each return has
 room for a 1 MiB JSON result, the extra escaping of that text inside
@@ -877,6 +898,25 @@ The lifetime signal or `close()` ends the scope, including a connection
 that is still opening. No new `get()` can succeed. Await `close()` to
 wait for the socket and any credential writes to finish.
 
+## Data commands
+
+`koapp query`, `watch`, `search`, `describe` and `call`
+(`webview/app/data-commands.ts`) use the running dashboard from a host
+pane. Each makes one `paneClient` with the environment of its pane, does
+one operation and ends the process. The guide describes their use.
+
+- All of them are the service `koapp:cli`, also in `ctx.caller`. The name
+  of a service belongs to a database, so many commands at once share one
+  credential, and each has its own connection.
+- A parameter is JSON. There is no guess of a type from bare text.
+- No command connects again or repeats an operation. After a signal, a
+  command that has sent a statement or a call says that it can have run.
+- `watch` compares each snapshot with the one before
+  (`webview/app/row-diff.ts`). It does not use the keys of the broker,
+  because they are positions when the query runs on SQLite.
+- `watching, N rows` appears on stderr only in a terminal, because a job of
+  koa has one log for stdout and stderr.
+
 ## Page tools
 
 A value import from `ko:app/data` in the browser graph selects the
@@ -904,33 +944,82 @@ even when another tree serves the same app. An attached tree uses its
 own attach facts, not the environment of the shared host. A browser
 target has no access to the client, even when its launcher is in a pane.
 
-The page sends `POST /@rpc/@tools` through the page proxy. The
-request must have the proxy's pane ID and local host, the current
-build ID, a document token and a request ID. The server refuses
-foreign origins. Only the native document gets a token. Each GET of
-the document gets a new one. A new build invalidates the tokens of the
-previous build. A watch or transaction of one document cannot be used
-from another one. Node keeps the pane token, service credentials and
-broker handles. It maps each page handle to the connection that opened
-it. A later connection cannot take over that handle.
+All requests go to `/@rpc/@tools` through the page proxy. Each one
+must have the proxy's pane ID and local host, the current build ID and
+a document token. The server refuses foreign origins. Only the native
+document gets a token. Each GET of the document gets a new one. A new
+build invalidates the tokens of the previous build. A watch or
+transaction of one document cannot be used from another one. Node keeps
+the pane token, service credentials and broker handles. It maps each
+page handle to the connection that opened it. A later connection cannot
+take over that handle. `webview/app/tools/page-wire.ts` defines the
+entries, the records and the limits.
 
-The body is JSON, at most 1 MiB. The server permits only data reads
-and writes, watch operations, transaction control, tool lookup and tool
-calls. A cancellation uses the same document and request IDs. For a
-write or a tool call, the page waits for the original result. It does
-not replay a failed request or reload the page into a different grant.
+**One stream.** All results of a document arrive on one `EventSource`,
+which the page opens at its first operation and keeps. A second stream
+of a document replaces the first one. The server sends the event `open`
+first, with the watches that it holds for the document. The builtin
+`open` event of `EventSource` has no data, so the page can tell them
+apart. It sends `retired` when the build is replaced, stale or stopped.
+The page then opens no new stream and does not reload.
+
+**Short requests.** A POST holds a list of operations and cancels. The
+server checks the whole list, starts the entries in order and answers
+at once. If the document has no stream, it answers 503 and starts
+nothing. The page then puts the entries back in their order, opens a
+new stream and sends them after `open`. So a write
+that waits for the lock holds no fetch. The page has two lanes, each
+with one POST in flight: ordinary operations, and control (statements
+and calls of a transaction, commit, rollback, unwatch and cancels).
+Ordinary ones never delay control ones. A cancel goes only after the
+POST of its target has its answer. An abort of an operation that the
+page did not send removes it. For a write or a tool call that was sent,
+the page waits for the original result. It does not replay a request.
 Loss of a reply is not proof of rollback.
 
-A document can have three watches and four ordinary requests in flight.
-A separate request can close a watch or finish a transaction. An
-operation has no time limit. The server sends the head of the response
-when it admits the request, because Kido.app waits at most 40 seconds for
-it. The body follows when the operation ends, and carries its error. This
-limit still applies to a server function that returns one value. If the page goes away, its
-open requests end, and the server cancels their operations. A watch or a
-transaction without an open request ends after 90 seconds. Build
-replacement ends the previous build's operations and releases its handles
-before the new build uses the connection.
+**Limits.** A document has no fixed count of watches, operations or
+transactions. These limits only protect memory: 64 MiB of ordinary
+request bodies without a result in the page, and 16,384 ordinary
+operations of a document which did not end in the server. Both give
+`busy`. Control operations are never refused as `busy`. A request body
+has at most 1 MiB.
+
+**Tool calls.** The pane's connection permits 8 calls at a time, so the
+server queues them for all documents, each class in arrival order: at
+most 4 ordinary calls, 3 calls of `readOnly` transactions and 1 call of
+a transaction that can write. Further calls wait and do not fail. Only
+one transaction that can write holds the lock, so a call that waits
+never blocks the call for which it waits. A tool that is busy for other
+callers can still answer `busy`.
+
+**Watches are pushed.** After the first rows, the server asks `next`
+for each watch, writes the result and waits until the stream accepted
+it before the next `next`. So a stream that does not drain holds at
+most one update for each watch, and the broker merges the later
+changes. Only one watch update is written between two drains, so
+results of operations do not wait behind them. The page applies each
+update on arrival and keeps only the newest rows. A watch that nobody
+reads costs one snapshot and stops no other watch.
+
+**A lost stream.** A POST that fails on the network is also a lost
+stream. The page opens a new one, at once and then after waits of up to
+5 s; the waits start again only after a stream lived 5 s. Operations
+that it sent and that have no result fail: decisive ones with
+`unknown_outcome`, the others with `unavailable`. It keeps the others,
+and sends them after `open`. If an attempt to connect fails, the
+ordinary ones that wait fail with `unavailable`. The server cancels the
+operations of the lost stream. It keeps the watches and transactions for
+90 seconds. This lease runs only while the document has no stream, and
+for a transaction not while one of its statements runs. On a new stream,
+each watch asks `next` without a version, so the broker sends the
+complete rows. After 90 seconds without a stream, all watches and the
+control operations that wait fail with `unavailable`. `open` names the
+watches and transactions that the server holds. A watch of the page that
+it does not name fails with `unavailable`. The page closes a watch that
+it does not know, and rolls back a transaction whose end it does not
+have in work. Build replacement ends the previous build's operations,
+sends their results, and releases its handles before the new build uses
+the connection.
 
 ## Dashboard service modules
 
@@ -1720,10 +1809,21 @@ The child has three kinds of threads. The link thread in
 `ko_app_broker/src/storage/worker/data/relay.rs` owns both sockets and
 the order of the jobs. It runs no SQL, so it answers a `ping` or a
 `cancel` while a statement runs. The storage thread owns the database,
-the transactions and the watches and runs one job at a time. It alone
+the transactions and the plans of the watches and runs one job at a time. It alone
 writes, commits and makes checkpoints. The read threads in
 `ko_app_broker/src/storage/worker/data/read.rs` run the statements that
 only read, each on its own `query_only` connection.
+
+The queries of the watches also run on the read threads
+(`ko_app_broker/src/storage/worker/data/watches.rs`). The storage thread
+keeps the waiting clients. For the start of a plan, the reader must have its
+snapshot between two commits. So the storage thread runs no job until the
+reader confirms it, for at most 100 ms. After that time the reader hands the
+work back and the run starts again. The reader then sends the rows in portions
+of at most 256 KiB, two at a time. The storage thread applies them in slices
+of about 2 ms between other jobs. If the WAL passes 4 GiB, the storage thread
+stops the readers that fill a plan. Their watches stay on SQLite for some
+time. See [Shared query watches](design-ivm-registry.md).
 
 The storage process must not start another process, and the supervisor
 must have one thread only. While a process starts, the kernel holds a copy
@@ -1756,8 +1856,8 @@ A `cancel` works in each state of a job. A job that has not started ends
 as cancelled. A running statement stops, and its write is rolled back.
 After the commit starts, the real result counts. A cancelled `begin` or
 statement of a transaction also ends the transaction.
-The first read and the refresh of a watch do not stop, because an
-interrupted refresh would rebuild the watches of all services. A storage
+The cancel of a watch request removes only that client from the waiting
+ones. The query stops when no client waits for it. A storage
 error stays fatal even if its job is cancelled. If the supervisor
 disconnects, the child stops the running statement of any job.
 
@@ -2365,8 +2465,8 @@ integer from -9007199254740991 to 9007199254740991, the exact range of
 a JavaScript number. This distinction keeps the SQLite row ID and
 numeric expressions such as a sum numeric, even when the result is zero
 or one. A `number` field declares a `REAL` column with finite values
-only. SQLite stores an integer such as 1 in this column as a real. The
-bundled SQLite returns a stored negative zero as zero.
+only. SQLite stores an integer such as 1 in this column as a real. It
+keeps the sign of a negative zero.
 
 `ko_app_broker/src/storage/sql/query.rs` keeps the SQLite authorizer
 in effect from preparation through execution. Service SQL can read and
@@ -3122,6 +3222,15 @@ must not follow a new grant. The reply to a successful call is the
 result as JSON, or 204 for none. The client refuses a body over ko's request
 limit (`MAX_BODY`) before it sends.
 
+Kido.app waits at most 40 seconds for the head of a response. So a
+function that did not end after 20 seconds (`lateMs` in `server.ts`)
+gets the head then, with status 200 and its own content type
+(`lateType` in `types.ts`), and the body holds the outcome: the value,
+or the error. The client gives the same value or error as for a fast
+call. A body that is cut off is a transport error. The requests of an
+upload call that wait for the function do the same. A call has no time
+limit, but it holds one of the 6 fetches until it ends.
+
 **The stop** for an ordinary app is `POST /@rpc/@stop` with the build identity and
 `Content-Type: application/json`, and no body ("Control-D"). It
 does not wait for the inits, because an app that starts must end too,
@@ -3198,7 +3307,8 @@ answered when the function reads again or ends.
 **A byte call** is the stream's URL form, but its refusals are
 statuses, because an element or `fetch` reads them: another build
 is 409 with `reload`, bad arguments are 400 and a target over the
-limit is 414. An `<img>` of a page from an older build stays broken
+limit is 414. Its head comes from the blob, so a function that needs
+more than 40 seconds for the blob fails in Kido.app. An `<img>` of a page from an older build stays broken
 until the page reloads. Its response has the
 blob's type and size, `Accept-Ranges`, `nosniff`, the sandbox CSP and
 `no-store`, and for a `File` its name as `Content-Disposition`, because

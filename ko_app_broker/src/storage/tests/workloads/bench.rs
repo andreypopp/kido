@@ -1,3 +1,4 @@
+use crate::storage::tests::js;
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
@@ -224,7 +225,8 @@ fn benchmark(
     if let Some(follower) = &mut follower {
         let ((rows, reprepares), first) = timed(|| follower.read(query));
         assert_eq!(
-            rows, expected.initial[index],
+            js::table(&rows),
+            js::table(&expected.initial[index]),
             "{workload_name} prepared first read"
         );
         writeln!(output, "first_read size={size} peers={peers} mode={mode:?} workload={workload_name} wall_ns={} cpu_ns={} reprepares={reprepares}", first.wall.as_nanos(), first.cpu.as_nanos()).unwrap();
@@ -247,7 +249,8 @@ fn benchmark(
                 let execution = if let Some(follower) = &mut follower {
                     let ((rows, reprepares), select) = timed(|| follower.read(query));
                     assert_eq!(
-                        &rows, expected,
+                        js::table(&rows),
+                        js::table(expected),
                         "{workload_name} {sample:?} reverse={reverse}"
                     );
                     phases.extend([

@@ -23,7 +23,7 @@ pub(super) enum Ty {
 }
 
 impl Ty {
-    fn kind(self) -> Ty {
+    pub(super) fn kind(self) -> Ty {
         if self == Ty::Ref { Ty::Text } else { self }
     }
 
@@ -130,6 +130,7 @@ pub(super) enum Predicate {
     Compare(Term, &'static str, Operand),
     Null(Term, bool),
     In(Term, Vec<Operand>),
+    NotIn(Term, Vec<Operand>),
     And(Vec<Predicate>),
     Or(Vec<Predicate>),
 }
@@ -183,6 +184,24 @@ pub(super) enum Reason {
     /// `DISTINCT` with a term of `ORDER BY` that is not selected.
     DistinctOrder,
     Form(Shape),
+    /// An expression, before the stage that runs them.
+    Expression,
+    /// A JSON subtype that an aggregate kept goes into a JSON function.
+    Subtype,
+    Parentheses,
+    DistinctAggregate,
+    CastKey,
+    /// A column of a source that no group key decides.
+    Undecided,
+    /// An `ON` that is more than one equality of columns, or a second `LEFT JOIN`.
+    On,
+    SameKey,
+    /// `SUM`, `AVG` or `TOTAL` of a column that is no number.
+    SumKind,
+    /// A term of `GROUP BY` or `ORDER BY` that SQLite can read as the number
+    /// of a column.
+    ConstantTerm,
+    Never(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,7 +275,9 @@ impl Query {
     }
 
     pub(super) fn expected(&self) -> Expected {
-        if let Some(form) = &self.form {
+        if let Some(form) = &self.form
+            && !form.planned()
+        {
             Expected::Sqlite(Reason::Form(form.shape))
         } else if self.distinct && {
             let outputs = self.outputs();
@@ -277,6 +298,17 @@ impl Query {
         let mut tables = self.tables();
         tables.extend(self.form.as_ref().and_then(Form::reads));
         tables
+    }
+
+    /// For a compound query, whether it is a `UNION ALL`.
+    pub(super) fn compound_all(&self) -> Option<bool> {
+        let form = self.form.as_ref()?;
+        (form.shape == Shape::Compound).then_some(form.variant % 4 == 1)
+    }
+
+    /// The number of the columns that `identity` adds to `full`.
+    pub(super) fn hidden_count(&self) -> usize {
+        self.hidden().len() + usize::from(self.compound_all() == Some(true))
     }
 
     /// The statement of the watch.
@@ -306,13 +338,21 @@ impl Query {
 
     /// The columns that tell tied rows of a plan apart, as the registry design
     /// says under "Tied rows". The outputs of `DISTINCT` are its cells.
-    fn hidden(&self) -> Vec<Column> {
-        if self.grouped() {
+    pub(super) fn hidden(&self) -> Vec<Column> {
+        // A total order has no hidden term: its values and the cells are the row.
+        // Equal rows of a compound are one, but for `UNION ALL`.
+        if self.total() || self.compound_all() == Some(false) {
+            Vec::new()
+        } else if self.grouped() {
             self.group.clone()
         } else if self.distinct {
             Vec::new()
         } else {
-            (0..=self.joins.len())
+            let outer = self
+                .form
+                .as_ref()
+                .is_some_and(|f| f.shape == Shape::OuterJoin);
+            (0..=self.joins.len() + usize::from(outer))
                 .map(|input| Column { input, field: ID })
                 .collect()
         }
@@ -341,6 +381,8 @@ struct Text<'a> {
     sql: String,
     params: Vec<Scalar>,
     hidden: bool,
+    /// The number of the arm of a `UNION ALL` that is written, as a hidden term.
+    arm: Option<usize>,
 }
 
 impl<'a> Text<'a> {
@@ -350,6 +392,7 @@ impl<'a> Text<'a> {
             sql: String::new(),
             params: Vec::new(),
             hidden: false,
+            arm: None,
         }
     }
 
@@ -421,9 +464,10 @@ impl<'a> Text<'a> {
                 self.sql
                     .push_str(if *negated { " IS NOT NULL" } else { " IS NULL" });
             }
-            Predicate::In(term, operands) => {
+            Predicate::In(term, operands) | Predicate::NotIn(term, operands) => {
                 self.term(*term);
-                self.sql.push_str(" IN (");
+                let not = matches!(predicate, Predicate::NotIn(..));
+                self.sql.push_str(if not { " NOT IN (" } else { " IN (" });
                 for (at, operand) in operands.iter().enumerate() {
                     if at > 0 {
                         self.sql.push_str(", ");
@@ -485,6 +529,9 @@ impl<'a> Text<'a> {
                 self.column(column);
                 write!(self.sql, " AS h{at}").unwrap();
             }
+            if let Some(arm) = self.arm {
+                write!(self.sql, ", {arm} AS h{}", query.hidden().len()).unwrap();
+            }
         }
         self.sql.push_str(" FROM ");
         self.source();
@@ -532,6 +579,24 @@ impl<'a> Text<'a> {
             if let Some(first) = order.nulls_first {
                 self.sql
                     .push_str(if first { " NULLS FIRST" } else { " NULLS LAST" });
+            }
+        }
+        // The one place of a tied row: the hidden terms, ascending.
+        // A compound has one ORDER BY, after its last arm.
+        if self.hidden && !query.total() && query.compound_all().is_none() {
+            let names = if query.distinct {
+                (1..=query.outputs().len())
+                    .map(|at| at.to_string())
+                    .collect()
+            } else {
+                (0..query.hidden().len())
+                    .map(|at| format!("h{at}"))
+                    .collect::<Vec<_>>()
+            };
+            for (at, name) in names.iter().enumerate() {
+                let first = at == 0 && query.order.is_empty();
+                self.sql.push_str(if first { " ORDER BY " } else { ", " });
+                self.sql.push_str(name);
             }
         }
     }

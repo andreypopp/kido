@@ -1,5 +1,6 @@
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use crate::storage::hooks::Connection;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::num::NonZeroU64;
@@ -9,7 +10,6 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ko_sys::event::Wake;
-use rusqlite::Connection;
 use rusqlite::config::DbConfig;
 
 use super::super::cancel::Cancel;
@@ -494,12 +494,11 @@ mod tests {
                     .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
                     .unwrap();
                 started.wait();
-                cancel::run(db, flag, || {
+                cancel::run(db.hooks(), flag, || {
                     let endless = "WITH RECURSIVE c(x) AS
                         (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
                     db.query_row(endless, [], |row| row.get::<_, i64>(0))
                 })
-                .unwrap()
                 .map_or(count, |_| -1)
             }),
         );

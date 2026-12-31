@@ -167,6 +167,22 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
   await stalled.promise;
 });
 
+test("with --ko-watch a page which uses ko:app/data has 3 app streams", async (t) => {
+  class Source extends EventTarget { close() {} }
+  const flags = globalThis as { __koDevStream?: true; __koDataStream?: true };
+  Object.defineProperty(globalThis, "EventSource", { configurable: true, value: Source });
+  t.after(() => {
+    delete flags.__koDevStream;
+    delete flags.__koDataStream;
+    Reflect.deleteProperty(globalThis, "EventSource");
+  });
+  flags.__koDevStream = flags.__koDataStream = true;
+  const open = Array.from({ length: 3 }, () => stream("fixture", "values")()[Symbol.asyncIterator]());
+  for (const iterator of open) void iterator.next();
+  await assert.rejects(stream("fixture", "values")()[Symbol.asyncIterator]().next(), { message: /with --ko-watch.*has 3/ });
+  for (const iterator of open) await iterator.return!();
+});
+
 test("client stream slots return on end, break, native error and abort", async (t) => {
   const opened: Source[] = [];
   class Source extends EventTarget {
@@ -822,6 +838,124 @@ test('byte calls serve a file and ranges, and cancel a closed reader', { timeout
   await once(res, 'readable');
   req.destroy();
   await cancelled.promise;
+});
+
+test('a call which takes long gets its head after 20 s and the same outcome as a fast one', { timeout: 5000 }, async t => {
+  let gate = Promise.withResolvers<void>(), entered = Promise.withResolvers<AbortSignal>();
+  const work = (end: () => unknown) => ({ values: 0, async run(signal: AbortSignal) {
+    entered.resolve(signal);
+    await gate.promise;
+    return end();
+  } });
+  const loop: { self?: unknown } = {};
+  loop.self = loop;
+  const { send, socketPath } = await rpcFixture(t, { fixture: { calls: {
+    value: work(() => [1, null]),
+    nothing: work(() => undefined),
+    refused: work(() => { throw new RpcError('no', { row: 3 }); }),
+    broken: work(() => { throw new Error('broke'); }),
+    loop: work(() => loop),
+  }, streams: {}, bytes: {} } }, await mkdtemp('/tmp/app-late-'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const headers = { 'Content-Type': 'application/json', 'X-App-Build': build };
+  async function run(name: string, late: boolean) {
+    gate = Promise.withResolvers<void>();
+    entered = Promise.withResolvers<AbortSignal>();
+    const result = call('fixture', name)();
+    await entered.promise;
+    t.mock.timers.tick(late ? 20_000 : 19_999);
+    gate.resolve();
+    return result;
+  }
+  for (const late of [false, true]) {
+    assert.deepEqual(await run('value', late), [1, null]);
+    assert.equal(await run('nothing', late), undefined);
+    await assert.rejects(run('refused', late), (error: unknown) => {
+      assert(error instanceof ClientError);
+      assert.deepEqual([error.message, error.data], ['no', { row: 3 }]);
+      return true;
+    });
+    await assert.rejects(run('broken', late), (error: unknown) => error instanceof ClientError && error.message === 'broke' && error.data === undefined);
+  }
+  await assert.rejects(run('loop', true), (error: unknown) => error instanceof ClientError && /circular/.test(error.message));
+
+  gate = Promise.withResolvers<void>();
+  entered = Promise.withResolvers<AbortSignal>();
+  const fast = send('/@rpc/fixture/value', { method: 'POST', headers, body: '[]' });
+  await entered.promise;
+  gate.resolve();
+  const reply = await fast;
+  assert.deepEqual([reply.status, reply.headers.get('content-type'), await reply.text()], [200, 'application/json', '[1,null]']);
+
+  // The head arrives while the function still runs, and a closed page aborts the function on both sides of it.
+  for (const late of [false, true]) {
+    gate = Promise.withResolvers<void>();
+    entered = Promise.withResolvers<AbortSignal>();
+    const req = request({ socketPath, path: '/@rpc/fixture/value', method: 'POST', headers });
+    req.on('error', () => {});
+    req.end('[]');
+    const signal = await entered.promise;
+    if (late) {
+      const head = once(req, 'response');
+      t.mock.timers.tick(20_000);
+      const [res] = await head;
+      assert.deepEqual([res.statusCode, res.headers['content-type']], [200, 'application/vnd.koapp.late+json']);
+    }
+    req.destroy();
+    if (!signal.aborted) await once(signal, 'abort');
+    t.mock.timers.tick(20_000);
+    gate.resolve();
+  }
+
+  gate = Promise.withResolvers<void>();
+  entered = Promise.withResolvers<AbortSignal>();
+  const caller = new AbortController();
+  const cancelled = assert.rejects(call('fixture', 'value')(caller.signal), TransportError);
+  const signal = await entered.promise;
+  t.mock.timers.tick(20_000);
+  caller.abort();
+  await cancelled;
+  if (!signal.aborted) await once(signal, 'abort');
+  gate.resolve();
+
+  t.mock.method(globalThis, 'fetch', async () => new Response('{"value":[1', { headers: { 'content-type': 'application/vnd.koapp.late+json' } }));
+  await assert.rejects(call('fixture', 'value')(), TransportError);
+});
+
+test('an upload whose function takes long before and after it reads succeeds', { timeout: 5000 }, async t => {
+  const before = Promise.withResolvers<void>(), after = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>(), read = Promise.withResolvers<void>();
+  const { send, server } = await rpcFixture(t, { fixture: { calls: {
+    slow: { values: 1, async run(file: Upload) {
+      entered.resolve();
+      await before.promise;
+      const text = await new Response(file.stream()).text();
+      read.resolve();
+      await after.promise;
+      return text;
+    } },
+  }, streams: {}, bytes: {} } }, await mkdtemp('/tmp/app-late-upload-'));
+  const types: (string | null)[] = [];
+  t.mock.method(globalThis, 'fetch', async (path: string, init?: RequestInit) => {
+    const response = await send(path, init);
+    types.push(response.headers.get('content-type'));
+    return response;
+  });
+  const waiting = Promise.withResolvers<void>();
+  server.on('request', req => { if (req.url?.endsWith('/result')) waiting.resolve(); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const result = upload('fixture', 'slow', [0])(new Blob(['text']));
+  await entered.promise;
+  t.mock.timers.tick(20_000);
+  before.resolve();
+  await read.promise;
+  // The dispatcher starts to wait in the turn which gets the request.
+  await waiting.promise;
+  await setImmediate();
+  t.mock.timers.tick(20_000);
+  after.resolve();
+  assert.equal(await result, 'text');
+  assert.equal(types.filter(type => type === 'application/vnd.koapp.late+json').length, 2);
 });
 
 const client = (name: string): Promise<typeof import("./client.ts")> => import(new URL(`./client.ts?${name}`, import.meta.url).href);

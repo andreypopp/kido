@@ -127,11 +127,16 @@ options. Neither `ko` nor `ko-pane` links this copy of SQLite.
 
 The bundled SQLite must be 3.51.3 or later. Versions 3.7.0 to 3.51.2
 have the WAL-reset bug, which can corrupt a database when connections
-write or checkpoint at the same time. `rusqlite` 0.40.2 with
-`libsqlite3-sys` 0.38.2 gives SQLite 3.53.2. Do not go to `rusqlite`
-0.41 or later without a change to the storage code: there the
-authorizer and the progress handler need `&mut Connection`, and the
-broker sets them while a transaction borrows the connection.
+write or checkpoint at the same time. Versions before 3.55.0 also give
+wrong rows for some nested `UNION ALL` queries. `rusqlite` 0.44.0 with
+`libsqlite3-sys` 0.41.0 gives SQLite 3.55.0.
+
+`rusqlite` sets the authorizer and the progress handler only through
+`&mut Connection`, which a transaction holds. So
+`ko_app_broker/src/storage/hooks.rs` installs one of each when a
+connection opens, and a guard changes what they do. A change of the guard
+does not make SQLite prepare a statement again. Thus only constant SQL of
+the broker can come from the statement cache, never SQL of an app.
 
 `.cargo/config.toml` sets `LIBSQLITE3_FLAGS` to add the math and
 percentile functions of the stock `sqlite3` shell. Cargo reads that

@@ -6,13 +6,15 @@ use std::{
     num::NonZeroU64,
 };
 
+use crate::storage::hooks::Transaction;
 use ko_wire::protocol::tools::data::{Cell, Item, Outcome, Version, Watch};
-use rusqlite::Transaction;
 
-use super::query::{self, FIELDS, Query, Term, Ty};
+use super::ties::Full;
+use super::watched::Watched;
 use super::{End, Failure, Kind, failure, invalid};
 use crate::storage::{
     sql::{self, Scalar},
+    tests::js::{self, Js},
     watch::Next,
 };
 
@@ -38,10 +40,29 @@ impl Bounds {
     }
 }
 
+/// The number of cells of `client` that are equal to a cell of SQLite in number
+/// and differ from it in kind.
+fn kinds(client: &[Row], full: &[Keyed]) -> u64 {
+    client
+        .iter()
+        .filter(|row| !full.iter().any(|other| other.1 == **row))
+        .filter_map(|row| {
+            let same = full
+                .iter()
+                .find(|other| js::row(&other.1) == js::row(row))?;
+            Some(row.iter().zip(&same.1).filter(|(a, b)| a != b).count() as u64)
+        })
+        .sum()
+}
+
 /// `Ok` if `client` is the window of `full` in one of the orders that the keys
 /// permit: in each run of equal keys, the rows of the client are distinct rows
 /// of the run.
-pub(super) fn check(client: &[Row], full: &[Keyed], bounds: Bounds) -> Result<(), String> {
+pub(super) fn check<T: PartialEq + std::fmt::Debug>(
+    client: &[T],
+    full: &[(T, T)],
+    bounds: Bounds,
+) -> Result<(), String> {
     let window = bounds.of(full);
     if client.len() != window.len() {
         return Err(format!(
@@ -60,7 +81,7 @@ pub(super) fn check(client: &[Row], full: &[Keyed], bounds: Bounds) -> Result<()
                 .count();
         let (from, to) = (group.max(start), end.min(start + window.len()));
         if from < to {
-            let mut left: Vec<&Row> = full[group..end].iter().map(|(_, row)| row).collect();
+            let mut left: Vec<&T> = full[group..end].iter().map(|(_, row)| row).collect();
             for (at, row) in client
                 .iter()
                 .enumerate()
@@ -82,76 +103,74 @@ fn cells(row: &[Scalar]) -> Option<Row> {
     row.iter().map(|value| Cell::try_from(value).ok()).collect()
 }
 
-/// SQLite 3.53.2 can give an INTEGER from a `STRICT` REAL column, and 3.55.0 does
-/// not:
-///
-/// `create table t(r real not null, ro real) strict; insert into t values (1.0, null);`
-/// `select r from t group by r having (r < 1.0 or avg(ro) <> 1.0 or r in (0.5, 1.0))`
-/// `order by r desc, r desc;`
-///
-/// The rows are those of `statement`, whose first columns are the outputs and
-/// whose last ones are the values of `sorted`.
-fn integer_from_real(rows: &[Vec<Scalar>], outputs: &[Term], sorted: &[Term]) -> bool {
-    let real = |term: &Term| matches!(term, Term::Column(c) if FIELDS[c.field].ty == Ty::Real);
-    let integer = |value: Option<&Scalar>| matches!(value, Some(Scalar::Integer(_)));
-    rows.iter().any(|row| {
-        let keys = row.len().saturating_sub(sorted.len());
-        outputs
-            .iter()
-            .enumerate()
-            .any(|(at, term)| real(term) && integer(row.get(at)))
-            || sorted
-                .iter()
-                .enumerate()
-                .any(|(at, term)| real(term) && integer(row.get(keys + at)))
-    })
-}
-
 /// The whole result of SQLite on this snapshot, with the sort values, or why the
 /// case ends here.
-pub(super) fn oracle(
-    tx: &Transaction<'_>,
-    query: &Query,
-) -> Result<Result<Vec<Keyed>, End>, Failure> {
+pub(super) fn oracle(tx: &Transaction<'_>, query: &Watched) -> Result<Result<Full, End>, Failure> {
     let run = |statement| match sql::execute(tx, &statement, sql::Mode::Watch) {
         Ok(result) => Ok(Ok(result.rows)),
+        // An expression can fail on a value, and then the watch must fail too.
+        Err(error)
+            if query.tree().is_none()
+                && ["overflow", "malformed JSON"]
+                    .iter()
+                    .any(|text| error.to_string().contains(text)) =>
+        {
+            Ok(Err(End::Errored))
+        }
         // A sum of integers can overflow in SQLite.
         Err(error) if error.to_string().contains("overflow") => Ok(Err(End::Unrepresentable)),
         Err(error) => Err(invalid(format!("oracle: {error}"))),
     };
-    let (full, window) = match (run(query.full())?, run(query.statement())?) {
-        (Ok(full), Ok(window)) => (full, window),
+    let (full, native) = match (run(query.full())?, run(query.statement())?) {
+        (Ok(full), Ok(native)) => (full, native),
         (Err(end), _) | (_, Err(end)) => return Ok(Err(end)),
     };
-    let outputs = query.outputs();
-    let sorted: Vec<Term> = query.order.iter().map(|order| order.term).collect();
-    if integer_from_real(&full, &outputs, &sorted) || integer_from_real(&window, &outputs, &[]) {
-        return Ok(Err(End::SqliteKind));
+    let mut ties = Vec::new();
+    for (tie, statement) in query.ties() {
+        match run(statement)? {
+            Ok(rows) => match rows.iter().map(|row| cells(row)).collect() {
+                Some(rows) => ties.push((tie, rows)),
+                None => return Ok(Err(End::Unrepresentable)),
+            },
+            Err(end) => return Ok(Err(end)),
+        }
     }
-    Ok(full
+    let has_ties = match query.tie_probe() {
+        Some(statement) => match run(statement)? {
+            Ok(rows) => rows.first().and_then(|row| cells(row)).is_some_and(|row| {
+                row.first() != Cell::try_from(&Scalar::Integer(0)).ok().as_ref()
+            }),
+            Err(end) => return Ok(Err(end)),
+        },
+        None => false,
+    };
+    let native = if query.tied() {
+        native.iter().map(|row| cells(row)).collect()
+    } else {
+        Some(Vec::new())
+    };
+    let rows = full
         .iter()
         .map(|row| {
             let mut row = cells(row)?;
-            let key = row.split_off(row.len() - query.order.len());
+            let key = row.split_off(row.len() - query.sorted());
             Some((key, row))
         })
-        .collect::<Option<_>>()
-        .ok_or(End::Unrepresentable))
+        .collect::<Option<_>>();
+    Ok(match (rows, native) {
+        (Some(rows), Some(native)) => Ok(Full {
+            rows,
+            native,
+            ties,
+            has_ties,
+        }),
+        _ => Err(End::Unrepresentable),
+    })
 }
 
-pub(super) fn bounds(query: &Query) -> Bounds {
-    let number = |operand: &query::Operand| match operand.value {
-        Scalar::Integer(value) => usize::try_from(value).unwrap(),
-        _ => unreachable!(),
-    };
-    Bounds {
-        offset: query
-            .window
-            .as_ref()
-            .and_then(|w| w.offset.as_ref())
-            .map_or(0, number),
-        limit: query.window.as_ref().map(|w| number(&w.limit)),
-    }
+pub(super) fn bounds(query: &Watched) -> Bounds {
+    let (offset, limit) = query.window();
+    Bounds { offset, limit }
 }
 
 /// What a client holds: the rows that it built from the outcomes.
@@ -160,6 +179,8 @@ pub(super) struct Client {
     pub watch: Watch,
     pub version: Version,
     pub items: Vec<Item>,
+    /// Its view is on SQLite.
+    pub sqlite: bool,
 }
 
 impl Client {
@@ -177,6 +198,7 @@ impl Client {
             watch,
             version,
             items,
+            sqlite: false,
         }
     }
 
@@ -231,24 +253,68 @@ impl Client {
     }
 }
 
-pub(super) fn rows_match(client: &Client, full: &[Keyed], query: &Query) -> Result<(), Failure> {
-    let rows = client.rows();
-    check(&rows, full, bounds(query)).map_err(|difference| {
+pub(super) fn rows_match(client: &Client, full: &Full, query: &Watched) -> Result<(), Failure> {
+    let mut rows = client.rows();
+    if client.sqlite && full.is_native(&rows) {
+        // The cells that SQLite numbers or takes in another way.
+        let other = rows
+            .iter()
+            .zip(bounds(query).of(full))
+            .flat_map(|(row, oracle)| row.iter().zip(&oracle.1))
+            .filter(|(a, b)| js::row(std::slice::from_ref(*a)) != js::row(std::slice::from_ref(*b)))
+            .count();
+        super::heavy::seen(|seen| seen.tie_cells += other as u64);
+        return Ok(());
+    }
+    let settled = full.settle(&mut rows, client.sqlite);
+    super::heavy::seen(|seen| seen.tie_cells += settled);
+    let skipped = query.skipped();
+    // A column of which SQL does not decide the value counts as `NULL`.
+    let decided = |row: &Row| -> Row {
+        row.iter()
+            .enumerate()
+            .map(|(at, cell)| {
+                if at < 64 && skipped >> at & 1 == 1 {
+                    Cell::Null {}
+                } else {
+                    cell.clone()
+                }
+            })
+            .collect()
+    };
+    let rows: Vec<Row> = rows.iter().map(decided).collect();
+    let full: Vec<Keyed> = full
+        .iter()
+        .map(|(key, row)| (key.clone(), decided(row)))
+        .collect();
+    matches(&rows, &full, bounds(query))
+}
+
+fn matches(client: &[Row], full: &[Keyed], bounds: Bounds) -> Result<(), Failure> {
+    let rows: Vec<Vec<Js>> = client.iter().map(|row| js::row(row)).collect();
+    let values: Vec<(Vec<Js>, Vec<Js>)> = full
+        .iter()
+        .map(|(key, row)| (js::row(key), js::row(row)))
+        .collect();
+    check(&rows, &values, bounds).map_err(|difference| {
         failure(
             Kind::Rows,
             format!(
-                "{difference}\nclient: {rows:?}\nSQLite (sort values, row): {:?}",
-                bounds(query).of(full)
+                "{difference}\nclient: {client:?}\nSQLite (sort values, row): {:?}",
+                bounds.of(full)
             ),
         )
-    })
+    })?;
+    let cells = kinds(client, bounds.of(full));
+    super::heavy::seen(|seen| seen.kind_cells += cells);
+    Ok(())
 }
 
 /// The rows of the window with their sort values and, for the last one, the key
 /// that the client has for each.
 pub(super) type Held = Vec<(Keyed, Option<NonZeroU64>)>;
 
-pub(super) fn remember(client: &Client, full: &[Keyed], query: &Query) -> Held {
+pub(super) fn remember(client: &Client, full: &[Keyed], query: &Watched) -> Held {
     bounds(query)
         .of(full)
         .iter()
@@ -264,22 +330,27 @@ pub(super) struct Identity {
     sort: String,
     cells: String,
     hidden: String,
+    /// The values of ORDER BY with their kinds.
+    exact: String,
 }
 
 /// The whole result with the identity of each row, from a query of our own.
-pub(super) fn identities(tx: &Transaction<'_>, query: &Query) -> Result<Vec<Identity>, Failure> {
+pub(super) fn identities(tx: &Transaction<'_>, query: &Watched) -> Result<Vec<Identity>, Failure> {
     let result = sql::execute(tx, &query.identity(), sql::Mode::Watch)
         .map_err(|error| invalid(format!("identity: {error}")))?;
-    let (outputs, sorted) = (query.outputs().len(), query.order.len());
+    let sorted = query.sorted();
+    let hidden = query.hidden_count();
     result
         .rows
         .iter()
         .map(|row| {
             let row = cells(row).ok_or_else(|| invalid("identity: a value has no cell"))?;
+            let outputs = row.len() - sorted - hidden;
             Ok(Identity {
-                cells: format!("{:?}", &row[..outputs]),
-                sort: format!("{:?}", &row[outputs..outputs + sorted]),
-                hidden: format!("{:?}", &row[outputs + sorted..]),
+                cells: format!("{:?}", js::row(&row[..outputs])),
+                sort: format!("{:?}", js::row(&row[outputs..outputs + sorted])),
+                hidden: format!("{:?}", js::row(&row[outputs + sorted..])),
+                exact: format!("{:?}", &row[outputs..outputs + sorted]),
             })
         })
         .collect()
@@ -292,19 +363,23 @@ pub(super) struct Shown {
     full: Vec<Identity>,
     offset: usize,
     rows: Vec<(NonZeroU64, String)>,
+    /// The cells of each visible row as the client has them: a row of which
+    /// only a kind changed is a new one for the view.
+    exact: Vec<String>,
 }
 
 impl Shown {
-    pub(super) fn new(client: &Client, full: Vec<Identity>, query: &Query) -> Self {
+    pub(super) fn new(client: &Client, full: Vec<Identity>, query: &Watched) -> Self {
         let rows = client
             .items
             .iter()
-            .map(|item| (item.key.into(), format!("{:?}", item.row.0)))
+            .map(|item| (item.key.into(), format!("{:?}", js::row(&item.row.0))))
             .collect();
         Self {
             offset: bounds(query).offset.min(full.len()),
             full,
             rows,
+            exact: client.rows().iter().map(|r| format!("{r:?}")).collect(),
         }
     }
 
@@ -317,8 +392,61 @@ impl Shown {
         })
     }
 
+    /// The visible rows of `set` with the kinds of their cells and sort
+    /// values.
+    fn kinds_of(&self, set: (&str, &str)) -> Vec<(&str, &str)> {
+        self.keys()
+            .enumerate()
+            .filter(|(_, row)| row.1 == set)
+            .map(|(at, _)| self.kinds_at(at))
+            .collect()
+    }
+
+    /// The kinds of the cells and sort values of the visible row `at`.
+    fn kinds_at(&self, at: usize) -> (&str, &str) {
+        (
+            self.exact[at].as_str(),
+            self.full[self.offset + at].exact.as_str(),
+        )
+    }
+
+    /// The rows of `set` of which a kind changed: there is no row before with
+    /// the same kinds.
+    fn changed_kinds(&self, before: &Self, set: (&str, &str)) -> usize {
+        let mut was = before.kinds_of(set);
+        let now = self.kinds_of(set);
+        let same = now
+            .iter()
+            .filter(|row| {
+                let found = was.iter().position(|other| other == *row);
+                found.map(|at| was.swap_remove(at)).is_some()
+            })
+            .count();
+        let unmatched = now.len().min(before.kinds_of(set).len()) - same;
+        // Other rows of the set can have the kinds that such a row had, so
+        // also match by the hidden terms.
+        let turned = (0..self.rows.len())
+            .filter(|&at| {
+                let row = &self.visible()[at];
+                let had: Vec<usize> = (0..before.rows.len())
+                    .filter(|&was| {
+                        let other = &before.visible()[was];
+                        (&other.sort, &other.cells) == (&row.sort, &row.cells)
+                            && (row.sort.as_str(), row.cells.as_str()) == set
+                            && other.hidden == row.hidden
+                    })
+                    .collect();
+                !had.is_empty()
+                    && had
+                        .iter()
+                        .all(|&was| before.kinds_at(was) != self.kinds_at(at))
+            })
+            .count();
+        unmatched.max(turned)
+    }
+
     /// Each group of equal values of ORDER BY that the window touches: its
-    /// visible positions and its identities.
+    /// visible positions in the group and its identities.
     fn window(&self) -> Vec<(&str, usize, usize, Vec<&Identity>)> {
         let end = self.offset + self.rows.len();
         let mut groups = Vec::new();
@@ -334,11 +462,24 @@ impl Shown {
             if from < to {
                 let mut rows: Vec<&Identity> = self.full[at..next].iter().collect();
                 rows.sort();
-                groups.push((sort, from, to, rows));
+                groups.push((sort, from - at, to - at, rows));
             }
             at = next;
         }
         groups
+    }
+
+    /// The visible tie groups of two rows or more, each with whether an edge of
+    /// the window cuts it.
+    pub(super) fn ties(&self) -> impl Iterator<Item = (bool, impl PartialEq + '_)> {
+        self.window()
+            .into_iter()
+            .filter(|group| group.3.len() > 1)
+            .map(|group| (group.1 > 0 || group.2 < group.3.len(), group))
+    }
+
+    fn visible(&self) -> &[Identity] {
+        &self.full[self.offset..self.offset + self.rows.len()]
     }
 
     fn hidden_of(&self, set: (&str, &str)) -> Vec<&str> {
@@ -373,6 +514,52 @@ impl History {
         }
     }
 
+    /// Two versions of one plan with a step in parts between them: a row can
+    /// have left and returned, so it can get a new key, above all before.
+    pub(super) fn stepped(
+        &self,
+        before: &Shown,
+        after: &Shown,
+        unchanged: bool,
+    ) -> Result<(), (Kind, String)> {
+        if unchanged && before.rows != after.rows {
+            return Err((Kind::Version, "other rows without a new version".to_owned()));
+        }
+        let old: BTreeMap<_, _> = before.keys().collect();
+        let highest = self.all.last();
+        let mut kept: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for (key, set) in after.keys() {
+            match old.get(&key) {
+                Some(&had) if had == set => *kept.entry(set).or_default() += 1,
+                None if Some(&key) > highest => {}
+                had => {
+                    return Err((
+                        Kind::Keys,
+                        format!("after a step, key {key} went from {had:?} to {set:?}"),
+                    ));
+                }
+            }
+        }
+        for (set, count) in kept {
+            let mut left = after.hidden_of(set);
+            let common = before
+                .hidden_of(set)
+                .iter()
+                .filter(|hidden| {
+                    let found = left.iter().position(|other| other == *hidden);
+                    found.map(|at| left.swap_remove(at)).is_some()
+                })
+                .count();
+            if count > common {
+                return Err((
+                    Kind::Keys,
+                    format!("{set:?} keeps {count} keys, and {common} rows stay"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Two versions of one plan. `unchanged` says that there was no new one.
     pub(super) fn follows(
         &self,
@@ -380,7 +567,7 @@ impl History {
         after: &Shown,
         unchanged: bool,
     ) -> Result<(), (Kind, String)> {
-        if !unchanged && before.window() == after.window() {
+        if !unchanged && before.visible() == after.visible() && before.exact == after.exact {
             return Err((
                 Kind::Version,
                 "a new version, and no visible identity changed".to_owned(),
@@ -388,9 +575,21 @@ impl History {
         }
         let old: BTreeMap<_, _> = before.keys().collect();
         let mut kept: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-        for (key, set) in after.keys() {
+        // The kept keys of rows of which no kind changed.
+        let mut same: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        let had_kinds: BTreeMap<_, _> = before
+            .keys()
+            .enumerate()
+            .map(|(at, row)| (row.0, before.kinds_at(at)))
+            .collect();
+        for (at, (key, set)) in after.keys().enumerate() {
             match old.get(&key) {
-                Some(&had) if had == set => *kept.entry(set).or_default() += 1,
+                Some(&had) if had == set => {
+                    *kept.entry(set).or_default() += 1;
+                    if had_kinds[&key] == after.kinds_at(at) {
+                        *same.entry(set).or_default() += 1;
+                    }
+                }
                 Some(had) => {
                     return Err((
                         Kind::Keys,
@@ -399,6 +598,12 @@ impl History {
                 }
                 None if self.all.contains(&key) => {
                     return Err((Kind::Keys, format!("key {key} of {set:?} was used before")));
+                }
+                None if Some(&key) <= self.all.last() && after.changed_kinds(before, set) > 0 => {
+                    return Err((
+                        Kind::Keys,
+                        format!("key {key} of {set:?} with another kind is not above all before"),
+                    ));
                 }
                 None => {}
             }
@@ -429,10 +634,11 @@ impl History {
                 })
                 .count();
             let out_of_sight = (was.len() - seen_before) + (is.len() - seen_after);
-            let low = common.saturating_sub(out_of_sight);
+            // A row of which a kind changed can get a new key.
+            let low = common.saturating_sub(out_of_sight + after.changed_kinds(before, set));
             let high = common.min(seen_before).min(seen_after);
             let count = kept.get(&set).copied().unwrap_or(0);
-            if count < low || count > high {
+            if same.get(&set).copied().unwrap_or(0) < low || count > high {
                 return Err((
                     Kind::Keys,
                     format!("{set:?} keeps {count} keys, between {low} and {high} rows stay"),
@@ -476,6 +682,7 @@ mod tests {
                     sort: "s".to_owned(),
                     cells: "x".to_owned(),
                     hidden: n.to_string(),
+                    exact: String::new(),
                 })
                 .collect(),
             offset,
@@ -483,6 +690,7 @@ mod tests {
                 .iter()
                 .map(|&key| (NonZeroU64::new(key).unwrap(), "x".to_owned()))
                 .collect(),
+            exact: keys.iter().map(|_| String::new()).collect(),
         }
     }
 
@@ -513,6 +721,56 @@ mod tests {
     }
 
     #[test]
+    fn after_a_step_a_key_stays_or_is_above_all() {
+        let before = shown(&[1, 2], 0, &[1, 2]);
+        let mut history = History::default();
+        history.record(&shown(&[9], 0, &[5]));
+        history.record(&before);
+        let stepped = |keys: &[u64]| {
+            let after = shown(&[1, 3], 0, keys);
+            history.stepped(&before, &after, false).err().map(|e| e.0)
+        };
+        assert_eq!(stepped(&[1, 6]), None);
+        assert_eq!(stepped(&[6, 7]), None);
+        assert_eq!(stepped(&[1, 5]), Some(Kind::Keys));
+        // Only the row 1 stays.
+        assert_eq!(stepped(&[1, 2]), Some(Kind::Keys));
+        let other = shown(&[1, 2], 0, &[1, 6]);
+        assert!(history.stepped(&before, &other, true).is_err());
+    }
+
+    #[test]
+    fn a_tie_group_that_moved_can_show_other_rows() {
+        // A row of an earlier sort value takes the place of the offset.
+        let before = shown(&[1, 2, 3], 1, &[1, 2]);
+        let mut after = shown(&[0, 1, 2, 3], 1, &[1, 3]);
+        after.full[0].sort = "a".to_owned();
+        assert_eq!(follows(&before, &after, false), None);
+    }
+
+    #[test]
+    fn only_a_row_of_which_a_kind_changed_can_get_a_new_key() {
+        // Two equal rows of which the first one changes its kind.
+        let mut before = shown(&[1, 2], 0, &[1, 2]);
+        before.exact = vec!["1.0".to_owned(), "2.0".to_owned()];
+        let after = |keys: &[u64], first: &str| {
+            let mut after = shown(&[1, 2], 0, keys);
+            after.exact = vec![first.to_owned(), "2.0".to_owned()];
+            after
+        };
+        assert_eq!(follows(&before, &after(&[10, 2], "1"), false), None);
+        assert_eq!(follows(&before, &after(&[1, 2], "1"), false), None);
+        let fails = |after: &Shown| assert_eq!(follows(&before, after, false), Some(Kind::Keys));
+        // The other row changes its kind, and this one must keep its key.
+        let mut other = after(&[10, 2], "1.0");
+        other.exact[1] = "2".to_owned();
+        fails(&other);
+        // Not above all before, and the other row must keep its key.
+        fails(&after(&[5, 2], "1"));
+        fails(&after(&[10, 11], "1"));
+    }
+
+    #[test]
     fn a_key_is_not_used_again() {
         let before = shown(&[1], 0, &[1]);
         assert_eq!(
@@ -531,8 +789,11 @@ mod tests {
         let before = shown(&[1, 2, 3], 0, &[1, 2]);
         assert_eq!(follows(&before, &before, true), None);
         assert_eq!(follows(&before, &before, false), Some(Kind::Version));
-        // Row 3, out of sight, is now row 4: the cut group can show others.
-        let after = shown(&[1, 2, 4], 0, &[2, 5]);
+        // Row 3, out of sight, is now row 4.
+        let after = shown(&[1, 2, 4], 0, &[1, 2]);
+        assert_eq!(follows(&before, &after, false), Some(Kind::Version));
+        assert_eq!(follows(&before, &after, true), None);
+        let after = shown(&[0, 1, 2], 0, &[5, 1]);
         assert_eq!(follows(&before, &after, false), None);
         // Three rows of which two are visible keep at most two keys, at least one.
         let after = shown(&[1, 2, 3], 1, &[5, 6]);
@@ -562,40 +823,5 @@ mod tests {
         assert!(all(&[10, 22], 0, Some(2)));
         assert!(!all(&[10, 30], 0, Some(2)));
         assert!(!all(&[22, 22], 2, Some(2)));
-    }
-
-    /// When this fails, the bundled SQLite is right and `End::SqliteKind` can go.
-    #[test]
-    fn the_bundled_sqlite_gives_an_integer_from_a_real_column() {
-        let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "create table t(r real not null, ro real) strict; insert into t values (1.0, null)",
-        )
-        .unwrap();
-        let value: rusqlite::types::Value = db
-            .query_one(
-                "select r from t group by r having (r < 1.0 or avg(ro) <> 1.0 \
-                 or r in (0.5, 1.0, -1.0)) order by r desc, r desc",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            value,
-            rusqlite::types::Value::Integer(1),
-            "{}",
-            rusqlite::version()
-        );
-    }
-
-    #[test]
-    fn an_integer_is_not_a_real() {
-        let client = [row(&[Scalar::Real(10.0)])];
-        let full = [(int(1), int(10))];
-        let bounds = Bounds {
-            offset: 0,
-            limit: None,
-        };
-        assert!(check(&client, &full, bounds).is_err());
     }
 }

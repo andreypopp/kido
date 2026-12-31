@@ -191,11 +191,11 @@ Storage errors and deadlines are never a reason for a requery.
 
 ## Rules for expressions and nested queries
 
-- Scalar expressions run in the SQLite evaluator with their original
-  text. Replace only an aggregate, a subquery, an output alias or an
-  ambiguous name. A replaced part is an input `"koapp_ivm"."v0"`, `"v1"`
-  and so on; an alias is its expression in parentheses. A query with an
-  identifier that starts with `koapp_ivm` uses SQLite.
+- A nested query is an input of the evaluator, as an aggregate is now. See
+  `docs/design-ivm-registry.md`, "Expressions".
+- Give each evaluator input without an affinity a `vN` name. `text()` in
+  `storage/sql/scalar.rs` finds such an input only if its name is one
+  plain word, and a missed one skips the check of the JSON subtype.
 - An aggregate, `EXISTS` and `IN` have no affinity. A scalar subquery and
   a derived column have that of their first output expression. Arms of a
   compound query must agree. `NUMERIC` uses SQLite.
@@ -203,9 +203,6 @@ Storage errors and deadlines are never a reason for a requery.
   input that can carry a JSON subtype into a JSON function. The results
   of `COUNT`, `SUM`, `AVG`, `TOTAL`, `EXISTS` and `IN`, and stored
   columns, cannot carry one.
-- `1` and `1.0` are equal as keys. If a shown key has no static kind, two
-  flags for the column record integers and whole reals. With both, or
-  with a computed `-0.0`, discard the plan.
 - Refuse an unknown table, table function, aggregate or window function.
   The columns that the authorizer reports must be a subset of the columns
   that the resolver used. This check does not see swapped aliases.
@@ -216,7 +213,7 @@ Storage errors and deadlines are never a reason for a requery.
 
 These stay on SQLite: recursive CTEs, columns outside `GROUP BY` that are
 not in an aggregate, and `group_concat` or JSON aggregates without a
-total order. Volatile functions are refused in a watch.
+total order. So do volatile functions.
 
 ## Order of the stages
 
@@ -232,10 +229,34 @@ total order. Volatile functions are refused in a watch.
 | 8. Join operator that reads a side, and its benchmark | ivm-engine-mgr | |
 | 9. Seeds in portions | ivm-sql-mgr, with the pool of tools-wire-mgr | 4, 7 |
 | 10. Such joins in plans | ivm-sql-mgr | 5, 7, 8 |
-| 11. Expressions in each clause | ivm-sql-mgr; evaluator and query generator by ivm-workloads-mgr | 1 |
-| 12. Derived tables, CTEs, outer joins, set operations, subqueries | ivm-sql-mgr, ivm-engine-mgr | 7, 11 |
-| 13. Window functions: compute only the changed partitions again | not assigned | 12 |
+| 12. Derived tables, CTEs, outer joins, set operations, subqueries | ivm-sql-mgr, ivm-engine-mgr | 7 |
+| 13. Window functions: compute only the changed partitions again | ivm-sql-mgr | 12 |
 
 Stages without a common dependency can run at the same time. Each stage
 passes the generator, which compares random queries and commits with
 SQLite after each commit and checks that the plan was incremental.
+
+## Postponed: time filters
+
+The user postponed this. Do not start it until the user asks.
+
+Goal: a watch that compares a time column with the current time refreshes
+when a row enters or leaves the result, not only at a commit. The
+comparisons are `<`, `<=`, `>` and `>=`, joined by `AND`.
+
+Add no SQL function. Recognise standard SQLite:
+
+- `column > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', modifiers)`
+- `datetime(column) > datetime('now', modifiers)`, which cannot use an
+  index of the column
+
+The docs must warn about `column > datetime('now', ...)`: the two text
+formats differ, so the comparison is wrong.
+
+1. SQLite runs the query again at the next time at which a row crosses the
+   bound. Each watch has one timer.
+2. The bound is a constant of the plan. The rows between the old and the new
+   bound go into the plan as changes. The hard part is the order of a commit
+   and the timer, and sleep or changes of the clock.
+
+The tests need a controlled clock.

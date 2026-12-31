@@ -6,11 +6,12 @@
 use std::cmp::Ordering;
 
 use super::multi_group::{Aggregate, Totals};
-use super::sort::SortKey;
+use super::sort::{Sort, SortKey};
 use super::{
     Aggregation, Aggregator, Atom, Consumer, Failure, Field, Live, Operator, Predicate, Row, Test,
     Value, text_len,
 };
+use crate::ivm_plan::scalar::ScalarError;
 
 pub(crate) const REAL_TOLERANCE: f64 = 1e-12;
 
@@ -107,10 +108,12 @@ fn mentions(
 impl Live {
     /// `None` if no sum of reals decides a row or its place. The candidates
     /// can use `room` bytes of memory.
-    pub(crate) fn candidates(&self, mut room: usize) -> Result<Option<Candidates>, Failure> {
+    pub(crate) fn candidates(&mut self, mut room: usize) -> Result<Option<Candidates>, Failure> {
+        let scratch = self.plan.limits.scratch_bytes;
         let Some(Aggregation {
             aggregator,
             having,
+            program,
             outputs,
             sort,
             ..
@@ -136,13 +139,30 @@ impl Live {
         let Some(sort) = sort.get(..self.plan.ties) else {
             return Ok(None);
         };
-        let approximate = |field| {
+        let inexact = |field| {
             matches!(field, Field::Metric(at)
-                if matches!(metrics.get(at), Some((_, Aggregate::RealSum(_)))))
+                if metrics.get(at).is_some_and(|metric| metric.1.inexact()))
+        };
+        // Whether the program reads a sum of reals.
+        let fed = program
+            .as_ref()
+            .is_some_and(|program| program.args.iter().any(|&arg| inexact(arg)));
+        let approximate = |field| match field {
+            Field::Computed(_) => fed,
+            field => inexact(field),
         };
         let approximate_terms: Vec<bool> = sort.iter().map(|term| approximate(term.slot)).collect();
-        if !approximate_terms.contains(&true)
-            && !having.iter().any(|term| mentions(term, &approximate))
+        // Whether such a filter keeps a near group is not known.
+        let filtered = program.as_ref().filter(|program| {
+            fed && self
+                .plan
+                .programs
+                .get(program.program)
+                .is_some_and(|p| p.filter.is_some())
+        });
+        if filtered.is_some()
+            || !approximate_terms.contains(&true)
+                && !having.iter().any(|term| mentions(term, &approximate))
         {
             return Ok(None);
         }
@@ -152,22 +172,25 @@ impl Live {
                 count,
                 metrics: values,
             } = totals;
-            let read = |field| match field {
+            let group = |field| match field {
+                Field::Computed(_) => None,
                 Field::Key(index) => key.get(index).cloned(),
                 Field::Count => Some(Value::Integer(*count)),
                 Field::Metric(index) => {
                     let (count, value) = values.get(index)?;
                     Some(match metrics.get(index)?.1 {
                         Aggregate::Count => Value::Integer(*count),
-                        Aggregate::Sum(_) | Aggregate::RealSum(_) | Aggregate::Extreme(_) => {
-                            value.clone().unwrap_or(Value::Null)
-                        }
+                        Aggregate::Sum(_)
+                        | Aggregate::RealSum(_)
+                        | Aggregate::Mixed(_)
+                        | Aggregate::Extreme(_)
+                        | Aggregate::Distinct => value.clone().unwrap_or(Value::Null),
                     })
                 }
             };
             let Some(truth) = having.iter().try_fold(Truth::Yes, |result, term| {
                 let term = evaluate(term, &|atom| {
-                    let value = read(atom.column)?;
+                    let value = group(atom.column)?;
                     Some(judge(&atom.test, &value, approximate(atom.column)))
                 })?;
                 Some(result.min(term))
@@ -177,6 +200,38 @@ impl Live {
             if truth == Truth::No {
                 continue;
             }
+            let cells = match program {
+                Some(program) => {
+                    let Some(args) = program
+                        .args
+                        .iter()
+                        .map(|&field| group(field))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return Ok(None);
+                    };
+                    let args: Vec<_> = args.iter().collect();
+                    let scalars = self.plan.scalars.as_mut();
+                    let mut values = Vec::new();
+                    let mut budget = scratch;
+                    match scalars.map(|scalars| {
+                        scalars.eval(program.program, &args, &mut budget, &mut values)
+                    }) {
+                        Some(Ok(true)) => values,
+                        Some(Ok(false)) => continue,
+                        Some(Err(ScalarError::Storage(error))) => {
+                            return Err(Failure::Storage(error.to_string()));
+                        }
+                        Some(Err(ScalarError::Deadline)) => return Err(Failure::Time),
+                        _ => return Ok(None),
+                    }
+                }
+                None => Vec::new(),
+            };
+            let read = |field| match field {
+                Field::Computed(index) => cells.get(index).cloned(),
+                field => group(field),
+            };
             let Some(row) = outputs
                 .iter()
                 .map(|&field| read(field))
@@ -184,7 +239,22 @@ impl Live {
             else {
                 return Ok(None);
             };
-            let Ok(sort) = SortKey::new(sort, |field| {
+            // A computed term sorts its numbers by value, which the near test
+            // does not see.
+            if sort.iter().zip(&approximate_terms).any(|(term, &near)| {
+                near && term.computed && !matches!(read(term.slot), Some(Value::Real(_)))
+            }) {
+                return Ok(None);
+            }
+            let plain: Vec<_> = sort
+                .iter()
+                .zip(&approximate_terms)
+                .map(|(term, &near)| Sort {
+                    computed: term.computed && !near,
+                    ..*term
+                })
+                .collect();
+            let Ok(sort) = SortKey::new(&plain, |field| {
                 read(field).ok_or(crate::ivm::Error::InvalidGroupKey)
             }) else {
                 return Ok(None);

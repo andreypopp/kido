@@ -3,9 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rusqlite::Connection;
-
-const STEPS: i32 = 1_000;
+use super::hooks::Hooks;
 
 #[derive(Debug, Clone, Default)]
 pub(in crate::storage) struct Cancel {
@@ -41,28 +39,14 @@ impl Cancel {
     }
 }
 
-struct Handler<'a>(&'a Connection);
-
-impl Drop for Handler<'_> {
-    fn drop(&mut self) {
-        // It fails only for a connection that rusqlite does not own.
-        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
-    }
-}
-
 /// Stops the statements of `work` on `db` when `cancel` is set.
 ///
 /// Do not run `COMMIT` in `work`. Check the flag, call `COMMIT` outside, then report its real
 /// result.
-pub(in crate::storage) fn run<T>(
-    db: &Connection,
-    cancel: &Cancel,
-    work: impl FnOnce() -> T,
-) -> rusqlite::Result<T> {
+pub(in crate::storage) fn run<T>(hooks: &Hooks, cancel: &Cancel, work: impl FnOnce() -> T) -> T {
     let flag = cancel.clone();
-    db.progress_handler(STEPS, Some(move || flag.stops()))?;
-    let _handler = Handler(db);
-    Ok(work())
+    let _stop = hooks.stop_when(move || flag.stops());
+    work()
 }
 
 #[cfg(test)]
@@ -73,9 +57,10 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use rusqlite::{ErrorCode, Transaction, TransactionBehavior};
+    use rusqlite::{ErrorCode, TransactionBehavior};
 
     use super::*;
+    use crate::storage::hooks::{Connection, Transaction};
     use crate::storage::tests::Project;
 
     const ENDLESS: &str =
@@ -118,7 +103,7 @@ mod tests {
             other.cancel();
             at
         });
-        let result = run(db, &cancel, work).unwrap();
+        let result = run(db.hooks(), &cancel, work);
         let end = Instant::now();
         let at = canceller.join().unwrap();
         interrupted(result);
@@ -140,12 +125,9 @@ mod tests {
         let cancel = Cancel::new();
         cancel.cancel();
         let start = Instant::now();
-        interrupted(
-            run(&db, &cancel, || {
-                db.query_row(ENDLESS, [], |row| row.get::<_, i64>(0))
-            })
-            .unwrap(),
-        );
+        interrupted(run(db.hooks(), &cancel, || {
+            db.query_row(ENDLESS, [], |row| row.get::<_, i64>(0))
+        }));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert_eq!(count(&db, "SELECT 7"), 7);
     }
@@ -168,7 +150,7 @@ mod tests {
         let cancel = Cancel::new();
         cancel.cancel();
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&db, &cancel, || panic!("expected"))
+            run(db.hooks(), &cancel, || panic!("expected"))
         }));
         assert!(panicked.is_err());
         let sum = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000)

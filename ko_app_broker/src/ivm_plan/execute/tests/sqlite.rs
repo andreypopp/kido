@@ -2,6 +2,7 @@
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use crate::ivm_plan::tests::assert_modulo_ties;
+use crate::storage::tests::js;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -294,7 +295,7 @@ pub(super) fn assert_sqlite(db: &Connection, sql: &str, params: &[Value], rows: 
         .iter()
         .map(|(_, row)| row.iter().map(sqlite).collect())
         .collect();
-    assert_eq!(actual, expected, "{sql} {params:?}");
+    assert_eq!(js::table(&actual), js::table(&expected), "{sql} {params:?}");
 }
 
 #[derive(Default)]
@@ -1023,14 +1024,19 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
     use crate::ivm_plan::logical::{Metric, Plan, Sink};
     use crate::ivm_plan::{JoinKind, Predicate};
 
+    use crate::ivm_plan::logical::Relation;
     let plan = |nodes: Vec<Node>| Plan {
+        inserts: Vec::new(),
         sources: (0..4)
-            .map(|_| Source {
-                schema: 0,
-                required: vec![0, 1],
+            .map(|_| {
+                Relation::Table(Source {
+                    schema: 0,
+                    required: vec![0, 1],
+                })
             })
             .collect(),
         nodes,
+        programs: Vec::new(),
         sink: Sink {
             names: vec!["id".into()],
             order: Vec::new(),
@@ -1041,14 +1047,27 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
     let scan = |source| Node::Scan { source };
     let filter = |input| Node::Filter {
         input,
-        predicate: Predicate::And(Vec::new()),
+        predicate: Predicate::Atom(crate::ivm_plan::Atom {
+            column: 0,
+            test: crate::ivm_plan::Test::Null { negated: false },
+        }),
+    };
+    let either = |input| Node::Filter {
+        input,
+        predicate: Predicate::Or(Vec::new()),
+    };
+    let equal = |input| Node::Equal {
+        input,
+        equal: vec![(0, 1)],
     };
     let join = |kind, left, right| Node::Join {
         kind,
         left,
         right,
-        left_key: 0,
-        right_key: 0,
+        key: Some((0, 0)),
+        equal: Vec::new(),
+        terms: Vec::new(),
+        program: None,
     };
     let aggregate = |input| Node::Aggregate {
         input,
@@ -1065,16 +1084,33 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
         vec![scan(0), filter(0), map(1)],
         vec![scan(0), filter(0), scan(1), join(Inner, 1, 2), map(3)],
         vec![scan(0), scan(1), join(Left, 0, 1), filter(2), map(3)],
+        vec![scan(0), filter(0), scan(1), join(Left, 1, 2), map(3)],
         vec![scan(0), aggregate(0), filter(1), map(2)],
         vec![scan(0), map(0), distinct(1)],
+        // With no join, any filter.
+        vec![scan(0), either(0), map(1)],
+        vec![scan(0), equal(0), map(1)],
     ];
     for nodes in accepted {
         let plan = plan(nodes);
         assert!(super::compile::runs(&plan), "{:?}", plan.nodes);
     }
     let refused = [
-        // A filter below a LEFT JOIN.
-        vec![scan(0), filter(0), scan(1), join(Left, 1, 2), map(3)],
+        // A filter of another form than one atom, or of equal columns, below a
+        // join.
+        vec![scan(0), scan(1), either(1), join(Left, 0, 2), map(3)],
+        vec![scan(0), equal(0), scan(1), join(Left, 1, 2), map(3)],
+        vec![scan(0), scan(1), equal(1), join(Inner, 0, 2), map(3)],
+        // A filter between two joins.
+        vec![
+            scan(0),
+            scan(1),
+            join(Inner, 0, 1),
+            filter(2),
+            scan(2),
+            join(Inner, 3, 4),
+            map(5),
+        ],
         // A map before a join.
         vec![scan(0), map(0), scan(1), join(Inner, 1, 2), map(3)],
         // A second aggregate, and a second DISTINCT.
@@ -1106,6 +1142,25 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
     for nodes in refused {
         let plan = plan(nodes);
         assert!(!super::compile::runs(&plan), "{:?}", plan.nodes);
+    }
+    // A filter may run on a source that a join pads, an expression may not.
+    for (expressions, filtered, kind, pads_left) in [
+        (Vec::new(), true, Left, false),
+        (vec!["1".to_owned()], false, Left, false),
+        (vec!["1".to_owned()], false, JoinKind::Right, true),
+        (vec!["1".to_owned()], false, JoinKind::Full, false),
+    ] {
+        let compute = |input| Node::Compute { input, program: 0 };
+        let mut plan = plan(if pads_left {
+            vec![scan(0), compute(0), scan(1), join(kind, 1, 2), map(3)]
+        } else {
+            vec![scan(0), scan(1), compute(1), join(kind, 0, 2), map(3)]
+        });
+        plan.programs.push(crate::ivm_plan::logical::Program {
+            expressions,
+            ..Default::default()
+        });
+        assert_eq!(super::compile::runs(&plan), filtered, "{:?}", plan.nodes);
     }
 }
 

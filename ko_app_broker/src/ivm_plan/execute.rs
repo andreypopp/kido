@@ -6,18 +6,25 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use super::logical::{Cell, Guard};
+use super::scalar::{Program, Scalars};
 use super::{Atom, Column, Comparison, INTEGERS, Kind, Operand, Predicate, Source, Test};
-use crate::ivm::{self, Batch, BatchBuilder, Distinct, Error, Group, JoinIndex, Number, Ordered};
+use crate::ivm::{
+    self, Batch, BatchBuilder, Distinct, Error, Group, JoinIndex, Number, Ordered, SetKind,
+    SetOperation,
+};
 
 mod candidates;
 mod chain;
 mod compile;
+mod first;
 mod multi_group;
 mod prefix;
 mod sort;
 mod step;
+mod window;
 
 pub(crate) use candidates::near;
 pub use compile::Seed;
@@ -116,18 +123,93 @@ impl Default for Limits {
     }
 }
 
+/// The node of a UNION ALL, UNION, INTERSECT or EXCEPT.
+#[derive(Debug)]
+struct SetNode {
+    /// `None` is UNION ALL, which keeps no rows.
+    state: Option<SetOperation<Row>>,
+    /// For each input, what gives each column.
+    cells: Vec<Vec<Cell>>,
+    /// The values of each column, of all inputs together.
+    seen: Vec<Seen>,
+}
+
+impl SetNode {
+    fn new(kind: Option<SetKind>, cells: Vec<Vec<Cell>>, guards: &[Guard]) -> Self {
+        Self {
+            state: kind.map(SetOperation::new),
+            cells,
+            seen: guards
+                .iter()
+                .map(|&guard| Seen {
+                    guard,
+                    ..Seen::default()
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Input {
-    pk: usize,
+    /// `None` for the rows of a nested query.
+    pk: Option<usize>,
     columns: Vec<(Kind, bool)>,
     filters: Vec<Atom<usize, Value>>,
     filter_cost: usize,
+    /// Its values follow the columns in the cached rows.
+    program: Option<Computation<usize>>,
+}
+
+/// The source of the columns that the program after the joins computes.
+const JOINED: usize = usize::MAX;
+
+/// The values that a guarded result of a program has had.
+#[derive(Debug, Default)]
+struct Seen {
+    guard: Guard,
+    integer: bool,
+    whole: bool,
+    real: bool,
+}
+
+impl Seen {
+    /// Fails if SQLite takes two of the values for one and the engine does not.
+    fn see(&mut self, value: &Value) -> Result<(), Error> {
+        let mut negative_zero = false;
+        match value {
+            Value::Integer(_) => self.integer = true,
+            Value::Real(value) => {
+                let value = value.get();
+                self.real = true;
+                negative_zero = value.to_bits() == (-0.0f64).to_bits();
+                // The bounds are -2^63 and 2^63.
+                self.whole |= value.fract() == 0.0
+                    && (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&value);
+            }
+            _ => {}
+        }
+        let equal = self.guard.equal && (negative_zero || self.integer && self.whole);
+        let extreme = self.guard.extreme && (negative_zero || self.integer && self.real);
+        if equal || extreme {
+            return Err(Error::InvalidValue);
+        }
+        Ok(())
+    }
+}
+
+/// A program as a node runs it. `T` names an input of the node.
+#[derive(Debug)]
+struct Computation<T> {
+    program: usize,
+    args: Vec<T>,
+    seen: Vec<Seen>,
 }
 
 impl Input {
     fn accepts(&self, id: &str, row: &Row) -> Result<bool, Error> {
         if row.len() != self.columns.len()
-            || !matches!(row.get(self.pk), Some(Value::Text(key)) if key.as_ref() == id)
+            || !matches!(self.pk.and_then(|at| row.get(at)), Some(Value::Text(key)) if key.as_ref() == id)
         {
             return Err(Error::InvalidValue);
         }
@@ -291,6 +373,9 @@ const INDEX_KEY_BYTES: usize = 384;
 /// The fixed memory of a result row: its entry in the ordered map and the
 /// headers of its row and sort key. Cells and sort terms add their own.
 const SINK_ROW_BYTES: usize = 96;
+/// The memory of a row of a set operator: its entry, its counts and the
+/// headers of its row. Cells add their own.
+const SET_ROW_BYTES: usize = 128;
 const JOIN_STAGE_BYTES: usize = 512;
 fn allocate_key(next: &mut u64) -> Result<Key, Error> {
     *next = next.checked_add(1).ok_or(Error::Overflow)?;
@@ -330,7 +415,7 @@ impl Clock {
 }
 
 /// Why a step or a portion of a seed failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     /// The plan does not fit the memory that it can hold.
     Memory,
@@ -340,6 +425,8 @@ pub enum Failure {
     Time,
     /// An error of the values, also a result past the wire limits.
     Value(ivm::Error),
+    /// The evaluator of the programs failed. No query of SQLite replaces it.
+    Storage(String),
 }
 
 impl From<ivm::Error> for Failure {
@@ -356,6 +443,7 @@ impl Failure {
         match self {
             Self::Memory | Self::Work | Self::Time => ivm::Error::WorkLimit,
             Self::Value(error) => error,
+            Self::Storage(_) => ivm::Error::InvalidValue,
         }
     }
 }
@@ -424,8 +512,12 @@ enum Form {
 /// The conditions that no scan could take.
 #[derive(Debug, Default)]
 struct Filters {
+    /// Columns that must have equal values. NULL equals nothing.
+    equal: Vec<(Column, Column)>,
     terms: Vec<Predicate<Atom<Column, Value>>>,
     cost: usize,
+    /// The program after the joins.
+    program: Option<Computation<Column>>,
 }
 
 /// A column of an aggregate's output.
@@ -434,6 +526,8 @@ enum Field {
     Key(usize),
     Count,
     Metric(usize),
+    /// A value of the program after the aggregate.
+    Computed(usize),
 }
 
 #[derive(Debug)]
@@ -455,6 +549,7 @@ struct Aggregation {
     keys: Vec<Column>,
     aggregator: Aggregator,
     having: Vec<Predicate<Atom<Field, Value>>>,
+    program: Option<Computation<Field>>,
     outputs: Vec<Field>,
     sort: Vec<Sort<Field>>,
     input_cost: usize,
@@ -475,8 +570,15 @@ enum Operator {
         input: Input,
         form: Form,
     },
+    /// The rows that a nested plan gives, as those of a source.
+    Source {
+        input: Input,
+        form: Form,
+    },
     ChainJoin {
         stages: Vec<chain::Stage>,
+        /// The values of a row after the last stage.
+        width: usize,
     },
     Aggregate(Box<Aggregation>),
     /// The inner join of two inputs with its aggregate or projection. The join
@@ -487,9 +589,14 @@ enum Operator {
         consumer: Consumer,
     },
     Project(Projection),
+    Set(Box<SetNode>),
     Distinct {
         state: Distinct<Sorted>,
     },
+    First {
+        state: first::First,
+    },
+    Window(Box<window::Window>),
 }
 
 /// What reads the pairs of a pair join.
@@ -501,23 +608,31 @@ enum Consumer {
 
 #[derive(Debug)]
 struct Node {
-    /// The position of the first node that feeds this one. A join reads the
-    /// scans from the start of the list.
-    input: usize,
+    /// The nodes that feed this one. A scan has none.
+    inputs: Vec<usize>,
     operator: Operator,
 }
 
 #[derive(Debug)]
 pub struct Executable {
     sources: Vec<Source>,
+    /// How deep in nested queries each source is.
+    depths: Vec<usize>,
     columns: Vec<String>,
     approximate: Vec<bool>,
+    /// Whether a sum of real numbers is in the output, the order or HAVING.
+    real_sums: bool,
     nodes: Vec<Node>,
     prefix: Option<prefix::Prefix>,
     /// The sort terms of the statement, before the hidden ones.
     ties: usize,
     /// The statement without its window.
     unwindowed: Option<String>,
+    /// The statement that SQLite runs for the comparison, if tied rows of a
+    /// window would make the statement itself differ.
+    compared: Option<String>,
+    /// The window node that the finish of a seed computes now.
+    flushing: Option<usize>,
     /// Row keys start after this one.
     last_key: u64,
     limits: Limits,
@@ -527,8 +642,16 @@ pub struct Executable {
     base: usize,
     /// The charge for one row that enters the sink.
     sink_cost: usize,
-    /// The number of values that the last node before the sink handles.
-    width: usize,
+    programs: Vec<Program>,
+    /// Runs the programs.
+    scalars: Option<Box<dyn Scalars>>,
+}
+
+/// The time of an evaluator without a deadline.
+fn without_deadline(deadline: Option<Instant>) -> Instant {
+    deadline
+        .or_else(|| Instant::now().checked_add(Duration::from_secs(24 * 60 * 60)))
+        .unwrap_or_else(Instant::now)
 }
 
 #[derive(Debug)]

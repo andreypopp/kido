@@ -14,7 +14,7 @@ use rusqlite::{
     functions::{Context, FunctionFlags},
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
-    types::{ToSqlOutput, ValueRef},
+    types::ValueRef,
 };
 
 use super::super::{configure_expressions, function_error};
@@ -92,33 +92,12 @@ impl Evaluator {
             deadline,
             time,
         };
-        interrupt_at(&evaluator.db, deadline).map_err(storage)?;
+        interrupt_at(&mut evaluator.db, deadline).map_err(storage)?;
         for program in programs {
             let prepared = evaluator.prepare(program, &selects)?;
             evaluator.programs.push(prepared);
         }
         Ok(evaluator)
-    }
-
-    pub(in crate::storage) fn set_deadline(&mut self, deadline: Instant) {
-        self.deadline = deadline;
-        // It fails only for a connection that rusqlite does not own, and then the earlier
-        // deadline stays.
-        let _ = interrupt_at(&self.db, deadline);
-    }
-
-    pub(in crate::storage) fn retained_bytes(&self) -> usize {
-        let connections = if self.time {
-            CONNECTION_BYTES.saturating_add(TIME_BYTES)
-        } else {
-            CONNECTION_BYTES
-        };
-        self.programs.iter().fold(connections, |bytes, program| {
-            bytes
-                .saturating_add(STATEMENT_BYTES)
-                .saturating_add(program.constant_bytes)
-                .saturating_add(program.sql.len().saturating_mul(TEXT_BYTE_BYTES))
-        })
     }
 
     fn prepare(&self, program: &Program, selects: &AtomicUsize) -> Result<Prepared, PrepareError> {
@@ -209,6 +188,27 @@ impl Evaluator {
 }
 
 impl Scalars for Evaluator {
+    fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = deadline;
+        // It fails only for a connection that rusqlite does not own, and then the earlier
+        // deadline stays.
+        let _ = interrupt_at(&mut self.db, deadline);
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let connections = if self.time {
+            CONNECTION_BYTES.saturating_add(TIME_BYTES)
+        } else {
+            CONNECTION_BYTES
+        };
+        self.programs.iter().fold(connections, |bytes, program| {
+            bytes
+                .saturating_add(STATEMENT_BYTES)
+                .saturating_add(program.constant_bytes)
+                .saturating_add(program.sql.len().saturating_mul(TEXT_BYTE_BYTES))
+        })
+    }
+
     fn eval(
         &mut self,
         program: usize,
@@ -224,8 +224,7 @@ impl Scalars for Evaluator {
             .get(program)
             .filter(|program| program.inputs == args.len())
             .ok_or_else(|| ScalarError::Storage("invalid scalar call".into()))?;
-        // A STRICT table stores 0.0 for -0.0 on this version, and a later one can keep
-        // -0.0. Thus only SQLite can answer.
+        // Only SQLite answers for a -0.0 from a REAL column.
         let negative_zero = |value: &&Value| matches!(value, Value::Real(real) if real.get().to_bits() == (-0.0_f64).to_bits());
         if program
             .reals
@@ -293,13 +292,13 @@ impl Scalars for Evaluator {
     }
 }
 
-fn interrupt_at(db: &Connection, deadline: Instant) -> rusqlite::Result<()> {
+fn interrupt_at(db: &mut Connection, deadline: Instant) -> rusqlite::Result<()> {
     db.progress_handler(PROGRESS_OPS, Some(move || Instant::now() >= deadline))
 }
 
 /// The connection and the number of SELECTs that its authorizer has seen.
 fn open(programs: usize, time: bool) -> rusqlite::Result<(Connection, Arc<AtomicUsize>)> {
-    let db = Connection::open_in_memory()?;
+    let mut db = Connection::open_in_memory()?;
     configure_expressions(&db)?;
     db.execute_batch("PRAGMA cache_size=1")?;
     db.set_prepared_statement_cache_capacity(programs);
@@ -400,7 +399,7 @@ fn built_in(
     let marks = vec!["?"; context.len()].join(",");
     let mut statement = source.prepare_cached(&format!("SELECT {name}({marks})"))?;
     for (index, at) in (1..).zip(0..context.len()) {
-        statement.raw_bind_parameter(index, ToSqlOutput::Borrowed(context.get_raw(at)))?;
+        statement.raw_bind_parameter(index, context.get_raw(at))?;
     }
     let mut rows = statement.raw_query();
     let row = rows
@@ -441,6 +440,27 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Whether an input column in `text` could change what the text gives.
+fn loses(program: &Program, text: &str) -> bool {
+    let has = |wanted: &dyn Fn(&str) -> bool| words(text).any(wanted);
+    let is = |name: &str| has(&|word| word.eq_ignore_ascii_case(name));
+    // A replaced aggregate or subquery has no collation, but an input column has BINARY.
+    let collation = is("collate") && is(ALIAS);
+    // An input column has no JSON subtype, but the value that it replaces can have one.
+    let subtype = has(&|word| {
+        word.eq_ignore_ascii_case("subtype")
+            || word
+                .get(..4)
+                .is_some_and(|start| start.eq_ignore_ascii_case("json"))
+    });
+    collation
+        || subtype
+            && program
+                .inputs
+                .iter()
+                .any(|input| input.affinity == Affinity::None && is(&input.name))
+}
+
 /// The statement, the statement that probes for an aggregate, and the number of aliases.
 fn text(program: &Program) -> Option<(String, String, usize)> {
     let texts = || texts(program);
@@ -451,25 +471,7 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
     if uses_time(program) && has_clock_word(program) {
         return None;
     }
-    // A replaced aggregate or subquery has no collation, but an input column has BINARY.
-    if program.inputs.iter().any(|input| input.alias == ALIAS)
-        && has_word(program, |word| word.eq_ignore_ascii_case("collate"))
-    {
-        return None;
-    }
-    // An input column has no JSON subtype, but the value that it replaces can have one.
-    let subtype = |word: &str| {
-        word.eq_ignore_ascii_case("subtype")
-            || word
-                .get(..4)
-                .is_some_and(|start| start.eq_ignore_ascii_case("json"))
-    };
-    if program
-        .inputs
-        .iter()
-        .any(|input| input.affinity == Affinity::None)
-        && has_word(program, subtype)
-    {
+    if texts().any(|text| loses(program, text)) {
         return None;
     }
     let same = |a: &Input, b: &Input| {
@@ -527,7 +529,7 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
 fn primary(error: &rusqlite::Error) -> Option<i32> {
     match error {
         rusqlite::Error::SqliteFailure(error, _) | rusqlite::Error::SqlInputError { error, .. } => {
-            Some(error.extended_code & 0xff)
+            Some(error.extended_code.get() & 0xff)
         }
         _ => None,
     }
@@ -632,8 +634,8 @@ mod tests {
     }
 
     fn table() -> Connection {
-        let db = Connection::open_in_memory().unwrap();
-        configure(&db, File::open("/dev/urandom").unwrap()).unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        configure(&mut db, File::open("/dev/urandom").unwrap()).unwrap();
         for table in ["t", "u"] {
             db.execute_batch(&format!(
                 "CREATE TABLE {table} (id TEXT, label TEXT, amount INTEGER, flag INT) STRICT"
@@ -959,7 +961,6 @@ mod tests {
                 None,
                 &["koapp_ivm.v0:n"],
             ),
-            (&["'collate'"], None, &["koapp_ivm.v0:t"]),
         ];
         for (expressions, filter, names) in refused {
             let result = Evaluator::new(&[program(expressions, *filter, names)], later());
@@ -1039,6 +1040,31 @@ mod tests {
         Evaluator::new(&[words, collated], later()).unwrap();
     }
 
+    #[test]
+    fn collate_and_json_count_for_each_expression_apart() {
+        fn accepted(expressions: &[&str], filter: Option<&str>) -> bool {
+            text(&program(expressions, filter, &["t.a:t", "koapp_ivm.v0:n"])).is_some()
+        }
+        for (other, span) in [
+            (r#"json_valid("t"."a")"#, r#""koapp_ivm"."v0" + 1"#),
+            (r#""t"."a" = 'a' COLLATE NOCASE"#, r#"KOAPP_IVM.V0 + 1"#),
+        ] {
+            assert!(accepted(&[other, span], None), "{other} {span}");
+            assert!(accepted(&[other], Some(span)), "{other} {span}");
+            assert!(accepted(&[span], Some(other)), "{other} {span}");
+            let both = format!("({other}) + ({span})");
+            assert!(!accepted(&[&both], None), "{both}");
+            assert!(!accepted(&["1"], Some(&both)), "{both}");
+        }
+        for both in [
+            r#""json_quote"(koapp_ivm.v0)"#,
+            r#"[JSON_QUOTE]("KOAPP_IVM"."v0")"#,
+            r#"subtype("koapp_ivm"."v0")"#,
+        ] {
+            assert!(!accepted(&[both], None), "{both}");
+        }
+    }
+
     /// What the bundled SQLite does. `COLLATE` with a replaced span is refused in any case.
     #[test]
     fn collation_differs_between_a_span_and_an_input_column() {
@@ -1083,22 +1109,24 @@ mod tests {
         };
         for (span, around) in [
             ("json_group_array(label)", "json_array(@)"),
-            ("(SELECT json(label) FROM t)", "json_array(@)"),
             ("max(json(label))", "json_object('k', @)"),
-            ("(SELECT json(label) FROM t)", "subtype(@)"),
-            // The span has Text affinity, and the rule does not refuse it.
-            ("(SELECT CAST(json(label) AS TEXT) FROM t)", "json_array(@)"),
         ] {
             for input in ["?1", "CAST(?1 AS TEXT)"] {
                 assert!(differs(span, around, input), "{span} {around}");
             }
         }
-        // A stored column has no subtype, also through a scalar subquery.
-        assert!(!differs(
-            "(SELECT label FROM t)",
-            "json_array(@)",
-            "CAST(?1 AS TEXT)"
-        ));
+        // A scalar subquery loses the subtype, and a stored column has none.
+        for (span, around) in [
+            ("(SELECT json(label) FROM t)", "json_array(@)"),
+            ("(SELECT json(label) FROM t)", "subtype(@)"),
+            ("(SELECT CAST(json(label) AS TEXT) FROM t)", "json_array(@)"),
+            ("(SELECT label FROM t)", "json_array(@)"),
+        ] {
+            assert!(
+                !differs(span, around, "CAST(?1 AS TEXT)"),
+                "{span} {around}"
+            );
+        }
         // A derived column has lost the subtype already.
         let derived = "SELECT json_array(x) FROM (SELECT json(label) AS x FROM t)";
         let stored = "SELECT json_array(label) FROM t";

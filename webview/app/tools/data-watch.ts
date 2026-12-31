@@ -4,7 +4,7 @@ import { isDataResult, isDataToken, type DataOperation, type DataResult } from "
 
 type Reset = Extract<DataResult, { type: "reset" }>;
 type Update = Extract<DataResult, { type: "reset" | "patch" | "idle" }>;
-type Snapshot = { readonly reset: Reset; readonly rows: readonly SqlRow[] };
+export type Snapshot = { readonly reset: Reset; readonly rows: readonly SqlRow[] };
 
 export class DataWatchError extends Error {
   readonly code: "reset" | "patch" | "gap";
@@ -60,7 +60,7 @@ export function applyWatch(update: Update, previous?: Snapshot): Snapshot {
   return { reset, rows: Object.freeze(reset.items.map(item => retained?.get(item) ?? decodeRow(reset.columns, item.row))) };
 }
 
-function sameRows(a: Snapshot, b: Snapshot): boolean {
+export function sameRows(a: Snapshot, b: Snapshot): boolean {
   const columns = a.reset.columns;
   return a.rows.length === 0 && b.rows.length === 0
     || columns.length === b.reset.columns.length && columns.every((key, i) => key === b.reset.columns[i])
@@ -69,12 +69,11 @@ function sameRows(a: Snapshot, b: Snapshot): boolean {
 }
 
 export function dataWatch<R>(port: DataPort, start: Extract<DataOperation, { type: "watch" }>,
-  reserve: () => () => void, signal: AbortSignal): SqlWatch<R> {
+  signal: AbortSignal): SqlWatch<R> {
   const cancellation = new AbortController();
   const demandSignal = AbortSignal.any([signal, cancellation.signal]);
   const done = { done: true, value: undefined } as const;
   let operation: typeof start | undefined = start;
-  let release: (() => void) | undefined;
   let opening: Promise<DataResult> | undefined;
   let token: string | undefined;
   let closing: Promise<void> | undefined;
@@ -92,13 +91,9 @@ export function dataWatch<R>(port: DataPort, start: Extract<DataOperation, { typ
           if (reply.type !== "unwatched" || reply.watch !== token) throw new Error();
         } catch {
           // A watch ends with its connection.
-          if (!port.signal.aborted) {
-            if (port.watchLease) release?.();
-            throw new Error("Data watch cleanup failed.");
-          }
+          if (!port.signal.aborted) throw new Error("Data watch cleanup failed.");
         }
       }
-      release?.();
     });
     operation = undefined;
     signal.removeEventListener("abort", onAbort);
@@ -115,13 +110,12 @@ export function dataWatch<R>(port: DataPort, start: Extract<DataOperation, { typ
       if (pulling) throw new Error("A data watch already has pending demand.");
       pulling = true;
       try {
-        if (!release) {
-          release = reserve();
+        if (operation) {
+          const op = operation;
+          operation = undefined;
           signal.addEventListener("abort", onAbort, { once: true });
           opening = Promise.resolve().then(async () => {
             demandSignal.throwIfAborted();
-            const op = operation!;
-            operation = undefined;
             const reply = await port.request(op, demandSignal);
             if (reply.type === "reset" && isDataToken(reply.watch)) token = reply.watch;
             return reply;

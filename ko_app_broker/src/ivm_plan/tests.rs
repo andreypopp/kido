@@ -1,11 +1,16 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::time::Instant;
 
+use crate::storage::tests::js;
 use rusqlite::{Connection, types};
 
 use super::execute::{Change, Executable, Limits, Live, Value};
 use super::logical::Node;
 use super::resolve::resolve as compile;
 use super::resolve::tests::render;
+use super::scalar::{ScalarError, Scalars};
 use super::*;
 
 fn source(name: &str, columns: &[(&str, Kind, bool)]) -> SourceSpec {
@@ -147,10 +152,6 @@ fn typed_parameters_and_reversed_join() {
         render(&plan),
         "scan t0 [0, 1, 2, 3]; filter n0 c2 >= $1; filter n1 c3 = $0; scan t1 [0, 1]; filter n3 c1 = $0; Inner join n2 n4 c1=c0; map n5 [0]; sink id by c0 asc first"
     );
-    assert_eq!(
-        compile(sql, &[ParameterKind::Text, ParameterKind::Bool], &sources),
-        None
-    );
     let sql = "SELECT id FROM todo WHERE title=? AND done=? ORDER BY id";
     let plan = compile(sql, &[ParameterKind::Text, ParameterKind::Bool], &[todo()]).unwrap();
     assert_eq!(
@@ -243,7 +244,6 @@ fn rejects_unmodeled_semantics() {
         "SELECT id FROM todo ORDER BY id LIMIT -1",
         "SELECT id FROM todo ORDER BY id LIMIT ?",
         "SELECT id FROM todo ORDER BY id ASC DESC",
-        "SELECT id FROM todo ORDER BY 1",
         "SELECT id FROM todo ORDER BY id COLLATE BINARY",
         "SELECT id FROM todo ORDER BY id; SELECT id FROM todo",
         "SELECT id FROM todo ORDER BY id /* unterminated",
@@ -257,21 +257,14 @@ fn rejects_unmodeled_semantics() {
         "SELECT x.id FROM todo ORDER BY id",
         "SELECT todo.id FROM todo AS t ORDER BY t.id",
         "SELECT id FROM main.todo ORDER BY id",
-        "SELECT id FROM todo t ORDER BY id",
-        "SELECT title AS id FROM todo ORDER BY id",
         "SELECT title AS x, id AS X FROM todo ORDER BY todo.id",
         "SELECT id, COUNT(*) FROM todo",
-        "SELECT COUNT(DISTINCT id) FROM todo",
         "SELECT SUM(done) FROM todo",
-        "SELECT MIN(done) FROM todo",
-        "SELECT MAX(done) FROM todo",
-        "SELECT COUNT(*) OVER () FROM todo",
+        "SELECT COUNT(*) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) FROM todo",
         "SELECT title, COUNT(*) FROM todo GROUP BY done ORDER BY done",
         "SELECT COUNT(*) FROM todo GROUP BY done ORDER BY id",
-        "SELECT title AS id, id AS k FROM todo GROUP BY id, title ORDER BY todo.id, todo.title",
         "SELECT DISTINCT title FROM todo ORDER BY id",
         "SELECT \"missing\" FROM todo ORDER BY id",
-        "SELECT a.id FROM todo AS a JOIN todo AS b USING (id) ORDER BY a.id,b.id",
         "SELECT a.id FROM todo AS a NATURAL JOIN todo AS b ORDER BY a.id,b.id",
         "SELECT id FROM todo ORDER BY id\u{a0}",
         "SELECT id FROM todo ORDER BY id\0",
@@ -291,8 +284,6 @@ fn rejects_unmodeled_semantics() {
             "title=? AND title=$1",
             vec![ParameterKind::Text, ParameterKind::Text],
         ),
-        ("title>=?", vec![ParameterKind::Integer]),
-        ("done=?", vec![ParameterKind::Integer]),
     ] {
         assert_eq!(
             compile(
@@ -307,7 +298,7 @@ fn rejects_unmodeled_semantics() {
 }
 
 #[test]
-fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
+fn joins_of_any_condition_have_a_plan() {
     let sources = [source(
         "item",
         &[
@@ -324,7 +315,7 @@ fn left_deep_join_admission_requires_prior_new_keys_and_total_order() {
         "SELECT a.id FROM item AS a JOIN item AS b ON b.ref=b.id JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
         "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id LEFT JOIN item AS c ON b.id=c.id ORDER BY a.id,b.id,c.id",
     ] {
-        assert_eq!(compile(query, &[], &sources), None, "{query}");
+        assert!(compile(query, &[], &sources).is_some(), "{query}");
     }
     let filtered =
         "SELECT a.id FROM item AS a LEFT JOIN item AS b ON a.id=b.id WHERE b.n >= $1 ORDER BY a.id";
@@ -369,14 +360,6 @@ fn join_order_and_group_scope() {
             &format!(
                 "SELECT c.region AS status, COUNT(*) {base} GROUP BY status ORDER BY o.status"
             ),
-            &[],
-            &sources
-        ),
-        None
-    );
-    assert_eq!(
-        compile(
-            "SELECT o.id FROM \"sales.order\" AS o JOIN \"sales.customer\" AS c ON o.amountCents=c.id ORDER BY o.id",
             &[],
             &sources
         ),
@@ -539,9 +522,12 @@ pub(super) fn assert_modulo_ties(db: &Connection, sql: &str, params: &[Value], l
     let mut expected = Vec::new();
     while let Some(row) = result.next().unwrap() {
         let row: Vec<types::Value> = (0..width).map(|at| row.get(at).unwrap()).collect();
-        expected.push(format!("{row:?}"));
+        expected.push(format!("{:?}", js::row(&row)));
     }
-    let shown = |row: &[Value]| format!("{:?}", row.iter().map(sqlite).collect::<Vec<_>>());
+    let shown = |row: &[Value]| {
+        let row: Vec<_> = row.iter().map(sqlite).collect();
+        format!("{:?}", js::row(&row))
+    };
     let mut ours = Vec::new();
     let mut groups = Vec::new();
     for (tied, row) in live.tied_rows() {
@@ -691,4 +677,95 @@ fn every_accepted_combination_of_clauses_matches_sqlite_after_seed_and_step() {
         }
     }
     assert!(compared > 1000, "{compared}");
+}
+
+/// An evaluator whose deadline the test can move into the past.
+#[derive(Debug)]
+struct Timed(Rc<Cell<Instant>>);
+
+impl Scalars for Timed {
+    fn set_deadline(&mut self, deadline: Instant) {
+        self.0.set(deadline);
+    }
+
+    fn retained_bytes(&self) -> usize {
+        0
+    }
+
+    fn eval(
+        &mut self,
+        _: usize,
+        args: &[&Value],
+        _: &mut usize,
+        out: &mut Vec<Value>,
+    ) -> Result<bool, ScalarError> {
+        if Instant::now() >= self.0.get() {
+            return Err(ScalarError::Deadline);
+        }
+        out.extend(args.first().map(|&value| value.clone()));
+        Ok(true)
+    }
+}
+
+#[test]
+fn the_limits_of_a_step_give_the_evaluator_its_deadline() {
+    let sql = "SELECT id, upper(title) FROM todo ORDER BY id";
+    let mut plan = Executable::compile(sql, &[], &[todo()], Limits::default()).unwrap();
+    let deadline = Rc::new(Cell::new(Instant::now()));
+    plan.set_scalars(Box::new(Timed(deadline.clone())));
+    plan.set_deadline(None);
+    let mut live = plan.seed([]).unwrap();
+    // The seed had a time limit that is over now.
+    deadline.set(Instant::now());
+    live.set_limits(usize::MAX, usize::MAX, None);
+    let row = |value: &str| Value::Text(value.into());
+    let change = Change {
+        source: 0,
+        id: "a".into(),
+        current: Some(["a", "t"].map(row).into_iter().collect()),
+    };
+    assert!(live.step([Ok(change)]).is_ok());
+}
+
+/// Twelve levels and 64 blocks after each CTE stands for its name, on the stack
+/// of the storage thread. One more of either has no plan.
+#[test]
+fn nested_queries_are_bounded() {
+    let pair = |name: &str, of: &str| {
+        format!("{name} AS (SELECT x.id FROM {of} x JOIN {of} y ON x.id = y.id)")
+    };
+    let one = |name: &str, of: &str| format!("{name} AS (SELECT id FROM {of})");
+    let mut list = vec![one("c1", r#""sales.order""#)];
+    list.extend((2..=6).map(|n| one(&format!("c{n}"), &format!("c{}", n - 1))));
+    list.extend([
+        pair("d1", "c6"),
+        pair("d2", "d1"),
+        pair("d3", "d2"),
+        one("e1", "d3"),
+        one("e2", "e1"),
+        one("e3", "e2"),
+    ]);
+    let statement = move |last: &str, tables: usize| {
+        let tables: String = (0..tables)
+            .map(|n| format!(r#" JOIN (SELECT id FROM "sales.order") t{n} ON t{n}.id = a.id"#))
+            .collect();
+        format!("WITH {} SELECT a.id FROM {last} a{tables}", list.join(", "))
+    };
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let plans =
+                |sql: String| Executable::compile(&sql, &[], &sales(), Limits::default()).is_some();
+            assert!(plans(statement("e2", 6)));
+            // A 65th block, then a 13th level.
+            assert!(!plans(statement("e2", 7)));
+            assert!(!plans(statement("e3", 0)));
+            // Each arm of a compound query is a block.
+            let arms = |count| vec![r#"SELECT id FROM "sales.order""#; count].join(" UNION ");
+            assert!(plans(arms(64)));
+            assert!(!plans(arms(65)));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

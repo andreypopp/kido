@@ -15,3 +15,6 @@ export type Upload = {
 };
 
 export const voicePaths = { context: "/@rpc/@voice/context", request: "/@rpc/@voice/request" };
+
+/** The content type of an answer whose head went before the function ended: the body holds the outcome. */
+export const lateType = "application/vnd.koapp.late+json";

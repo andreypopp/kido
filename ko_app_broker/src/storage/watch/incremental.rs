@@ -15,7 +15,10 @@ use crate::ivm_plan::{
 
 use super::super::{
     function_error,
-    sql::{Projection, QueryContext, QueryError, QueryResult, RowSink, Scalar, Statement},
+    sql::{
+        Evaluator, PrepareError, Projection, QueryContext, QueryError, QueryResult, RowSink,
+        Scalar, Statement,
+    },
 };
 use super::{
     Room, WatchStats,
@@ -96,7 +99,127 @@ fn scratch(work: usize, seeded: usize, rows: usize, memory: usize) -> usize {
         .max(MIN_SCRATCH)
 }
 
+/// A compiled statement that a plan can run.
+#[derive(Debug)]
+pub(super) struct Prepared {
+    pub(super) executable: Executable,
+    pub(super) sources: Vec<SourceSpec>,
+}
+
+pub(super) fn params(statement: &Statement) -> Option<Vec<Value>> {
+    statement.params.iter().map(value).collect()
+}
+
+/// Compiles the statement and checks what it reads. It reads no row.
+pub(super) fn prepare(
+    context: &QueryContext<'_, '_>,
+    statement: &Statement,
+    params: &[Value],
+    available: usize,
+    memory: usize,
+    stats: &mut WatchStats,
+) -> rusqlite::Result<Result<Prepared, Why>> {
+    let specs = source_specs(context.definitions());
+    let limits = Limits {
+        retained_bytes: available,
+        scratch_bytes: memory.max(MIN_SCRATCH),
+        ..Limits::default()
+    };
+    let Some(mut executable) = Executable::compile(&statement.sql, params, &specs, limits) else {
+        return Ok(Err(Why::Unsupported));
+    };
+    let sources = executable
+        .inputs()
+        .iter()
+        .map(|input| {
+            let spec = specs.get(input.schema)?;
+            let primary_key = input.required.binary_search(&spec.primary_key).ok()?;
+            let columns = input
+                .required
+                .iter()
+                .map(|&index| spec.columns.get(index).cloned())
+                .collect::<Option<Vec<_>>>()?;
+            Some(SourceSpec {
+                name: spec.name.clone(),
+                columns,
+                primary_key,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| function_error("invalid compiled watch sources"))?;
+    let reads = context.reads(statement).map_err(QueryError::into_sql)?;
+    if !accepts(&sources, reads.as_ref(), stats) {
+        return Ok(Err(Why::Unsupported));
+    }
+    // The changed text of the comparison can read more than the statement.
+    if let Some(sql) = executable.compared() {
+        let compared = Statement {
+            sql: sql.to_owned(),
+            params: statement.params.clone(),
+        };
+        let reads = context.reads(&compared).map_err(QueryError::into_sql)?;
+        if !accepts(&sources, reads.as_ref(), stats) {
+            return Ok(Err(Why::Unsupported));
+        }
+    }
+    if !executable.programs().is_empty() {
+        // Each user of the plan sets the deadline that it has.
+        let now = Instant::now();
+        let deadline = now.checked_add(Duration::from_secs(60)).unwrap_or(now);
+        match Evaluator::new(executable.programs(), deadline) {
+            Ok(evaluator) => executable.set_scalars(Box::new(evaluator)),
+            Err(PrepareError::Refused) => return Ok(Err(Why::Unsupported)),
+            Err(PrepareError::Storage(error)) => {
+                return Err(rusqlite::Error::UserFunctionError(error));
+            }
+        }
+    }
+    Ok(Ok(Prepared {
+        executable,
+        sources,
+    }))
+}
+
+/// Whether `theirs`, the window of SQLite, is one that sums of reals which are
+/// near allow. `available` is what the plan can hold.
+pub(super) fn near_rows(
+    live: &mut Live,
+    theirs: &[Vec<Scalar>],
+    approximate: &[bool],
+    available: usize,
+) -> Result<bool, Failure> {
+    let room = available.saturating_sub(live.retained_bytes());
+    Ok(live.candidates(room)?.is_some_and(|candidates| {
+        let rows = candidates
+            .rows
+            .iter()
+            .map(|candidate| (&*candidate.row, candidate.optional))
+            .collect::<Vec<_>>();
+        near_tie::accepts(
+            &rows,
+            |i, j| candidates.precedes(i, j),
+            candidates.window,
+            theirs,
+            approximate,
+        )
+    }))
+}
+
 impl Incremental {
+    /// A plan that has the rows of its seed.
+    pub(super) fn new(sources: Vec<SourceSpec>, live: Live, memory: usize) -> Self {
+        Self {
+            sources,
+            work: live.work(),
+            rows: live.source_rows(),
+            live,
+            memory,
+            cost: Duration::ZERO,
+            failures: 0,
+            since_work: None,
+        }
+    }
+
     /// `room.available` is what the plan can hold.
     pub(super) fn seed(
         context: &QueryContext<'_, '_>,
@@ -113,56 +236,54 @@ impl Incremental {
         if !context.is_utf8()? {
             return Ok(Err(Why::Unsupported));
         }
-        let Some(params) = statement
-            .params
-            .iter()
-            .map(value)
-            .collect::<Option<Vec<_>>>()
-        else {
+        let Some(params) = params(statement) else {
             return Ok(Err(Why::Unsupported));
         };
         if deadline.expired() {
             return Ok(Err(Why::Time));
         }
-        let specs = source_specs(context.definitions());
-        let limits = Limits {
-            retained_bytes: available,
-            scratch_bytes: memory.max(MIN_SCRATCH),
-            ..Limits::default()
+        let Prepared {
+            mut executable,
+            sources,
+        } = match prepare(context, statement, &params, available, memory, stats)? {
+            Ok(prepared) => prepared,
+            Err(why) => return Ok(Err(why)),
         };
-        let Some(mut executable) = Executable::compile(&statement.sql, &params, &specs, limits)
-        else {
-            return Ok(Err(Why::Unsupported));
-        };
-        let sources = executable
-            .inputs()
-            .iter()
-            .map(|input| {
-                let spec = specs.get(input.schema)?;
-                let primary_key = input.required.binary_search(&spec.primary_key).ok()?;
-                let columns = input
-                    .required
-                    .iter()
-                    .map(|&index| spec.columns.get(index).cloned())
-                    .collect::<Option<Vec<_>>>()?;
-                Some(SourceSpec {
-                    name: spec.name.clone(),
-                    columns,
-                    primary_key,
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| function_error("invalid compiled watch sources"))?;
         if executable.columns() != oracle.columns {
-            return Ok(Err(Why::Unsupported));
-        }
-        let reads = context.reads(statement).map_err(QueryError::into_sql)?;
-        if !accepts(&sources, reads.as_ref(), stats) {
             return Ok(Err(Why::Unsupported));
         }
         executable.set_deadline(deadline.at());
         executable.set_last_key(last_key);
         let approximate = executable.approximate().to_vec();
+        // The plan is compared with the rows of the changed text, if it has one.
+        let compared = match executable.compared() {
+            Some(sql) => {
+                let statement = Statement {
+                    sql: sql.to_owned(),
+                    params: statement.params.clone(),
+                };
+                let mut rows = Vec::new();
+                context
+                    .watch_rows(&statement, &mut |row| {
+                        rows.push(row.to_vec());
+                        if rows.len() > oracle.rows.len() || deadline.expired() {
+                            return ControlFlow::Break(());
+                        }
+                        ControlFlow::Continue(())
+                    })
+                    .map_err(QueryError::into_sql)?;
+                let width = oracle.columns.len();
+                if deadline.expired() {
+                    return Ok(Err(Why::Time));
+                }
+                if rows.len() != oracle.rows.len() || rows.iter().any(|row| row.len() != width) {
+                    return Ok(Err(Why::Unsupported));
+                }
+                Some(rows)
+            }
+            None => None,
+        };
+        let theirs = compared.as_ref().unwrap_or(&oracle.rows);
         let order = executable.seed_order();
         let mut portions = 0;
         let live = read_changes(
@@ -175,13 +296,13 @@ impl Incremental {
             |changes| seed_in_portions(executable, changes, &mut portions),
         )?;
         stats.seed_portions = stats.seed_portions.saturating_add(portions);
-        let live = match live {
+        let mut live = match live {
             Ok(live) => live,
-            Err(failure) => return Ok(Err(deadline.why(failure))),
+            Err(failure) => return deadline.why(failure).map(Err),
         };
         let len = live.rows().count();
-        let strict = len == oracle.rows.len()
-            && live.rows().zip(&oracle.rows).all(|((_, row), expected)| {
+        let strict = len == theirs.len()
+            && live.rows().zip(theirs).all(|((_, row), expected)| {
                 row.len() == expected.len()
                     && row
                         .iter()
@@ -215,7 +336,7 @@ impl Incremental {
             match near_tie::agree(
                 live.tied_rows(),
                 live.window(),
-                &oracle.rows,
+                theirs,
                 &approximate,
                 room,
                 full,
@@ -229,39 +350,13 @@ impl Incremental {
             if deadline.expired() {
                 return Ok(Err(Why::Time));
             }
-            let room = available.saturating_sub(live.retained_bytes());
-            let candidates = match live.candidates(room) {
-                Ok(candidates) => candidates,
-                Err(failure) => return Ok(Err(failure.into())),
-            };
-            let near_tie = candidates.is_some_and(|candidates| {
-                let rows = candidates
-                    .rows
-                    .iter()
-                    .map(|candidate| (&*candidate.row, candidate.optional))
-                    .collect::<Vec<_>>();
-                near_tie::accepts(
-                    &rows,
-                    |i, j| candidates.precedes(i, j),
-                    candidates.window,
-                    &oracle.rows,
-                    &approximate,
-                )
-            });
-            if !near_tie {
-                return Ok(Err(Why::Unsupported));
+            match near_rows(&mut live, theirs, &approximate, available) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Err(Why::Unsupported)),
+                Err(failure) => return Why::of(failure).map(Err),
             }
         }
-        let incremental = Self {
-            sources,
-            work: live.work(),
-            rows: live.source_rows(),
-            live,
-            memory,
-            cost: Duration::ZERO,
-            failures: 0,
-            since_work: None,
-        };
+        let incremental = Self::new(sources, live, memory);
         if incremental.retained_bytes() > available {
             return Ok(Err(Why::Memory));
         }
@@ -338,7 +433,7 @@ impl Incremental {
                 },
                 edits,
             )),
-            Err(failure) => Err(deadline.why(failure)),
+            Err(failure) => Err(deadline.why(failure)?),
         })
     }
 
@@ -417,11 +512,12 @@ impl Deadline {
         Ok(())
     }
 
-    fn why(&self, failure: Failure) -> Why {
-        if self.passed.get() {
-            Why::Time
+    fn why(&self, failure: Failure) -> rusqlite::Result<Why> {
+        // An evaluator that failed stays an error, however late it is.
+        if self.passed.get() && !matches!(failure, Failure::Storage(_)) {
+            Ok(Why::Time)
         } else {
-            failure.into()
+            Why::of(failure)
         }
     }
 }
@@ -456,12 +552,28 @@ impl Seeding {
         executable.seeding().map(Self)
     }
 
+    pub(super) fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.0.set_deadline(deadline);
+    }
+
     pub(super) fn portion(self, rows: Vec<Change>) -> Result<Self, Failure> {
         self.0.portion(rows.into_iter().map(Ok)).map(Self)
     }
 
+    pub(super) fn pending(&self) -> bool {
+        self.0.pending()
+    }
+
+    pub(super) fn flush(self) -> Result<Self, Failure> {
+        self.0.flush().map(Self)
+    }
+
     fn work(&self) -> usize {
         self.0.work()
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.0.retained_bytes()
     }
 
     pub(super) fn finish(self) -> Result<Live, Failure> {
@@ -727,5 +839,13 @@ mod tests {
         assert!(same(&value, &near, true));
         assert!(!same(&value, &near, false));
         assert!(!same(&value, &Scalar::Real(1.0 + 1e-11), true));
+    }
+
+    #[test]
+    fn a_passed_deadline_does_not_hide_a_failure_of_the_evaluator() {
+        let deadline = Deadline::start(Some(Duration::ZERO));
+        assert!(deadline.expired());
+        assert!(deadline.why(Failure::Storage("broken".into())).is_err());
+        assert_eq!(deadline.why(Failure::Work).unwrap(), Why::Time);
     }
 }

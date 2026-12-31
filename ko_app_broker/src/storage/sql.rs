@@ -1,6 +1,7 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use rusqlite::{Connection, Transaction, config::DbConfig};
+use crate::storage::hooks::Transaction;
+use rusqlite::{Connection, config::DbConfig};
 use uuid::Uuid;
 
 use super::{function_error, read_id};
@@ -11,13 +12,6 @@ mod codec;
 mod explain;
 mod query;
 mod row_id;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the planner of watches has no scalar programs yet"
-    )
-)]
 mod scalar;
 mod schema;
 mod store;
@@ -32,17 +26,19 @@ pub(super) use capture::{Allowance, Charge};
 pub(super) use capture::{CapturePhase, CaptureStrategy};
 pub use capture::{Changes, Image, Recorded, RowChange, TableChanges};
 #[cfg(test)]
-pub use capture::{begin_capture, finish_capture};
+pub(in crate::storage) use capture::{begin_capture, finish_capture};
 pub(super) use check::register;
+pub(in crate::storage) use query::MAX_ROWS;
 pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{Projection, QueryContext, QueryError, RowSink};
 #[cfg(test)]
 pub(super) use query::{execute_batch_checked, execute_checked};
 pub(super) use row_id::{register as register_new_id, table as row_id_table};
+pub(in crate::storage) use scalar::{Evaluator, PrepareError};
 pub(super) use schema::{DEFINITIONS_DDL, column_spec, verify_owner};
 pub use schema::{Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType};
 #[cfg(test)]
-pub use schema::{active_definitions, define};
+pub(in crate::storage) use schema::{active_definitions, define};
 pub(super) use schema::{define_in, defined};
 #[cfg(test)]
 pub(in crate::storage) use store::COMPILES;
@@ -92,7 +88,7 @@ impl From<Rejection> for rusqlite::Error {
 }
 
 #[cfg(test)]
-pub fn execute(
+pub(in crate::storage) fn execute(
     tx: &Transaction<'_>,
     statement: &Statement,
     mode: Mode,
@@ -101,7 +97,7 @@ pub fn execute(
 }
 
 #[cfg(test)]
-pub fn execute_batch(
+pub(in crate::storage) fn execute_batch(
     tx: &Transaction<'_>,
     statements: &[Statement],
 ) -> rusqlite::Result<Vec<QueryResult>> {

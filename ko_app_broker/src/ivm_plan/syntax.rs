@@ -2,12 +2,14 @@
 
 mod lex;
 
-pub(super) use lex::Span;
-use lex::{Token, lex};
+pub(super) use lex::{Span, Token, lex};
 
-use super::{Atom, Comparison, Extreme, JoinKind, Predicate, Test, execute::Real};
+use super::scalar;
+use super::{Comparison, JoinKind, execute::Real};
+use crate::ivm::SetKind;
+use std::collections::BTreeSet;
 
-const RESERVED: [&str; 32] = [
+const RESERVED: [&str; 37] = [
     "SELECT",
     "DISTINCT",
     "FROM",
@@ -40,6 +42,40 @@ const RESERVED: [&str; 32] = [
     "CURRENT_DATE",
     "CURRENT_TIME",
     "CURRENT_TIMESTAMP",
+    "CASE",
+    "CAST",
+    "EXISTS",
+    "RAISE",
+    "COLLATE",
+];
+
+/// The other words that SQLite does not read as an alias without `AS`, or that
+/// continue an expression.
+const NOT_ALIAS: [&str; 24] = [
+    "BETWEEN",
+    "CROSS",
+    "DO",
+    "ESCAPE",
+    "EXCEPT",
+    "FILTER",
+    "FULL",
+    "GLOB",
+    "INDEXED",
+    "INTERSECT",
+    "ISNULL",
+    "LIKE",
+    "MATCH",
+    "NATURAL",
+    "NOTNULL",
+    "OVER",
+    "REGEXP",
+    "RIGHT",
+    "THEN",
+    "ELSE",
+    "UNION",
+    "USING",
+    "WHEN",
+    "WINDOW",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -49,35 +85,8 @@ pub(super) struct Name<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Expr<'a> {
-    Column(Name<'a>),
-    /// `None` is `COUNT(*)`.
-    Count(Option<Name<'a>>),
-    Sum(Name<'a>),
-    Average(Name<'a>),
-    Total(Name<'a>),
-    Extreme(Extreme, Name<'a>),
-}
-
-/// An expression and the bytes of the statement that hold it.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Term<'a> {
-    pub expr: Expr<'a>,
-    pub span: Span,
-}
-
-#[derive(Debug)]
-pub(super) enum Item<'a> {
-    Wildcard(Option<&'a str>),
-    Term {
-        term: Term<'a>,
-        alias: Option<&'a str>,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(super) enum Literal<'a> {
-    Marker(Option<usize>),
+    Marker,
     Null,
     Bool(bool),
     Integer(i64),
@@ -85,61 +94,242 @@ pub(super) enum Literal<'a> {
     Text(&'a str),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+pub(super) enum Relation<'a> {
+    /// A table or a CTE.
+    Name(&'a str),
+    Query(Box<Query<'a>>),
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct Table<'a> {
-    pub name: &'a str,
+    pub relation: Relation<'a>,
     pub alias: Option<&'a str>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
+pub(super) struct Cte<'a> {
+    pub name: &'a str,
+    /// The names of the column list, or none.
+    pub columns: Vec<&'a str>,
+    pub query: Query<'a>,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct Join<'a> {
     pub kind: JoinKind,
     pub table: Table<'a>,
-    pub on: [Name<'a>; 2],
+    pub on: Option<Id>,
+    /// The names of `USING`.
+    pub using: Vec<&'a str>,
+}
+
+/// The position of a node in [`Query::nodes`].
+pub(super) type Id = usize;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Kind<'a> {
+    Column(Name<'a>),
+    Literal(Literal<'a>),
+    /// A number or a blob that only SQLite reads.
+    Opaque,
+    /// A window function. Its node has the arguments, then the partition and
+    /// order terms of the window at `window` in [`Query::windows`].
+    Over {
+        name: &'a str,
+        star: bool,
+        args: usize,
+        window: usize,
+    },
+    /// `filter`: the last argument is that of `FILTER (WHERE …)`.
+    Call {
+        name: &'a str,
+        distinct: bool,
+        star: bool,
+        filter: bool,
+    },
+    Compare(Comparison),
+    In {
+        negated: bool,
+    },
+    IsNull {
+        negated: bool,
+    },
+    And,
+    Or,
+    Not,
+    Cast,
+    Collate(&'a str),
+    /// A query as a value, at this position in [`Query::subqueries`].
+    Subquery(usize),
+    /// `EXISTS` with such a query.
+    Exists(usize),
+    /// `IN` with such a query.
+    InQuery {
+        negated: bool,
+        at: usize,
+    },
+    /// An operator that only SQLite computes.
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Node<'a> {
+    pub kind: Kind<'a>,
+    pub args: Vec<Id>,
+    /// The bytes of the node, and those with the parentheses around it.
+    pub span: Span,
+    pub outer: Span,
+    pub height: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Item<'a> {
+    Wildcard(Option<&'a str>),
+    Term { expr: Id, alias: Option<&'a str> },
 }
 
 /// The bounds in the order of the text, which is the order of their parameters.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Bounds<'a> {
     Limit(Literal<'a>),
     LimitOffset(Literal<'a>, Literal<'a>),
     OffsetLimit(Literal<'a>, Literal<'a>),
 }
 
-#[derive(Debug)]
-pub(super) struct Order<'a> {
-    pub term: Term<'a>,
+#[derive(Clone, Debug)]
+pub(super) struct Order {
+    pub expr: Id,
     pub descending: bool,
     pub nulls_first: bool,
 }
 
-pub(super) type Filter<'a> = Predicate<Atom<Term<'a>, Literal<'a>>>;
-
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Query<'a> {
+    pub with: Vec<Cte<'a>>,
+    pub subqueries: Vec<Query<'a>>,
+    /// The arms after this one, each with its operator, `None` for UNION ALL.
+    /// ORDER BY and LIMIT of this query are those of the whole.
+    pub compound: Vec<(Option<SetKind>, Query<'a>)>,
+    /// An arm after the first one, whose names no one reads.
+    pub later: bool,
     pub distinct: bool,
     pub items: Vec<Item<'a>>,
-    pub from: Table<'a>,
+    /// `None` without FROM.
+    pub from: Option<Table<'a>>,
     pub joins: Vec<Join<'a>>,
-    pub filters: Vec<Filter<'a>>,
-    pub group: Vec<Name<'a>>,
-    pub having: Vec<Filter<'a>>,
-    pub order: Vec<Order<'a>>,
+    pub filter: Option<Id>,
+    pub group: Vec<Id>,
+    pub having: Option<Id>,
+    pub order: Vec<Order>,
     pub bounds: Option<Bounds<'a>>,
     /// The bytes of each bound, in the order of the text.
     pub bound_spans: Vec<Span>,
+    pub nodes: Vec<Node<'a>>,
+    /// The window of each [`Kind::Over`].
+    pub windows: Vec<Window<'a>>,
+}
+
+/// What `OVER` says. A frame that is not the default one has no plan.
+#[derive(Clone, Debug)]
+pub(super) struct Window<'a> {
+    /// The name in the `WINDOW` clause, until that is read.
+    pub name: Option<&'a str>,
+    pub partition: Vec<Id>,
+    pub order: Vec<Order>,
+    /// The frame is the whole partition, also with an ORDER BY.
+    pub whole: Option<bool>,
+    /// The byte after the terms of ORDER BY, or where they would be.
+    pub end: usize,
+    /// The text has a frame.
+    pub framed: bool,
 }
 
 /// SQLite's limit on the depth of an expression.
 const MAX_DEPTH: usize = 1_000;
+/// The walks of the nodes use the stack of the storage thread, which has 2 MiB.
+/// The walks of AND, OR and simple conditions have small frames. An expression
+/// that SQLite computes must be lower, see [`MAX_COMPUTED`]. Flat chains of AND,
+/// OR, `+` and `||` are one node, and parentheses are none.
+const MAX_HEIGHT: usize = MAX_DEPTH + 2;
+pub(super) const MAX_COMPUTED: usize = 200;
 
-/// The one term, or the terms joined.
-fn one<T>(mut terms: Vec<T>, join: fn(Vec<T>) -> T) -> Option<T> {
-    if terms.len() == 1 {
-        terms.pop()
-    } else {
-        Some(join(terms))
-    }
+/// How tightly an operator binds, as SQLite orders them.
+const OR: u8 = 1;
+const AND: u8 = 2;
+const NOT: u8 = 3;
+const EQUALITY: u8 = 4;
+const RELATION: u8 = 5;
+const BITS: u8 = 6;
+const SUM: u8 = 7;
+const PRODUCT: u8 = 8;
+const CONCAT: u8 = 9;
+const SIGN: u8 = 11;
+
+#[derive(Debug)]
+enum Infix {
+    Or,
+    And,
+    Compare(Comparison),
+    Is {
+        negated: bool,
+    },
+    /// `+` and `||`, whose chains are one node.
+    Chain(Chain),
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chain {
+    Add,
+    Concat,
+}
+
+/// What waits for the expression that the parser reads.
+#[derive(Debug)]
+enum Frame<'a> {
+    Infix {
+        op: Infix,
+        power: u8,
+        left: Id,
+    },
+    /// `-`, `+`, `~` or `NOT`.
+    Prefix {
+        op: &'a str,
+        power: u8,
+        start: usize,
+    },
+    Group {
+        start: usize,
+    },
+    /// The low bound of `BETWEEN`, until its `AND`.
+    Between {
+        value: Id,
+    },
+    /// The arguments of a call, of `IN`, of `CASE` or of `FILTER`.
+    List {
+        list: List<'a>,
+        start: usize,
+        args: Vec<Id>,
+    },
+}
+
+#[derive(Debug)]
+enum List<'a> {
+    Call {
+        name: &'a str,
+        distinct: bool,
+    },
+    In {
+        negated: bool,
+    },
+    Case,
+    Cast,
+    Filter {
+        name: &'a str,
+        distinct: bool,
+        star: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -147,11 +337,34 @@ struct Parser<'a> {
     tokens: std::vec::IntoIter<(Token<'a>, Span)>,
     /// Where the last token that was taken ends.
     end: usize,
+    nodes: Vec<Node<'a>>,
+    /// The `+` and `||` chains that can still take a term.
+    chains: Vec<(Id, Chain)>,
+    subqueries: Vec<Query<'a>>,
+    windows: Vec<Window<'a>>,
+    /// How many queries are around the one that the parser reads.
+    depth: usize,
+}
+
+/// How deep queries can nest, for the stack of the storage thread.
+pub(super) const MAX_QUERIES: usize = 12;
+
+/// What the parser reads after an operand.
+enum Next {
+    Operand,
+    Operator(Id),
 }
 
 impl<'a> Parser<'a> {
     fn current(&self) -> Option<Token<'a>> {
         self.tokens.as_slice().first().map(|(token, _)| *token)
+    }
+
+    fn start(&self) -> usize {
+        self.tokens
+            .as_slice()
+            .first()
+            .map_or(self.end, |token| token.1.start)
     }
 
     fn next(&mut self) -> Option<Token<'a>> {
@@ -200,10 +413,20 @@ impl<'a> Parser<'a> {
 
     fn alias(&mut self) -> Option<Option<&'a str>> {
         if self.keyword("AS") {
-            Some(Some(self.identifier(false)?))
-        } else {
-            Some(None)
+            return Some(Some(self.identifier(false)?));
         }
+        let bare = match self.current() {
+            Some(Token::Quoted(_)) => true,
+            Some(Token::Word(word)) => !RESERVED
+                .iter()
+                .chain(&NOT_ALIAS)
+                .any(|other| word.eq_ignore_ascii_case(other)),
+            _ => false,
+        };
+        if bare {
+            return Some(Some(self.identifier(false)?));
+        }
+        Some(None)
     }
 
     fn name(&mut self) -> Option<Name<'a>> {
@@ -231,62 +454,648 @@ impl<'a> Parser<'a> {
                 return Some(literal);
             }
         }
-        Some(match self.next()? {
-            Token::Marker(number) => Literal::Marker(number),
+        let negated = self.take(Token::Operator("-"));
+        if !negated {
+            self.take(Token::Operator("+"));
+        }
+        let literal = match self.next()? {
+            Token::Marker(_) if !negated => Literal::Marker,
             Token::Integer(value) => Literal::Integer(value),
             Token::Real(value) => Literal::Real(value),
-            Token::Text(value) => Literal::Text(value),
+            Token::Text(value) if !negated => Literal::Text(value),
             _ => return None,
-        })
+        };
+        if negated {
+            negate(literal)
+        } else {
+            Some(literal)
+        }
     }
 
-    fn term(&mut self) -> Option<Term<'a>> {
-        let start = self.tokens.as_slice().first()?.1.start;
-        let expr = if matches!(self.tokens.as_slice(), [_, (Token::Open, _), ..]) {
-            self.call()?
-        } else {
-            Expr::Column(self.name()?)
-        };
+    fn push(&mut self, kind: Kind<'a>, args: Vec<Id>, start: usize) -> Option<Id> {
+        let height = args
+            .iter()
+            .filter_map(|&arg| self.nodes.get(arg))
+            .map(|node| node.height)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)?;
+        if height > MAX_HEIGHT {
+            return None;
+        }
         let span = Span {
             start,
             end: self.end,
         };
-        Some(Term { expr, span })
+        self.nodes.push(Node {
+            kind,
+            args,
+            span,
+            outer: span,
+            height,
+        });
+        self.nodes.len().checked_sub(1)
     }
 
-    fn call(&mut self) -> Option<Expr<'a>> {
-        let extreme = if self.keyword("MIN") {
-            Some(Extreme::Min)
-        } else if self.keyword("MAX") {
-            Some(Extreme::Max)
-        } else {
-            None
-        };
-        let folded: Option<fn(Name<'a>) -> Expr<'a>> = if self.keyword("AVG") {
-            Some(Expr::Average)
-        } else if self.keyword("TOTAL") {
-            Some(Expr::Total)
-        } else {
-            None
-        };
-        let other = extreme.is_none() && folded.is_none();
-        let count = other && self.keyword("COUNT");
-        if other && !count && !self.keyword("SUM") {
+    fn begin(&self, id: Id) -> Option<usize> {
+        Some(self.nodes.get(id)?.outer.start)
+    }
+
+    /// Adds `right` to `left` if `left` is such a chain without parentheses.
+    fn extend(&mut self, left: Id, kind: Kind<'a>, right: Id) -> Option<bool> {
+        let height = self.nodes.get(right)?.height.checked_add(1)?;
+        let end = self.end;
+        let node = self.nodes.get_mut(left)?;
+        let same = matches!(
+            (node.kind, kind),
+            (Kind::And, Kind::And) | (Kind::Or, Kind::Or)
+        ) && node.span == node.outer;
+        if same {
+            node.args.push(right);
+            node.height = node.height.max(height);
+            node.span.end = end;
+            node.outer.end = end;
+        }
+        Some(same && node.height <= MAX_HEIGHT)
+    }
+
+    fn reduce(&mut self, frame: Frame<'a>, value: Id) -> Option<Id> {
+        match frame {
+            Frame::Prefix { op, start, .. } => {
+                let node = self.nodes.get(value)?;
+                if let Kind::Literal(literal @ (Literal::Integer(_) | Literal::Real(_))) = node.kind
+                    && node.span == node.outer
+                    && (op == "-" || op == "+")
+                {
+                    let literal = if op == "-" { negate(literal)? } else { literal };
+                    return self.push(Kind::Literal(literal), Vec::new(), start);
+                }
+                let kind = if op.eq_ignore_ascii_case("NOT") {
+                    Kind::Not
+                } else {
+                    Kind::Other
+                };
+                self.push(kind, vec![value], start)
+            }
+            Frame::Infix { op, left, .. } => {
+                let start = self.begin(left)?;
+                let right = self.nodes.get(value)?;
+                let null =
+                    matches!(right.kind, Kind::Literal(Literal::Null)) && right.span == right.outer;
+                let kind = match op {
+                    Infix::Or => Kind::Or,
+                    Infix::And => Kind::And,
+                    Infix::Compare(comparison) => Kind::Compare(comparison),
+                    Infix::Is { negated } if null => {
+                        return self.push(Kind::IsNull { negated }, vec![left], start);
+                    }
+                    Infix::Chain(chain) => {
+                        if self.chains.last() == Some(&(left, chain))
+                            && self
+                                .nodes
+                                .get(left)
+                                .is_some_and(|node| node.span == node.outer)
+                        {
+                            let height = self.nodes.get(value)?.height.checked_add(1)?;
+                            let end = self.end;
+                            let node = self.nodes.get_mut(left)?;
+                            node.args.push(value);
+                            node.height = node.height.max(height);
+                            node.span.end = end;
+                            node.outer.end = end;
+                            return (node.height <= MAX_HEIGHT).then_some(left);
+                        }
+                        let id = self.push(Kind::Other, vec![left, value], start)?;
+                        self.chains.push((id, chain));
+                        return Some(id);
+                    }
+                    Infix::Is { .. } | Infix::Other => Kind::Other,
+                };
+                if self.extend(left, kind, value)? {
+                    return Some(left);
+                }
+                self.push(kind, vec![left, value], start)
+            }
+            Frame::Group { .. } | Frame::Between { .. } | Frame::List { .. } => None,
+        }
+    }
+
+    /// Applies the operators that bind at least as tightly as `power`.
+    fn close(&mut self, stack: &mut Vec<Frame<'a>>, mut value: Id, power: u8) -> Option<Id> {
+        while let Some(Frame::Infix { power: top, .. } | Frame::Prefix { power: top, .. }) =
+            stack.last()
+        {
+            if *top < power {
+                break;
+            }
+            let frame = stack.pop()?;
+            // The operator that ends the node is read, and is no part of it.
+            let read = std::mem::replace(&mut self.end, self.nodes.get(value)?.outer.end);
+            value = self.reduce(frame, value)?;
+            self.end = read;
+        }
+        Some(value)
+    }
+
+    /// Reads one operand or what comes before one.
+    fn operand(&mut self, stack: &mut Vec<Frame<'a>>) -> Option<Next> {
+        let start = self.start();
+        if self.current() == Some(Token::Open)
+            && stack
+                .iter()
+                .filter(|frame| matches!(frame, Frame::Group { .. }))
+                .count()
+                >= MAX_DEPTH
+        {
             return None;
         }
-        self.take(Token::Open);
-        let expr = if let Some(end) = extreme {
-            Expr::Extreme(end, self.name()?)
-        } else if let Some(folded) = folded {
-            folded(self.name()?)
-        } else if !count {
-            Expr::Sum(self.name()?)
-        } else if self.take(Token::Star) {
-            Expr::Count(None)
-        } else {
-            Expr::Count(Some(self.name()?))
+        let exists = matches!(self.tokens.as_slice(), [(Token::Word(word), _), (Token::Open, _), ..]
+            if word.eq_ignore_ascii_case("EXISTS"));
+        if exists
+            || matches!(self.tokens.as_slice(), [(Token::Open, _), (Token::Word(word), _), ..]
+                if word.eq_ignore_ascii_case("SELECT") || word.eq_ignore_ascii_case("WITH"))
+        {
+            if exists {
+                self.next();
+            }
+            self.next();
+            let query = self.query()?;
+            self.take(Token::Close).then_some(())?;
+            let at = self.subqueries.len();
+            self.subqueries.push(query);
+            let kind = if exists {
+                Kind::Exists(at)
+            } else {
+                Kind::Subquery(at)
+            };
+            return self.push(kind, Vec::new(), start).map(Next::Operator);
+        }
+        if self.take(Token::Open) {
+            stack.push(Frame::Group { start });
+            return Some(Next::Operand);
+        }
+        if let Some(Token::Operator(op @ ("-" | "+" | "~"))) = self.current() {
+            self.next();
+            stack.push(Frame::Prefix {
+                op,
+                power: SIGN,
+                start,
+            });
+            return Some(Next::Operand);
+        }
+        if self.keyword("NOT") {
+            stack.push(Frame::Prefix {
+                op: "NOT",
+                power: NOT,
+                start,
+            });
+            return Some(Next::Operand);
+        }
+        let list = |list| Frame::List {
+            list,
+            start,
+            args: Vec::new(),
         };
-        self.take(Token::Close).then_some(expr)
+        if self.keyword("CASE") {
+            self.keyword("WHEN");
+            stack.push(list(List::Case));
+            return Some(Next::Operand);
+        }
+        if self.keyword("CAST") {
+            self.take(Token::Open).then_some(())?;
+            stack.push(list(List::Cast));
+            return Some(Next::Operand);
+        }
+        let call = matches!(self.tokens.as_slice(), [(Token::Word(word), _), (Token::Open, _), ..]
+            if !RESERVED.iter().any(|other| word.eq_ignore_ascii_case(other)));
+        if call {
+            let name = self.identifier(false)?;
+            self.next();
+            let distinct = self.keyword("DISTINCT");
+            let star = self.take(Token::Star);
+            if star || self.current() == Some(Token::Close) {
+                self.take(Token::Close).then_some(())?;
+                return self.called(stack, name, distinct, star, Vec::new(), start);
+            }
+            stack.push(list(List::Call { name, distinct }));
+            return Some(Next::Operand);
+        }
+        let kind = match self.current()? {
+            Token::Opaque => {
+                self.next();
+                Kind::Opaque
+            }
+            Token::Word(word)
+                if ["TRUE", "FALSE", "NULL"]
+                    .iter()
+                    .any(|other| word.eq_ignore_ascii_case(other)) =>
+            {
+                Kind::Literal(self.literal()?)
+            }
+            Token::Word(_) | Token::Quoted(_) => Kind::Column(self.name()?),
+            _ => Kind::Literal(self.literal()?),
+        };
+        self.push(kind, Vec::new(), start).map(Next::Operator)
+    }
+
+    /// A call whose `)` is read.
+    fn called(
+        &mut self,
+        stack: &mut Vec<Frame<'a>>,
+        name: &'a str,
+        distinct: bool,
+        star: bool,
+        args: Vec<Id>,
+        start: usize,
+    ) -> Option<Next> {
+        if self.keyword("FILTER") {
+            self.take(Token::Open).then_some(())?;
+            self.keyword("WHERE").then_some(())?;
+            stack.push(Frame::List {
+                list: List::Filter {
+                    name,
+                    distinct,
+                    star,
+                },
+                start,
+                args,
+            });
+            return Some(Next::Operand);
+        }
+        if self.keyword("OVER") {
+            if distinct {
+                return None;
+            }
+            return self.over(name, star, args, start).map(Next::Operator);
+        }
+        let kind = Kind::Call {
+            name,
+            distinct,
+            star,
+            filter: false,
+        };
+        self.push(kind, args, start).map(Next::Operator)
+    }
+
+    fn over(&mut self, name: &'a str, star: bool, mut args: Vec<Id>, start: usize) -> Option<Id> {
+        // Its terms are expressions of their own inside the one that is read.
+        let chains = std::mem::take(&mut self.chains);
+        let window = if self.take(Token::Open) {
+            let window = self.window()?;
+            self.take(Token::Close).then_some(())?;
+            window
+        } else {
+            Window {
+                name: Some(self.identifier(false)?),
+                partition: Vec::new(),
+                order: Vec::new(),
+                whole: None,
+                end: 0,
+                framed: false,
+            }
+        };
+        self.chains = chains;
+        let kind = Kind::Over {
+            name,
+            star,
+            args: args.len(),
+            window: self.windows.len(),
+        };
+        args.extend(&window.partition);
+        args.extend(window.order.iter().map(|order| order.expr));
+        self.windows.push(window);
+        self.push(kind, args, start)
+    }
+
+    /// What is between the parentheses of a window.
+    fn window(&mut self) -> Option<Window<'a>> {
+        let partition = if self.keyword("PARTITION") {
+            self.keyword("BY").then_some(())?;
+            self.list(Parser::expr)?
+        } else {
+            Vec::new()
+        };
+        let order = self.by("ORDER", Parser::order)?;
+        let mut whole = Some(order.is_empty());
+        let end = self.end;
+        let mut framed = false;
+        let rows = self.keyword("ROWS");
+        if rows || self.keyword("RANGE") {
+            let between = self.keyword("BETWEEN");
+            self.keyword("UNBOUNDED").then_some(())?;
+            self.keyword("PRECEDING").then_some(())?;
+            let mut all = false;
+            if between {
+                self.keyword("AND").then_some(())?;
+                if self.keyword("CURRENT") {
+                    self.keyword("ROW").then_some(())?;
+                } else {
+                    self.keyword("UNBOUNDED").then_some(())?;
+                    self.keyword("FOLLOWING").then_some(())?;
+                    all = true;
+                }
+            }
+            // ROWS to the current row is not the default: it has no peers.
+            (all || !rows && !order.is_empty()).then_some(())?;
+            whole = Some(all);
+            framed = true;
+        }
+        Some(Window {
+            name: None,
+            partition,
+            order,
+            whole,
+            end,
+            framed,
+        })
+    }
+
+    /// The WINDOW clause, and its windows in the calls that name them.
+    fn named(&mut self) -> Option<()> {
+        let mut named: Vec<(&str, Window<'a>)> = Vec::new();
+        if self.keyword("WINDOW") {
+            named = self.list(|p| {
+                let name = p.identifier(false)?;
+                p.keyword("AS").then_some(())?;
+                p.take(Token::Open).then_some(())?;
+                let window = p.window()?;
+                p.take(Token::Close).then_some(())?;
+                Some((name, window))
+            })?;
+        }
+        // SQLite takes the last window of a repeated name.
+        let mut names = BTreeSet::new();
+        if !named
+            .iter()
+            .all(|named| names.insert(named.0.to_ascii_lowercase()))
+        {
+            return None;
+        }
+        for node in &mut self.nodes {
+            let Kind::Over { window, .. } = node.kind else {
+                continue;
+            };
+            let call = self.windows.get_mut(window)?;
+            let Some(name) = call.name else {
+                continue;
+            };
+            let found = named
+                .iter()
+                .find(|named| named.0.eq_ignore_ascii_case(name))?;
+            *call = found.1.clone();
+            node.args.extend(&call.partition);
+            node.args.extend(call.order.iter().map(|order| order.expr));
+        }
+        Some(())
+    }
+
+    /// Reads one expression with a stack of its own, so that no depth of
+    /// parentheses overflows the thread's.
+    fn expr(&mut self) -> Option<Id> {
+        let mut stack = Vec::new();
+        self.chains.clear();
+        loop {
+            let Next::Operator(mut value) = self.operand(&mut stack)? else {
+                continue;
+            };
+            loop {
+                if let Some(Token::Word(_) | Token::Compare(_) | Token::Star | Token::Operator(_)) =
+                    self.current()
+                    && let Some(next) = self.operator(&mut stack, value)?
+                {
+                    match next {
+                        Next::Operand => break,
+                        Next::Operator(next) => value = next,
+                    }
+                    continue;
+                }
+                value = self.close(&mut stack, value, 0)?;
+                match stack.pop() {
+                    None => return Some(value),
+                    Some(Frame::Group { start }) => {
+                        self.take(Token::Close).then_some(())?;
+                        let end = self.end;
+                        self.nodes.get_mut(value)?.outer = Span { start, end };
+                    }
+                    Some(Frame::List { list, start, args }) => {
+                        match self.part(&mut stack, list, start, args, value)? {
+                            Next::Operand => break,
+                            Next::Operator(next) => value = next,
+                        }
+                    }
+                    Some(_) => return None,
+                }
+            }
+        }
+    }
+
+    /// Reads what follows one part of a list.
+    fn part(
+        &mut self,
+        stack: &mut Vec<Frame<'a>>,
+        list: List<'a>,
+        start: usize,
+        mut args: Vec<Id>,
+        value: Id,
+    ) -> Option<Next> {
+        args.push(value);
+        let more = match list {
+            List::Case => ["WHEN", "THEN", "ELSE"]
+                .iter()
+                .any(|word| self.keyword(word)),
+            List::Call { .. } | List::In { .. } => self.take(Token::Comma),
+            List::Cast | List::Filter { .. } => false,
+        };
+        if more {
+            stack.push(Frame::List { list, start, args });
+            return Some(Next::Operand);
+        }
+        let kind = match list {
+            List::Case => {
+                self.keyword("END").then_some(())?;
+                Kind::Other
+            }
+            List::Cast => {
+                self.keyword("AS").then_some(())?;
+                let mut open = 0_usize;
+                loop {
+                    match self.next()? {
+                        Token::Open => open = open.checked_add(1)?,
+                        Token::Close if open == 0 => break,
+                        Token::Close => open = open.checked_sub(1)?,
+                        _ => {}
+                    }
+                }
+                Kind::Cast
+            }
+            List::In { negated } => {
+                self.take(Token::Close).then_some(())?;
+                // `IN ((SELECT …))` is a list with the first value of the query.
+                let scalar = |&arg: &Id| {
+                    self.nodes
+                        .get(arg)
+                        .is_some_and(|node| matches!(node.kind, Kind::Subquery(_)))
+                };
+                if args.iter().skip(1).any(scalar) {
+                    return None;
+                }
+                Kind::In { negated }
+            }
+            List::Call { name, distinct } => {
+                self.take(Token::Close).then_some(())?;
+                return self.called(stack, name, distinct, false, args, start);
+            }
+            List::Filter {
+                name,
+                distinct,
+                star,
+            } => {
+                self.take(Token::Close).then_some(())?;
+                if self.is_keyword("OVER") {
+                    return None;
+                }
+                Kind::Call {
+                    name,
+                    distinct,
+                    star,
+                    filter: true,
+                }
+            }
+        };
+        self.push(kind, args, start).map(Next::Operator)
+    }
+
+    /// The operator at the current token, after `value`. The inner `None` is no
+    /// operator.
+    fn operator(&mut self, stack: &mut Vec<Frame<'a>>, value: Id) -> Option<Option<Next>> {
+        let current = self.current()?;
+        let negated = matches!(self.tokens.as_slice(), [(Token::Word(not), _), (Token::Word(word), _), ..]
+            if not.eq_ignore_ascii_case("NOT")
+                && ["IN", "LIKE", "GLOB", "BETWEEN", "REGEXP", "MATCH", "NULL"]
+                    .iter()
+                    .any(|other| word.eq_ignore_ascii_case(other)));
+        if negated {
+            self.next();
+        }
+        if let Some((op, power)) = match current {
+            Token::Compare(comparison @ (Comparison::Equal | Comparison::NotEqual)) => {
+                Some((Infix::Compare(comparison), EQUALITY))
+            }
+            Token::Compare(comparison) => Some((Infix::Compare(comparison), RELATION)),
+            Token::Star => Some((Infix::Other, PRODUCT)),
+            Token::Operator("/" | "%") => Some((Infix::Other, PRODUCT)),
+            Token::Operator("+") => Some((Infix::Chain(Chain::Add), SUM)),
+            Token::Operator("-") => Some((Infix::Other, SUM)),
+            Token::Operator("||") => Some((Infix::Chain(Chain::Concat), CONCAT)),
+            Token::Operator("->" | "->>") => Some((Infix::Other, CONCAT)),
+            Token::Operator("&" | "|" | "<<" | ">>") => Some((Infix::Other, BITS)),
+            _ => None,
+        } {
+            self.next();
+            let left = self.close(stack, value, power)?;
+            stack.push(Frame::Infix { op, power, left });
+            return Some(Some(Next::Operand));
+        }
+        if self.keyword("OR") {
+            let left = self.close(stack, value, OR)?;
+            stack.push(Frame::Infix {
+                op: Infix::Or,
+                power: OR,
+                left,
+            });
+        } else if self.keyword("AND") {
+            let value = self.close(stack, value, NOT)?;
+            if let Some(&Frame::Between { value: between }) = stack.last() {
+                stack.pop();
+                let start = self.begin(between)?;
+                let left = self.push(Kind::Other, vec![between, value], start)?;
+                stack.push(Frame::Infix {
+                    op: Infix::Other,
+                    power: EQUALITY,
+                    left,
+                });
+            } else {
+                let left = self.close(stack, value, AND)?;
+                stack.push(Frame::Infix {
+                    op: Infix::And,
+                    power: AND,
+                    left,
+                });
+            }
+        } else if self.keyword("BETWEEN") {
+            let value = self.close(stack, value, EQUALITY)?;
+            stack.push(Frame::Between { value });
+        } else if self.keyword("IS") {
+            let left = self.close(stack, value, EQUALITY)?;
+            let not = self.keyword("NOT");
+            let op = if self.keyword("DISTINCT") {
+                self.keyword("FROM").then_some(())?;
+                Infix::Other
+            } else {
+                Infix::Is { negated: not }
+            };
+            stack.push(Frame::Infix {
+                op,
+                power: EQUALITY,
+                left,
+            });
+        } else if self.keyword("ISNULL") {
+            return self.postfix(stack, value, Kind::IsNull { negated: false });
+        } else if self.keyword("NOTNULL") || negated && self.keyword("NULL") {
+            return self.postfix(stack, value, Kind::IsNull { negated: true });
+        } else if self.keyword("IN") {
+            let value = self.close(stack, value, EQUALITY)?;
+            self.take(Token::Open).then_some(())?;
+            let start = self.begin(value)?;
+            if self.is_keyword("SELECT") || self.is_keyword("WITH") {
+                let query = self.query()?;
+                self.take(Token::Close).then_some(())?;
+                let at = self.subqueries.len();
+                self.subqueries.push(query);
+                let id = self.push(Kind::InQuery { negated, at }, vec![value], start)?;
+                return Some(Some(Next::Operator(id)));
+            }
+            if self.take(Token::Close) {
+                let id = self.push(Kind::In { negated }, vec![value], start)?;
+                return Some(Some(Next::Operator(id)));
+            }
+            stack.push(Frame::List {
+                list: List::In { negated },
+                start,
+                args: vec![value],
+            });
+        } else if ["LIKE", "GLOB", "REGEXP", "MATCH", "ESCAPE"]
+            .iter()
+            .any(|word| self.keyword(word))
+        {
+            let left = self.close(stack, value, EQUALITY)?;
+            stack.push(Frame::Infix {
+                op: Infix::Other,
+                power: EQUALITY,
+                left,
+            });
+        } else if self.keyword("COLLATE") {
+            let value = self.close(stack, value, SIGN)?;
+            let name = self.identifier(false)?;
+            let start = self.begin(value)?;
+            let id = self.push(Kind::Collate(name), vec![value], start)?;
+            return Some(Some(Next::Operator(id)));
+        } else {
+            return Some(None);
+        }
+        Some(Some(Next::Operand))
+    }
+
+    fn postfix(
+        &mut self,
+        stack: &mut Vec<Frame<'a>>,
+        value: Id,
+        kind: Kind<'a>,
+    ) -> Option<Option<Next>> {
+        let value = self.close(stack, value, EQUALITY)?;
+        let start = self.begin(value)?;
+        let id = self.push(kind, vec![value], start)?;
+        Some(Some(Next::Operator(id)))
     }
 
     fn item(&mut self) -> Option<Item<'a>> {
@@ -303,104 +1112,195 @@ impl<'a> Parser<'a> {
             return Some(Item::Wildcard(Some(qualifier)));
         }
         Some(Item::Term {
-            term: self.term()?,
+            expr: self.expr()?,
             alias: self.alias()?,
         })
     }
 
     fn table(&mut self) -> Option<Table<'a>> {
+        let relation = if self.take(Token::Open) {
+            let query = self.query()?;
+            self.take(Token::Close).then_some(())?;
+            Relation::Query(Box::new(query))
+        } else {
+            Relation::Name(self.identifier(true)?)
+        };
         Some(Table {
-            name: self.identifier(true)?,
+            relation,
             alias: self.alias()?,
+        })
+    }
+
+    fn cte(&mut self) -> Option<Cte<'a>> {
+        let name = self.identifier(true)?;
+        let columns = if self.take(Token::Open) {
+            let columns = self.list(|p| p.identifier(false))?;
+            self.take(Token::Close).then_some(())?;
+            columns
+        } else {
+            Vec::new()
+        };
+        self.keyword("AS").then_some(())?;
+        // The hints of SQLite change no rows.
+        if self.keyword("NOT") {
+            self.keyword("MATERIALIZED").then_some(())?;
+        } else {
+            self.keyword("MATERIALIZED");
+        }
+        self.take(Token::Open).then_some(())?;
+        let query = self.query()?;
+        self.take(Token::Close).then_some(())?;
+        Some(Cte {
+            name,
+            columns,
+            query,
+        })
+    }
+
+    /// One query block, with its own nodes.
+    fn query(&mut self) -> Option<Query<'a>> {
+        self.depth = self.depth.checked_add(1)?;
+        if self.depth > MAX_QUERIES {
+            return None;
+        }
+        let nodes = std::mem::take(&mut self.nodes);
+        let subqueries = std::mem::take(&mut self.subqueries);
+        let windows = std::mem::take(&mut self.windows);
+        let chains = std::mem::take(&mut self.chains);
+        let with = if self.keyword("WITH") {
+            self.list(Parser::cte)?
+        } else {
+            Vec::new()
+        };
+        let mut query = self.select()?;
+        loop {
+            let kind = if self.keyword("UNION") {
+                (!self.keyword("ALL")).then_some(SetKind::Union)
+            } else if self.keyword("INTERSECT") {
+                Some(SetKind::Intersect)
+            } else if self.keyword("EXCEPT") {
+                Some(SetKind::Except)
+            } else {
+                break;
+            };
+            // Each arm has its own expressions.
+            let nodes = std::mem::take(&mut self.nodes);
+            let subqueries = std::mem::take(&mut self.subqueries);
+            let windows = std::mem::take(&mut self.windows);
+            let chains = std::mem::take(&mut self.chains);
+            let mut arm = self.select()?;
+            arm.windows = std::mem::replace(&mut self.windows, windows);
+            arm.later = true;
+            arm.nodes = std::mem::replace(&mut self.nodes, nodes);
+            arm.subqueries = std::mem::replace(&mut self.subqueries, subqueries);
+            self.chains = chains;
+            query.compound.push((kind, arm));
+        }
+        let order = self.by("ORDER", Parser::order)?;
+        let mut bound_spans = Vec::new();
+        let bounds = self.bounds(&mut bound_spans)?;
+        self.chains = chains;
+        self.depth = self.depth.checked_sub(1)?;
+        query.with = with;
+        query.order = order;
+        query.bounds = bounds;
+        query.bound_spans = bound_spans;
+        query.subqueries = std::mem::replace(&mut self.subqueries, subqueries);
+        query.nodes = std::mem::replace(&mut self.nodes, nodes);
+        query.windows = std::mem::replace(&mut self.windows, windows);
+        Some(query)
+    }
+
+    /// From SELECT to HAVING. The expressions stay in the parser.
+    fn select(&mut self) -> Option<Query<'a>> {
+        self.keyword("SELECT").then_some(())?;
+        let distinct = self.keyword("DISTINCT");
+        let items = self.list(Parser::item)?;
+        let mut from = None;
+        let mut joins = Vec::new();
+        if self.keyword("FROM") {
+            from = Some(self.table()?);
+            joins = self.joins()?;
+        }
+        let filter = self.condition("WHERE")?;
+        let group = self.by("GROUP", Parser::expr)?;
+        let having = self.condition("HAVING")?;
+        self.named()?;
+        Some(Query {
+            with: Vec::new(),
+            subqueries: Vec::new(),
+            compound: Vec::new(),
+            later: false,
+            distinct,
+            items,
+            from,
+            joins,
+            filter,
+            group,
+            having,
+            order: Vec::new(),
+            bounds: None,
+            bound_spans: Vec::new(),
+            nodes: Vec::new(),
+            windows: Vec::new(),
         })
     }
 
     fn joins(&mut self) -> Option<Vec<Join<'a>>> {
         let mut joins = Vec::new();
         loop {
-            let kind = if self.keyword("LEFT") {
-                self.keyword("OUTER");
-                JoinKind::Left
-            } else if self.keyword("INNER") || self.is_keyword("JOIN") {
+            let kind = if self.take(Token::Comma) {
                 JoinKind::Inner
             } else {
-                return Some(joins);
+                let kind = if self.keyword("LEFT") {
+                    Some(JoinKind::Left)
+                } else if self.keyword("RIGHT") {
+                    Some(JoinKind::Right)
+                } else if self.keyword("FULL") {
+                    Some(JoinKind::Full)
+                } else {
+                    None
+                };
+                if kind.is_some() {
+                    self.keyword("OUTER");
+                } else if !(self.keyword("INNER")
+                    || self.keyword("CROSS")
+                    || self.is_keyword("JOIN"))
+                {
+                    return Some(joins);
+                }
+                if !self.keyword("JOIN") {
+                    return None;
+                }
+                kind.unwrap_or(JoinKind::Inner)
             };
-            if !self.keyword("JOIN") {
-                return None;
-            }
             let table = self.table()?;
-            self.keyword("ON").then_some(())?;
-            let left = self.name()?;
-            self.take(Token::Compare(Comparison::Equal)).then_some(())?;
+            let (using, on) = if self.keyword("USING") {
+                self.take(Token::Open).then_some(())?;
+                let using = self.list(|p| p.identifier(false))?;
+                self.take(Token::Close).then_some(())?;
+                (using, None)
+            } else {
+                (Vec::new(), self.condition("ON")?)
+            };
             joins.push(Join {
                 kind,
                 table,
-                on: [left, self.name()?],
+                on,
+                using,
             });
         }
     }
 
-    fn predicate(&mut self, keyword: &str) -> Option<Vec<Filter<'a>>> {
+    fn condition(&mut self, keyword: &str) -> Option<Option<Id>> {
         if !self.keyword(keyword) {
-            return Some(Vec::new());
+            return Some(None);
         }
-        Some(match self.or()? {
-            Predicate::And(terms) => terms,
-            term => vec![term],
-        })
+        self.expr().map(Some)
     }
 
-    /// Reads with a stack of its own, so that no depth overflows the thread's.
-    fn or(&mut self) -> Option<Filter<'a>> {
-        let mut outer = Vec::new();
-        let (mut any, mut all) = (Vec::new(), Vec::new());
-        loop {
-            while self.take(Token::Open) {
-                if outer.len() >= MAX_DEPTH {
-                    return None;
-                }
-                outer.push((std::mem::take(&mut any), std::mem::take(&mut all)));
-            }
-            all.push(self.atom()?);
-            while !self.keyword("AND") {
-                any.push(one(std::mem::take(&mut all), Predicate::And)?);
-                if self.keyword("OR") {
-                    break;
-                }
-                let inner = one(std::mem::take(&mut any), Predicate::Or)?;
-                let Some(group) = outer.pop() else {
-                    return Some(inner);
-                };
-                self.take(Token::Close).then_some(())?;
-                (any, all) = group;
-                all.push(inner);
-            }
-        }
-    }
-
-    fn atom(&mut self) -> Option<Filter<'a>> {
-        let column = self.term()?;
-        let test = if self.keyword("IS") {
-            let negated = self.keyword("NOT");
-            self.keyword("NULL").then_some(())?;
-            Test::Null { negated }
-        } else if self.keyword("IN") {
-            self.take(Token::Open).then_some(())?;
-            let values = self.list(Self::literal)?;
-            self.take(Token::Close).then_some(())?;
-            Test::In(values)
-        } else {
-            let Token::Compare(op) = self.next()? else {
-                return None;
-            };
-            Test::Compare(op, self.literal()?)
-        };
-        Some(Predicate::Atom(Atom { column, test }))
-    }
-
-    fn order(&mut self) -> Option<Order<'a>> {
-        let term = self.term()?;
+    fn order(&mut self) -> Option<Order> {
+        let expr = self.expr()?;
         let descending = self.keyword("DESC");
         if !descending {
             self.keyword("ASC");
@@ -413,7 +1313,7 @@ impl<'a> Parser<'a> {
             self.keyword("LAST").then_some(false)?
         };
         Some(Order {
-            term,
+            expr,
             descending,
             nulls_first,
         })
@@ -442,7 +1342,7 @@ impl<'a> Parser<'a> {
     }
 
     fn bound(&mut self, spans: &mut Vec<Span>) -> Option<Literal<'a>> {
-        let start = self.tokens.as_slice().first()?.1.start;
+        let start = self.start();
         let literal = self.literal()?;
         spans.push(Span {
             start,
@@ -452,29 +1352,38 @@ impl<'a> Parser<'a> {
     }
 }
 
+fn negate(literal: Literal<'_>) -> Option<Literal<'_>> {
+    match literal {
+        Literal::Integer(value) => value.checked_neg().map(Literal::Integer),
+        Literal::Real(value) => Real::new(-value.get()).map(Literal::Real),
+        _ => None,
+    }
+}
+
 pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
+    let tokens = lex(sql)?;
+    // These names are those of the values that a program reads. A program
+    // finds them by a text search, so no literal may have one either.
+    let reserved = |(token, _): &(Token<'_>, Span)| match token {
+        Token::Word(name) | Token::Quoted(name) => name
+            .get(..scalar::ALIAS.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scalar::ALIAS)),
+        Token::Text(text) => text.to_ascii_lowercase().contains(scalar::ALIAS),
+        _ => false,
+    };
+    if tokens.iter().any(reserved) {
+        return None;
+    }
     let mut p = Parser {
-        tokens: lex(sql)?.into_iter(),
+        tokens: tokens.into_iter(),
         end: 0,
+        nodes: Vec::new(),
+        chains: Vec::new(),
+        subqueries: Vec::new(),
+        windows: Vec::new(),
+        depth: 0,
     };
-    p.keyword("SELECT").then_some(())?;
-    let distinct = p.keyword("DISTINCT");
-    let items = p.list(Parser::item)?;
-    p.keyword("FROM").then_some(())?;
-    let mut bound_spans = Vec::new();
-    let mut query = Query {
-        distinct,
-        items,
-        from: p.table()?,
-        joins: p.joins()?,
-        filters: p.predicate("WHERE")?,
-        group: p.by("GROUP", Parser::name)?,
-        having: p.predicate("HAVING")?,
-        order: p.by("ORDER", Parser::order)?,
-        bounds: p.bounds(&mut bound_spans)?,
-        bound_spans: Vec::new(),
-    };
-    query.bound_spans = bound_spans;
+    let query = p.query()?;
     p.take(Token::Semicolon);
     p.current().is_none().then_some(query)
 }
@@ -505,8 +1414,11 @@ mod tests {
     use super::parse;
 
     fn lexed(text: &str) -> Option<f64> {
-        match lex(text)?.as_slice() {
-            [(Token::Real(value), _)] => Some(value.get()),
+        let tokens = lex(text)?;
+        match tokens.iter().map(|&(token, _)| token).collect::<Vec<_>>()[..] {
+            [Token::Real(value)] => Some(value.get()),
+            [Token::Operator("-"), Token::Real(value)] => Some(-value.get()),
+            [Token::Operator("+"), Token::Real(value)] => Some(value.get()),
             _ => None,
         }
     }

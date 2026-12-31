@@ -441,3 +441,113 @@ keeps all keys and row values.
 These cells ran one after the other on the busy host. Do not conclude
 that old values make the write faster. The next read still rebuilds the
 watch, because a view keeps at most 10,000 changed keys.
+
+## Expressions and joins
+
+Measured on 2026-12-31 at `1e63fb14e` in one session, without other
+builds or test runs. One changed order, 200 refreshes for a plan and for
+SQLite at 10,000 orders, and 21 for SQLite at 1,000,000. Median thread CPU
+time of one refresh:
+
+| Query | 10,000: plan / SQLite | 1,000,000: plan / SQLite |
+| --- | ---: | ---: |
+| `LEFT JOIN` with a second condition, grouped | 129 µs / 1.08 ms | 121 µs / 133 ms |
+| Two `LEFT JOIN`s, `LIMIT 50` | 118 µs / 2.33 ms | 120 µs / 260 ms |
+| `LIKE`, `LIMIT 50` | 116 µs / 0.47 ms | 118 µs / 31.6 ms |
+| Totals by month, `strftime` | 113 µs / 1.95 ms | 112 µs / 212 ms |
+| `sum(a * b)` over a join | 121 µs / 1.62 ms | 121 µs / 196 ms |
+| `sum(CASE ...)` | 112 µs / 0.37 ms | 121 µs / 25.9 ms |
+| `count(DISTINCT x)` by month | 115 µs / 2.53 ms | 113 µs / 317 ms |
+
+A write with its refresh at 10,000 orders, p95 of 1,000 samples in
+elapsed time, takes 0.09 to 0.50 of the time with SQLite. The limit is
+1.10. This was not measured at 1,000,000 orders.
+
+Queries with plain columns, against `1d64703d8`, the state before
+expressions. Median of three runs, CPU time of one refresh:
+
+| Query | 10,000: old / new | 1,000,000: old / new |
+| --- | ---: | ---: |
+| `order-book` | 136.9 / 124.0 µs | 128.0 / 128.2 µs |
+| `orders-by-status` | 109.5 / 110.0 µs | 110.1 / 111.4 µs |
+| `customer-orders` | 117.9 / 120.8 µs | 118.3 / 121.5 µs |
+| `sales-by-region` | 109.9 / 113.1 µs | 111.0 / 121.2 µs |
+| Filter | 116.3 / 116.7 µs | 117.0 / 117.9 µs |
+| Order by an amount | 113.5 / 112.2 µs | 114.0 / 115.2 µs |
+
+`sales-by-region` misses the limit of 5% at 1,000,000 orders, with 9%.
+Its three runs differ by 10.4, 10.3 and 3.2 µs. The cause is not known. The
+difference between two later states, below, is 0.3 µs.
+
+## Nested queries, set operations and windows
+
+Measured on 2026-12-31 at `86754cb0d` with the window functions, in two
+sessions without other builds or test runs. One changed order, 200 refreshes for
+a plan and for SQLite at 10,000 orders, and 21 for SQLite at 1,000,000. Each
+customer has 10 orders. Median thread CPU time of one refresh:
+
+| Query | 10,000: plan / SQLite | 1,000,000: plan / SQLite |
+| --- | ---: | ---: |
+| Orders for each customer, `count(*)`, with an index | 126 µs / 0.25 ms | 129 µs / 3.06 ms |
+| The same without an index | 140 µs / 42.5 ms | 125 µs / 8.70 s |
+| Latest order of each customer, with an index | 123 µs / 0.46 ms | 127 µs / 3.43 ms |
+| The same without an index | 125 µs / 42.5 ms | 123 µs / 8.67 s |
+| `UNION ALL` of two tables, newest 50 | 120 µs / 0.53 ms | 118 µs / 34.3 ms |
+| `UNION` of two tables, `LIMIT 100` | 126 µs / 1.13 ms | 128 µs / 161 ms |
+| `count(*)`, a sum, and a count of another table | 117 µs / 0.28 ms | 121 µs / 16.1 ms |
+| Two totals without `FROM` | 117 µs / 0.27 ms | 112 µs / 14.9 ms |
+| `round(avg(price), 2)` from a derived table | 120 µs / 1.23 ms | 123 µs / 125 ms |
+
+The index is on the column of the order that has the customer. The list
+shows the first 100 customers by name, which has no index. The rows with an
+index are the usual case. Without it, SQLite reads the orders again for each
+customer in the list.
+
+Windows over 1,000,000 orders, for partitions of two sizes:
+
+| Query | 10 rows: plan / SQLite | 10,000 rows: plan / SQLite |
+| --- | ---: | ---: |
+| Latest 3 by `row_number()` | 123 µs / 368 ms | 4.68 ms / 533 ms |
+| Running total | 125 µs / 381 ms | 9.41 ms / 491 ms |
+| `lag()` | 118 µs / 310 ms | 1.18 ms / 521 ms |
+
+The change is in the first row of its partition, so a running total changes in
+each row of it. This is the worst case.
+
+A write with its refresh at 10,000 orders, p95 of 1,000 samples in elapsed
+time (228 for the count without an index on SQLite). The limit is 1.10 of the
+time with SQLite:
+
+| Query | Plan | SQLite | Ratio |
+| --- | ---: | ---: | ---: |
+| Orders for each customer, with an index | 0.24 ms | 0.37 ms | 0.66 |
+| The same without an index | 0.24 ms | 43.7 ms | 0.01 |
+| `UNION ALL`, newest 50 | 0.21 ms | 0.65 ms | 0.32 |
+| Latest 3, partitions of 10 rows | 0.23 ms | 3.91 ms | 0.06 |
+| Running total, partitions of 10 rows | 0.21 ms | 4.08 ms | 0.05 |
+| `lag()`, partitions of 10 rows | 0.21 ms | 3.31 ms | 0.06 |
+| Latest 3, one partition | 3.74 ms | 4.15 ms | 0.90 |
+| Running total, one partition | 6.64 ms | 4.12 ms | 1.61 |
+| `lag()`, one partition | 1.20 ms | 4.45 ms | 0.27 |
+
+A running total misses the limit if one partition is the whole table and its
+first row changes: each output row then changes.
+This is the worst case. A row that comes at the end of the order, the usual
+case, changes no other total. The plan still computes the partition again, but
+gives one changed row, as `lag()` does here. Its time should thus be near the
+1.20 ms of `lag()`. This was not measured.
+
+Queries with plain columns against `dda467216`, the state before set
+operations. Median of three runs, CPU time of one refresh:
+
+| Query | 10,000: old / new | 1,000,000: old / new |
+| --- | ---: | ---: |
+| `order-book` | 124.4 / 124.9 µs | 126.0 / 136.8 µs |
+| `orders-by-status` | 109.8 / 110.1 µs | 112.3 / 110.0 µs |
+| `customer-orders` | 117.4 / 117.6 µs | 118.0 / 118.0 µs |
+| `sales-by-region` | 109.8 / 109.8 µs | 111.0 / 111.3 µs |
+| Filter | 116.0 / 120.2 µs | 116.7 / 118.0 µs |
+| Order by an amount | 111.8 / 113.7 µs | 113.8 / 113.7 µs |
+
+`order-book` at 1,000,000 orders missed the limit of 5% with 9%. Five more
+runs of each state gave 131.2 and 131.8 µs, so this was noise.

@@ -27,7 +27,7 @@ pub(in crate::storage) fn explained(error: Error, sql: &str, denied: Option<&str
                 | Unknown
                 | TypeMismatch
                 | TooBig
-                | AuthorizationForStatementDenied => (code.extended_code, None),
+                | AuthorizationForStatementDenied => (code.extended_code.get(), None),
                 _ => return error,
             }
         }
@@ -66,7 +66,7 @@ pub(in crate::storage) fn numbered(error: Error, number: usize) -> Error {
 pub(super) fn refused_id(error: Error, tables: &BTreeMap<TableName, schema::Table>) -> Error {
     match error {
         Error::SqliteFailure(code, Some(message))
-            if code.extended_code == ffi::SQLITE_CONSTRAINT_CHECK =>
+            if code.extended_code.get() == ffi::SQLITE_CONSTRAINT_CHECK =>
         {
             let text = constraint(&message).and_then(|name| check::refusal(tables, name));
             Error::SqliteFailure(code, Some(text.unwrap_or(message)))
@@ -114,7 +114,7 @@ fn statement(error: &Error, sql: &str, denied: Option<&str>) -> String {
         }
         _ if denied.is_some() => denied.unwrap_or_default().to_owned(),
         Error::SqliteFailure(_, Some(message)) => check_text(message).unwrap_or(message.clone()),
-        Error::SqliteFailure(code, None) => ffi::code_to_str(code.extended_code).to_owned(),
+        Error::SqliteFailure(code, None) => ffi::code_to_str(code.extended_code.get()).to_owned(),
         // `MultipleStatement`: the only other error which `explained` passes.
         _ => "only one statement is allowed; use executeBatch for several".to_owned(),
     };
@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn a_denial_says_what_is_not_permitted() {
-        let db = database();
+        let mut db = database();
         let denied = Arc::new(Mutex::new(None));
         let seen = Arc::clone(&denied);
         db.authorizer(Some(move |context: AuthContext<'_>| {

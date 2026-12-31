@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use super::{ID, Predicate, Query, Text};
+use crate::storage::tests::random::expr::STAGE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::storage::tests::random) enum Shape {
@@ -74,6 +75,17 @@ pub(in crate::storage::tests::random) struct Form {
 }
 
 impl Form {
+    /// Whether the form is only an expression, which a plan takes.
+    pub(super) fn planned(&self) -> bool {
+        match self.shape {
+            Shape::Expression | Shape::Case | Shape::Date => true,
+            // The first is `COUNT(DISTINCT)`.
+            Shape::DistinctAggregate => self.variant.is_multiple_of(3),
+            Shape::OuterJoin => STAGE >= 2,
+            _ => false,
+        }
+    }
+
     pub(in crate::storage::tests::random) fn reads(&self) -> Option<usize> {
         matches!(
             self.shape,
@@ -164,7 +176,9 @@ impl Text<'_> {
             format!(" NATURAL{left} JOIN (SELECT id FROM \"s{table}.t\") AS u")
         } else if let Some((table, variant, _)) = self.form(Shape::OuterJoin) {
             let side = if variant % 2 == 0 { "RIGHT" } else { "FULL" };
-            format!(" {side} JOIN \"s{table}.t\" AS u ON u.k = a{}.id", ID)
+            // Under the name of an input, for its key in the identity.
+            let u = self.query.joins.len() + 1;
+            format!(" {side} JOIN \"s{table}.t\" AS a{u} ON a{u}.k = a{}.id", ID)
         } else if let Some((_, variant, n)) = self.form(Shape::JsonEach)
             && variant % 2 == 0
         {
@@ -199,13 +213,23 @@ impl Text<'_> {
     pub(super) fn body(&mut self, keys: bool) {
         let query = self.query;
         self.with();
+        let all = query.compound_all() == Some(true);
+        self.arm = all.then_some(0);
         self.head(keys, query.filter.as_ref());
         if let Some(form) = &query.form
             && form.shape == Shape::Compound
         {
             self.sql
                 .push_str([" UNION ", " UNION ALL ", " INTERSECT ", " EXCEPT "][form.variant % 4]);
+            self.arm = all.then_some(1);
             self.head(keys, form.arm.as_ref());
+            if self.hidden && all {
+                let names: Vec<String> = (0..query.hidden_count())
+                    .map(|at| format!("h{at}"))
+                    .collect();
+                self.sql.push_str(" ORDER BY ");
+                self.sql.push_str(&names.join(", "));
+            }
         }
     }
 }

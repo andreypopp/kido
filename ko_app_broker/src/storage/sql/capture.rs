@@ -1,9 +1,10 @@
 use crate::TableName;
+use crate::storage::hooks::Transaction;
 #[cfg(test)]
 use std::collections::BTreeSet;
 use std::{collections::BTreeMap, sync::Arc};
 
-use rusqlite::{Transaction, types::ValueRef};
+use rusqlite::types::ValueRef;
 use uuid::Uuid;
 
 use crate::ivm_plan::SourceSpec;
@@ -287,7 +288,7 @@ fn verify_access(
 }
 
 #[cfg(test)]
-pub fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+pub(in crate::storage) fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     check_transaction(tx)?;
     let tables = tables(tx)?;
     if verified(tx, &tables)?.is_some() {
@@ -325,7 +326,7 @@ fn create_baseline(
 }
 
 #[cfg(test)]
-pub fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
+pub(in crate::storage) fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
     check_transaction(tx)?;
     let tables = tables(tx)?;
     let triggers = verified(tx, &tables)?.ok_or_else(|| function_error("capture not active"))?;

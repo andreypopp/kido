@@ -1,4 +1,5 @@
 use super::*;
+use crate::ivm_plan::ColumnSpec;
 use crate::ivm_plan::{Comparison, Test};
 
 fn specs() -> [SourceSpec; 3] {
@@ -92,10 +93,15 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
         .nodes
         .iter()
         .map(|node| match node {
-            &Node::Scan { source } => {
-                let source = plan.sources.get(source).unwrap();
-                format!("scan t{} {:?}", source.schema, source.required)
-            }
+            &Node::Scan { source } => match plan.sources.get(source) {
+                Some(crate::ivm_plan::logical::Relation::Table(source)) => {
+                    format!("scan t{} {:?}", source.schema, source.required)
+                }
+                Some(crate::ivm_plan::logical::Relation::Query(nested)) => {
+                    format!("({})", render(&nested.plan))
+                }
+                None => panic!("no source: {source}"),
+            },
             Node::Filter {
                 input,
                 predicate: term,
@@ -106,9 +112,29 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
                 kind,
                 left,
                 right,
-                left_key,
-                right_key,
-            } => format!("{kind:?} join n{left} n{right} c{left_key}=c{right_key}"),
+                key,
+                equal,
+                terms,
+                program,
+            } => {
+                let mut text = format!("{kind:?} join n{left} n{right}");
+                if let Some((left, right)) = key {
+                    text += &format!(" c{left}=c{right}");
+                }
+                for (left, right) in equal {
+                    text += &format!(" and c{left}=c{right}");
+                }
+                for term in terms {
+                    text += &format!(" and {}", predicate(term));
+                }
+                if let Some(program) = program {
+                    let program = plan.programs.get(*program).unwrap();
+                    text += &format!(" and {:?}", program.filter);
+                }
+                text
+            }
+            Node::Equal { input, equal } => format!("equal n{input} {equal:?}"),
+            Node::Set { kind, inputs, .. } => format!("set {kind:?} {inputs:?}"),
             Node::Aggregate {
                 input,
                 keys,
@@ -116,6 +142,15 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
             } => format!("aggregate n{input} {keys:?} {metrics:?}"),
             Node::Map { input, columns } => format!("map n{input} {columns:?}"),
             Node::Distinct { input } => format!("distinct n{input}"),
+            Node::First { input, keys } => format!("first n{input} {keys:?}"),
+            Node::Window { input, window } => format!("window n{input} {window:?}"),
+            Node::Compute { input, program } => {
+                let program = plan.programs.get(*program).unwrap();
+                format!(
+                    "compute n{input} {:?} {:?} {:?}",
+                    program.expressions, program.filter, program.args
+                )
+            }
         })
         .collect();
     let order: Vec<_> = plan
@@ -178,7 +213,7 @@ fn accepted() -> Vec<(&'static str, Vec<ParameterKind>, &'static str)> {
         (
             r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON c.id=o.customerId WHERE c.region IS NULL AND o.status<'x' ORDER BY o.id"#,
             vec![],
-            r#"scan t0 [0, 1, 3]; scan t1 [0, 1]; Left join n0 n1 c1=c0; filter n2 c4 is null; filter n3 c2 < 'x'; map n4 [0]; sink id by c0 asc first"#,
+            r#"scan t0 [0, 1, 3]; filter n0 c2 < 'x'; scan t1 [0, 1]; Left join n1 n2 c1=c0; filter n3 c4 is null; map n4 [0]; sink id by c0 asc first"#,
         ),
         (
             r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id LEFT OUTER JOIN "sales.order" AS p ON p.id=o.id ORDER BY o.id, c.id, p.id"#,
@@ -299,7 +334,7 @@ fn accepted_statements_resolve_to_these_nodes() {
 
 /// Each pair differs in one thing, so only that thing can refuse the second.
 fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
-    use ParameterKind::{Integer, Real, Text};
+    use ParameterKind::{Integer, Text};
     let one = r#"SELECT id FROM "sales.order" ORDER BY id"#;
     let joined = r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id ORDER BY o.id"#;
     let filtered = r#"SELECT id FROM "sales.order" WHERE status='a' ORDER BY id"#;
@@ -338,31 +373,31 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
         edit(one, "SELECT id", "SELECT id, status AS id"),
         edit(one, "SELECT id", "SELECT id, missing"),
         edit(joined, "AS c ON", "AS o ON"),
-        edit(joined, "o.customerId=c.id", "customerId=c.id"),
         edit(grouped, "BY status ORDER", "BY status, status ORDER"),
         edit(grouped, "SELECT status,", "SELECT status, id,"),
         // Kinds.
-        edit(joined, "o.customerId=c.id", "o.amountCents=c.id"),
         edit(grouped, "count(*)", "sum(status)"),
-        edit(grouped, "count(*)", "max(done)"),
-        edit(filtered, "'a'", "1"),
-        edit(grouped, "GROUP BY status", "GROUP BY status HAVING n>'1'"),
         edit(one, "ORDER", "HAVING id='a' ORDER"),
         // DISTINCT orders by its columns only.
         edit(one, "BY id", "BY count(*)"),
         edit(one, "SELECT id", "SELECT DISTINCT status"),
         // Joins.
         edit(
+            joined,
+            "o.customerId=c.id",
+            "o.customerId=c.id AND count(*)>0",
+        ),
+        edit(joined, "o.customerId=c.id", "o.customerId=c.id AND shown>0"),
+        edit(joined, " JOIN", " NATURAL JOIN"),
+        edit(
             r#"SELECT o.id FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId=c.id JOIN "sales.customer" AS d ON o.customerId=d.id ORDER BY o.id,c.id,d.id"#,
-            " JOIN \"sales.customer\" AS d",
-            " LEFT JOIN \"sales.customer\" AS d",
+            "ON o.customerId=c.id",
+            "ON o.customerId=d.id",
         ),
     ];
     let status = r#"SELECT id FROM "sales.order" WHERE status=? ORDER BY id"#.to_owned();
     let mixed = r#"SELECT id FROM "sales.order" WHERE status=? AND id=? ORDER BY id"#;
     cases.extend([
-        (status.clone(), vec![Text], status.clone(), vec![Real]),
-        (status.clone(), vec![Text], status.clone(), vec![Integer]),
         (status.clone(), vec![Text], status.clone(), vec![]),
         (status.clone(), vec![Text], status, vec![Text, Text]),
         (
@@ -378,15 +413,8 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
             vec![Text],
         ),
     ]);
-    let number = r#"SELECT id FROM "sales.reading" WHERE x>1.5 ORDER BY id"#;
-    let pair = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.order" AS b ON a.id=b.id ORDER BY a.id,b.id"#;
-    cases.extend([
-        // A number column takes no other kind.
-        edit(number, "1.5", "'1.5'"),
-        edit(filtered, "'a'", "1.5"),
-        edit(&format!("{one} LIMIT 1"), "LIMIT 1", "LIMIT 1.0"),
-        edit(pair, "a.id=b.id", "a.x=b.amountCents"),
-    ]);
+    // A limit takes no other kind.
+    cases.push(edit(&format!("{one} LIMIT 1"), "LIMIT 1", "LIMIT 1.0"));
     cases
 }
 
@@ -432,8 +460,6 @@ fn averages_and_totals_take_one_number_column() {
         ("avg(x) AS a", "avg(tag) AS a"),
         ("total(x) AS t", "total(id) AS t"),
         ("avg(x) AS a", "avg(DISTINCT x) AS a"),
-        ("avg(x) AS a", "avg(x) FILTER (WHERE x>0) AS a"),
-        ("avg(x) AS a", "avg(x+1) AS a"),
         ("total(x) AS t", "total(*) AS t"),
         ("total(x) AS t", "total(x,x) AS t"),
         ("total(x) AS t", "total() AS t"),
@@ -453,4 +479,65 @@ fn one_change_to_an_accepted_statement_refuses_it() {
         assert!(resolve(&base, &params, &specs).is_some(), "{base}");
         assert_eq!(resolve(&changed, &other, &specs), None, "{changed}");
     }
+}
+
+/// The read check does not see a column that `USING` merges, so a plan must
+/// require it of both tables, also when the output does not use it.
+#[test]
+fn a_using_column_is_required_of_both_tables() {
+    let plan = resolve(
+        r#"SELECT a.id FROM "sales.order" a JOIN "sales.order" b USING (customerId)"#,
+        &[],
+        &specs(),
+    )
+    .unwrap();
+    let specs = specs();
+    let required: Vec<bool> = plan
+        .sources
+        .iter()
+        .map(|source| match source {
+            crate::ivm_plan::logical::Relation::Table(source) => {
+                let column = specs[source.schema]
+                    .columns
+                    .iter()
+                    .position(|column| column.name == "customerId")
+                    .unwrap();
+                source.required.contains(&column)
+            }
+            _ => false,
+        })
+        .collect();
+    assert_eq!(required, [true, true]);
+}
+
+/// A run of UNION ALL is one node, which gives each arm its number and the
+/// columns that tell its rows apart. The operator after it reads the named ones.
+#[test]
+fn a_compound_query_resolves_to_these_nodes() {
+    let plan = resolve(
+        r#"SELECT status s FROM "sales.order" UNION ALL SELECT region FROM "sales.customer"
+           UNION ALL SELECT name FROM "sales.customer" UNION SELECT tag FROM "sales.reading"
+           ORDER BY s DESC"#,
+        &[],
+        &specs(),
+    )
+    .unwrap();
+    let arm = |scan: &str, name: &str| format!("({scan}; map n0 [1, 0]; sink {name}, by )");
+    let arms = [
+        arm("scan t0 [0, 3]", "s"),
+        arm("scan t1 [0, 1]", "region"),
+        arm("scan t1 [0, 2]", "name"),
+        arm("scan t2 [0, 1]", "tag"),
+    ];
+    assert_eq!(
+        render(&plan),
+        format!(
+            "{}; set None [(0, [Column(0), Arm(0), Column(1), Null, Null]), \
+             (1, [Column(0), Arm(1), Null, Column(1), Null]), \
+             (2, [Column(0), Arm(2), Null, Null, Column(1)])]; \
+             set Some(Union) [(4, [Column(0)]), (3, [Column(0)])]; map n5 [0]; \
+             sink s by c0 desc last",
+            arms.join("; ")
+        )
+    );
 }

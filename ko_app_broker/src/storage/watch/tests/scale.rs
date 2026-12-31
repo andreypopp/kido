@@ -36,7 +36,49 @@ const QUERIES: [(&str, &str); 5] = [
 
 /// Shapes that only the benchmark measures: a join with one row for each key
 /// on both sides, and a long text.
-const SHAPES: [(&str, &str, usize, usize, usize); 5] = [
+const SHAPES: [(&str, &str, usize, usize, usize); 11] = [
+    (
+        "latest-per-customer",
+        r#"SELECT t.id FROM (SELECT o.id, row_number() OVER (PARTITION BY o.customerId ORDER BY o.amountCents DESC, o.id) AS n FROM "sales.order" AS o) AS t WHERE t.n <= 1 ORDER BY t.id LIMIT 100"#,
+        1_000_000,
+        100_000,
+        0,
+    ),
+    (
+        "union",
+        r#"SELECT o.status AS v, o.id FROM "sales.order" AS o UNION SELECT c.name, c.id FROM "sales.customer" AS c ORDER BY 2 LIMIT 100"#,
+        1_000_000,
+        100_000,
+        0,
+    ),
+    (
+        "latest-order",
+        r#"SELECT c.id, (SELECT o.id FROM "sales.order" AS o WHERE o.customerId = c.id ORDER BY o.amountCents DESC LIMIT 1) AS latest FROM "sales.customer" AS c ORDER BY c.id LIMIT 100"#,
+        1_000_000,
+        100_000,
+        0,
+    ),
+    (
+        "nested-count",
+        r#"SELECT c.id, t.n FROM "sales.customer" AS c JOIN (SELECT customerId, count(*) AS n FROM "sales.order" GROUP BY customerId) AS t ON t.customerId = c.id ORDER BY c.id LIMIT 100"#,
+        1_000_000,
+        100_000,
+        0,
+    ),
+    (
+        "left-condition",
+        r#"SELECT o.id, c.region, o.status, o.amountCents FROM "sales.order" AS o LEFT JOIN "sales.customer" AS c ON o.customerId = c.id AND c.region <> 'x' ORDER BY o.id LIMIT 100"#,
+        1_000_000,
+        1_000_000,
+        0,
+    ),
+    (
+        "full",
+        r#"SELECT a.id, b.status, a.amountCents FROM "sales.order" AS a FULL JOIN "sales.order" AS b ON a.id = b.id ORDER BY a.id, b.id LIMIT 100"#,
+        1_000_000,
+        1,
+        0,
+    ),
     (
         "chain",
         r#"SELECT a.id, c.name, b.amountCents FROM "sales.order" AS a JOIN "sales.customer" AS c ON a.customerId = c.id JOIN "sales.order" AS b ON a.id = b.id ORDER BY a.id, c.id, b.id LIMIT 100"#,
@@ -274,5 +316,208 @@ fn release_registry_at_a_million_orders() {
             .unwrap();
         });
         writeln!(out, ", refreshes {refreshes:?}").unwrap();
+    }
+}
+
+/// Prints the longest single calls that a seed in the read threads makes on the
+/// storage thread.
+#[test]
+#[ignore = "release benchmark"]
+fn release_calls_of_a_seed_at_a_million_orders() {
+    use std::ops::ControlFlow;
+
+    use super::super::start::{CheckRows, Opened, Progress};
+    use crate::storage::sql::QueryContext;
+
+    if cfg!(debug_assertions) {
+        panic!("run this benchmark with --release");
+    }
+    let mut out = std::io::stderr().lock();
+    let project = Project::new();
+    let (mut db, service, _) = setup(&project);
+    fill(&mut db, 1_000_000, 100_000, 0);
+    let mut reader = db
+        .store
+        .files
+        .connect(std::fs::File::open("/dev/urandom").unwrap())
+        .unwrap();
+    reader.pragma_update(None, "query_only", true).unwrap();
+    for (name, sql) in QUERIES {
+        let mut registry = Registry::with_allowance(db.id(), Allowance::new(8 << 30));
+        registry.time_limit(None);
+        let (watch, opened) = db
+            .store
+            .transaction(LONG, |tx| {
+                let compiled = sql::compiled(tx);
+                let query = statement(sql, vec![]);
+                Ok(registry
+                    .open(tx, &compiled, peer(1), &service, query)
+                    .unwrap())
+            })
+            .unwrap();
+        let Opened::Read(read) = opened else {
+            panic!("no read")
+        };
+        assert_eq!(registry.acknowledged(read.run), Progress::Continue);
+        let compiled = db
+            .store
+            .transaction(LONG, |tx| Ok(sql::compiled(tx)))
+            .unwrap();
+        let tx = reader.transaction().unwrap();
+        let context = QueryContext::reading(&tx, &compiled).unwrap();
+        let answer = context.watch(&read.statement).map_err(|_| ()).unwrap();
+        let mut portions = Vec::new();
+        for (slot, scan) in read.scans.iter().enumerate() {
+            let _ = scan
+                .read(&context, |portion| {
+                    portions.push((slot, portion));
+                    ControlFlow::Continue(())
+                })
+                .unwrap();
+        }
+        let mut check = Vec::new();
+        context
+            .watch_rows(&read.check, &mut |row| {
+                check.push(row.to_vec());
+                ControlFlow::Continue(())
+            })
+            .map_err(|_| ())
+            .unwrap();
+        drop(context);
+        drop(tx);
+        // Keys that the takeover applies.
+        let ids = r#"UPDATE "sales.order" SET amountCents = amountCents + 1 WHERE id < 'order_00000000000000004096'"#;
+        publish(&mut db, &mut registry, &[statement(ids, vec![])], true);
+        registry.answered(read.run, answer).unwrap();
+        let mut longest_portion = Duration::ZERO;
+        for (slot, mut portion) in portions {
+            while portion.rows() > 0 {
+                let head = portion.split(4_096);
+                let start = Instant::now();
+                assert_eq!(
+                    registry.portion(read.run, slot, head),
+                    Progress::Continue,
+                    "{name}"
+                );
+                longest_portion = longest_portion.max(start.elapsed());
+            }
+        }
+        let rows = check.len();
+        let mut check = CheckRows::new(check);
+        let mut checks = Vec::new();
+        while check.rows() > 0 {
+            let head = check.split(4_096);
+            let start = Instant::now();
+            let progress = registry.check(read.run, head);
+            checks.push(start.elapsed());
+            if progress != Progress::Continue {
+                assert_eq!(progress, Progress::Enough, "{name}");
+                break;
+            }
+        }
+        let first_check = checks.first().copied().unwrap_or_default();
+        let later_check = checks.iter().skip(1).max().copied().unwrap_or_default();
+        let mut finishes = Vec::new();
+        loop {
+            let start = Instant::now();
+            let progress = db
+                .store
+                .transaction(LONG, |tx| {
+                    let compiled = sql::compiled(tx);
+                    Ok(registry.finish(read.run, 4_096, tx, &compiled).unwrap())
+                })
+                .unwrap();
+            finishes.push(start.elapsed());
+            if progress != Progress::Continue {
+                assert_eq!(progress, Progress::Live, "{name}");
+                break;
+            }
+        }
+        writeln!(
+            out,
+            "CALLS {name}: longest portion {longest_portion:?}, first check {first_check:?}, later check {later_check:?} ({rows} check rows), finishes {finishes:?}"
+        )
+        .unwrap();
+        assert!(registry.unwatch(peer(1), watch));
+    }
+}
+
+const EXPRESSIONS: [(&str, &str); 5] = [
+    (
+        "like",
+        r#"SELECT id, amountCents FROM "sales.order" WHERE status LIKE '%0' ORDER BY amountCents DESC LIMIT 50"#,
+    ),
+    (
+        "plain",
+        r#"SELECT id, amountCents FROM "sales.order" ORDER BY amountCents DESC LIMIT 50"#,
+    ),
+    (
+        "strftime",
+        r#"SELECT strftime('%Y-%m', dueAt) AS month, sum(amountCents) FROM "sales.order" GROUP BY month ORDER BY month"#,
+    ),
+    (
+        "product-by-parent",
+        r#"SELECT c.id, sum(o.amountCents * o.amountCents) FROM "sales.customer" AS c JOIN "sales.order" AS o ON (o.customerId = c.id) GROUP BY c.id ORDER BY c.id LIMIT 100"#,
+    ),
+    (
+        "sum-case",
+        r#"SELECT sum(CASE WHEN status = 'status 1' THEN amountCents ELSE 0 END) FROM "sales.order""#,
+    ),
+];
+
+/// Prints the seed and a one-row refresh of each shape, on a plan and on SQLite.
+#[test]
+#[ignore = "release benchmark"]
+fn release_expressions() {
+    if cfg!(debug_assertions) {
+        panic!("run this benchmark with --release");
+    }
+    let mut out = std::io::stderr().lock();
+    for orders in [10_000, 1_000_000] {
+        for (name, sql) in EXPRESSIONS {
+            let project = Project::new();
+            let (mut db, service, _) = setup(&project);
+            fill(&mut db, orders, orders / 10, 0);
+            db.store
+                .transaction(LONG, |tx| {
+                    tx.execute_batch(
+                        r#"UPDATE "sales.order" SET dueAt = strftime('%Y-%m-%dT%H:%M:%SZ', 1700000000 + amountCents * 86400, 'unixepoch')"#,
+                    )
+                })
+                .unwrap();
+            for sqlite in [false, true] {
+                let mut registry = Registry::with_allowance(db.id(), Allowance::new(8 << 30));
+                registry.time_limit(None);
+                registry.sqlite_only = sqlite;
+                let start = Instant::now();
+                let outcome = db
+                    .store
+                    .transaction(LONG, |tx| {
+                        Ok(registry
+                            .watch(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                &service,
+                                statement(sql, vec![]),
+                            )
+                            .unwrap())
+                    })
+                    .unwrap();
+                let seed = start.elapsed();
+                let mut client = Client::new(outcome);
+                let mut times: Vec<_> = (0..21)
+                    .map(|_| update_rows(&mut db, &service, &mut registry, &mut client, 1))
+                    .collect();
+                times.sort_unstable();
+                let plan = registry.plan(peer(1), client.watch).unwrap();
+                writeln!(
+                    out,
+                    "{name} {orders}: {plan:?}, seed {seed:?}, one row {:?}",
+                    times[10]
+                )
+                .unwrap();
+            }
+        }
     }
 }

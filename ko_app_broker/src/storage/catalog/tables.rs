@@ -1,5 +1,6 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use crate::storage::hooks::Transaction;
 use std::time::Instant;
 
 use ko_wire::protocol::{
@@ -11,7 +12,7 @@ use ko_wire::protocol::{
         tables::{TableDescription, TableField, TableName, TableSummaries, TableSummary},
     },
 };
-use rusqlite::{OptionalExtension, Row, Transaction};
+use rusqlite::{OptionalExtension, Row};
 
 use super::bounded_text;
 use crate::storage::{

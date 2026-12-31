@@ -238,6 +238,11 @@ when run on its own. Add new ordinary app tests to the list in
 `koa/scripts/test.sh`. Do not run the full app test target in `ts`:
 it would repeat the ordinary tests.
 
+`node webview/app/tools/page-check.mjs` is an optional check of the page
+data stream in Playwright's WebKit, which has 6 connections for each
+host: 4 app streams, 100 watches and writes beside a transaction, over
+loopback. It prints the times.
+
 The two dashboard WebKit checks are optional. They need Playwright's
 WebKit browser. Run `node webview/app/dashboard/check.mjs` for the
 presentation. For the built page, run `make -C webview/app dashboard`

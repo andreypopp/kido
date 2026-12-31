@@ -1,4 +1,4 @@
-use crate::ivm_plan::{Comparison, execute::Real, scalar};
+use crate::ivm_plan::{Comparison, execute::Real};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ivm_plan) struct Span {
@@ -7,7 +7,7 @@ pub(in crate::ivm_plan) struct Span {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Token<'a> {
+pub(in crate::ivm_plan) enum Token<'a> {
     Word(&'a str),
     Quoted(&'a str),
     Comma,
@@ -22,9 +22,13 @@ pub(super) enum Token<'a> {
     Text(&'a str),
     /// `None` is `?`, `Some(n)` is `$n+1`.
     Marker(Option<usize>),
+    /// `-`, `+` and the operators that only SQLite computes.
+    Operator(&'a str),
+    /// A number or a blob that only SQLite reads.
+    Opaque,
 }
 
-pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
+pub(in crate::ivm_plan) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
     if text.contains('\0') {
         return None;
     }
@@ -47,19 +51,30 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
         let (token, tail) = match first {
             "," => (Token::Comma, rest),
             ";" => (Token::Semicolon, rest),
-            "." => (Token::Dot, rest),
             "(" => (Token::Open, rest),
             ")" => (Token::Close, rest),
             "*" => (Token::Star, rest),
+            "+" | "/" | "%" | "&" | "~" => (Token::Operator(first), rest),
+            "-" => match rest.strip_prefix(">>").or_else(|| rest.strip_prefix('>')) {
+                Some(tail) => (operator(sql, tail)?, tail),
+                None => (Token::Operator(first), rest),
+            },
+            "|" => match rest.strip_prefix('|') {
+                Some(tail) => (operator(sql, tail)?, tail),
+                None => (Token::Operator(first), rest),
+            },
             "?" => (Token::Marker(None), rest),
             "=" => compare(Comparison::Equal, rest.strip_prefix('=').unwrap_or(rest)),
             "!" => compare(Comparison::NotEqual, rest.strip_prefix('=')?),
-            ">" => match rest.strip_prefix('=') {
-                Some(tail) => compare(Comparison::GreaterOrEqual, tail),
-                None => compare(Comparison::Greater, rest),
+            ">" => match (rest.strip_prefix('='), rest.strip_prefix('>')) {
+                (Some(tail), _) => compare(Comparison::GreaterOrEqual, tail),
+                (None, Some(tail)) => (operator(sql, tail)?, tail),
+                (None, None) => compare(Comparison::Greater, rest),
             },
             "<" => {
-                if let Some(tail) = rest.strip_prefix('=') {
+                if let Some(tail) = rest.strip_prefix('<') {
+                    (operator(sql, tail)?, tail)
+                } else if let Some(tail) = rest.strip_prefix('=') {
                     compare(Comparison::LessOrEqual, tail)
                 } else if let Some(tail) = rest.strip_prefix('>') {
                     compare(Comparison::NotEqual, tail)
@@ -79,16 +94,8 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
                     }
                 }
             }
-            "-" | "+" | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
-                let len = digits(rest).checked_add(1)?;
-                let (integer, tail) = sql.split_at_checked(len)?;
-                if tail.starts_with(['.', 'e', 'E']) {
-                    let (value, tail) = real(sql)?;
-                    (Token::Real(value), tail)
-                } else {
-                    (Token::Integer(integer.parse().ok()?), tail)
-                }
-            }
+            "." if !rest.starts_with(|c: char| c.is_ascii_digit()) => (Token::Dot, rest),
+            "." | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => number(sql)?,
             "$" => {
                 let (number, tail) = rest.split_at_checked(digits(rest))?;
                 if number.starts_with('0')
@@ -106,6 +113,10 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
                 }
                 (Token::Quoted(name), tail)
             }
+            "x" | "X" if rest.starts_with('\'') => {
+                let (_, tail) = rest.get(1..)?.split_once('\'')?;
+                (Token::Opaque, tail)
+            }
             _ if first.bytes().all(ident_start) => {
                 let len = sql.bytes().take_while(|&b| ident_continue(b)).count();
                 let (word, tail) = sql.split_at_checked(len)?;
@@ -116,13 +127,6 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
             }
             _ => return None,
         };
-        if let Token::Word(name) | Token::Quoted(name) = token
-            && name
-                .get(..scalar::ALIAS.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(scalar::ALIAS))
-        {
-            return None;
-        }
         let span = Span {
             start: text.len().checked_sub(sql.len())?,
             end: text.len().checked_sub(tail.len())?,
@@ -132,11 +136,41 @@ pub(super) fn lex(text: &str) -> Option<Vec<(Token<'_>, Span)>> {
     }
 }
 
+/// The text of `sql` before `tail`.
+fn operator<'a>(sql: &'a str, tail: &str) -> Option<Token<'a>> {
+    Some(Token::Operator(
+        sql.get(..sql.len().checked_sub(tail.len())?)?,
+    ))
+}
+
+/// A number literal without a sign, which the parser folds.
+fn number(sql: &str) -> Option<(Token<'_>, &str)> {
+    let (whole, tail) = sql.split_at_checked(digits(sql))?;
+    if !whole.is_empty()
+        && !tail.starts_with(|c| c == '.' || u8::try_from(c).is_ok_and(ident_continue))
+        && let Ok(value) = whole.parse()
+    {
+        return Some((Token::Integer(value), tail));
+    }
+    if let Some((value, tail)) = real(sql) {
+        return Some((Token::Real(value), tail));
+    }
+    let mut exponent = false;
+    let length = sql
+        .bytes()
+        .take_while(|&byte| {
+            let sign = exponent && matches!(byte, b'+' | b'-');
+            exponent = matches!(byte, b'e' | b'E');
+            sign || byte == b'.' || ident_continue(byte)
+        })
+        .count();
+    Some((Token::Opaque, sql.get(length..)?))
+}
+
 /// A decimal literal that Rust and SQLite read to the same bits. Rust is exact.
 /// SQLite is not: it differs below 10^-10, and newer versions above 10^19.
 fn real(sql: &str) -> Option<(Real, &str)> {
-    let unsigned = sql.strip_prefix(['-', '+']).unwrap_or(sql);
-    let (whole, mut tail) = unsigned.split_at_checked(digits(unsigned))?;
+    let (whole, mut tail) = sql.split_at_checked(digits(sql))?;
     let mut fraction = "";
     if let Some(after) = tail.strip_prefix('.') {
         (fraction, tail) = after.split_at_checked(digits(after))?;

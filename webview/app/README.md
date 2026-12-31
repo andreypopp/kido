@@ -269,6 +269,64 @@ export default service("todo", {
   `import type todo from "./todo.ts"`. If two services use each other's
   tools, TypeScript needs the return type of one `run`.
 
+### Use the data from a terminal
+
+These commands use the services and the data of the running dashboard.
+Run them in a host pane of ko, in the ko session of `koapp dashboard`.
+They do not work in a runtime or outside of ko, and they never start a
+dashboard.
+
+```sh
+koapp search todo
+koapp describe todo.list
+koapp call todo.add '{"title":"Buy paint"}'
+koapp query 'SELECT id, title FROM "todo.Todo" WHERE done = $1' false
+koapp watch 'SELECT id, title FROM "todo.Todo" WHERE done = 0'
+```
+
+- **`koapp search [TEXT]`** prints one JSON object for each tool and table
+  that matches, with its `kind`. Without a text it prints all. A tool has
+  `ready`: whether its service runs now.
+- **`koapp describe NAME`** prints the full definition of a tool or a
+  table. If a tool and a table have the name, it prints both.
+- **`koapp call TOOL [JSON]`** calls a tool with one JSON object and prints
+  the result as JSON. `-` reads the object from stdin. Without it, the
+  arguments are `{}`.
+- **`koapp query SQL [PARAM...]`** runs one statement. It can read and
+  write, with the same rights as `execute` in a service. It prints one JSON
+  object for each row. After a write without `RETURNING` it prints the
+  number of changed rows to stderr.
+- **`koapp watch SQL [PARAM...]`** keeps a query open and prints a line for
+  each row that changes: `{"added":row}`, `{"removed":row}` or
+  `{"changed":row,"was":{...}}`, with the old values of the changed columns.
+
+Each `PARAM` is JSON, so that a number, a text and null stay apart: `5`,
+`'"ana"'`, `null`. The statement `-` is read from stdin.
+
+About `koapp watch`:
+
+- It does not print the rows that are there at the start. `--initial`
+  prints them as added rows. A change that is made before the first result
+  arrives is part of that result.
+- `--no-removed` leaves out the removed rows.
+- If each row has a unique `id` that is not null, an update is one changed
+  row. Otherwise it is a removed and an added row. Rows in another order
+  are no change.
+- It holds the complete result in memory and compares all rows at each
+  change.
+- It sees that its reader has gone only when it prints the next line.
+- It ends with an error if the dashboard stops. It does not connect again.
+  Start it again with `--initial` to see also what changed in between.
+
+Data goes to stdout and all messages go to stderr. The exit status is 0 for
+success, 1 for an error and 124 for wrong arguments. If the reader of stdout
+closes it, as `head` does, a command ends with 0. Control-C ends `watch` with
+0 and each other command with 1. No command repeats a call or a statement. If the outcome of a write is unknown, the command says
+so: check the data before you run it again.
+
+A tool sees the service `koapp:cli` in `ctx.caller` for all these commands,
+in each terminal. It does not show which person or program ran the command.
+
 ## Call dashboard services from a page
 
 Use `ko:app/data` in a host pane with a dashboard in the same session.
@@ -321,8 +379,14 @@ In a tool handler, `ctx.transact` commits when its callback ends. If the
 caller of the tool used a transaction, the handler joins it, and the
 caller commits.
 
-The first operation opens a connection. The page cannot publish tools
-or define tables.
+A page has no limit of the number of watches or operations. Tool calls wait for one of 8
+places and do not fail because of their number. The first
+operation opens one stream for all results. A watch gives the newest
+rows: it skips snapshots that you did not read. If the stream is lost,
+the page opens a new one. A write that was on the way then fails with
+`unknown_outcome`, and a watch goes on. A page with 64 MiB of requests
+without a result gets `busy`. The page cannot publish tools or define
+tables.
 
 An error has a `kind` (the type `ErrorKind`). For a call of a tool:
 
@@ -417,7 +481,9 @@ A stream is the only way for the server to push to the page.
   it.
 - A document can have at most four open streams (`MAX_STREAMS` in
   `client.ts`). The fifth fails at once. An app that needs more
-  kinds of events sends tagged records on one stream.
+  kinds of events sends tagged records on one stream. With `--ko-watch`,
+  a page that uses `ko:app/data` can have only three, because the build
+  stream and the data stream each take one of the six fetches of a page.
 - The runtime does not reconnect a stream that fails. An app that
   must resume passes its own cursor as an argument.
 
