@@ -63,7 +63,7 @@ function hosted() {
 
 // The type check keeps this list equal to the values which page-types.d.ts declares.
 const declared: Record<keyof typeof import("./page-types.d.ts"), "host" | "page"> = {
-  tool: "host", obj: "host", str: "host", int: "host", num: "host", bool: "host", arr: "host", opt: "host", lit: "host",
+  tool: "host", obj: "host", str: "host", int: "host", num: "host", bool: "host", arr: "host", opt: "host", lit: "host", map: "host",
   nullable: "host", union: "host", oneOf: "host", id: "host", newId: "host", service: "host",
   execute: "page", executeBatch: "page", watch: "page", call: "page", client: "page", search: "page", describe: "page",
   transact: "page", DataWatchError: "page", tables: "page", describeTable: "page",
@@ -85,6 +85,19 @@ test("union and oneOf work in a table, in a tool and with Static", async () => {
   assert.doesNotThrow(() => tableSchema(definition.tables[0]![1]));
   assert.deepEqual(await echo.run(value, undefined as never), value);
   await assert.rejects(echo.run(wrong as never, undefined as never), /Invalid tool arguments/);
+});
+
+test("map works in a table, as a parameter and as a row", () => {
+  const { obj, map, str, id, service } = hosted();
+  const item = obj({ id: id("Item"), labels: map(str()), stops: map(obj({ city: str() })) });
+  const row: Static<typeof item> = { id: "item_1" as Static<typeof item>["id"], labels: { a: "b" }, stops: { home: { city: "Bern" } } };
+  const params: import("./data-values.ts").SqlValue[] = [row.labels, row.stops];
+  const read = (value: import("./data-values.ts").SqlRow) => value as Static<typeof item>;
+  assert.deepEqual(read(row).stops.home, params[1] && { city: "Bern" });
+  // @ts-expect-error a value of the map is a string
+  const wrong: Static<typeof item>["labels"] = { a: 1 };
+  const definition = serviceDefinition(service("items", { tables: { Item: item } }))!;
+  assert.doesNotThrow(() => tableSchema(definition.tables[0]![1]));
 });
 
 test("a tool drops a null which only says that an optional field is not there", async () => {

@@ -5,7 +5,7 @@ import type { TableOperations } from "./data-access.ts";
 import type { TransactionContext } from "./transactions.ts";
 import type { ErrorKind as BrokerErrorKind } from "./wire.ts";
 
-export { obj, str, int, num, bool, arr, opt, lit, nullable, union, oneOf, type Static } from "@earendil-works/pi-schema";
+export { obj, str, int, num, bool, arr, opt, lit, map, nullable, union, oneOf, type Static } from "@earendil-works/pi-schema";
 export { id, newId } from "../row-id.ts";
 
 export type Json = null | boolean | number | string | readonly Json[] | JsonObject;

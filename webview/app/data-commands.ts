@@ -4,7 +4,7 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { checkSql, MAX_JSON_BYTES, MAX_SQL_BYTES, parseJsonObject, usageError, UsageError, type DataCommand, type DataCommandName } from "./args.ts";
 import { diffLines, diffRows } from "./row-diff.ts";
 import type { JsonObject } from "./tools/definitions.ts";
-import { UnsafeIntegerError, type SqlRow } from "./tools/data-values.ts";
+import { onlyReads, SqlResultError, UnsafeIntegerError, type SqlRow } from "./tools/data-values.ts";
 import { isToolName } from "./tools/invoke-wire.ts";
 import { paneClient } from "./tools/pane-client.ts";
 import { NoBrokerError } from "./tools/pane.ts";
@@ -54,12 +54,14 @@ async function readInput(name: DataCommandName, limit: number, signal: AbortSign
 const kindOf = (error: unknown) => error instanceof Error && "kind" in error ? error.kind : undefined;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function errorText(name: DataCommandName, error: unknown): string {
+function errorText(command: DataCommand, error: unknown): string {
+  const { name } = command;
   if (error instanceof NoBrokerError) return NO_DASHBOARD;
   const message = messageOf(error), kind = kindOf(error);
-  if (error instanceof UnsafeIntegerError) {
-    return name === "query" ? `The statement ran and a write is saved. Do not run it again. ${message} For a read, CAST the column to TEXT.`
-      : `${message} CAST the column to TEXT.`;
+  if (error instanceof SqlResultError) {
+    const unsafe = error instanceof UnsafeIntegerError;
+    if (command.name !== "query" || onlyReads(command.sql)) return unsafe ? `${message} CAST the column to TEXT.` : message;
+    return `The statement ran and a write is saved. Do not run it again. ${message}${unsafe ? " For a read, CAST the column to TEXT." : ""}`;
   }
   if (kind === "unknown_outcome" && (name === "query" || name === "call")) {
     return `The outcome is unknown: the ${name === "query" ? "statement" : "tool"} can have run and saved changes. ${CHECK} ${name === "query" ? "run it" : "call it"} again.`;
@@ -197,10 +199,10 @@ export async function runDataCommand(command: DataCommand): Promise<never> {
   } catch (error) {
     if (failure) {
       code = 1;
-      text = `Cannot write to stdout: ${failure.message}.${name === "query" ? " The statement ran. Do not run it again only for the output."
+      text = `Cannot write to stdout: ${failure.message}.${command.name === "query" ? ` The statement ran.${onlyReads(command.sql) ? "" : " Do not run it again only for the output."}`
         : name === "call" ? " The tool ran. Do not call it again only for the output." : ""}`;
     } else if (stop.signal.aborted) [code, text] = [status(), interrupted()];
-    else [code, text] = [error instanceof UsageError ? 124 : 1, errorText(name, error)];
+    else [code, text] = [error instanceof UsageError ? 124 : 1, errorText(command, error)];
   }
   if (client) await Promise.race([client.close(), new Promise<void>(done => setTimeout(done, CLOSE_MS).unref())]);
   return end(code, text);

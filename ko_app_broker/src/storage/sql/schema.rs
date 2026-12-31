@@ -37,10 +37,11 @@ pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definit
 ) STRICT";
 const MAX_DEFINITIONS: usize = 256;
 const MAX_FIELDS: usize = 128;
-const MAX_DEFINITION_BYTES: usize = 32 * 1024;
-const MAX_DDL_BYTES: usize = 64 * 1024;
+const MAX_DEFINITION_BYTES: usize = 1024 * 1024;
+// The SQL holds the rule of each field once, with each quote twice.
+const MAX_DDL_BYTES: usize = 4 * 1024 * 1024;
 
-use ko_wire::protocol::tools::data::Index;
+use ko_wire::protocol::tools::data::{Additional, Index};
 pub use ko_wire::protocol::tools::data::{
     Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType,
 };
@@ -93,7 +94,7 @@ pub(in crate::storage) fn column_spec(
         FieldType::Boolean { .. } => Kind::Bool,
         FieldType::Integer { .. } => Kind::Integer,
         FieldType::Number { .. } => Kind::Real,
-        FieldType::String { .. } => Kind::Text,
+        FieldType::String { .. } | FieldType::Array { .. } | FieldType::Object { .. } => Kind::Text,
     };
     ColumnSpec {
         name: name.into(),
@@ -103,6 +104,20 @@ pub(in crate::storage) fn column_spec(
 }
 
 impl Table {
+    /// Whether the column holds a list or an object as JSON text.
+    pub(super) fn is_json(&self, name: &str) -> bool {
+        self.definition
+            .schema
+            .properties
+            .get(name)
+            .is_some_and(|field| {
+                matches!(
+                    field.kind(),
+                    FieldType::Array { .. } | FieldType::Object { .. }
+                )
+            })
+    }
+
     pub(super) fn column_spec(&self, name: &str) -> Option<crate::ivm_plan::ColumnSpec> {
         let schema = &self.definition.schema;
         let field = schema.properties.get(name)?;
@@ -162,7 +177,13 @@ impl Table {
             let ty = field.kind();
             if !ty.valid() {
                 return Err(format!(
-                    "field \"{name}\": keyword \"enum\", \"minLength\" or \"maxLength\" is not valid"
+                    "field \"{name}\": keyword \"enum\", \"required\" or a length is not valid"
+                ));
+            }
+            if !patterns(ty) {
+                return Err(format!(
+                    "field \"{name}\": keyword \"pattern\" is not supported, only \"\\S\" and \
+                     the row id pattern of a table"
                 ));
             }
             let required = schema.required.binary_search(name).is_ok() && !nullable;
@@ -170,12 +191,7 @@ impl Table {
                 FieldType::String {
                     pattern: Some(pattern),
                     ..
-                } if pattern != r"\S" => Some(row_id::table(pattern).ok_or_else(|| {
-                    format!(
-                        "field \"{name}\": keyword \"pattern\" is not supported, only \"\\S\" and \
-                         the row id pattern of a table"
-                    )
-                })?),
+                } => row_id::table(pattern),
                 _ => None,
             };
             // Another constraint could refuse every default id.
@@ -199,7 +215,9 @@ impl Table {
                 FieldType::Boolean { .. } => "INT",
                 FieldType::Integer { .. } => "INTEGER",
                 FieldType::Number { .. } => "REAL",
-                FieldType::String { .. } => "TEXT",
+                FieldType::String { .. } | FieldType::Array { .. } | FieldType::Object { .. } => {
+                    "TEXT"
+                }
             };
             let col = format!("\"{name}\"");
             let mut ddl = format!("{col} {storage}");
@@ -266,7 +284,7 @@ impl Table {
         }
         let ddl = format!("CREATE TABLE \"{source}\" ({}) STRICT", columns.join(", "));
         if ddl.len() > MAX_DDL_BYTES {
-            return Err("the definition is too large: its SQL is above 64 KiB".into());
+            return Err("the definition is too large: its SQL is above 4 MiB".into());
         }
         let mut schema = BTreeSet::from([
             entry("table", source.clone(), Some(ddl)),
@@ -285,6 +303,29 @@ impl Table {
                 schema,
             },
         ))
+    }
+}
+
+/// Whether each `pattern` in the type is one that the CHECK knows.
+fn patterns(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::String {
+            pattern: Some(pattern),
+            ..
+        } => pattern == r"\S" || row_id::table(pattern).is_some(),
+        FieldType::Array { items, .. } => patterns(items.kind()),
+        FieldType::Object {
+            properties,
+            additional_properties,
+            ..
+        } => {
+            properties.values().all(|field| patterns(field.kind()))
+                && match additional_properties {
+                    Additional::Any(_) => true,
+                    Additional::Field(field) => patterns(field.kind()),
+                }
+        }
+        _ => true,
     }
 }
 
@@ -441,7 +482,7 @@ fn difference(
         .map_err(|reason| refused(Rejection::Invalid, &reason))?;
     let json = json(&table.definition);
     if json.is_empty() || json.len() > MAX_DEFINITION_BYTES {
-        let text = "the definition is too large, the limit is 32 KiB";
+        let text = "the definition is too large, the limit is 1 MiB";
         return Err(refused(Rejection::Invalid, text));
     }
     if let Some((declared, existing)) = tables.get_key_value(&source.as_str().into()) {

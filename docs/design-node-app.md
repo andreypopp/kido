@@ -2443,7 +2443,8 @@ service SQL.
 A column constraint is a SQLite `CHECK` clause.
 `ko_app_broker/src/storage/sql/check.rs` makes it from the field type.
 A plain boolean, integer, number or string gets a fixed SQL expression.
-Each keyword other than `title` and `description` calls the function
+Each keyword other than `title` and `description`, and each list and
+object (docs/design-ivm-data.md, "Lists and objects"), calls the function
 `koapp_valid`, and the canonical field type is a JSON argument of that
 call in the DDL. The function accepts the same values as pi-schema.
 NULL passes; `NOT NULL` is a separate property of the column. SQLite

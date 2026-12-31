@@ -22,6 +22,7 @@ use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 mod compound;
 mod expressions;
 mod joins;
+mod json;
 mod nested;
 mod start;
 mod ties;
@@ -311,10 +312,13 @@ impl Client {
 
 fn oracle(tx: &Transaction<'_>, query: &Statement, client: &Client) -> rusqlite::Result<()> {
     let result = sql::execute(tx, query, sql::Mode::Watch)?;
-    assert_eq!(client.columns, result.columns);
+    assert_eq!(client.columns, result.names());
     assert_eq!(client.items.len(), result.rows.len(), "{}", query.sql);
-    for (item, expected) in client.items.iter().zip(&result.rows) {
-        assert_eq!(js::row(&item.row.0), js::row(expected), "{}", query.sql);
+    let expected = ko_wire::protocol::tools::data::Query::try_from(result)
+        .unwrap()
+        .rows;
+    for (item, expected) in client.items.iter().zip(&expected) {
+        assert_eq!(js::row(&item.row.0), js::row(&expected.0), "{}", query.sql);
     }
     Ok(())
 }

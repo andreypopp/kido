@@ -10,7 +10,7 @@ import type { Query, TableDescription } from '../webview/app/tools/data-wire.ts'
 import { decodeFrame, encodeFrame, type ClientHello, type Credential, type Request } from '../webview/app/tools/wire.ts';
 import { agentFixture, text } from './koa-agent-fixture.ts';
 import { hostFacts, type TreeOptions } from './koa-agents.ts';
-import { dashboardTools, MAX_QUERY_ROWS, NO_DASHBOARD, queryText, SERVICE, tablesText, UNSAFE_RESULT } from './koa-dashboard-tools.ts';
+import { dashboardTools, MAX_QUERY_ROWS, NO_DASHBOARD, queryText, SERVICE, tablesText } from './koa-dashboard-tools.ts';
 import { openSession } from './koa-session.ts';
 import { eventually, open, treeFixture } from './koa-tree-fixture.ts';
 
@@ -25,6 +25,8 @@ const QUERIES: Record<string, Query> = {
   'update t returning big': { columns: ['big'], rows: [[{ type: 'integer', value: '9007199254740993' }]], row_count: '1' },
   'delete from t': { columns: [], rows: [], row_count: '2' },
   'delete from t returning id': { columns: ['id'], rows: [[{ type: 'integer', value: '7' }]], row_count: '1' },
+  'select tags': { columns: ['tags'], rows: [[{ type: 'json', value: '["a",{"b":1}]' }]], row_count: '1' },
+  'select mixed': { columns: ['tags'], rows: [[{ type: 'json', value: '1' }]], row_count: '1' },
 };
 
 const owner = { id: '00000000-0000-4000-8000-000000000002', name: 'sales' };
@@ -174,7 +176,11 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   const routed = f.agent('routed');
   assert.equal(routed.host.runtime?.name, 'dev');
   assert.deepEqual(registrations.get(routed.id), []);
-  assert.equal(text(await f.run(root, 'data_query', { sql: 'select a, b', params: [1, 'x', true, null] })), '{"columns":["a","b"],"rows":[[1,null]],"rowCount":1}');
+  assert.equal(text(await f.run(root, 'data_query', { sql: 'select a, b', params: [1, 'x', true, null, ['b'], { z: 1, a: [2] }] })), '{"columns":["a","b"],"rows":[[1,null]],"rowCount":1}');
+  assert.equal(text(await f.run(root, 'data_query', { sql: 'select tags' })), '{"columns":["tags"],"rows":[[["a",{"b":1}]]],"rowCount":1}');
+  const mixed = await f.run(root, 'data_query', { sql: 'select mixed' });
+  assert.equal(mixed.isError, true);
+  assert.match(text(mixed), /^Column "tags" is not a list or an object/);
   assert.equal(text(await f.run(root, 'data_query', { sql: 'delete from t' })), '{"columns":[],"rows":[],"rowCount":2}');
   assert.equal(text(await f.run(root, 'data_query', { sql: 'delete from t returning id' })), '{"columns":["id"],"rows":[[7]],"rowCount":1}');
   assert.deepEqual(JSON.parse(text(await f.run(root, 'data_search', {}))), [summary]);
@@ -183,7 +189,7 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.equal(text(await f.run(root, 'data_describe', { table: 'order' })), 'Expected a table name such as "sales.Order".');
   const unsafe = await f.run(root, 'data_query', { sql: 'update t returning big' });
   assert.equal(unsafe.isError, true);
-  assert.equal(text(unsafe), UNSAFE_RESULT);
+  assert.equal(text(unsafe), 'The statement ran, and a write is saved: do not run it again. The result has an integer outside the safe range; use CAST(... AS TEXT) for that column.');
   const refused = await f.run(root, 'data_query', { sql: 'oops' });
   assert.equal(refused.isError, true);
   assert.equal(text(refused), 'near "oops": syntax error');
@@ -204,11 +210,12 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.match(text(failed), /outcome is unknown/);
   await b.closed(2);
   assert.deepEqual(b.peers.map(({ frames }) => frames.map(frame => frame.type === 'invoke' || frame.type === 'data' ? frame.op.type : frame.type)), [
-    ['hello', 'enroll', 'auth', 'search', 'execute', 'execute', 'execute', 'tables', 'describe_table', 'execute', 'execute', 'call', 'call', 'call', 'execute'], ['hello', 'enroll', 'auth', 'describe'], ['hello', 'auth', 'call'],
+    ['hello', 'enroll', 'auth', 'search', 'execute', 'execute', 'execute', 'execute', 'execute', 'tables', 'describe_table', 'execute', 'execute', 'call', 'call', 'call', 'execute'], ['hello', 'enroll', 'auth', 'describe'], ['hello', 'auth', 'call'],
   ]);
   const sent = b.peers[0]?.frames[4];
   assert.ok(sent?.type === 'data' && sent.op.type === 'execute');
-  assert.deepEqual(sent.op.statement.params.map(({ type }) => type), ['integer', 'text', 'bool', 'null']);
+  assert.deepEqual(sent.op.statement.params.map(({ type }) => type), ['integer', 'text', 'bool', 'null', 'text', 'text']);
+  assert.deepEqual(sent.op.statement.params.slice(4), [{ type: 'text', value: '["b"]' }, { type: 'text', value: '{"a":[2],"z":1}' }]);
   await fs.rename(b.socket, `${b.socket}.off`);
   assert.equal(text(await f.run(root, 'data_query', { sql: 'delete from t' })), NO_DASHBOARD);
   await fs.rename(`${b.socket}.off`, b.socket);

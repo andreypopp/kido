@@ -20,6 +20,8 @@ const QUERIES: Record<string, Query> = {
   read: { columns: ["a", "b"], rows: [[int(1), { type: "null" }], [int(2), { type: "text", value: "x" }]], row_count: "2" },
   empty: { columns: ["a"], rows: [], row_count: "0" },
   write: { columns: [], rows: [], row_count: "1" },
+  mixed: { columns: ["a"], rows: [[{ type: "json", value: "1" }]], row_count: "1" },
+  "SELECT big": { columns: ["a"], rows: [[{ type: "integer", value: "9007199254740993" }]], row_count: "1" },
   big: { columns: ["a"], rows: [[{ type: "integer", value: "9007199254740993" }]], row_count: "1" },
 };
 const contract = { name: "sales.order", owner, definition: { name: "order", schema: {
@@ -177,7 +179,8 @@ test("the arguments of the commands", () => {
   assert.deepEqual(parseDataCommand("watch", ["-", "--no-removed"]), { name: "watch", sql: "-", params: [], initial: false, removed: false });
   assert.deepEqual(parseDataCommand("search", []), { name: "search", text: "" });
   assert.deepEqual(parseDataCommand("call", ["a.b"]), { name: "call", tool: "a.b", args: {} });
-  for (const param of ["ana", "[1]", "{}", "9007199254740993", "1e999", '"\\ud800"']) {
+  assert.deepEqual(parseDataCommand("query", ["x", '["a"]', '{"b":[1]}']), { name: "query", sql: "x", params: [["a"], { b: [1] }] });
+  for (const param of ["ana", "[9007199254740993]", "9007199254740993", "1e999", '"\\ud800"']) {
     assert.throws(() => parseDataCommand("query", ["x", param]), { constructor: UsageError, message: /Write text with JSON quotes/ }, param);
   }
   for (const [name, args] of [["query", []], ["query", ["x", "--initial"]], ["watch", ["--x", "a"]], ["search", ["a", "b"]],
@@ -197,6 +200,8 @@ test("query, search, describe and call print the results and say what a failure 
   assert.deepEqual([...new Set(b.names)], ["koapp:cli"]);
   assert.deepEqual(await b.run(["query", "write"]), ok("", "1 row changed\n"));
   assert.deepEqual(await b.run(["query", "oops"]), failed('near "oops": syntax error'));
+  assert.match((await b.run(["query", "mixed"])).err, /^The statement ran and a write is saved\. Do not run it again\. Column "a" is not a list or an object[^]*gives the text\.\n$/);
+  assert.deepEqual(await b.run(["query", "SELECT big"]), failed("SQL integer is outside the safe number range. CAST the column to TEXT."));
   assert.deepEqual(await b.run(["query", "big"]), failed("The statement ran and a write is saved. Do not run it again. SQL integer is outside the safe number range. For a read, CAST the column to TEXT."));
   assert.deepEqual(await b.run(["query", "lose"]), failed("The outcome is unknown: the statement can have run and saved changes. Check before you run it again."));
   const hung = b.start(["query", "hang"]);

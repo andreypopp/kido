@@ -4,6 +4,10 @@ import { isRowIdPattern } from "../row-id.ts";
 export const FORMATS = ["uuid", "date-time", "date", "time", "email", "uri"] as const;
 const NUMBER_KEYWORDS = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] as const;
 const STRING_KEYWORDS = ["minLength", "maxLength", "pattern", "format"] as const;
+const ARRAY_KEYWORDS = ["items", "minItems", "maxItems"] as const;
+const OBJECT_KEYWORDS = ["properties", "required", "additionalProperties"] as const;
+// The depth of a schema that decodeJson() accepts.
+const MAX_DEPTH = 64;
 const MAX_LENGTH = 2147483647;
 
 /** Whether pi-schema can compile the pattern. The broker accepts fewer patterns. */
@@ -24,6 +28,8 @@ export type FieldType = Annotations & (
   | ({ type: "integer" | "number"; enum?: number[] } & { [K in typeof NUMBER_KEYWORDS[number]]?: number })
   | { type: "string"; enum?: string[]; minLength?: number; maxLength?: number; pattern?: string;
     format?: typeof FORMATS[number] }
+  | { type: "array"; items: Field; minItems?: number; maxItems?: number }
+  | { type: "object"; properties: Record<string, Field>; required: string[]; additionalProperties: boolean | Field }
 );
 export type Field = FieldType | { anyOf: [FieldType, { type: "null" }] };
 export type TableSchema = Annotations & {
@@ -40,7 +46,13 @@ type Parsed = { type?: FieldType; nullable: boolean; literal: boolean };
 
 const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null && !Array.isArray(value);
 const isTypeName = (value: unknown): value is TypeName =>
-  value === "boolean" || value === "integer" || value === "number" || value === "string";
+  value === "boolean" || value === "integer" || value === "number" || value === "string"
+  || value === "array" || value === "object";
+/** A step of a path of an error: `.name`, or `["..."]` for a name that is no identifier. */
+const segment = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
+const failAt = (path: string) => (message: string): never => {
+  throw new TypeError(`Field "${path}": ${message}`);
+};
 
 function annotations(node: Node, fail: (message: string) => never): Annotations {
   const result: Annotations = {};
@@ -82,14 +94,14 @@ function typeOf(values: Literal[], fail: (message: string) => never): TypeName {
   return fail("literal values of different types are not supported.");
 }
 
-function union(node: Node, fail: (message: string) => never): Parsed {
+function union(node: Node, fail: (message: string) => never, path: string): Parsed {
   for (const key of Object.keys(node)) {
     if (key !== "anyOf" && key !== "title" && key !== "description") {
       fail(`keyword "${key}" is not supported next to "anyOf".`);
     }
   }
   if (!Array.isArray(node.anyOf) || node.anyOf.length === 0) fail(`keyword "anyOf" must be a non-empty array.`);
-  const branches = node.anyOf.map(branch => parse(branch, fail));
+  const branches = node.anyOf.map(branch => parse(branch, path));
   const nullable = branches.some(branch => branch.nullable);
   const outer = annotations(node, fail);
   const typed = branches.filter((branch): branch is Parsed & { type: FieldType } => branch.type !== undefined);
@@ -100,21 +112,82 @@ function union(node: Node, fail: (message: string) => never): Parsed {
     return { type: own ? first.type : { ...first.type, ...outer }, nullable, literal: first.literal };
   }
   if (!typed.every(branch => branch.literal)) fail(`keyword "anyOf" is supported only for null and literal values.`);
-  const values = [...new Set(typed.flatMap((branch): Literal[] => branch.type.enum ?? []))];
+  const values = [...new Set(typed.flatMap((branch): Literal[] => "enum" in branch.type ? branch.type.enum ?? [] : []))];
   let type = typeOf(values, fail);
   if (type === "integer" && typed.some(branch => branch.type.type === "number")) type = "number";
   return { type: { type, ...outer, enum: sorted(values) } as FieldType, nullable, literal: true };
 }
 
-function parse(node: unknown, fail: (message: string) => never): Parsed {
+/** The canonical form of a value inside a list or an object. */
+function nested(node: unknown, path: string): Field {
+  const { type, nullable } = parse(node, path);
+  if (type === undefined) return failAt(path)(`type "null" alone is not supported.`);
+  // parse() has moved the annotations of the wrapper to the type.
+  return nullable ? { anyOf: [type, { type: "null" }] } : type;
+}
+
+/** `required` as the names of `properties`, each one once. */
+function requiredNames(node: Node, properties: Node, fail: (message: string) => never): string[] {
+  const required = Object.hasOwn(node, "required") ? node.required : [];
+  if (!Array.isArray(required)) fail(`keyword "required" must be an array.`);
+  return [...new Set<unknown>(required)].map(name => typeof name === "string" && Object.hasOwn(properties, name)
+    ? name : fail(`keyword "required" names ${JSON.stringify(name)}, which is not a field.`));
+}
+
+function length(node: Node, key: string, fail: (message: string) => never): number {
+  const value = node[key];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_LENGTH) {
+    return fail(`keyword "${key}" must be an integer from 0 to ${MAX_LENGTH}.`);
+  }
+  return value;
+}
+
+function container(node: Node, type: "array" | "object", names: Annotations,
+  fail: (message: string) => never, path: string): FieldType {
+  const applies: readonly string[] = type === "array" ? ARRAY_KEYWORDS : OBJECT_KEYWORDS;
+  for (const key of Object.keys(node)) {
+    if (key !== "type" && key !== "title" && key !== "description" && !applies.includes(key)) {
+      fail(`keyword "${key}" does not apply to type "${type}".`);
+    }
+  }
+  if (type === "array") {
+    if (!Object.hasOwn(node, "items")) fail(`keyword "items" is required.`);
+    const items = nested(node.items, `${path}[]`);
+    const bounds: { minItems?: number; maxItems?: number } = {};
+    for (const key of ["minItems", "maxItems"] as const) {
+      if (Object.hasOwn(node, key)) bounds[key] = length(node, key, fail);
+    }
+    return { type, items, ...names, ...bounds };
+  }
+  const properties = Object.hasOwn(node, "properties") ? node.properties : {};
+  if (!isNode(properties)) fail(`keyword "properties" must be an object.`);
+  const required = requiredNames(node, properties, fail).toSorted(compareText);
+  const rest = Object.hasOwn(node, "additionalProperties") ? node.additionalProperties : true;
+  return {
+    type, ...names,
+    properties: Object.fromEntries(Object.entries(properties).map(([name, value]) =>
+      [name, nested(value, path + segment(name))])),
+    required,
+    additionalProperties: typeof rest === "boolean" ? rest : nested(rest, `${path}[*]`),
+  };
+}
+
+function parse(node: unknown, path: string): Parsed {
+  const fail: (message: string) => never = failAt(path);
   if (!isNode(node)) fail("the schema must be an object.");
-  if (Object.hasOwn(node, "anyOf")) return union(node, fail);
+  if (Object.hasOwn(node, "anyOf")) return union(node, fail, path);
   const known: readonly string[] = ["type", "enum", "const", "title", "description",
-    ...NUMBER_KEYWORDS, ...STRING_KEYWORDS];
+    ...NUMBER_KEYWORDS, ...STRING_KEYWORDS, ...ARRAY_KEYWORDS, ...OBJECT_KEYWORDS];
   for (const key of Object.keys(node)) if (!known.includes(key)) fail(`keyword "${key}" is not supported.`);
   const explicit = node.type;
   if (Object.hasOwn(node, "type") && explicit !== "null" && !isTypeName(explicit)) {
     fail(`keyword "type" has an unsupported value.`);
+  }
+  if (explicit === "array" || explicit === "object") {
+    return { type: container(node, explicit, annotations(node, fail), fail, path), nullable: false, literal: false };
+  }
+  for (const key of [...ARRAY_KEYWORDS, ...OBJECT_KEYWORDS]) {
+    if (Object.hasOwn(node, key)) fail(`keyword "${key}" does not apply to type "${String(explicit ?? "null")}".`);
   }
   const all = literals(node, fail);
   const names = annotations(node, fail);
@@ -146,9 +219,7 @@ function parse(node: unknown, fail: (message: string) => never): Parsed {
     } else if (key === "format") {
       if (!FORMATS.some(format => format === value)) fail(`keyword "format" has an unsupported value.`);
     } else if (key === "minLength" || key === "maxLength") {
-      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_LENGTH) {
-        fail(`keyword "${key}" must be an integer from 0 to ${MAX_LENGTH}.`);
-      }
+      length(node, key, fail);
     } else if (typeof value !== "number" || (key === "multipleOf" && value <= 0)) {
       fail(`keyword "${key}" must be a ${key === "multipleOf" ? "positive " : ""}number.`);
     }
@@ -167,18 +238,25 @@ function data(value: unknown): [string, unknown][] {
   return Object.entries(Object.getOwnPropertyDescriptors(value)).map(([key, field]) => [key, field.value]);
 }
 
+// What the snapshot refuses without saying it: a non-finite number and a deep schema. It calls no accessor.
+function explain(value: unknown, path: string[], depth: number): void {
+  if (typeof value === "number" && !Number.isFinite(value) && path[0] === "properties" && path.length > 2) {
+    const field = path.slice(1, -1).reduce((text, key, at) => at === 0 ? key
+      : key === "properties" ? text : key === "items" ? `${text}[]` : text + segment(key), "");
+    failAt(field)(`keyword "${path.at(-1)}" must be a finite number.`);
+  }
+  if (typeof value !== "object" || value === null) return;
+  if (depth >= MAX_DEPTH) throw new TypeError(`Table: the schema is nested deeper than ${MAX_DEPTH} levels.`);
+  for (const [key, child] of data(value)) explain(child, [...path, key], depth + 1);
+}
+
 function snapshot(schema: unknown): unknown {
   try {
-    return decodeJson(encodeJson(schema));
+    // The byte limit of a definition is for data-client.ts.
+    const unlimited = { bytes: Infinity, values: Infinity };
+    return decodeJson(encodeJson(schema, unlimited), unlimited);
   } catch {
-    // The snapshot does not say what it refused. Find a non-finite number, without a call of an accessor.
-    for (const [name, field] of data(new Map(data(schema)).get("properties"))) {
-      for (const [keyword, value] of data(field)) {
-        if (typeof value === "number" && !Number.isFinite(value)) {
-          throw new TypeError(`Field "${name}": keyword "${keyword}" must be a finite number.`);
-        }
-      }
-    }
+    explain(schema, [], 0);
     throw new TypeError("Table: the schema must be plain JSON data.");
   }
 }
@@ -193,18 +271,8 @@ export function tableSchema(schema: unknown): TableSchema {
   if (root.additionalProperties !== false) fail(`keyword "additionalProperties" must be false.`);
   const properties = root.properties;
   if (!isNode(properties)) fail(`keyword "properties" must be an object.`);
-  const required = Object.hasOwn(root, "required") ? root.required : [];
-  if (!Array.isArray(required)) fail(`keyword "required" must be an array.`);
-  const names = [...new Set<unknown>(required)].map(name => typeof name === "string" && Object.hasOwn(properties, name)
-    ? name : fail(`keyword "required" names ${JSON.stringify(name)}, which is not a field.`));
-  const fields = Object.entries(properties).map(([name, node]): [string, Field] => {
-    const failField = (message: string): never => { throw new TypeError(`Field "${name}": ${message}`); };
-    const { type, nullable } = parse(node, failField);
-    if (type === undefined) return failField(`type "null" alone is not supported.`);
-    if (!nullable) return [name, type];
-    // parse() has moved the annotations of the wrapper to the type.
-    return [name, { anyOf: [type, { type: "null" }] }];
-  });
+  const names = requiredNames(root, properties, fail);
+  const fields = Object.entries(properties).map(([name, node]): [string, Field] => [name, nested(node, name)]);
   return {
     type: "object", ...annotations(root, fail), properties: Object.fromEntries(fields),
     required: names, additionalProperties: false,
@@ -217,7 +285,7 @@ export type IndexEntry = readonly string[] | { on: readonly string[]; where: str
 export type IndexLists = { indexes?: readonly IndexEntry[]; unique?: readonly IndexEntry[] };
 
 // The order of Rust strings, which `<` does not give beyond U+FFFF.
-function compareText(a: string, b: string): number {
+export function compareText(a: string, b: string): number {
   const left = Array.from(a), right = Array.from(b);
   const at = left.findIndex((point, i) => point !== right[i]);
   if (at < 0 || at >= right.length) return left.length - right.length;

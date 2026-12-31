@@ -3,28 +3,35 @@
 use crate::TableName;
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
+    fmt,
     net::{Ipv4Addr, Ipv6Addr},
+    sync::Arc,
 };
 
 use ko_wire::protocol::{
     decode, json,
-    tools::data::{Field, FieldType, Format},
+    tools::data::{Additional, Field, FieldType, Format, read_json},
 };
 use rusqlite::{Connection, functions::FunctionFlags, types::ValueRef};
+use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
 
 use super::{
     row_id,
     schema::{self, identifier},
 };
 
+/// The most bytes of the path in an error text, which `explain` clips as a whole.
+const PATH_BYTES: usize = 500;
+
 thread_local! {
-    /// The table of the last refused row id of this thread, and the error text for it.
-    static REFUSED: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// The field type of the last refused value of this thread which has a text, and the
+    /// rest of the text after the name of the constraint.
+    static REFUSED: RefCell<Option<(Arc<FieldType>, String)>> = const { RefCell::new(None) };
 }
 
-/// The error text for the failed CHECK `constraint`, if it refused a row id. Call it on the
-/// thread of the statement, before anything else runs there.
+/// The error text for the failed CHECK `constraint`, if it refused a row id, a list or an
+/// object. Call it on the thread of the statement, before anything else runs there.
 pub(super) fn refusal(
     tables: &BTreeMap<TableName, schema::Table>,
     constraint: &str,
@@ -35,16 +42,12 @@ pub(super) fn refusal(
         .definition
         .schema
         .properties
-        .get(field)?;
-    let (Field::Value(kind) | Field::Nullable { any_of: (kind, _) }) = kind;
-    let FieldType::String { pattern, .. } = kind else {
-        return None;
-    };
-    let table = row_id::table(pattern.as_deref()?)?;
+        .get(field)?
+        .kind();
     // Service SQL can call koapp_valid, so the note can belong to another call.
     REFUSED.with_borrow(|note| {
         let (of, text) = note.as_ref()?;
-        (of == table).then(|| format!("{constraint}: {text}"))
+        (**of == kind.without_annotations()).then(|| format!("{constraint}{text}"))
     })
 }
 
@@ -53,14 +56,41 @@ pub(super) fn clear_refusal() {
     REFUSED.set(None);
 }
 
-/// The table and the text of a refusal, without the value, if `value` is not the row id of
-/// the rule.
-fn row_refusal(kind: &FieldType, value: ValueRef<'_>) -> Option<(String, String)> {
-    let (FieldType::String { pattern, .. }, ValueRef::Text(bytes)) = (kind, value) else {
+/// Whether `value` meets the rule. An `Err` can have the text of [`refusal`], without the
+/// value. NULL passes: NOT NULL is the column's matter.
+fn verdict(kind: &FieldType, value: ValueRef<'_>) -> Result<(), Option<String>> {
+    let accepted = match (kind, value) {
+        (_, ValueRef::Null) => true,
+        (FieldType::Array { .. } | FieldType::Object { .. }, value) => {
+            return json_fault(kind, value).map_or(Ok(()), |text| Err(Some(text)));
+        }
+        (FieldType::Boolean { values, .. }, ValueRef::Integer(value @ (0 | 1))) => {
+            values.as_ref().is_none_or(|v| v.contains(&(value == 1)))
+        }
+        (FieldType::Integer { .. } | FieldType::Number { .. }, ValueRef::Integer(value)) => {
+            broken_number(kind, value as f64).is_none()
+        }
+        (FieldType::Number { .. }, ValueRef::Real(value)) => {
+            value.is_finite() && broken_number(kind, value).is_none()
+        }
+        (FieldType::String { .. }, ValueRef::Text(bytes)) => {
+            let value = std::str::from_utf8(bytes).map_err(|_| None)?;
+            return match broken_string(kind, value) {
+                None => Ok(()),
+                Some(broken) => Err(row_refusal(kind, value).filter(|_| broken == "pattern")),
+            };
+        }
+        _ => false,
+    };
+    if accepted { Ok(()) } else { Err(None) }
+}
+
+/// The text of a refusal if `value` is not the row id of the rule.
+fn row_refusal(kind: &FieldType, value: &str) -> Option<String> {
+    let FieldType::String { pattern, .. } = kind else {
         return None;
     };
     let table = row_id::table(pattern.as_deref()?)?;
-    let value = std::str::from_utf8(bytes).ok()?;
     if row_id::matches(table, value) {
         return None;
     }
@@ -71,56 +101,306 @@ fn row_refusal(kind: &FieldType, value: ValueRef<'_>) -> Option<(String, String)
         Some((prefix, _)) if identifier(prefix) => format!("one with the prefix \"{prefix}\""),
         _ => "one without a table prefix".to_owned(),
     };
-    let text = format!("expected an id of \"{table}\" ({table}_ and 20 characters), got {got}");
-    Some((table.to_owned(), text))
+    Some(format!(
+        ": expected an id of \"{table}\" ({table}_ and 20 characters), got {got}"
+    ))
 }
 
-/// NULL passes: NOT NULL is the column's matter.
-fn accepts(kind: &FieldType, value: ValueRef<'_>) -> bool {
-    match (kind, value) {
-        (_, ValueRef::Null) => true,
-        (FieldType::Boolean { values, .. }, ValueRef::Integer(value @ (0 | 1))) => {
-            values.as_ref().is_none_or(|v| v.contains(&(value == 1)))
-        }
-        (FieldType::Integer { .. } | FieldType::Number { .. }, ValueRef::Integer(value)) => {
-            accepts_number(kind, value as f64)
-        }
-        (FieldType::Number { .. }, ValueRef::Real(value)) => {
-            value.is_finite() && accepts_number(kind, value)
-        }
+/// The keyword of a string rule that `value` does not meet.
+fn broken_string(kind: &FieldType, value: &str) -> Option<&'static str> {
+    let FieldType::String {
+        values,
+        min_length,
+        max_length,
+        pattern,
+        format,
+        ..
+    } = kind
+    else {
+        return Some("type");
+    };
+    let length = value.chars().count();
+    let other_pattern = |pattern: &str| match pattern {
+        r"\S" => !has_non_space(value),
+        _ => !row_id::table(pattern).is_some_and(|table| row_id::matches(table, value)),
+    };
+    let other_format = |format: Format| !match format {
+        Format::Uuid => uuid(value),
+        Format::DateTime => date_time(value),
+        Format::Date => date(value),
+        Format::Time => time(value),
+        Format::Email => email(value),
+        Format::Uri => uri(value),
+    };
+    [
         (
-            FieldType::String {
-                values,
-                min_length,
-                max_length,
-                pattern,
-                format,
-                ..
-            },
-            ValueRef::Text(bytes),
-        ) => std::str::from_utf8(bytes).is_ok_and(|value| {
-            let length = value.chars().count();
-            values.as_ref().is_none_or(|v| v.iter().any(|v| v == value))
-                && min_length.is_none_or(|n| length >= n as usize)
-                && max_length.is_none_or(|n| length <= n as usize)
-                && pattern.as_deref().is_none_or(|pattern| match pattern {
-                    r"\S" => has_non_space(value),
-                    _ => row_id::table(pattern).is_some_and(|table| row_id::matches(table, value)),
-                })
-                && format.is_none_or(|format| match format {
-                    Format::Uuid => uuid(value),
-                    Format::DateTime => date_time(value),
-                    Format::Date => date(value),
-                    Format::Time => time(value),
-                    Format::Email => email(value),
-                    Format::Uri => uri(value),
-                })
-        }),
-        _ => false,
+            "enum",
+            values
+                .as_ref()
+                .is_some_and(|v| !v.iter().any(|v| v == value)),
+        ),
+        ("minLength", min_length.is_some_and(|n| length < n as usize)),
+        ("maxLength", max_length.is_some_and(|n| length > n as usize)),
+        ("pattern", pattern.as_deref().is_some_and(other_pattern)),
+        ("format", format.is_some_and(other_format)),
+    ]
+    .into_iter()
+    .find_map(|(keyword, broken)| broken.then_some(keyword))
+}
+
+/// Why a value is no JSON text of a list or an object of the type. The text starts with
+/// the path in the value.
+fn json_fault(kind: &FieldType, value: ValueRef<'_>) -> Option<String> {
+    let (open, expected) = match kind {
+        FieldType::Array { .. } => ('[', ": expected a list as JSON text"),
+        _ => ('{', ": expected an object as JSON text"),
+    };
+    let text = match value {
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes).unwrap_or_default(),
+        _ => "",
+    };
+    if !text.trim_start().starts_with(open) {
+        return Some(expected.to_owned());
+    }
+    let mut fault = None;
+    let node = Node {
+        kind: Some(kind),
+        nullable: false,
+        fault: &mut fault,
+    };
+    let error = read_json(text, node).err()?;
+    Some(match fault {
+        Some(Fault { mut path, reason }) => {
+            if path.len() > PATH_BYTES {
+                path.truncate(path.floor_char_boundary(PATH_BYTES));
+                path.push_str("...");
+            }
+            format!("{path}: {reason}")
+        }
+        None if error.to_string().starts_with("recursion limit exceeded") => {
+            ": is nested deeper than 127 levels".to_owned()
+        }
+        None => expected.to_owned(),
+    })
+}
+
+struct Fault {
+    path: String,
+    reason: String,
+}
+
+/// One value of a JSON text, which is checked while it is parsed.
+struct Node<'a, 'f> {
+    /// `None` accepts each value without two properties of one name.
+    kind: Option<&'a FieldType>,
+    nullable: bool,
+    fault: &'f mut Option<Fault>,
+}
+
+impl<'a, 'f> Node<'a, 'f> {
+    fn of(field: Option<&'a Field>, fault: &'f mut Option<Fault>) -> Self {
+        Self {
+            kind: field.map(Field::kind),
+            nullable: matches!(field, Some(Field::Nullable { .. })),
+            fault,
+        }
+    }
+
+    fn fail<E: Error>(self, reason: impl Into<String>) -> Result<(), E> {
+        self.fail_at(String::new(), reason)
+    }
+
+    fn fail_at<E: Error>(self, path: String, reason: impl Into<String>) -> Result<(), E> {
+        *self.fault = Some(Fault {
+            path,
+            reason: reason.into(),
+        });
+        Err(E::custom("refused"))
+    }
+
+    fn mismatch<E: Error>(self, got: &str) -> Result<(), E> {
+        let expected = match self.kind {
+            None => return Ok(()),
+            Some(FieldType::Boolean { .. }) => "a boolean",
+            Some(FieldType::Integer { .. }) => "an integer",
+            Some(FieldType::Number { .. }) => "a number",
+            Some(FieldType::String { .. }) => "a string",
+            Some(FieldType::Array { .. }) => "a list",
+            Some(FieldType::Object { .. }) => "an object",
+        };
+        self.fail(format!("expected {expected}, got {got}"))
+    }
+
+    fn keyword<E: Error>(self, broken: Option<&str>) -> Result<(), E> {
+        match broken {
+            Some(keyword) => self.fail(format!("does not meet \"{keyword}\"")),
+            None => Ok(()),
+        }
     }
 }
 
-fn accepts_number(kind: &FieldType, value: f64) -> bool {
+/// Puts `segment` before the path of the fault of a child, if it has one.
+fn below(fault: &mut Option<Fault>, segment: impl FnOnce() -> String) {
+    if let Some(fault) = fault {
+        fault.path.insert_str(0, &segment());
+    }
+}
+
+/// A name from the data can be a value, so only an identifier is shown.
+fn segment(name: &str, from_schema: bool) -> String {
+    if identifier(name) {
+        format!(".{name}")
+    } else if from_schema {
+        format!("[{}]", json(&name))
+    } else {
+        "[an unknown property]".to_owned()
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Node<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Node<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<(), E> {
+        if self.nullable {
+            return Ok(());
+        }
+        self.mismatch("null")
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<(), E> {
+        match self.kind {
+            Some(FieldType::Boolean { values, .. }) => {
+                let other = values.as_ref().is_some_and(|v| !v.contains(&value));
+                self.keyword(other.then_some("enum"))
+            }
+            _ => self.mismatch("a boolean"),
+        }
+    }
+
+    // As `JSON.parse`, which reads each number as binary64.
+    fn visit_i64<E: Error>(self, value: i64) -> Result<(), E> {
+        self.visit_f64(value as f64)
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<(), E> {
+        self.visit_f64(value as f64)
+    }
+
+    fn visit_f64<E: Error>(self, value: f64) -> Result<(), E> {
+        match self.kind {
+            Some(FieldType::Integer { .. }) if value.fract() != 0.0 => self.mismatch("a number"),
+            Some(kind @ (FieldType::Integer { .. } | FieldType::Number { .. })) => {
+                self.keyword(broken_number(kind, value))
+            }
+            _ => self.mismatch("a number"),
+        }
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<(), E> {
+        match self.kind {
+            Some(kind @ FieldType::String { .. }) => match broken_string(kind, value) {
+                Some("pattern") => match row_refusal(kind, value) {
+                    Some(text) => self.fail(text.trim_start_matches(": ")),
+                    None => self.keyword(Some("pattern")),
+                },
+                broken => self.keyword(broken),
+            },
+            _ => self.mismatch("a string"),
+        }
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let (items, min, max) = match self.kind {
+            None => (None, None, None),
+            Some(FieldType::Array {
+                items,
+                min_items,
+                max_items,
+                ..
+            }) => (Some(&**items), *min_items, *max_items),
+            Some(_) => return self.mismatch("a list"),
+        };
+        let mut count = 0_usize;
+        loop {
+            match seq.next_element_seed(Node::of(items, &mut *self.fault)) {
+                Ok(Some(())) => count = count.saturating_add(1),
+                Ok(None) => break,
+                Err(error) => {
+                    below(self.fault, || format!("[{count}]"));
+                    return Err(error);
+                }
+            }
+        }
+        if min.is_some_and(|n| count < n as usize) {
+            return self.fail("has fewer items than \"minItems\"");
+        }
+        if max.is_some_and(|n| count > n as usize) {
+            return self.fail("has more items than \"maxItems\"");
+        }
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let object = match self.kind {
+            None => None,
+            Some(FieldType::Object {
+                properties,
+                required,
+                additional_properties,
+                ..
+            }) => Some((properties, required, additional_properties)),
+            Some(_) => return self.mismatch("an object"),
+        };
+        let mut names = HashSet::new();
+        while let Some(name) = map.next_key::<String>()? {
+            let declared = object.and_then(|(properties, ..)| properties.get(&name));
+            let from_schema = declared.is_some();
+            let field = match (declared, object) {
+                (Some(field), _) => Some(field),
+                (None, Some((.., Additional::Field(field)))) => Some(&**field),
+                (None, Some((.., Additional::Any(false)))) => {
+                    let reason = if identifier(&name) {
+                        format!("unknown property \"{name}\"")
+                    } else {
+                        "unknown property".to_owned()
+                    };
+                    return self.fail(reason);
+                }
+                (None, _) => None,
+            };
+            // `json_extract` reads the first of two, `JSON.parse` the last one.
+            if names.contains(&name) {
+                return self.fail_at(segment(&name, from_schema), "is twice in the object");
+            }
+            if let Err(error) = map.next_value_seed(Node::of(field, &mut *self.fault)) {
+                below(self.fault, || segment(&name, from_schema));
+                return Err(error);
+            }
+            names.insert(name);
+        }
+        let missing =
+            object.and_then(|(_, required, _)| required.iter().find(|name| !names.contains(*name)));
+        if let Some(name) = missing {
+            return self.fail_at(segment(name, true), "is required");
+        }
+        Ok(())
+    }
+}
+
+/// The keyword of a number rule that `value` does not meet.
+fn broken_number(kind: &FieldType, value: f64) -> Option<&'static str> {
     let (FieldType::Integer {
         values,
         minimum,
@@ -140,16 +420,32 @@ fn accepts_number(kind: &FieldType, value: f64) -> bool {
         ..
     }) = kind
     else {
-        return false;
+        return Some("type");
     };
-    values
-        .as_ref()
-        .is_none_or(|v| v.iter().any(|n| n.get() == value))
-        && minimum.is_none_or(|n| value >= n.get())
-        && maximum.is_none_or(|n| value <= n.get())
-        && exclusive_minimum.is_none_or(|n| value > n.get())
-        && exclusive_maximum.is_none_or(|n| value < n.get())
-        && multiple_of.is_none_or(|n| is_multiple(value, n.get()))
+    [
+        (
+            "enum",
+            values
+                .as_ref()
+                .is_some_and(|v| !v.iter().any(|n| n.get() == value)),
+        ),
+        ("minimum", minimum.is_some_and(|n| value < n.get())),
+        ("maximum", maximum.is_some_and(|n| value > n.get())),
+        (
+            "exclusiveMinimum",
+            exclusive_minimum.is_some_and(|n| value <= n.get()),
+        ),
+        (
+            "exclusiveMaximum",
+            exclusive_maximum.is_some_and(|n| value >= n.get()),
+        ),
+        (
+            "multipleOf",
+            multiple_of.is_some_and(|n| !is_multiple(value, n.get())),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(keyword, broken)| broken.then_some(keyword))
 }
 
 /// The CHECK clauses of the column `field`. SQLite's error names their constraint.
@@ -169,7 +465,7 @@ pub(super) fn checks(kind: &FieldType, source: &str, field: &str) -> String {
             "{column} BETWEEN -9007199254740991 AND 9007199254740991"
         )),
         FieldType::Number { .. } => check(format!("{column} > -9e999 AND {column} < 9e999")),
-        FieldType::String { .. } => {
+        FieldType::String { .. } | FieldType::Array { .. } | FieldType::Object { .. } => {
             return valid
                 .unwrap_or_else(|| check(format!("{column} IS NULL OR koapp_utf8({column})")));
         }
@@ -193,8 +489,9 @@ pub(in crate::storage) fn register(db: &Connection) -> rusqlite::Result<()> {
             },
         )?;
         let value = ctx.get_raw(1);
-        let accepted = accepts(&schema, value);
-        REFUSED.set((!accepted).then(|| row_refusal(&schema, value)).flatten());
+        let verdict = verdict(&schema, value);
+        let accepted = verdict.is_ok();
+        REFUSED.set(verdict.err().flatten().map(|text| (schema.clone(), text)));
         Ok(accepted)
     })
 }
@@ -618,6 +915,8 @@ mod tests {
         Bool(bool),
         Number(f64),
         String(String),
+        Array(Vec<Json>),
+        Object(BTreeMap<String, Json>),
     }
 
     #[derive(Serialize, Deserialize)]
@@ -645,7 +944,7 @@ mod tests {
             FieldType::Boolean { .. } => "INT",
             FieldType::Integer { .. } => "INTEGER",
             FieldType::Number { .. } => "REAL",
-            FieldType::String { .. } => "TEXT",
+            FieldType::String { .. } | FieldType::Array { .. } | FieldType::Object { .. } => "TEXT",
         };
         let checks = checks(schema, table, "c");
         db.execute(
@@ -673,6 +972,10 @@ mod tests {
     fn bound(schema: &FieldType, value: Json) -> Option<Value> {
         // Column affinity converts a value of another type, so only the column's own type is compared.
         Some(match (schema, value) {
+            // A list and an object are stored as their JSON text.
+            (FieldType::Array { .. } | FieldType::Object { .. }, value) => {
+                Value::Text(json(&value))
+            }
             (_, Json::Null) => Value::Null,
             (FieldType::Boolean { .. }, Json::Bool(value)) => Value::Integer(value.into()),
             (FieldType::Integer { .. } | FieldType::Number { .. }, Json::Number(value)) => {

@@ -1,10 +1,11 @@
-import { compareIndex, compiles, FORMATS, type Field, type FieldType, type Index, type TableSchema } from "./table-schema.ts";
+import { compareIndex, compareText, compiles, FORMATS, type Field, type FieldType, type Index, type TableSchema } from "./table-schema.ts";
 import { isService } from "./invoke-wire.ts";
 import { isTableName, isTableSummaries, type TableSummary } from "./table-wire.ts";
 import type { Service } from "./wire.ts";
 
 export type Cell = { type: "null" } | { type: "bool"; value: boolean }
-  | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string };
+  | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string }
+  | { type: "json"; value: string };
 export type Definition = { name: string; schema: TableSchema; indexes?: Index[] };
 export type Statement = { sql: string; params: Cell[] };
 export type Query = { columns: string[]; rows: Cell[][]; row_count: string };
@@ -36,6 +37,7 @@ const MAX_ROWS = 10000;
 const QUERY_BYTES = 4096;
 const MAX_CELLS = 250000;
 export const MAX_PARAMS = 256;
+export const MAX_DEFINITION_BYTES = MIB;
 const text = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
 const id = (value: unknown): value is string => text(value) && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(value);
 const decimal = (value: unknown): value is string => text(value) && /^(?:0|[1-9][0-9]{0,19})$/u.test(value);
@@ -62,7 +64,7 @@ function cell(value: unknown): value is Cell {
   const payload = value.value;
   switch (value.type) {
     case "bool": return typeof payload === "boolean";
-    case "text": return text(payload);
+    case "text": case "json": return text(payload);
     case "integer": return text(payload) && /^(?:0|-?[1-9][0-9]{0,18})$/u.test(payload)
       && BigInt(payload) >= -9223372036854775808n && BigInt(payload) <= 9223372036854775807n;
     case "real": return text(payload) && /^(?![7f]ff)[0-9a-f]{16}$/u.test(payload);
@@ -74,7 +76,7 @@ const finite = (value: unknown): value is number => Number.isFinite(value);
 const length = (value: unknown) => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 2147483647;
 const BOUNDS = { minimum: finite, maximum: finite, exclusiveMinimum: finite, exclusiveMaximum: finite,
   multipleOf: (value: unknown) => finite(value) && value > 0 };
-const FIELD_TYPES: Record<FieldType["type"], { literal: (value: unknown) => value is unknown;
+const FIELD_TYPES: Record<Exclude<FieldType["type"], "array" | "object">, { literal: (value: unknown) => value is unknown;
   keywords: Record<string, (value: unknown) => boolean> }> = {
   boolean: { literal: (value): value is boolean => typeof value === "boolean", keywords: {} },
   integer: { literal: (value): value is number => Number.isInteger(value), keywords: BOUNDS },
@@ -85,9 +87,25 @@ const FIELD_TYPES: Record<FieldType["type"], { literal: (value: unknown) => valu
 function annotated(value: Record<string, unknown>): boolean {
   return ["title", "description"].every(key => !Object.hasOwn(value, key) || text(value[key]));
 }
+const optionalLength = (value: Record<string, unknown>, key: string) => !Object.hasOwn(value, key) || length(value[key]);
+function containerType(value: Record<string, unknown>): boolean {
+  const annotations = ["title", "description"];
+  if (value.type === "array") {
+    return shape(value, ["type", "items"], ["minItems", "maxItems", ...annotations]) && field(value.items)
+      && optionalLength(value, "minItems") && optionalLength(value, "maxItems");
+  }
+  if (!shape(value, ["type", "properties", "required", "additionalProperties"], annotations)) return false;
+  const { properties, required, additionalProperties: rest } = value;
+  return record(properties) && Object.values(properties).every(field)
+    && array(required, Infinity, text) && required.every((name, at) => Object.hasOwn(properties, name)
+      && (at === 0 || compareText(required[at - 1]!, name) < 0))
+    && (typeof rest === "boolean" || field(rest));
+}
 function fieldType(value: unknown): value is FieldType {
-  if (!record(value) || typeof value.type !== "string" || !Object.hasOwn(FIELD_TYPES, value.type)) return false;
-  const { literal, keywords } = FIELD_TYPES[value.type as FieldType["type"]];
+  if (!record(value) || typeof value.type !== "string") return false;
+  if (value.type === "array" || value.type === "object") return annotated(value) && containerType(value);
+  if (!Object.hasOwn(FIELD_TYPES, value.type)) return false;
+  const { literal, keywords } = FIELD_TYPES[value.type as keyof typeof FIELD_TYPES];
   return annotated(value) && Object.entries(value).every(([key, argument]) => {
     if (key === "type" || key === "title" || key === "description") return true;
     if (key === "enum") return array(argument, Infinity, literal) && argument.length > 0;
@@ -121,7 +139,7 @@ function definition(value: unknown): value is Definition {
   if (!Array.isArray(indexes) || !indexes.every((entry): entry is Index => index(entry, properties))
     || indexes.some((entry, at) => at > 0 && compareIndex(indexes[at - 1] as Index, entry) >= 0)) return false;
   return entries.length > 0 && entries.length <= MAX_COLUMNS && entries.every(([name, value]) => id(name) && field(value))
-    && schema.required.every(name => Object.hasOwn(properties, name)) && compact(value) <= 32 * KIB;
+    && schema.required.every(name => Object.hasOwn(properties, name)) && compact(value) <= MAX_DEFINITION_BYTES;
 }
 
 export function isTableDescription(value: unknown): value is TableDescription {
@@ -132,7 +150,7 @@ export function isTableDescription(value: unknown): value is TableDescription {
 function statementCharge(value: unknown): number | undefined {
   if (!record(value) || !shape(value, ["sql", "params"]) || !text(value.sql)) return;
   const sql = bytes(value.sql);
-  if (sql > 64 * KIB || !array(value.params, MAX_PARAMS, cell)) return;
+  if (sql > 64 * KIB || !array(value.params, MAX_PARAMS, cell) || value.params.some(param => param.type === "json")) return;
   const total = charge(sql, value.params);
   if (total - 32 - sql <= MIB) return total;
 }
@@ -145,7 +163,7 @@ function batchFits(value: unknown, budget: number, charge: (entry: unknown) => n
   }
   return true;
 }
-const textBytes = (cell: Cell): number => cell.type === "text" ? bytes(cell.value) : 0;
+const textBytes = (cell: Cell): number => cell.type === "text" || cell.type === "json" ? bytes(cell.value) : 0;
 const charge = (sql: number, params: Cell[]) => params.reduce((total, cell) => total + 16 + textBytes(cell), 32 + sql);
 const mib = (size: number) => (Math.ceil(size / MIB * 10) / 10).toFixed(1);
 /** Why the batch is too large to send, if it is. */

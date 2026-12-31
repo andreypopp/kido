@@ -64,8 +64,12 @@ export function sameRows(a: Snapshot, b: Snapshot): boolean {
   const columns = a.reset.columns;
   return a.rows.length === 0 && b.rows.length === 0
     || columns.length === b.reset.columns.length && columns.every((key, i) => key === b.reset.columns[i])
-    && a.rows.length === b.rows.length && a.rows.every((row, i) =>
-      columns.every(key => Object.is(row[key], b.rows[i]![key])));
+    && a.rows.length === b.rows.length && a.rows.every((row, i) => columns.every((key, at) => {
+      if (Object.is(row[key], b.rows[i]![key])) return true;
+      // A list or an object is equal by its text.
+      const left = a.reset.items[i]!.row[at]!, right = b.reset.items[i]!.row[at]!;
+      return left.type === "json" && right.type === "json" && left.value === right.value;
+    }));
 }
 
 export function dataWatch<R>(port: DataPort, start: Extract<DataOperation, { type: "watch" }>,

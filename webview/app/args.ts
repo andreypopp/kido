@@ -1,3 +1,5 @@
+import type { SqlValue } from "./tools/data-values.ts";
+
 type Item = { help: string };
 type Option = Item & { short?: string } & ({ type: "flag" } | { type: "value" | "values"; value: string });
 type Positional = Item & { name: string; type: "one" | "optional" | "rest" };
@@ -133,7 +135,7 @@ export const dataCommands = {
   call: { usage: "TOOL [JSON]", help: "Call a tool. JSON is an object, or - for stdin." },
 };
 export type DataCommandName = keyof typeof dataCommands;
-export type SqlParam = null | boolean | string | number;
+export type SqlParam = SqlValue;
 export type DataCommand =
   | { name: "query"; sql: string; params: SqlParam[] }
   | { name: "watch"; sql: string; params: SqlParam[]; initial: boolean; removed: boolean }
@@ -161,8 +163,8 @@ function parseJson(text: string): unknown {
 
 function sqlParam(name: DataCommandName, text: string): SqlParam {
   const value = parseJson(text);
-  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string" && value.isWellFormed()) return value;
-  throw usageError(name, `The parameter ${text} is not a JSON string, safe number, boolean or null. Write text with JSON quotes inside shell quotes: '"ana"'.`);
+  if (value !== undefined && (typeof value !== "string" || value.isWellFormed())) return value as SqlValue;
+  throw usageError(name, `The parameter ${text} is not a JSON value with safe numbers. Write text with JSON quotes inside shell quotes: '"ana"'.`);
 }
 
 export function checkSql(name: DataCommandName, sql: string): string {

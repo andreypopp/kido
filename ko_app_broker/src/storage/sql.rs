@@ -29,7 +29,7 @@ pub use capture::{Changes, Image, Recorded, RowChange, TableChanges};
 pub(in crate::storage) use capture::{begin_capture, finish_capture};
 pub(super) use check::register;
 pub(in crate::storage) use query::MAX_ROWS;
-pub use query::{Mode, QueryResult, Scalar, Statement};
+pub use query::{Column, Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{Projection, QueryContext, QueryError, RowSink};
 #[cfg(test)]
 pub(super) use query::{execute_batch_checked, execute_checked};

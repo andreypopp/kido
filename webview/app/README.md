@@ -301,7 +301,9 @@ koapp watch 'SELECT id, title FROM "todo.Todo" WHERE done = 0'
   `{"changed":row,"was":{...}}`, with the old values of the changed columns.
 
 Each `PARAM` is JSON, so that a number, a text and null stay apart: `5`,
-`'"ana"'`, `null`. The statement `-` is read from stdin.
+`'"ana"'`, `null`, `'["a"]'`. A list or an object is a parameter for a
+column of that type. Rows print such a column as a JSON value. The
+statement `-` is read from stdin.
 
 About `koapp watch`:
 
@@ -312,6 +314,8 @@ About `koapp watch`:
 - If each row has a unique `id` that is not null, an update is one changed
   row. Otherwise it is a removed and an added row. Rows in another order
   are no change.
+- It compares lists and objects by content: another key order or spacing
+  of the stored text is no change.
 - It holds the complete result in memory and compares all rows at each
   change.
 - It sees that its reader has gone only when it prints the next line.
@@ -352,6 +356,7 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
 - Use `execute` or `executeBatch` to read or change data. Pass SQL
   parameters separately from the statement. A result has `columns`, `rows`
   and `rowCount`.
+- A field of a table can be a list or an object, see below.
 - Use `tables(query)` to find the tables of all services by name, title or
   description, and `describeTable(name)` for the schema of one table.
 - Use `watch` to read snapshots of a query with `for await`. Close the
@@ -374,6 +379,43 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
 - To read several results from one state of the database, use
   `transact(async tx => { ... }, { readOnly: true })`. It blocks nobody and
   cannot write.
+
+### Lists and objects in tables
+
+A table takes `arr()`, `obj()` and `map()` fields, nested and optional:
+
+```ts
+const todo = obj({ id: id("Todo"), tags: arr(str()), address: opt(obj({ city: str(), zip: str() })) });
+await service.define("Todo", todo);
+await service.execute('INSERT INTO "todo.Todo" (tags, address) VALUES ($1, $2)',
+  [["home"], { city: "Bern", zip: "3000" }]);
+const { rows } = await service.execute(
+  `SELECT tags, address FROM "todo.Todo" WHERE address ->> 'city' = $1`, ["Bern"]);
+```
+
+- The column holds JSON text. A parameter that is a list or a plain object
+  becomes compact JSON with sorted keys. A string is taken as JSON text and
+  refused if it has not the shape of the field. Null is SQL `NULL`.
+  A refused value is a `conflict` error whose message names the path, such
+  as `todo.Todo.tags[0]: expected a string, got a number`.
+  Also in a part without a schema, a number beyond binary64 such as
+  `1e400` and an escaped lone surrogate are refused.
+- For TypeScript a value of an `interface` is no parameter; use a `type`
+  or `Static<typeof schema>`.
+- SQL compares, sorts and groups the text as written. Equal values are
+  equal only if their text is equal, so use values that the SDK wrote for
+  `=`, `DISTINCT` and `GROUP BY`, and `->>` for a part of a value.
+- A column of a result is a list or an object if it comes from such a
+  column of a table, also through an alias, a join, a subquery or
+  `RETURNING`. Do not mix such a column with other text in a `UNION`;
+  select `json(col)` in each arm: at the top level the first arm decides
+  the type, in a subquery or `WITH` the last one. Such a value is
+  frozen. The merged column of a `FULL JOIN ... USING` is text.
+  `json(address)`, `address -> 'x'`, `max(tags)` and
+  `coalesce(tags, '[]')` give JSON text. `json_object('a', address)` embeds
+  a string; write `json(address)` in it to embed the object.
+- A definition has at most 1 MiB, a schema at most 64 levels and a value
+  at most 127 levels.
 
 In a tool handler, `ctx.transact` commits when its callback ends. If the
 caller of the tool used a transaction, the handler joins it, and the

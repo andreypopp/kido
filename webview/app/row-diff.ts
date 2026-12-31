@@ -1,15 +1,19 @@
-import type { SqlRow, SqlScalar } from "./tools/data-values.ts";
+import { jsonText, type SqlRow, type SqlValue } from "./tools/data-values.ts";
 
 export type RowDiff = { added: SqlRow[]; changed: { row: SqlRow; was: SqlRow }[]; removed: SqlRow[] };
 
-const cell = (row: SqlRow, column: string): SqlScalar => row[column] ?? null;
-const key = (row: SqlRow, columns: readonly string[]) => JSON.stringify(columns.map(column => cell(row, column)));
+const cell = (row: SqlRow, column: string): SqlValue => row[column] ?? null;
+// The array keeps a list or an object apart from a text with the same content.
+const key = (row: SqlRow, columns: readonly string[]) => JSON.stringify(columns.map(column => {
+  const value = cell(row, column);
+  return typeof value === "object" && value !== null ? [jsonText(value, 0)] : value;
+}));
 
-function byId(rows: readonly SqlRow[]): Map<SqlScalar, SqlRow> | undefined {
-  const found = new Map<SqlScalar, SqlRow>();
+function byId(rows: readonly SqlRow[]): Map<string, SqlRow> | undefined {
+  const found = new Map<string, SqlRow>();
   for (const row of rows) {
     if (row.id === null || row.id === undefined) return;
-    found.set(row.id, row);
+    found.set(key(row, ["id"]), row);
   }
   return found.size === rows.length ? found : undefined;
 }
@@ -24,7 +28,7 @@ export function diffRows(before: readonly SqlRow[], after: readonly SqlRow[]): R
     for (const [id, row] of now) {
       const previous = old.get(id);
       if (!previous) { diff.added.push(row); continue; }
-      const changed = columns.filter(column => previous[column] !== row[column]);
+      const changed = columns.filter(column => key(previous, [column]) !== key(row, [column]));
       if (changed.length) diff.changed.push({ row, was: Object.fromEntries(changed.map(column => [column, cell(previous, column)])) });
     }
     for (const [id, row] of old) if (!now.has(id)) diff.removed.push(row);
