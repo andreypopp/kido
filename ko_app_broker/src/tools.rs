@@ -891,6 +891,7 @@ impl Tools {
                 } => LiveOp::Data {
                     op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::Register {
                         tools,
+                        keep: Vec::new(),
                     })),
                     bytes,
                 },

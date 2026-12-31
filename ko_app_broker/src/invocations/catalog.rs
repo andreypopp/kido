@@ -14,9 +14,16 @@ use ko_wire::protocol::{
 use super::{Error, Peer, Router};
 
 const MAX_TOOLS: usize = 64;
-const MAX_NAMES_BYTES: usize = 4096;
+pub(crate) const MAX_NAMES_BYTES: usize = 4096;
 const MAX_DEFINITION_BYTES: usize = 1024 * 1024;
 const MAX_CONTRACT_BYTES: usize = 16 * 1024 * 1024;
+
+/// A refused registration, with a text if the kind of the error says too little.
+pub(crate) type Refusal = (Error, Option<String>);
+
+fn busy(limit: &str) -> Refusal {
+    (Error::Busy, Some(limit.to_owned()))
+}
 
 #[derive(Debug)]
 struct Registration {
@@ -88,16 +95,16 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
         &self,
         peer: P,
         tools: &Definitions,
-    ) -> Result<RegistrationBatch<P>, Error> {
+    ) -> Result<RegistrationBatch<P>, Refusal> {
         let actor = &self
             .peers
             .get(&peer)
             .filter(|peer| !peer.ready)
-            .ok_or(Error::Refused)?
+            .ok_or((Error::Refused, None))?
             .actor;
-        let mut names = self.names(peer)?;
+        let mut names = self.names(peer).map_err(|error| (error, None))?;
         if names.len().saturating_add(tools.as_ref().len()) > MAX_TOOLS {
-            return Err(Error::Busy);
+            return Err(busy("A service can have at most 64 tools."));
         }
         let mut definition_bytes = json(&Operation::Register {
             tools: tools.clone(),
@@ -115,7 +122,9 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
             }
         }
         if definition_bytes > MAX_DEFINITION_BYTES {
-            return Err(Error::Busy);
+            return Err(busy(
+                "The tool definitions of the service are larger than 1 MiB.",
+            ));
         }
         let mut additions = Vec::new();
         for definition in tools.as_ref() {
@@ -126,9 +135,10 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
                 .get(&full)
                 .is_some_and(|providers| providers.replicas.contains_key(&peer))
             {
-                return Err(Error::Conflict);
+                let text = format!("Tool \"{full}\" is registered already.");
+                return Err((Error::Conflict, Some(text)));
             }
-            let name = ToolName::try_from(full.clone()).map_err(|_| Error::Invalid)?;
+            let name = ToolName::try_from(full.clone()).map_err(|_| (Error::Invalid, None))?;
             let bytes = json(&Contract {
                 name: name.clone(),
                 description: definition.description.clone(),
@@ -145,8 +155,15 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
             names.push(name.clone());
             additions.push((name, registration));
         }
-        if contract_bytes > MAX_CONTRACT_BYTES || json(&names).len() > MAX_NAMES_BYTES {
-            return Err(Error::Busy);
+        if contract_bytes > MAX_CONTRACT_BYTES {
+            return Err(busy(
+                "The tool definitions of all services are larger than 16 MiB.",
+            ));
+        }
+        if json(&names).len() > MAX_NAMES_BYTES {
+            return Err(busy(
+                "The full names of the tools of the service are longer than 4096 bytes.",
+            ));
         }
         for (name, _) in &additions {
             if let Some((other, _)) = self
@@ -159,7 +176,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
                     .get(other)
                     .is_none_or(|other| other.actor != *actor)
             {
-                return Err(Error::Conflict);
+                return Err((Error::Conflict, None));
             }
         }
         Ok(RegistrationBatch { peer, additions })
@@ -182,7 +199,9 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
 
     #[cfg(test)]
     pub(crate) fn register(&mut self, peer: P, tools: Definitions) -> Result<(), Error> {
-        let batch = self.reserve_registration(peer, &tools)?;
+        let batch = self
+            .reserve_registration(peer, &tools)
+            .map_err(|(error, _)| error)?;
         self.confirm_registration(batch);
         Ok(())
     }

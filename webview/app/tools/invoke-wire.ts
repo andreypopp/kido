@@ -2,7 +2,7 @@ const TEXT_BYTES = 4096;
 const SCHEMA_BYTES = 64 * 1024;
 const JSON_BYTES = 1024 * 1024;
 const NESTED_BYTES = 16 * JSON_BYTES - SCHEMA_BYTES;
-const MAX_DEFINITIONS = 64;
+export const MAX_DEFINITIONS = 64;
 const MAX_DEPTH = 64;
 const MAX_VALUES = 65_536;
 const encoder = new TextEncoder();
@@ -211,7 +211,7 @@ function boundedRows<T>(
 }
 
 function definitions(value: unknown): value is InvokeDefinition[] {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_DEFINITIONS) return false;
+  if (!Array.isArray(value) || value.length > MAX_DEFINITIONS) return false;
   const names = new Set<string>();
   return boundedRows(value, JSON_BYTES - '{"type":"register","tools":[]}'.length, definition,
     ({ name, description, input, output }) => {

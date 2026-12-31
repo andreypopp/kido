@@ -452,7 +452,10 @@ pub(super) fn tool(
         let deadline = crate::ipc::until(UNLIMITED).map_err(Rejection::Fatal)?;
         let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
             .map_err(verified)?
-            .map_err(refuse)?;
+            .map_err(|(kind, text)| match text {
+                Some(text) => Rejection::Statement(kind, text),
+                None => refuse(kind),
+            })?;
         Output::record(&Reply::ToolResult { sequence, outcome }).map_err(|_| refuse(Failure::Busy))
     });
     match finish(registry, database.store.cancel.interrupted(), result)? {
@@ -826,7 +829,7 @@ mod tests {
             assert_ne!(kept.title, title);
 
             let register = format!(
-                r#"{{"type":"register","tools":[{{"name":"Run{round}","description":"d","input":"true","output":"true"}}]}}"#
+                r#"{{"type":"register","tools":[{{"name":"Run{round}","description":"d","input":"true","output":"true"}}],"keep":[]}}"#
             );
             let register = |db: &mut Database, registry: &mut Registry| {
                 let op = protocol::decode(register.as_bytes()).unwrap();
@@ -1484,7 +1487,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let tools = protocol::decode(
-            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}]}"#,
+            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}],"keep":[]}"#,
         )
         .unwrap();
         tool(&mut db, &mut registry, NonZeroU64::MIN, Some(&actor), tools).unwrap();
@@ -1638,7 +1641,7 @@ mod tests {
             .unwrap();
         assert_eq!(check(&mut db, &mut registry, 4, "authenticate"), unchanged);
         let tools = protocol::decode(
-            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}]}"#,
+            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}],"keep":[]}"#,
         )
         .unwrap();
         tool(&mut db, &mut registry, sequence, Some(&actor), tools).unwrap();

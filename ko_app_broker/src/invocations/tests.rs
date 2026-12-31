@@ -257,8 +257,13 @@ fn peer_and_registration_budgets_are_atomic() {
     };
     router.register(0, batch(64)).unwrap();
     assert_eq!(
-        router.register(0, one("Other", "", "true")),
-        Err(Error::Busy)
+        router
+            .reserve_registration(0, &one("Other", "", "true"))
+            .unwrap_err(),
+        (
+            Error::Busy,
+            Some("A service can have at most 64 tools.".to_owned())
+        )
     );
     assert_eq!(router.names(0).unwrap().len(), 64);
     router.register(128, batch(15)).unwrap();

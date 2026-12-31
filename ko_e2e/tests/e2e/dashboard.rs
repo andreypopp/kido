@@ -1845,6 +1845,166 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
 }
 
 #[test]
+fn dashboard_edits_of_a_service_file_replace_its_tool_contracts() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    let shop = services.join("shop.ts");
+    let edit = |version: &str, column: &str, tools: &str| {
+        let replacement = project.join("replacement.ts");
+        let source = format!(
+            r#"import {{ int, obj, service, str, table, tool }} from "ko:app/data";
+export default service("shop", {{ title: "{version}", tables: [table("item", {{ note: {column} }})], tools: {{ {tools} }} }});
+"#
+        );
+        fs::write(&replacement, source).unwrap();
+        fs::rename(replacement, &shop).unwrap();
+    };
+    let add = |input: &str, output: &str, run: &str| {
+        format!(
+            r#"add: tool({{ description: "Add.", input: obj({input}), output: {output}, run: args => {run} }}),"#
+        )
+    };
+    let gone = r#"gone: tool({ description: "Gone.", input: obj({}), output: str(), run: () => "gone" }),"#;
+    let fresh = r#"fresh: tool({ description: "Fresh.", input: obj({}), output: str(), run: () => "fresh" }),"#;
+    edit(
+        "v1",
+        "str()",
+        &(add("{ note: str() }", "str()", "args.note") + gone),
+    );
+
+    let mut dashboard = HostedDashboard::start(&s, &project);
+    let row = |dashboard: &HostedDashboard, what: &str, wanted: &dyn Fn(&Value) -> bool| {
+        let mut found = Value::Null;
+        poll_detailed(
+            what,
+            (Duration::from_secs(5), Duration::from_millis(50)),
+            || {
+                let feed = dashboard.services();
+                match feed.iter().find(|row| wanted(row)) {
+                    Some(row) => {
+                        found = row.clone();
+                        Ok(())
+                    }
+                    None => Err(format!(": {feed:?}")),
+                }
+            },
+        );
+        found
+    };
+    let ready = |dashboard: &HostedDashboard, version: &str| {
+        row(dashboard, version, &|row| {
+            row["kind"] == "ready" && row["title"] == version
+        });
+    };
+    ready(&dashboard, "v1");
+
+    let shell = crate::panes::post(
+        &s,
+        None,
+        "/panes",
+        &json!({"session": dashboard.session, "cwd": project,
+            "command":{"type":"argv", "argv":["/bin/sh", "-c", "while IFS= read -r line; do eval \"$line\"; done"]},
+            "env":[{"name":"XDG_STATE_HOME", "value": s.dir.canonicalize().unwrap()}]}),
+    );
+    let shell = shell["pane"].as_str().unwrap().to_owned();
+    let launcher = dashboard_args().remove(0);
+    let step = std::cell::Cell::new(0);
+    let koapp = |args: &str| -> (bool, String) {
+        step.set(step.get() + 1);
+        let out = project.join(format!("out-{}", step.get()));
+        let done = project.join(format!("done-{}", step.get()));
+        s.text(
+            &shell,
+            &format!(
+                "'{}' {args} >'{}' 2>&1; echo $? >'{done}.tmp'; mv '{done}.tmp' '{done}'\n",
+                launcher.display(),
+                out.display(),
+                done = done.display(),
+            ),
+        );
+        poll(args, || done.exists());
+        (
+            fs::read_to_string(done).unwrap() == "0\n",
+            fs::read_to_string(out).unwrap(),
+        )
+    };
+    let tools = || -> Vec<String> {
+        let (ok, out) = koapp("search shop.");
+        assert!(ok, "{out}");
+        out.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|item| item["kind"] == "tool")
+            .map(|item| item["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let contract = || -> Value {
+        let (ok, out) = koapp("describe shop.add");
+        assert!(ok, "{out}");
+        serde_json::from_str(&out).unwrap()
+    };
+    assert_eq!(tools(), ["shop.add", "shop.gone"]);
+
+    edit(
+        "v2",
+        "str()",
+        &(add("{ text: str() }", "int()", "args.text.length") + fresh),
+    );
+    ready(&dashboard, "v2");
+    assert_eq!(tools(), ["shop.add", "shop.fresh"]);
+    let second = contract();
+    assert_eq!(second["input"]["required"], json!(["text"]), "{second}");
+    assert_eq!(second["output"]["type"], "integer", "{second}");
+    assert_eq!(
+        koapp(r#"call shop.add '{"text":"abc"}'"#),
+        (true, "3\n".into())
+    );
+    let (ok, out) = koapp(r#"call shop.add '{"note":"abc"}'"#);
+    assert!(
+        !ok && out.contains("at /text: missing") && out.contains("The tool did not run."),
+        "{out}"
+    );
+    let (ok, out) = koapp("call shop.gone '{}'");
+    assert!(!ok && out.contains("not available"), "{out}");
+
+    let session = dashboard.session.clone();
+    dashboard.stop();
+    edit(
+        "v3",
+        "str()",
+        &add("{ count: int() }", "str()", "`${args.count}`"),
+    );
+    // The harness answers the question for trust, which a trusted project does not ask.
+    fs::remove_dir_all(s.dir.join("koapp/trust")).unwrap();
+    dashboard = HostedDashboard::start_in_session(&s, &project, Some(&session));
+    ready(&dashboard, "v3");
+    assert_eq!(tools(), ["shop.add"]);
+    assert_eq!(contract()["input"]["required"], json!(["count"]));
+    assert_eq!(
+        koapp(r#"call shop.add '{"count":7}'"#),
+        (true, "\"7\"\n".into())
+    );
+
+    edit("v4", "str()", "");
+    ready(&dashboard, "v4");
+    assert_eq!(tools(), Vec::<String>::new());
+
+    edit("v5", "int()", "");
+    let failed = row(&dashboard, "the changed column", &|row| {
+        row["kind"] == "failed"
+    });
+    let error = failed["error"].as_str().unwrap();
+    assert!(
+        error.starts_with(r#"Table "item": table "shop.item" exists: "#) && error.contains("note"),
+        "{error}"
+    );
+    let log = fs::read_to_string(project.join(".koapp/logs/services.log")).unwrap();
+    assert!(log.contains(error), "{log}");
+    dashboard.stop();
+}
+
+#[test]
 fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let s = hosted_dashboard_server();
     let project = s.scratch.join("project");

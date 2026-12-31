@@ -1,13 +1,18 @@
 use std::io;
 use std::num::NonZeroU64;
 
-use ko_wire::protocol::tools::{
-    Message, Service, ToolName,
-    data::{Operation, Outcome, Query, Statement},
-    invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
-    tables::{TableDescription, TableName, TableSummaries},
+use ko_wire::protocol::{
+    json,
+    tools::{
+        Message, Service, ToolName,
+        data::{Operation, Outcome, Query, Statement},
+        invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
+        tables::{TableDescription, TableName, TableSummaries},
+    },
 };
 use serde::{Deserialize, Deserializer, Serialize, de};
+
+use crate::invocations::MAX_NAMES_BYTES;
 
 mod child;
 mod frame;
@@ -106,11 +111,24 @@ enum Reply {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ToolOp {
-    Register { tools: Definitions },
-    Search { query: ToolQuery },
-    Describe { name: ToolName },
-    Tables { query: ToolQuery },
-    DescribeTable { name: TableName },
+    /// `keep` has the tools that the same connection registered before this batch.
+    Register {
+        tools: Definitions,
+        #[serde(deserialize_with = "decode_names")]
+        keep: Vec<ToolName>,
+    },
+    Search {
+        query: ToolQuery,
+    },
+    Describe {
+        name: ToolName,
+    },
+    Tables {
+        query: ToolQuery,
+    },
+    DescribeTable {
+        name: TableName,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -153,6 +171,14 @@ pub(crate) enum TxResult {
     Committed,
     #[serde(deserialize_with = "decode_empty")]
     RolledBack,
+}
+
+fn decode_names<'de, D: Deserializer<'de>>(decoder: D) -> Result<Vec<ToolName>, D::Error> {
+    let names = Vec::<ToolName>::deserialize(decoder)?;
+    if json(&names).len() > MAX_NAMES_BYTES {
+        return Err(de::Error::custom("too many tool names"));
+    }
+    Ok(names)
 }
 
 fn decode_empty<'de, D: Deserializer<'de>>(decoder: D) -> Result<(), D::Error> {

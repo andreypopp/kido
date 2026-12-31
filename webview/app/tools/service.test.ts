@@ -224,12 +224,12 @@ test("runDefinition sends the bytes of obj() with define(), in the order of the 
   const definition = serviceDefinition(service("s", { tables: [item, table("Y", {})] }))!;
   const steps: string[] = [];
   const sent = await defined(async define => {
-    await runDefinition(definition, { define, ready: async () => {} } as never, new AbortController().signal,
+    await runDefinition(definition, { define, register: async () => {}, ready: async () => {} } as never, new AbortController().signal,
       { step: (label, work) => { steps.push(label); return work(); }, start: async () => {} });
   });
   assert.equal(sent[0], (await defined(define => define("X", old, lists)))[0]);
   assert.equal(sent[1], (await defined(define => define("Y", obj({ id: id("Y") }))))[0]);
-  assert.deepEqual(steps, ['Define table "X" and its indexes', 'Define table "Y"', "Report readiness"]);
+  assert.deepEqual(steps, ['Define table "X" and its indexes', 'Define table "Y"', "Register tools", "Report readiness"]);
 });
 
 test("an error of define() has one label", async () => {
@@ -249,4 +249,25 @@ test("a later change of the caller's lists does nothing", async () => {
   on.push("id"); indexes.push(["id"]);
   const definition = serviceDefinition(service("s", { tables: [item] }))!;
   assert.deepEqual(definition.tables[0]!.indexes, [["title"], { on: ["title desc"], where: "1" }]);
+});
+
+test("runDefinition registers the whole list, also an empty one, and labels its errors", async () => {
+  const run = async (definition: object, refuse?: Error) => {
+    const registered: string[][] = [];
+    await runDefinition(serviceDefinition(definition)!, {
+      async register(tools: object) {
+        if (refuse) throw refuse;
+        registered.push(Object.keys(tools));
+      },
+      async ready() {},
+    } as unknown as Service, new AbortController().signal, { step: (_, work) => work(), start: async () => {} });
+    return registered;
+  };
+  const one = (text = "") => tool({ description: "", input: obj({}, { description: text }), output: str(), async run() { return ""; } });
+  const many = (count: number, text?: string) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`t${at}`, one(text)]));
+  assert.deepEqual(await run(service("none")), [[]]);
+  await assert.rejects(run(service("s", { tools: { a: one() } }), new Error("The tool is taken.")),
+    { message: "Tools: The tool is taken." });
+  await assert.rejects(run(service("s", { tools: many(65) })), { message: "Tools: A service can have at most 64 tools." });
+  await assert.rejects(run(service("s", { tools: many(64, "x".repeat(20_000)) })), { message: "Tools: The definitions are larger than 1 MiB." });
 });

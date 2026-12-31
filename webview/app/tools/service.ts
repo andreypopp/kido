@@ -1,7 +1,7 @@
 import { obj, type Properties, type Schema, type StaticObject } from "@earendil-works/pi-schema";
 import { id } from "../row-id.ts";
 import { toolHandler, type CheckedTools, type JsonObject, type ServiceDefinition, type Tools } from "./definitions.ts";
-import { isInvokeOperation } from "./invoke-wire.ts";
+import { isInvokeOperation, MAX_DEFINITIONS } from "./invoke-wire.ts";
 import type { RunningService, Service } from "./service-types.ts";
 import { tableIndexes, type TableSchema } from "./table-schema.ts";
 import { isServiceName } from "./wire.ts";
@@ -155,19 +155,25 @@ export async function runDefinition(definition: Definition, service: Service, si
         throw failure;
       }));
   }
+  const batch: unknown[] = [];
   for (const [name, value] of definition.tools) {
     try {
       const handler = toolHandler(value);
       if (!handler) throw new Error("Use tool() to define it.");
       const { description, input, output } = handler;
-      if (!isInvokeOperation({ type: "register", tools: [{ name, description, input, output }] })) {
+      const contract = { name, description, input, output };
+      if (!isInvokeOperation({ type: "register", tools: [contract] })) {
         throw new Error("Invalid tool name, description or schema.");
       }
+      batch.push(contract);
     } catch (error) { throw labelled(`Tool "${name}"`, error); }
   }
-  if (definition.tools.length) {
-    await steps.step("Register tools", () => service.register(Object.fromEntries(definition.tools) as {}));
-  }
+  const refuse = (text: string): never => { throw labelled("Tools", new Error(text)); };
+  if (batch.length > MAX_DEFINITIONS) refuse(`A service can have at most ${MAX_DEFINITIONS} tools.`);
+  // Each definition is valid alone, so only the size of the batch can refuse it.
+  if (!isInvokeOperation({ type: "register", tools: batch })) refuse("The definitions are larger than 1 MiB.");
+  await steps.step("Register tools", () => service.register(Object.fromEntries(definition.tools) as {})
+    .catch(error => { throw labelled("Tools", error); }));
   const { start } = definition;
   if (start) {
     const members = Object.keys(running) as (keyof typeof running)[];

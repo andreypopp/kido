@@ -246,6 +246,12 @@ export default service("todo", {
   is an index of some rows. `unique` takes the same entries.
 - `indexes` and `unique` are the complete set of the table. A table
   without them loses its earlier indexes.
+- You can change a tool at any time: its arguments, its result and its
+  description. The tools in the file replace the earlier tools of the
+  service, and a tool that you remove goes away. A caller that still sends
+  the old arguments gets an error of the kind `invalid`.
+- You cannot change the fields of a table that exists. The service then
+  does not start, and its error names the table and the field.
 - `start(service, signal)` is optional. It runs after the tables exist
   and before other code can call the tools. It has 60 seconds. For longer
   work, begin the work, do not await it, and return a function that ends

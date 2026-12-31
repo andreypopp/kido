@@ -2,7 +2,7 @@ use std::io;
 use std::time::Instant;
 
 use ko_wire::protocol::tools::{
-    ErrorKind, Message, Service,
+    ErrorKind, Message, Service, ToolName,
     data::{Operation, Outcome},
     invoke::Definitions,
 };
@@ -12,7 +12,8 @@ use crate::lease::Lease;
 use crate::storage::data::{ToolOp, ToolResult};
 
 /// A refusal has its kind, and the text of the statement if there is one.
-pub(crate) type DataReply = Result<Outcome, (ErrorKind, Option<Message>)>;
+pub(crate) type DataReply = Result<Outcome, Refused>;
+pub(crate) type Refused = (ErrorKind, Option<Message>);
 
 use super::{TURN_FRAMES, Ticket, Tools, peer::Peer};
 
@@ -98,23 +99,31 @@ impl Tools {
         Ok(())
     }
 
+    /// Returns the tools that the connection registered before this batch.
     pub(crate) fn reserve_tool(
         &mut self,
         key: PeerKey,
         ticket: Ticket,
         tools: &Definitions,
-    ) -> io::Result<Result<(), ErrorKind>> {
-        let batch = match self.invocations.router.reserve_registration(key, tools) {
+    ) -> io::Result<Result<Vec<ToolName>, Refused>> {
+        let router = &self.invocations.router;
+        let batch = match router.reserve_registration(key, tools) {
             Ok(batch) => batch,
-            Err(error) => return Ok(Err(super::invoke::error_kind(error))),
+            Err((error, text)) => {
+                let text = text.and_then(|text| Message::try_from(text).ok());
+                return Ok(Err((super::invoke::error_kind(error), text)));
+            }
         };
+        let held = router
+            .names(key)
+            .map_err(|error| io::Error::other(error.to_string()))?;
         let peer = self
             .peers
             .iter_mut()
             .find(|peer| peer.has_data(ticket))
             .ok_or(io::ErrorKind::InvalidData)?;
         peer.hold_registration(ticket, batch)?;
-        Ok(Ok(()))
+        Ok(Ok(held))
     }
 
     pub(crate) fn complete_tool(

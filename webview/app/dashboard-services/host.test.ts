@@ -75,7 +75,10 @@ test("isolated services collaborate through an injected SDK and close before rep
       });
       onDispose(() => { events.push(`dispose:${name}`); });
       return fakeService({
-        register: async ({ schedule }: { schedule: unknown }) => { assert(schedule); calendarStarted.resolve(() => "scheduled"); },
+        register: async (tools: object) => {
+          assert.deepEqual(Object.keys(tools), name === "calendar" ? ["schedule"] : []);
+          if (name === "calendar") calendarStarted.resolve(() => "scheduled");
+        },
         client: () => ({ schedule: async () => (await calendarStarted.promise)() }),
         ready: async () => { events.push(`sdk-ready:${name}`); },
       });
@@ -618,7 +621,8 @@ test("tables, tools and start() of a definition run in order, and each error nam
     'Table "Todo": Index indexes[0]: "x" is not a field of the table.',
     'Table "Todo": Option "unique" must be a list of indexes.',
   ]);
-  assert.deepEqual(events, []);
+  // "e" registers its empty list before its start() fails.
+  assert.deepEqual(events, [[]]);
 });
 
 test("errors keep their text, show source positions and hide the secrets of the host", async t => {

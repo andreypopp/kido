@@ -530,18 +530,25 @@ impl Data {
         if self.prefer_transaction && self.admit_transaction(tools, lease)? {
             return Ok(true);
         }
-        let Some(call) = tools.take_data(lease) else {
+        let Some(mut call) = tools.take_data(lease) else {
             return Ok(
                 (!self.prefer_transaction && self.admit_transaction(tools, lease)?)
                     || self.local(tools)?,
             );
         };
         self.prefer_transaction = true;
-        if let DataOp::Tool(ToolOp::Register { tools: definitions }) = &call.op
-            && let Err(kind) = tools.reserve_tool(call.peer, call.ticket, definitions)?
+        if let DataOp::Tool(ToolOp::Register {
+            tools: definitions,
+            keep,
+        }) = &mut call.op
         {
-            tools.complete_tool(call.ticket, Err((kind, None)), lease)?;
-            return Ok(true);
+            match tools.reserve_tool(call.peer, call.ticket, definitions)? {
+                Ok(held) => *keep = held,
+                Err(refused) => {
+                    tools.complete_tool(call.ticket, Err(refused), lease)?;
+                    return Ok(true);
+                }
+            }
         }
         let peer = if let Some(peer) = self.peers.get(&call.peer) {
             *peer
@@ -1057,6 +1064,46 @@ mod tests {
         );
         h.turn().unwrap();
         assert_eq!(read::<Reply>(&mut peer), Reply::Ready { id: id(3) });
+        h.stop();
+    }
+
+    #[test]
+    fn a_later_registration_of_a_connection_keeps_the_tools_of_the_earlier_one() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.connect();
+        for (n, name) in [(2, "Run"), (3, "More")] {
+            send(
+                peer.get_ref(),
+                &format!(
+                    r#"{{"type":"invoke","id":{n},"op":{{"type":"register","tools":[{{"name":"{name}","description":"","input":"true","output":"true"}}]}}}}"#
+                ),
+            );
+        }
+        for (n, expected) in [(2, vec![]), (3, vec!["notes.Run"])] {
+            h.turn().unwrap();
+            let WorkerRequest::PrepareTool {
+                sequence,
+                op: ToolOp::Register { keep, .. },
+                ..
+            } = read(&mut h.worker)
+            else {
+                panic!("expected a tool registration");
+            };
+            let keep: Vec<_> = keep.iter().map(|name| name.as_ref().as_str()).collect();
+            assert_eq!(keep, expected);
+            h.go();
+            send(
+                h.worker.get_ref(),
+                &format!(
+                    r#"{{"type":"tool_result","sequence":{sequence},"outcome":{{"type":"registered"}}}}"#
+                ),
+            );
+            h.turn().unwrap();
+            assert!(
+                matches!(read::<Reply>(&mut peer), Reply::Invoke { id: reply, .. } if reply == id(n))
+            );
+        }
         h.stop();
     }
 

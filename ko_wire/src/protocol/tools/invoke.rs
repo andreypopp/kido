@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeSet, HashSet},
     fmt, io,
 };
 
@@ -52,14 +52,14 @@ checked!(
 checked!(
     SchemaText,
     String,
-    |s: &String| matches!(json(s, SCHEMA_BYTES), Some(Json::Map(_) | Json::Bool(_))),
+    |s: &String| matches!(json(s, SCHEMA_BYTES), Some(Json::Map | Json::Bool)),
     json_schema!({"type":"string","maxLength":SCHEMA_BYTES}),
     Debug
 );
 checked!(
     Args,
     String,
-    |s: &String| matches!(json(s, JSON_BYTES), Some(Json::Map(_))),
+    |s: &String| matches!(json(s, JSON_BYTES), Some(Json::Map)),
     json_schema!({"type":"string","maxLength":JSON_BYTES}),
     Debug
 );
@@ -79,26 +79,12 @@ checked!(
     Debug
 );
 
-impl SchemaText {
-    pub fn equivalent(&self, other: &Self) -> bool {
-        matches!(
-            (json(self.as_ref(), SCHEMA_BYTES), json(other.as_ref(), SCHEMA_BYTES)),
-            (Some(left), Some(right)) if left == right
-        )
-    }
-}
-
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(untagged)]
+/// What a text is at its top level. The decoder checks the whole text.
+#[derive(Debug, Serialize)]
 enum Json {
-    Null,
-    Bool(bool),
-    Unsigned(u64),
-    Signed(i64),
-    Float(f64),
-    String(String),
-    List(Vec<Self>),
-    Map(BTreeMap<String, Self>),
+    Map,
+    Bool,
+    Other,
 }
 
 impl<'de> Deserialize<'de> for Json {
@@ -138,60 +124,57 @@ impl<'de> Visitor<'de> for JsonSeed<'_> {
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<Json, E> {
-        Ok(Json::Null)
+        Ok(Json::Other)
     }
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Json, E> {
-        Ok(Json::Bool(value))
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Json, E> {
+        Ok(Json::Bool)
     }
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Json, E> {
-        Ok(Json::Unsigned(value))
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Json, E> {
+        Ok(Json::Other)
     }
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Json, E> {
-        Ok(Json::Signed(value))
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Json, E> {
+        Ok(Json::Other)
     }
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<Json, E> {
         if value.is_finite() {
-            Ok(Json::Float(value))
+            Ok(Json::Other)
         } else {
             Err(E::custom("non-finite number"))
         }
     }
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Json, E> {
-        Ok(Json::String(value.to_owned()))
-    }
-    fn visit_string<E: de::Error>(self, value: String) -> Result<Json, E> {
-        Ok(Json::String(value))
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Json, E> {
+        Ok(Json::Other)
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
         if self.depth >= MAX_DEPTH {
             return Err(de::Error::custom("invocation JSON exceeds depth limit"));
         }
-        let mut values = Vec::new();
-        while let Some(value) = seq.next_element_seed(JsonSeed {
-            remaining: self.remaining,
-            depth: self.depth.saturating_add(1),
-        })? {
-            values.push(value);
-        }
-        Ok(Json::List(values))
+        while seq
+            .next_element_seed(JsonSeed {
+                remaining: self.remaining,
+                depth: self.depth.saturating_add(1),
+            })?
+            .is_some()
+        {}
+        Ok(Json::Other)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
         if self.depth >= MAX_DEPTH {
             return Err(de::Error::custom("invocation JSON exceeds depth limit"));
         }
-        let mut values = BTreeMap::new();
-        while let Some(key) = map.next_key()? {
-            let std::collections::btree_map::Entry::Vacant(slot) = values.entry(key) else {
+        let mut keys = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
                 return Err(de::Error::custom("duplicate invocation JSON key"));
-            };
-            slot.insert(map.next_value_seed(JsonSeed {
+            }
+            map.next_value_seed(JsonSeed {
                 remaining: self.remaining,
                 depth: self.depth.saturating_add(1),
-            })?);
+            })?;
         }
-        Ok(Json::Map(values))
+        Ok(Json::Map)
     }
 }
 
@@ -247,13 +230,13 @@ impl io::Write for ByteBudget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "Vec<Definition>")]
 #[schemars(!try_from)]
-pub struct Definitions(#[schemars(length(min = 1, max = 64))] Vec<Definition>);
+pub struct Definitions(#[schemars(length(max = 64))] Vec<Definition>);
 
 impl TryFrom<Vec<Definition>> for Definitions {
     type Error = &'static str;
 
     fn try_from(tools: Vec<Definition>) -> Result<Self, Self::Error> {
-        if tools.is_empty() || tools.len() > MAX_DEFINITIONS {
+        if tools.len() > MAX_DEFINITIONS {
             return Err("invalid registration length");
         }
         let mut names = HashSet::new();
@@ -437,16 +420,6 @@ mod tests {
 
     fn object_text(n: usize) -> String {
         format!("{{\"a\":{}}}", string_text(n.saturating_sub(6)))
-    }
-
-    #[test]
-    fn schema_equivalence() {
-        let schema = |text: &str| SchemaText::try_from(text.to_owned()).unwrap();
-        let left = schema(r#"{"b":[1,2],"a":9007199254740993}"#);
-        assert!(left.equivalent(&schema(r#" { "a":9007199254740993, "b":[1,2] } "#)));
-        assert!(!left.equivalent(&schema(r#"{"a":9007199254740992,"b":[1,2]}"#)));
-        assert!(!left.equivalent(&schema(r#"{"a":9007199254740993,"b":[1.0,2]}"#)));
-        assert!(!left.equivalent(&schema(r#"{"a":9007199254740993,"b":[2,1]}"#)));
     }
 
     #[test]

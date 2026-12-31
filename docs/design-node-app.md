@@ -1100,7 +1100,8 @@ definition; it opens nothing. The host then does these steps:
 1. Build and evaluate the module.
 2. Connect with the name of the definition.
 3. Define the tables in the order of the list ([Tables](#tables)).
-4. Register all tools in one batch.
+4. Register all tools in one batch, also an empty one. It replaces the
+   list of the service ([Tool contracts](#tool-contracts)).
 5. Run `start(service, signal)`, if there is one.
 6. Report readiness.
 
@@ -2187,6 +2188,8 @@ A provider can register batches before it signals readiness. It cannot
 replace an earlier definition on the same connection. Check the live
 limits before dispatch. Add the handlers to the connection only after
 storage confirms the whole batch and the connection still has access.
+A batch in storage replaces the contracts, but the handlers of another
+connection of the same service stay until it leaves.
 The dashboard can list these names before readiness. When a provider
 leaves, remove its handlers, not the contracts in the database.
 
@@ -2499,16 +2502,32 @@ under its full name. The service name and the permanent service ID
 must both match the enrolled owner. Storage checks the private table
 definition and its contents when the database opens. Service SQL cannot read or change the table.
 
-One registration batch uses one transaction. A new tool adds a
-contract. An existing tool must have equivalent input and output
-schemas. `SchemaText::equivalent` in
-`ko_wire/src/protocol/tools/invoke.rs` compares them without relying
-on object key order. The latest successful registration supplies the
-description. A conflict rolls back the entire batch, including any
-new contracts and description changes. A lost reply is not evidence
-that the transaction failed. The broker does not replay the batch.
+One registration batch uses one transaction. The service file is the
+truth: a new tool adds a contract, and an existing tool gets the
+description, the input schema and the output schema of the batch. There
+is no check that the new schema accepts the old arguments, because only
+the live handler checks arguments and results, with the schema of its
+own code. A tool with a changed schema thus needs no new name and no new
+database.
+
+The batch also removes the tools of the service that are neither in it
+nor in an earlier batch of the same connection. The broker adds the
+names of those earlier batches to the private request. A service without
+tools registers an empty batch, so that its last tool goes away. If a
+service file is deleted, nothing registers, and its contracts stay.
+
+A name that belongs to another service ID is a conflict. A refusal rolls
+back the entire batch, and its text names the tool or the limit. A lost reply
+is not evidence that the transaction failed. The broker does not replay the batch.
 If the connection closes after dispatch, the contract can persist
-without a live handler.
+without a live handler. A registration does not reset a watch.
+
+If two connections of one service have different schemas, the latest
+registration supplies the contracts, but each connection serves calls
+with its own code until it leaves. The service host closes the old
+connection before it starts the new one. A caller that still uses the
+old arguments gets `invalid` with the name of the field, and a call of a
+removed tool gets `unavailable`. The SDK does not store contracts.
 
 ## Service SQL in storage
 
@@ -3040,7 +3059,8 @@ registration, discovery and calls. Both codecs use
 are not complete frames. They do not assign request IDs, route calls
 or grant permission to run a tool.
 
-A registration supplies 1 to 64 definitions with distinct local names.
+A registration supplies up to 64 definitions with distinct local names.
+An empty one is valid ([Tool contracts](#tool-contracts)).
 Check the whole batch before accepting any definition. The 1 MiB limit
 applies to the compact registration record, including its type, but
 not to its transport envelope. Each description and search query can
@@ -3066,12 +3086,6 @@ these two texts can use up to 1 MiB. Each JSON text can contain up to
 An object key such as `__proto__` is data. Do not
 use it to set a prototype. The codecs check the shape of the schema,
 not whether the arguments or results satisfy it.
-
-For schema comparison, object key order does not matter. Array order
-matters. Compare the parsed numbers without converting integers to
-floating point. Two different number types can cause a conflict even
-if the values are equal. The parser does not provide arbitrary
-precision for numbers outside its integer range.
 
 ## The installed koapp
 
