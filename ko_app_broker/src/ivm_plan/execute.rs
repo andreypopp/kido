@@ -8,10 +8,13 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::logical::Guard;
+use super::logical::{Cell, Guard};
 use super::scalar::{Program, Scalars};
 use super::{Atom, Column, Comparison, INTEGERS, Kind, Operand, Predicate, Source, Test};
-use crate::ivm::{self, Batch, BatchBuilder, Distinct, Error, Group, JoinIndex, Number, Ordered};
+use crate::ivm::{
+    self, Batch, BatchBuilder, Distinct, Error, Group, JoinIndex, Number, Ordered, SetKind,
+    SetOperation,
+};
 
 mod candidates;
 mod chain;
@@ -115,6 +118,33 @@ impl Default for Limits {
             result_rows: 10_000,
             result_cells: 250_000,
             result_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+/// The node of a UNION ALL, UNION, INTERSECT or EXCEPT.
+#[derive(Debug)]
+struct SetNode {
+    /// `None` is UNION ALL, which keeps no rows.
+    state: Option<SetOperation<Row>>,
+    /// For each input, what gives each column.
+    cells: Vec<Vec<Cell>>,
+    /// The values of each column, of all inputs together.
+    seen: Vec<Seen>,
+}
+
+impl SetNode {
+    fn new(kind: Option<SetKind>, cells: Vec<Vec<Cell>>, guards: &[Guard]) -> Self {
+        Self {
+            state: kind.map(SetOperation::new),
+            cells,
+            seen: guards
+                .iter()
+                .map(|&guard| Seen {
+                    guard,
+                    ..Seen::default()
+                })
+                .collect(),
         }
     }
 }
@@ -341,6 +371,9 @@ const INDEX_KEY_BYTES: usize = 384;
 /// The fixed memory of a result row: its entry in the ordered map and the
 /// headers of its row and sort key. Cells and sort terms add their own.
 const SINK_ROW_BYTES: usize = 96;
+/// The memory of a row of a set operator: its entry, its counts and the
+/// headers of its row. Cells add their own.
+const SET_ROW_BYTES: usize = 128;
 const JOIN_STAGE_BYTES: usize = 512;
 fn allocate_key(next: &mut u64) -> Result<Key, Error> {
     *next = next.checked_add(1).ok_or(Error::Overflow)?;
@@ -554,6 +587,7 @@ enum Operator {
         consumer: Consumer,
     },
     Project(Projection),
+    Set(Box<SetNode>),
     Distinct {
         state: Distinct<Sorted>,
     },

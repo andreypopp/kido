@@ -230,8 +230,64 @@ total order. So do volatile functions.
 | 9. Seeds in portions | ivm-sql-mgr, with the pool of tools-wire-mgr | 4, 7 |
 | 10. Such joins in plans | ivm-sql-mgr | 5, 7, 8 |
 | 12. Derived tables, CTEs, outer joins, set operations, subqueries | ivm-sql-mgr, ivm-engine-mgr | 7 |
-| 13. Window functions: compute only the changed partitions again | not assigned | 12 |
+| 13. Window functions: compute only the changed partitions again | ivm-sql-mgr | 12 |
+| 14. Upgrade of SQLite, see below. Not decided | not assigned | 13 |
 
 Stages without a common dependency can run at the same time. Each stage
 passes the generator, which compares random queries and commits with
 SQLite after each commit and checks that the plan was incremental.
+
+## Upgrade of SQLite
+
+Not decided. SQLite 3.53.2, which `libsqlite3-sys` 0.38.2 has, gives wrong
+results for two rare forms, in plain queries too. The plans are right.
+
+1. A `WHERE` around a nested `UNION ALL` can be lost if an arm has a `FULL`
+   or `RIGHT JOIN`. The application then gets rows that the `WHERE` excludes.
+   This fault is the reason for an upgrade. 3.54.0 still has it, 3.55.0 gave
+   the right rows. With the `item` rows (`qty`, `parent`) (1, p), (2, q),
+   (NULL, r) and the `orders` rows (`id`, `amountCents`) (o1, 1), (o2, 9), this
+   returns a row with `u0` = 1:
+
+   ```sql
+   SELECT x.u0, x.u1 FROM (
+     SELECT x.qty u0, i.parent u1 FROM item x LEFT JOIN item i ON x.qty = i.qty
+     UNION ALL
+     SELECT qty, i.id FROM item b FULL JOIN orders i ON i.amountCents = b.qty
+   ) x WHERE x.u0 > 1 OR x.u0 IS NULL
+   ```
+
+2. A whole `REAL` group key can become an integer. 3.54.0 still has this
+   fault, 3.55.0 does not. JavaScript sees no difference between `2` and
+   `2.0`, but text made of the value differs:
+
+   ```sql
+   CREATE TABLE t(p REAL NOT NULL) STRICT;
+   INSERT INTO t VALUES (2.0);
+   -- 2, not 2.0
+   SELECT p, p IN (0, '1.0', 1) x FROM t GROUP BY p ORDER BY x, p;
+   ```
+
+An upgrade must thus go to 3.55.0 or later. What it needs:
+
+- `rusqlite` 0.41 and later need `&mut Connection` for the authorizer and the
+  progress handler (`docs/build.md`). Check first which `rusqlite` has 3.55.0.
+- 3.55.0 keeps `-0.0` in a `REAL` column. Today SQLite stores it as `0.0`, and
+  a plan ends when it reads a `-0.0`. Decide this case again. The test
+  `sqlite_drops_the_sign_of_a_stored_zero` in `ivm/real_sum.rs` must fail.
+- Run all tests of `ko_app_broker`. These pin facts of the version:
+  - `storage/sql/tests.rs`: the function list and
+    `the_opcode_list_allows_no_opening_of_a_table`. Read the list of opcodes
+    by hand too (`docs/design-node-app.md`), because the read check uses it.
+  - `storage/sql/scalar.rs`: the classes of the functions, the date functions
+    and the memory of the evaluator
+  - `ivm_plan/syntax.rs`:
+    `accepted_decimal_literals_have_the_bits_that_sqlite_reads`
+  - `storage/watch/wire.rs`:
+    `sqlite_keeps_negative_zero_in_results_but_not_in_storage`
+  - `ivm_plan/execute/multi_group.rs`:
+    `integer_averages_and_totals_have_the_bits_of_sqlite`
+  - `storage/watch/tests.rs`: the two tests of a real sum, average and total
+    one ulp from SQLite. If only their `assert_ne` fails, change the values.
+- Run the ignored random tests in release, for each kind of statement, and
+  through the reader calls.

@@ -6,8 +6,8 @@ use super::multi_group::{self, Finish, Groups};
 use super::sort::Sort;
 use super::{
     Aggregation, Aggregator, Change, Computation, Consumer, Executable, Failure, Field, Filters,
-    Form, Input, JOINED, Limits, Live, Node, Operator, Projection, Seen, Stream, Value, bind_test,
-    chain, label_charge, prefix, without_deadline,
+    Form, Input, JOINED, Limits, Live, Node, Operator, Projection, Seen, SetNode, Stream, Value,
+    bind_test, chain, label_charge, prefix, without_deadline,
 };
 use crate::ivm::{self, BatchMode, Distinct, Group, JoinIndex, Ordered};
 use crate::ivm_plan::logical::{self, Fold, Metric};
@@ -203,6 +203,8 @@ fn keeps_order(plan: &logical::Plan) -> bool {
                 mapped = true;
                 [Some(input), None]
             }
+            // The nodes of a compound query are no parts.
+            logical::Node::Set { .. } => return false,
             logical::Node::First { input, .. } => [Some(input), None],
             Distinct { input } => {
                 if distinct {
@@ -468,6 +470,7 @@ fn parts(plan: &logical::Plan, params: &[Value], first: usize) -> Option<(Parts,
                     .map(|&at| input.get(at).copied())
                     .collect::<Option<_>>()?
             }
+            logical::Node::Set { .. } => return None,
             logical::Node::First { input, keys } => {
                 origins.push(None);
                 parts.first = Some(keys.clone());
@@ -608,6 +611,108 @@ impl Graph<'_> {
         Some((input, kinds))
     }
 
+    /// The nodes of a compound query: its arms, the operators between them,
+    /// and the projection of the sink.
+    fn set(
+        &mut self,
+        plan: &logical::Plan,
+        leaves: Vec<Leaf>,
+        inexact: Vec<Vec<bool>>,
+    ) -> Option<Top> {
+        // The graph node of each logical node, and its inexact columns.
+        let mut places = Vec::new();
+        let mut flags: Vec<Vec<bool>> = Vec::new();
+        let mut arms = leaves.into_iter().zip(inexact);
+        for node in &plan.nodes {
+            match node {
+                logical::Node::Scan { .. } => {
+                    let (leaf, inexact) = arms.next()?;
+                    *self.nodes.get_mut(leaf.at)? = Some(Node {
+                        inputs: vec![leaf.from?],
+                        operator: Operator::Source {
+                            input: leaf.input,
+                            form: Form::Rows,
+                        },
+                    });
+                    places.push(leaf.at);
+                    flags.push(inexact);
+                }
+                logical::Node::Set {
+                    kind,
+                    inputs,
+                    guards,
+                } => {
+                    let mut inexact = vec![false; guards.len()];
+                    for (from, cells) in inputs {
+                        let from = flags.get(*from)?;
+                        for (flag, cell) in inexact.iter_mut().zip(cells) {
+                            if let &logical::Cell::Column(at) = cell {
+                                *flag |= *from.get(at)?;
+                            }
+                        }
+                    }
+                    let from = inputs
+                        .iter()
+                        .map(|&(from, _)| places.get(from).copied())
+                        .collect::<Option<_>>()?;
+                    let cells = inputs.iter().map(|(_, cells)| cells.clone()).collect();
+                    self.width = self.width.max(guards.len());
+                    places.push(self.nodes.len());
+                    flags.push(inexact);
+                    self.nodes.push(Some(Node {
+                        inputs: from,
+                        operator: Operator::Set(Box::new(SetNode::new(*kind, cells, guards))),
+                    }));
+                }
+                logical::Node::Map { input, columns } => {
+                    let inexact = flags.get(*input)?;
+                    let approximate = columns
+                        .iter()
+                        .take(plan.sink.names.len())
+                        .map(|&at| inexact.get(at).copied())
+                        .collect::<Option<_>>()?;
+                    let outputs: Vec<Column> = columns
+                        .iter()
+                        .map(|&index| Column { source: 0, index })
+                        .collect();
+                    let sort = plan
+                        .sink
+                        .order
+                        .iter()
+                        .map(|term| {
+                            Some(Sort {
+                                slot: *outputs.get(term.column)?,
+                                descending: term.descending,
+                                nulls_first: term.nulls_first,
+                                computed: term.computed,
+                            })
+                        })
+                        .collect::<Option<_>>()?;
+                    self.width = self
+                        .width
+                        .max(outputs.len().checked_add(plan.sink.order.len())?);
+                    let projection = Projection {
+                        filters: Filters::default(),
+                        outputs: outputs.get(..plan.sink.names.len())?.to_vec(),
+                        sort,
+                    };
+                    let from = *places.get(*input)?;
+                    self.nodes.push(Some(Node {
+                        inputs: vec![from],
+                        operator: Operator::Project(projection),
+                    }));
+                    return Some(Top {
+                        at: self.nodes.len().checked_sub(1)?,
+                        approximate,
+                        real_sums: false,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     fn build(&mut self, plan: &logical::Plan) -> Option<Top> {
         // The nested plans come first, as their rows are sources of this one.
         let mut leaves = Vec::new();
@@ -654,6 +759,13 @@ impl Graph<'_> {
                 logical::Relation::Query(nested) => nested.approximate.clone(),
                 logical::Relation::Table(_) => Vec::new(),
             });
+        }
+        if plan
+            .nodes
+            .iter()
+            .any(|node| matches!(node, logical::Node::Set { .. }))
+        {
+            return self.set(plan, leaves, inexact);
         }
         let first = self.programs.len();
         let (mut parts, last) = parts(plan, self.params, first)?;

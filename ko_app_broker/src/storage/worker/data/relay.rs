@@ -2863,7 +2863,7 @@ mod tests {
             for end in [End::Cancel, End::Unwatch, End::Retire] {
                 n += 1;
                 let sql = format!(
-                    r#"SELECT id FROM "example.item" UNION SELECT id FROM "example.item" /* {phase:?} {end:?} */"#
+                    r#"SELECT id FROM "example.item" NATURAL JOIN "example.item" AS same /* {phase:?} {end:?} */"#
                 );
                 let peer = 10 + u64::from(n);
                 let watched_before = matches!(end, End::Unwatch).then(|| {

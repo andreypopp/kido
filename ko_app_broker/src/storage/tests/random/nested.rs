@@ -15,6 +15,18 @@ pub(super) use generate::generate;
 /// A query with one row takes no subquery.
 pub(super) const BESIDE_AGGREGATE: &str = "a subquery beside an aggregate without GROUP BY";
 
+/// The value of `i` that only the added commit of a case writes.
+pub(super) const TURN: i64 = 77;
+
+/// Whole reals beside integers, `-0.0`, and a text in a sum.
+fn turning(table: usize, kind: usize) -> String {
+    let (turned, before) = [("1.0", "1"), ("-0.0", "0.0"), ("'x'", "i")][kind];
+    format!(
+        "(SELECT id, k, i, CASE WHEN i = {TURN} THEN {turned} ELSE {before} END AS z \
+         FROM \"s{table}.t\")"
+    )
+}
+
 /// The columns of each derived table, also of a table. `id` is not one of
 /// `Distinct`.
 const COLUMNS: [&str; 5] = ["k", "ko", "i", "io", "s"];
@@ -33,6 +45,8 @@ enum Source {
     Distinct(usize),
     /// Columns that are expressions, grouped by `k` or not.
     Computed(usize, bool),
+    /// A column `z` that changes its kind once a row has `TURN` in `i`.
+    Turning(usize, usize),
     /// An ungrouped aggregate, which is one row.
     Counted(usize),
     Joined(usize, usize),
@@ -63,7 +77,7 @@ impl Source {
             Source::Plain { id: false, .. } => vec![("hk", false)],
             Source::GroupedNullable(_) => vec![("g", true)],
             Source::Counted(_) => Vec::new(),
-            Source::Computed(..) => vec![("id", true)],
+            Source::Computed(..) | Source::Turning(..) => vec![("id", true)],
             Source::Distinct(_) => COLUMNS.iter().map(|&c| (c, true)).collect(),
             Source::Joined(..) => vec![("id", true), ("id2", true)],
             Source::Over(inner) => inner.keys(),
@@ -129,6 +143,7 @@ impl Source {
                 "(SELECT k AS id, k, MIN(ko) - 1 AS ko, COUNT(*) + 1 AS i, SUM(io) - k AS io, \
                  MAX(s) || 'x' AS s FROM \"s{table}.t\" GROUP BY k)"
             ),
+            Source::Turning(table, kind) => turning(*table, *kind),
             Source::Distinct(table) => {
                 format!("(SELECT DISTINCT {columns} FROM \"s{table}.t\")")
             }
@@ -184,6 +199,8 @@ pub(super) struct Nested {
     left: bool,
     /// The condition of a left join that is not by a key.
     on: Option<String>,
+    /// The table of which a later commit turns rows.
+    turn: Option<usize>,
     /// The group key.
     group: Option<String>,
     /// An aggregate without a group key: one row.
@@ -239,6 +256,10 @@ impl Nested {
             .fold(0, |bits, (at, _)| bits | 1 << at)
     }
 
+    pub(super) fn turns(&self) -> Option<usize> {
+        self.turn
+    }
+
     pub(super) fn total(&self) -> bool {
         self.hidden().is_empty()
     }
@@ -278,6 +299,9 @@ impl Nested {
             } else {
                 "c group over a left join".to_owned()
             });
+        }
+        if self.turn.is_some() {
+            forms.insert("g a column that turns".to_owned());
         }
         if self.with {
             forms.insert("cte".to_owned());

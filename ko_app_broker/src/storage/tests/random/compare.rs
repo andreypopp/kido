@@ -375,7 +375,27 @@ impl Shown {
                 found.map(|at| was.swap_remove(at)).is_some()
             })
             .count();
-        now.len().min(before.kinds_of(set).len()) - same
+        let unmatched = now.len().min(before.kinds_of(set).len()) - same;
+        // Other rows of the set can have the kinds that such a row had, so
+        // also match by the hidden terms.
+        let turned = (0..self.rows.len())
+            .filter(|&at| {
+                let row = &self.visible()[at];
+                let had: Vec<usize> = (0..before.rows.len())
+                    .filter(|&was| {
+                        let other = &before.visible()[was];
+                        (&other.sort, &other.cells) == (&row.sort, &row.cells)
+                            && (row.sort.as_str(), row.cells.as_str()) == set
+                            && other.hidden == row.hidden
+                    })
+                    .collect();
+                !had.is_empty()
+                    && had
+                        .iter()
+                        .all(|&was| before.kinds_at(was) != self.kinds_at(at))
+            })
+            .count();
+        unmatched.max(turned)
     }
 
     /// Each group of equal values of ORDER BY that the window touches: its

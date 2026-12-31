@@ -1,6 +1,7 @@
 //! The query of a case: a tree of the first profiles, an expression tree or a
 //! statement written by hand.
 
+use super::compound::Compound;
 use super::expr::ExprQuery;
 use super::nested::Nested;
 use super::query::{Expected, Query, Reason};
@@ -16,6 +17,7 @@ pub(super) enum Watched {
     Written(&'static Written),
     Nested(Box<Nested>),
     Using(Box<Using>),
+    Compound(Box<Compound>),
 }
 
 impl Watched {
@@ -33,6 +35,7 @@ impl Watched {
             Watched::Written(query) => query.statement(),
             Watched::Nested(query) => query.statement(),
             Watched::Using(query) => query.statement(),
+            Watched::Compound(query) => query.statement(),
         }
     }
 
@@ -44,6 +47,7 @@ impl Watched {
             Watched::Written(query) => query.full(),
             Watched::Nested(query) => query.full(),
             Watched::Using(query) => query.full(),
+            Watched::Compound(query) => query.full(),
         }
     }
 
@@ -55,17 +59,19 @@ impl Watched {
             Watched::Written(query) => query.full(),
             Watched::Nested(query) => query.identity(),
             Watched::Using(query) => query.identity(),
+            Watched::Compound(query) => query.identity(),
         }
     }
 
     /// The number of hidden values of `identity`.
     pub(super) fn hidden_count(&self) -> usize {
         match self {
-            Watched::Tree(query) => query.hidden().len(),
+            Watched::Tree(query) => query.hidden_count(),
             Watched::Expr(query) => query.hidden().len(),
             Watched::Written(_) => 0,
             Watched::Nested(query) => query.hidden().len(),
             Watched::Using(query) => query.hidden().len(),
+            Watched::Compound(query) => query.hidden_count(),
         }
     }
 
@@ -77,6 +83,7 @@ impl Watched {
             Watched::Written(query) => query.sorted(),
             Watched::Nested(query) => query.sorted(),
             Watched::Using(query) => query.sorted(),
+            Watched::Compound(query) => query.sorted(),
         }
     }
 
@@ -100,6 +107,7 @@ impl Watched {
             Watched::Written(query) => (query.window.map_or(0, |w| w.1), query.window.map(|w| w.0)),
             Watched::Nested(query) => query.window(),
             Watched::Using(query) => query.window(),
+            Watched::Compound(query) => query.window(),
         }
     }
 
@@ -110,6 +118,7 @@ impl Watched {
             Watched::Written(_) => true,
             Watched::Nested(query) => query.total(),
             Watched::Using(query) => query.total(),
+            Watched::Compound(query) => query.total(),
         }
     }
 
@@ -119,7 +128,9 @@ impl Watched {
             // The order of texts with a NUL differs, and the plan is left.
             Watched::Expr(query) => nul && query.order.iter().any(|o| o.nocase),
             Watched::Written(query) => query.either(),
-            Watched::Tree(_) | Watched::Nested(_) | Watched::Using(_) => false,
+            Watched::Tree(_) | Watched::Nested(_) | Watched::Using(_) | Watched::Compound(_) => {
+                false
+            }
         }
     }
 
@@ -130,6 +141,7 @@ impl Watched {
             Watched::Written(query) => query.expected(),
             Watched::Nested(query) => query.expected(),
             Watched::Using(query) => query.expected(),
+            Watched::Compound(query) => query.expected(),
         }
     }
 
@@ -140,6 +152,7 @@ impl Watched {
             Watched::Expr(query) => query.undecided_outputs(),
             Watched::Nested(query) => query.undecided_outputs(),
             Watched::Using(query) => query.undecided_outputs(),
+            Watched::Compound(_) => 0,
             Watched::Tree(_) => 0,
         }
     }
@@ -159,6 +172,7 @@ impl Watched {
             Watched::Written(query) => query.reads(),
             Watched::Nested(query) => query.reads(),
             Watched::Using(query) => query.reads(),
+            Watched::Compound(query) => query.reads(),
         }
     }
 
@@ -174,6 +188,11 @@ impl Watched {
                 .map(|q| Watched::Expr(Box::new(q)))
                 .collect(),
             Watched::Written(_) => Vec::new(),
+            Watched::Compound(query) => query
+                .simpler()
+                .into_iter()
+                .map(|q| Watched::Compound(Box::new(q)))
+                .collect(),
             Watched::Using(query) => query
                 .simpler()
                 .into_iter()

@@ -756,6 +756,10 @@ fn nested_queries_are_bounded() {
             // A 65th block, then a 13th level.
             assert!(!plans(statement("e2", 7)));
             assert!(!plans(statement("e3", 0)));
+            // Each arm of a compound query is a block.
+            let arms = |count| vec![r#"SELECT id FROM "sales.order""#; count].join(" UNION ");
+            assert!(plans(arms(64)));
+            assert!(!plans(arms(65)));
         })
         .unwrap()
         .join()

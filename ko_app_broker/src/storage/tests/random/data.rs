@@ -351,6 +351,26 @@ impl Model {
         }))
     }
 
+    /// A commit that sets `i` of two rows of `table` to `value`.
+    pub(super) fn turn(&mut self, table: usize, value: i64) -> Commit {
+        let column = FIELDS.iter().position(|field| field.name == "i");
+        let column = column.expect("a column i");
+        for row in self.0[table].values_mut().take(2) {
+            row[column] = Scalar::Integer(value);
+        }
+        Commit {
+            statements: vec![statement(
+                format!(
+                    "UPDATE \"s{table}.t\" SET i = ? WHERE id IN \
+                     (SELECT id FROM \"s{table}.t\" ORDER BY id LIMIT 2)"
+                ),
+                vec![Scalar::Integer(value)],
+            )],
+            rollback: false,
+            reseed: None,
+        }
+    }
+
     /// A commit that leaves `table` empty.
     pub(super) fn clear(&mut self, table: usize) -> Commit {
         self.0[table].clear();

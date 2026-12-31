@@ -93,14 +93,15 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
         .nodes
         .iter()
         .map(|node| match node {
-            &Node::Scan { source } => {
-                let Some(crate::ivm_plan::logical::Relation::Table(source)) =
-                    plan.sources.get(source)
-                else {
-                    panic!("no table: {source}")
-                };
-                format!("scan t{} {:?}", source.schema, source.required)
-            }
+            &Node::Scan { source } => match plan.sources.get(source) {
+                Some(crate::ivm_plan::logical::Relation::Table(source)) => {
+                    format!("scan t{} {:?}", source.schema, source.required)
+                }
+                Some(crate::ivm_plan::logical::Relation::Query(nested)) => {
+                    format!("({})", render(&nested.plan))
+                }
+                None => panic!("no source: {source}"),
+            },
             Node::Filter {
                 input,
                 predicate: term,
@@ -133,6 +134,7 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
                 text
             }
             Node::Equal { input, equal } => format!("equal n{input} {equal:?}"),
+            Node::Set { kind, inputs, .. } => format!("set {kind:?} {inputs:?}"),
             Node::Aggregate {
                 input,
                 keys,
@@ -505,4 +507,36 @@ fn a_using_column_is_required_of_both_tables() {
         })
         .collect();
     assert_eq!(required, [true, true]);
+}
+
+/// A run of UNION ALL is one node, which gives each arm its number and the
+/// columns that tell its rows apart. The operator after it reads the named ones.
+#[test]
+fn a_compound_query_resolves_to_these_nodes() {
+    let plan = resolve(
+        r#"SELECT status s FROM "sales.order" UNION ALL SELECT region FROM "sales.customer"
+           UNION ALL SELECT name FROM "sales.customer" UNION SELECT tag FROM "sales.reading"
+           ORDER BY s DESC"#,
+        &[],
+        &specs(),
+    )
+    .unwrap();
+    let arm = |scan: &str, name: &str| format!("({scan}; map n0 [1, 0]; sink {name}, by )");
+    let arms = [
+        arm("scan t0 [0, 3]", "s"),
+        arm("scan t1 [0, 1]", "region"),
+        arm("scan t1 [0, 2]", "name"),
+        arm("scan t2 [0, 1]", "tag"),
+    ];
+    assert_eq!(
+        render(&plan),
+        format!(
+            "{}; set None [(0, [Column(0), Arm(0), Column(1), Null, Null]), \
+             (1, [Column(0), Arm(1), Null, Column(1), Null]), \
+             (2, [Column(0), Arm(2), Null, Null, Column(1)])]; \
+             set Some(Union) [(4, [Column(0)]), (3, [Column(0)])]; map n5 [0]; \
+             sink s by c0 desc last",
+            arms.join("; ")
+        )
+    );
 }

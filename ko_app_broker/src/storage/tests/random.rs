@@ -30,6 +30,7 @@ use crate::storage::{
 };
 
 mod compare;
+mod compound;
 mod count;
 mod data;
 mod expr;
@@ -62,6 +63,7 @@ const EXPRESSIONS: u64 = 1 << 34;
 const WRITTEN: u64 = 1 << 35;
 const NESTED: u64 = 1 << 36;
 const USING: u64 = 1 << 37;
+const COMPOUND: u64 = 1 << 38;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +203,10 @@ fn columns_of(sql: &str) -> Vec<usize> {
 }
 
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
-    let query = if seed >= USING {
+    let query = if seed >= COMPOUND {
+        rng.1 = IDS;
+        Watched::Compound(Box::new(compound::generate(rng)))
+    } else if seed >= USING {
         rng.1 = IDS;
         Watched::Using(Box::new(using::generate(rng)))
     } else if seed >= NESTED {
@@ -228,7 +233,10 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
         (model, setup) = (Model::default(), Vec::new());
     }
     // The first comparison drops a plan that is wrong, so it must see no row.
-    if matches!(query, Watched::Using(_)) && rng.chance(30) {
+    if matches!(query, Watched::Using(_) | Watched::Compound(_)) && rng.chance(30) {
+        (model, setup) = (Model::default(), Vec::new());
+    }
+    if matches!(&query, Watched::Written(query) if query.starts_empty()) {
         (model, setup) = (Model::default(), Vec::new());
     }
     // No row, and so no padded row, before the commits.
@@ -245,7 +253,18 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     let used = query.reads();
     let read = columns_of(&query.statement().sql);
     let mut commits = Vec::new();
-    for _ in 0..10 + rng.below(15) {
+    let count = 10 + rng.below(15);
+    // The plan has to last for some commits, and then meets the new kind.
+    let turns = match &query {
+        Watched::Nested(nested) => nested.turns(),
+        Watched::Compound(compound) => compound.turns(),
+        _ => None,
+    };
+    for at in 0..count {
+        if let Some(table) = turns.filter(|_| at == count / 2) {
+            // The value that the turning columns of both profiles test.
+            commits.push(model.turn(table, nested::TURN));
+        }
         let table = used[rng.below(used.len())];
         let column = read.get(rng.below(read.len().max(1))).copied();
         match column.filter(|_| rng.chance(12)) {
@@ -806,7 +825,10 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         // One view serves both watches.
         let plan = registry.plan(peer(LEADER), leader.watch).unwrap();
         decided_plan(query, plan).map_err(here)?;
-        heavy::seen(|seen| seen.lost |= seen.opened && plan == WatchPlan::Sqlite);
+        heavy::seen(|seen| {
+            seen.back |= seen.lost && plan != WatchPlan::Sqlite;
+            seen.lost |= seen.opened && plan == WatchPlan::Sqlite;
+        });
         rows_match(&leader, &full, query).map_err(here)?;
         if let Some(next) = lagger_next {
             let next = next.map_err(|e| here(failure(Kind::Watch, format!("next: {e:?}"))))?;
@@ -1036,6 +1058,8 @@ struct PlanCount {
     /// Of those with a plan at the open: it stayed over all commits, or not.
     kept: u64,
     lost: u64,
+    /// Of those lost: the view had a plan again after a later commit.
+    back: u64,
     changed: u64,
 }
 
@@ -1046,6 +1070,7 @@ impl PlanCount {
         self.at_open += u64::from(seen.opened);
         self.kept += u64::from(seen.opened && !seen.lost);
         self.lost += u64::from(seen.lost);
+        self.back += u64::from(seen.back);
         self.changed += u64::from(seen.changed);
     }
 }
@@ -1116,6 +1141,7 @@ fn check(
                 let kinds: BTreeSet<String> = match &case.query {
                     Watched::Nested(query) => query.forms(),
                     Watched::Using(query) => query.forms(),
+                    Watched::Compound(query) => query.forms(),
                     Watched::Expr(query) if query.joins.is_empty() => ["none".to_owned()].into(),
                     Watched::Expr(query) => query
                         .joins
@@ -1240,9 +1266,9 @@ fn random_watches_match_sqlite() {
 
 #[test]
 fn random_expression_watches_match_sqlite() {
-    // All written statements take too long in debug: every twelfth, from the
+    // All written statements take too long in debug: every 24th, from the
     // seeds of `KO_IVM_SEEDS` all of them.
-    let written = (WRITTEN..WRITTEN + written::WRITTEN.len() as u64).step_by(12);
+    let written = (WRITTEN..WRITTEN + written::WRITTEN.len() as u64).step_by(24);
     for seed in (EXPRESSIONS..EXPRESSIONS + 4).chain(written) {
         let (counts, reports) = check(seed..seed + 1, false, None);
         assert!(reports.is_empty(), "{counts:?}\n{}", reports.join("\n"));

@@ -27,6 +27,7 @@ pub(super) enum Kind {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Seen {
     pub changed: bool,
+    pub back: bool,
     pub zero_returns: u64,
     pub returns: u64,
     pub throws: u64,

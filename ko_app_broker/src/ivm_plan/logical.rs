@@ -1,6 +1,8 @@
 //! A query as nodes in topological order. A column is its position in the output
 //! row of its node.
 
+use crate::ivm::SetKind;
+
 use super::{Atom, Extreme, JoinKind, Kind, Operand, Predicate, Source, Window, scalar};
 
 /// What a sum gives.
@@ -51,6 +53,13 @@ pub(super) enum Node {
     Scan {
         source: usize,
     },
+    /// The rows of the inputs as `kind` combines them, `None` for UNION ALL.
+    /// The cells of an input give the output columns from its columns.
+    Set {
+        kind: Option<SetKind>,
+        inputs: Vec<(usize, Vec<Cell>)>,
+        guards: Vec<Guard>,
+    },
     Filter {
         input: usize,
         predicate: Predicate<Atom<usize, Operand>>,
@@ -99,6 +108,14 @@ pub(super) enum Node {
         input: usize,
         program: usize,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cell {
+    Column(usize),
+    Null,
+    /// The number of the arm of a UNION ALL.
+    Arm(i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

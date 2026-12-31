@@ -300,6 +300,17 @@ impl Query {
         tables
     }
 
+    /// For a compound query, whether it is a `UNION ALL`.
+    pub(super) fn compound_all(&self) -> Option<bool> {
+        let form = self.form.as_ref()?;
+        (form.shape == Shape::Compound).then_some(form.variant % 4 == 1)
+    }
+
+    /// The number of the columns that `identity` adds to `full`.
+    pub(super) fn hidden_count(&self) -> usize {
+        self.hidden().len() + usize::from(self.compound_all() == Some(true))
+    }
+
     /// The statement of the watch.
     pub(super) fn statement(&self) -> Statement {
         let mut text = Text::new(self);
@@ -329,7 +340,8 @@ impl Query {
     /// says under "Tied rows". The outputs of `DISTINCT` are its cells.
     pub(super) fn hidden(&self) -> Vec<Column> {
         // A total order has no hidden term: its values and the cells are the row.
-        if self.total() {
+        // Equal rows of a compound are one, but for `UNION ALL`.
+        if self.total() || self.compound_all() == Some(false) {
             Vec::new()
         } else if self.grouped() {
             self.group.clone()
@@ -369,6 +381,8 @@ struct Text<'a> {
     sql: String,
     params: Vec<Scalar>,
     hidden: bool,
+    /// The number of the arm of a `UNION ALL` that is written, as a hidden term.
+    arm: Option<usize>,
 }
 
 impl<'a> Text<'a> {
@@ -378,6 +392,7 @@ impl<'a> Text<'a> {
             sql: String::new(),
             params: Vec::new(),
             hidden: false,
+            arm: None,
         }
     }
 
@@ -514,6 +529,9 @@ impl<'a> Text<'a> {
                 self.column(column);
                 write!(self.sql, " AS h{at}").unwrap();
             }
+            if let Some(arm) = self.arm {
+                write!(self.sql, ", {arm} AS h{}", query.hidden().len()).unwrap();
+            }
         }
         self.sql.push_str(" FROM ");
         self.source();
@@ -564,7 +582,8 @@ impl<'a> Text<'a> {
             }
         }
         // The one place of a tied row: the hidden terms, ascending.
-        if self.hidden && !query.total() {
+        // A compound has one ORDER BY, after its last arm.
+        if self.hidden && !query.total() && query.compound_all().is_none() {
             let names = if query.distinct {
                 (1..=query.outputs().len())
                     .map(|at| at.to_string())

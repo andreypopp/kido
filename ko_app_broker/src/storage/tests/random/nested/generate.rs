@@ -1,6 +1,6 @@
 //! The random choices of a nested query.
 
-use super::{COLUMNS, Nested, Part, Source, plain};
+use super::{COLUMNS, Nested, Part, Source, plain, turning};
 use crate::storage::tests::random::data::Rng;
 use crate::storage::tests::random::query::TABLES;
 use crate::storage::tests::random::written::UNDECIDED;
@@ -271,7 +271,62 @@ fn operated(rng: &mut Rng, has_id: bool) -> Part {
     }
 }
 
+/// A query whose plan is right until a column below it changes its kind.
+fn turns(rng: &mut Rng) -> Nested {
+    let table = rng.below(TABLES);
+    let kind = rng.below(3);
+    let inner = turning(table, kind);
+    let aggregate = if kind == 2 { "SUM" } else { "MAX" };
+    let mut query = Nested {
+        with: rng.chance(50),
+        materialized: rng.chance(25),
+        sources: vec![Source::Turning(table, kind)],
+        inputs: vec![0],
+        left: false,
+        on: None,
+        turn: Some(table),
+        group: None,
+        single: false,
+        outputs: vec![plain("a0.id"), plain("a0.z")],
+        filter: Vec::new(),
+        order: Vec::new(),
+        window: None,
+    };
+    match rng.below(4) {
+        // The column of a derived table or a CTE decides groups.
+        0 => {
+            query.group = Some("a0.z".to_owned());
+            query.outputs = vec![plain("a0.z"), plain("COUNT(*)")];
+        }
+        1 => {
+            query.group = Some("a0.k".to_owned());
+            query.outputs = vec![plain("a0.k"), plain(&format!("{aggregate}(a0.z)"))];
+        }
+        shape => {
+            query.sources = vec![Source::Table(rng.below(TABLES))];
+            query.outputs = vec![plain("a0.id")];
+            let part = if shape == 2 {
+                format!("(SELECT {aggregate}(q.z) FROM {inner} AS q WHERE q.k = a0.k)")
+            } else {
+                format!("a0.i IN (SELECT q.z FROM {inner} AS q)")
+            };
+            query.outputs.push(Part {
+                text: part,
+                form: if shape == 2 { "scalar aggregate" } else { "in" },
+                refused: None,
+            });
+        }
+    }
+    for (term, _) in query.identity_terms() {
+        query.order.push((plain(&term), false));
+    }
+    query
+}
+
 pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> Nested {
+    if rng.chance(15) {
+        return turns(rng);
+    }
     let mut sources = vec![source(rng, 0)];
     let mut inputs = vec![0];
     if rng.chance(30) {
@@ -485,6 +540,7 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> Nested {
         group,
         single,
         on,
+        turn: None,
         outputs,
         filter,
         order,

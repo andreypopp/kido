@@ -3,12 +3,14 @@ use std::time::Instant;
 
 use super::sort::{Rows, SortKey, charge_groups, sum_value};
 use super::{
-    Aggregation, Aggregator, CACHE_ROW_BYTES, Change, Clock, Column, Consumer, Delta, Edits,
+    Aggregation, Aggregator, CACHE_ROW_BYTES, Change, Clock, Column, Consumer, Delta, Edits, Error,
     Failure, Field, Filters, Form, INDEX_KEY_BYTES, INDEX_ROW_BYTES, INPUT_DELTA_BYTES, Input,
-    JOIN_STAGE_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, SINK_ROW_BYTES, Seen,
-    Sorted, Stream, Value, allocate_key, chain, charge, spend, text_len,
+    JOIN_STAGE_BYTES, Key, Limits, Live, Operator, Projection, Put, Row, SET_ROW_BYTES,
+    SINK_ROW_BYTES, Seen, SetNode, Sorted, Stream, Value, allocate_key, chain, charge, spend,
+    text_len,
 };
 use crate::ivm::{self, Batch, BatchBuilder, BatchMode, JoinIndex, JoinSide, Snapshot, join_sides};
+use crate::ivm_plan::logical::Cell;
 use crate::ivm_plan::scalar::{ScalarError, Scalars};
 
 /// The work of one call of a program, apart from the bytes of its values.
@@ -445,6 +447,59 @@ impl Projection {
             projected.add((sort, row), weight)
         })?;
         projected.finish()
+    }
+}
+
+impl SetNode {
+    /// The change of the output for the changes of the inputs.
+    fn step(&mut self, sides: Vec<Batch<Row>>, ledger: &mut Ledger) -> Result<Batch<Row>, Error> {
+        let mut mapped = Vec::new();
+        // UNION ALL has one output for all inputs, the others one side each.
+        let mut rows = BatchBuilder::new(BatchMode::Tree, INPUT_DELTA_BYTES)?;
+        for (side, cells) in sides.iter().zip(&self.cells) {
+            for (row, weight) in side.iter() {
+                let row = cells
+                    .iter()
+                    .map(|&cell| match cell {
+                        Cell::Column(at) => row.get(at).cloned().ok_or(Error::InvalidValue),
+                        Cell::Null => Ok(Value::Null),
+                        Cell::Arm(arm) => Ok(Value::Integer(arm)),
+                    })
+                    .collect::<Result<Row, _>>()?;
+                for (seen, value) in self.seen.iter_mut().zip(row.iter()) {
+                    seen.see(value)?;
+                }
+                ledger.spend(charge(row.iter(), SET_ROW_BYTES, 1)?)?;
+                rows.add(row, weight)?;
+            }
+            if self.state.is_some() {
+                let empty = BatchBuilder::new(BatchMode::Tree, INPUT_DELTA_BYTES)?;
+                mapped.push(std::mem::replace(&mut rows, empty).finish()?);
+            }
+        }
+        let Some(state) = &mut self.state else {
+            return rows.finish();
+        };
+        let [left, right] = mapped.as_slice() else {
+            return Err(Error::InvalidValue);
+        };
+        // The state keeps one entry for a row, also one that no output has.
+        let rows: BTreeSet<&Row> = left
+            .iter()
+            .chain(right.iter())
+            .map(|(row, _)| row)
+            .collect();
+        let held: Vec<bool> = rows.iter().map(|row| state.holds(row)).collect();
+        let output = state.step(left, right)?;
+        for (row, held) in rows.into_iter().zip(held) {
+            if state.holds(row) != held {
+                let weight = if held { -1 } else { 1 };
+                ledger
+                    .retained
+                    .record(weight, charge(row.iter(), SET_ROW_BYTES, 1)?)?;
+            }
+        }
+        Ok(output)
     }
 }
 
@@ -910,6 +965,16 @@ impl Live {
                             projection.step(joined, ledger, sink_cost, mode)?
                         }
                     })
+                }
+                Operator::Set(set) => {
+                    let sides = std::iter::from_fn(&mut take)
+                        .map(|stream| match stream {
+                            Stream::Rows(rows) => Ok(rows),
+                            Stream::Empty => Ok(Batch::new()),
+                            _ => Err(ivm::Error::InvalidValue),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Stream::Rows(set.step(sides, ledger)?)
                 }
                 Operator::Project(projection) => {
                     let input = take().unwrap_or_default();

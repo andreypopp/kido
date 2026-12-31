@@ -36,7 +36,14 @@ const QUERIES: [(&str, &str); 5] = [
 
 /// Shapes that only the benchmark measures: a join with one row for each key
 /// on both sides, and a long text.
-const SHAPES: [(&str, &str, usize, usize, usize); 9] = [
+const SHAPES: [(&str, &str, usize, usize, usize); 10] = [
+    (
+        "union",
+        r#"SELECT o.status AS v, o.id FROM "sales.order" AS o UNION SELECT c.name, c.id FROM "sales.customer" AS c ORDER BY 2 LIMIT 100"#,
+        1_000_000,
+        100_000,
+        0,
+    ),
     (
         "latest-order",
         r#"SELECT c.id, (SELECT o.id FROM "sales.order" AS o WHERE o.customerId = c.id ORDER BY o.amountCents DESC LIMIT 1) AS latest FROM "sales.customer" AS c ORDER BY c.id LIMIT 100"#,

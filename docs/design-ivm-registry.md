@@ -195,7 +195,9 @@ The compiler accepts a subset of SQL:
 - Use ASCII identifiers and double quotes around a dotted table name. A
   query can include `--` line comments, `/* ... */` block comments and a
   trailing semicolon. An alias can come with or without `AS`.
-- Use a single `SELECT`. Its sources can be tables, queries in
+- Use a `SELECT`, or several with `UNION ALL`, `UNION`, `INTERSECT` or
+  `EXCEPT` between them. See [Compound queries](#compound-queries). The
+  sources can be tables, queries in
   parentheses and the members of a `WITH` list. Expressions can hold
   queries. See [Nested queries](#nested-queries). The sources come
   together with a comma, `JOIN`, `INNER JOIN`, `CROSS JOIN`, or `LEFT`,
@@ -391,6 +393,42 @@ These forms use SQLite:
 
 A seed reads the tables of the deepest queries first.
 
+## Compound queries
+
+Each arm is a nested query. The operators run from left to right, as in
+SQLite. `UNION ALL` passes the changes of its arms on. The other operators
+count each different row for both sides, and give a change when the row
+enters or leaves the result (`ivm/set.rs`). A compound query can be the
+statement, a source in `FROM` or `JOIN`, or a member of `WITH`.
+
+The number of the arm is a part of the identity of a row after `UNION
+ALL`: equal rows of two arms are two rows, and a row that moves to another
+arm gets a new key. After the other operators only the visible columns
+count, so such a row keeps its key.
+
+SQL takes `1` and `1.0` for one row. All arms share one check for this,
+because the two values can come from different arms and commits. If a
+computed column gets both, the plan ends.
+
+These forms use SQLite:
+
+- a compound query in an expression, `VALUES`, and an arm without `FROM`
+- a column with different kinds or affinities in two arms, for example a
+  column and a computed value. `UNION ALL` as the statement can have them,
+  because it only shows the values, but not if one of them is a boolean
+- a boolean column and a literal `NULL`, if the `NULL` is in the first arm,
+  or in any arm of a nested query. SQLite then shows the boolean as a number
+- a literal `NULL` in an arm of another operator than `UNION ALL`
+- a sum of reals, but for the output of `UNION ALL`
+- `COLLATE`, and `LIMIT` in a nested compound query
+- `ORDER BY` with an expression, with a name of a later arm, or with a
+  column name without an alias if the first arm has several sources
+
+SQLite 3.53.2 can lose a `WHERE` around a nested `UNION ALL` that has an
+arm with a `FULL` or `RIGHT JOIN`. The plan then has the right rows, but the first
+comparison fails if the rows differ at that time. In tests with 3.55.0 the
+rows were right.
+
 ## Expressions
 
 The compiler collects the expressions of a query into at most one
@@ -416,8 +454,9 @@ an error and is no reason to use SQLite.
 
 These forms use SQLite:
 
-- window functions, compound queries and table functions, and the
-  nested queries that [Nested queries](#nested-queries) lists
+- window functions and table functions, and the nested and compound
+  queries that [Nested queries](#nested-queries) and
+  [Compound queries](#compound-queries) list
 - the other aggregates, and `DISTINCT` in an aggregate other than `COUNT`
 - functions that read the clock or the time zone or give random values.
   The rows show the values of the last refresh, which only a change of a
@@ -493,12 +532,15 @@ ascending order:
 | Grouping | The group keys as written, not the columns that they decide |
 | `DISTINCT` | The selected columns |
 | Source that is a query | The hidden terms of that query, at each level |
+| `UNION ALL` | The number of the arm, then the hidden terms of this arm |
+| `UNION`, `INTERSECT`, `EXCEPT` | The visible columns |
 
 A query in an expression adds no hidden term.
 
 Each row thus has one place, which does not depend on the order of the
 seed. The hidden terms are part of the identity of a row, but not of the
-output. If the order is already total, there are no hidden terms: the
+output. A computed cell that changes only between `2` and `2.0`, or between `0`
+and `-0.0`, gives its row a new key, though JavaScript sees equal values. If the order is already total, there are no hidden terms: the
 sort values and the visible cells alone are the identity. A row then
 keeps its key even if another joined row now supplies the same cells. A
 change to a tied row outside the window changes nothing for the client

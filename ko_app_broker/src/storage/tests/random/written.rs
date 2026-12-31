@@ -18,6 +18,8 @@ pub(super) enum Plan {
     Joins,
     /// Needs stage 3, derived tables, CTEs and subqueries.
     Nested,
+    /// Needs stage 4, compound queries.
+    Compound,
     /// The rules do not say.
     Either,
     Never(&'static str),
@@ -44,6 +46,8 @@ pub(super) struct Written {
     params: &'static [Param],
     pub domain: Domain,
     plan: Plan,
+    /// Whether the oracle must wrap it, to add columns to the whole.
+    compound: bool,
     /// The outputs of which SQL does not decide the value.
     pub skipped: u64,
 }
@@ -62,6 +66,8 @@ impl Written {
             Plan::Joins => Expected::Sqlite(Reason::On),
             Plan::Nested if STAGE >= 3 => Expected::Incremental,
             Plan::Nested => Expected::Sqlite(Reason::Never("nested queries, before stage 3")),
+            Plan::Compound if STAGE >= 4 => Expected::Incremental,
+            Plan::Compound => Expected::Sqlite(Reason::Never("compound queries, before stage 4")),
             Plan::Never(why) => Expected::Sqlite(Reason::Never(why)),
         }
     }
@@ -80,7 +86,41 @@ impl Written {
             .collect()
     }
 
+    /// A plan that types a `NULL` arm wrong, or that sorts by another column
+    /// than SQLite, is dropped at an open with rows.
+    pub(super) fn starts_empty(&self) -> bool {
+        self.compound
+            && (self.from.contains("SELECT NULL") || self.from.contains("SELECT ko, k FROM"))
+    }
+
     fn text(&self, values: bool) -> Statement {
+        if values && self.compound {
+            let values = self.order.iter().enumerate();
+            let values: String = values
+                .map(|(at, order)| format!(", {} AS o{at}", order.1))
+                .collect();
+            // The wrapper has other names than the arms, so a term is the sort
+            // value, with the direction of the statement's term.
+            let terms: Vec<String> = self
+                .order
+                .iter()
+                .map(|(term, value)| match term.split_once(' ') {
+                    Some((_, direction)) => format!("{value} {direction}"),
+                    None => (*value).to_owned(),
+                })
+                .collect();
+            let sql = format!(
+                "SELECT *{values} FROM ({}SELECT {} FROM {}) ORDER BY {}",
+                self.with,
+                self.select,
+                self.from,
+                terms.join(", ")
+            );
+            return Statement {
+                sql,
+                params: Vec::new(),
+            };
+        }
         let mut sql = format!("{}SELECT {}", self.with, self.select);
         if values {
             for (at, order) in self.order.iter().enumerate() {
@@ -137,6 +177,7 @@ const fn of(
         params: &[],
         domain: Domain::Words,
         plan,
+        compound: false,
         skipped: 0,
     }
 }
@@ -157,11 +198,17 @@ const fn unstable(mut query: Written, at: u32) -> Written {
     query
 }
 
+const fn compound(mut query: Written) -> Written {
+    query.compound = true;
+    query
+}
+
 const fn over(mut query: Written, domain: Domain) -> Written {
     query.domain = domain;
     query
 }
 
+mod compound;
 mod expressions;
 mod joins;
 mod nested;
@@ -174,5 +221,6 @@ pub(super) static WRITTEN: LazyLock<Vec<&'static Written>> = LazyLock::new(|| {
         .chain(&joins::STATEMENTS)
         .chain(&nested::STATEMENTS)
         .chain(&using::STATEMENTS)
+        .chain(&compound::STATEMENTS)
         .collect()
 });

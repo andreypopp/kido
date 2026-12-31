@@ -33,6 +33,11 @@ impl<R> SetOperation<R> {
 }
 
 impl<R: Ord + Clone> SetOperation<R> {
+    /// Whether a side has the row, also if the output does not.
+    pub fn holds(&self, row: &R) -> bool {
+        self.counts.contains_key(row)
+    }
+
     pub fn step(&mut self, left: &Batch<R>, right: &Batch<R>) -> Result<Batch<R>, Error> {
         let old = |row| self.counts.get(row).copied().unwrap_or_default();
         let mut updates = BTreeMap::new();
@@ -140,6 +145,17 @@ mod tests {
         let full = batch([(0, i64::MAX)]);
         assert_eq!(full.union_all(&batch([(0, 1)])), Err(Error::Overflow));
         assert_eq!(full.union_all(&batch([(0, -i64::MAX)])), Ok(Batch::new()));
+    }
+
+    #[test]
+    fn a_row_of_one_side_is_held_until_its_last_copy_leaves() {
+        let mut set = SetOperation::new(SetKind::Except);
+        assert_eq!(set.step(&Batch::new(), &batch([(1, 2)])), Ok(Batch::new()));
+        assert!(set.holds(&1));
+        set.step(&Batch::new(), &batch([(1, -1)])).unwrap();
+        assert!(set.holds(&1));
+        set.step(&Batch::new(), &batch([(1, -1)])).unwrap();
+        assert!(!set.holds(&1));
     }
 
     #[test]

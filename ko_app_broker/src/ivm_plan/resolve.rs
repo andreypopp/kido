@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::logical::{
-    Fold, Guard, Metric, Nested, Node, Plan, Program, Relation as PlanSource, Sink, SortColumn,
+    Cell, Fold, Guard, Metric, Nested, Node, Plan, Program, Relation as PlanSource, Sink,
+    SortColumn,
 };
 use super::scalar::{ALIAS, Affinity, Input};
 use super::syntax::{
@@ -263,7 +264,7 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Field {
     name: String,
     /// `None` if the values can be of any class.
@@ -1508,9 +1509,10 @@ fn outputs(resolver: &mut Resolver<'_, '_>) -> Option<Vec<Output>> {
     let mut push = |name: &str, of| {
         if hidden(name)
             || outputs.len() >= 128
-            || outputs
-                .iter()
-                .any(|old| old.name.eq_ignore_ascii_case(name))
+            || !resolver.query.later
+                && outputs
+                    .iter()
+                    .any(|old| old.name.eq_ignore_ascii_case(name))
         {
             return None;
         }
@@ -1938,15 +1940,33 @@ impl<'a> Statement<'a> {
         if query.bounds.is_some() {
             return None;
         }
+        let mut scope = if query.compound.is_empty() {
+            self.arm(query, with, name, true)?
+        } else {
+            self.compound(query, with, true)?.scope(name)
+        };
+        if !columns.is_empty() {
+            if columns.len() != scope.visible {
+                return None;
+            }
+            for (field, &column) in scope.fields.iter_mut().zip(columns) {
+                column.clone_into(&mut field.name);
+            }
+        }
+        Some(scope)
+    }
+
+    /// The source of a nested query or of one arm, without the arms after it.
+    fn arm<'q>(
+        &self,
+        query: &'q Query<'a>,
+        with: &With<'a, 'q>,
+        name: &'a str,
+        guarded: bool,
+    ) -> Option<Scope<'a>> {
         let mut block = block(self, query, with, None)?;
         // The ORDER BY of a query without LIMIT decides nothing.
         block.order.clear();
-        if !columns.is_empty() {
-            if columns.len() != block.names.len() {
-                return None;
-            }
-            block.names = columns.iter().map(|&name| name.to_owned()).collect();
-        }
         let identity: Vec<Expr> = if block.distinct {
             block.outputs.clone()
         } else if block.grouped {
@@ -1954,7 +1974,120 @@ impl<'a> Statement<'a> {
         } else {
             block.keys()
         };
-        self.finish(query, block, identity, name)
+        self.finish(query, block, identity, name, guarded)
+    }
+
+    /// The plan of a compound query. A nested one gives the columns that tell
+    /// its rows apart after the named ones, and its ORDER BY decides nothing.
+    fn compound<'q>(
+        &self,
+        query: &'q Query<'a>,
+        with: &With<'a, 'q>,
+        nested: bool,
+    ) -> Option<Compound> {
+        // The first arm adds the WITH list of the query itself.
+        let mut inner = with.to_vec();
+        if !query.with.is_empty() {
+            inner.push(&query.with);
+        }
+        let mut arms = vec![self.arm(query, with, "", false)?];
+        for (_, arm) in &query.compound {
+            arms.push(self.arm(arm, &inner, "", false)?);
+        }
+        let visible = arms.first()?.visible;
+        if arms.iter().any(|arm| arm.visible != visible) {
+            return None;
+        }
+        let all = query.compound.iter().all(|(kind, _)| kind.is_none());
+        let queries: Vec<&Query<'_>> = std::iter::once(query)
+            .chain(query.compound.iter().map(|(_, arm)| arm))
+            .collect();
+        let mut fields = Vec::new();
+        for at in 0..visible {
+            // A literal NULL takes the kind of the other arms in UNION ALL.
+            let typed: Vec<&Field> = arms
+                .iter()
+                .zip(&queries)
+                .filter(|(_, query)| !(all && null(query, at)))
+                .map(|(arm, _)| arm.fields.get(at))
+                .collect::<Option<_>>()?;
+            let (mut kind, mut affinity) = typed
+                .first()
+                .map_or((None, Affinity::None), |field| (field.kind, field.affinity));
+            if typed
+                .iter()
+                .any(|field| (field.kind, field.affinity) != (kind, affinity))
+            {
+                // Only the output and ORDER BY of a whole UNION ALL read the
+                // values, and both take them as they are.
+                let boolean = typed.iter().any(|field| field.kind == Some(Kind::Bool));
+                if nested || !all || boolean {
+                    return None;
+                }
+                (kind, affinity) = (None, Affinity::None);
+            }
+            // SQLite takes the type of a boolean from the first arm, but in a
+            // derived table or CTE from the last.
+            if kind == Some(Kind::Bool)
+                && (null(query, at) || nested && queries.iter().any(|arm| null(arm, at)))
+            {
+                return None;
+            }
+            let approximate = typed.iter().any(|field| field.approximate);
+            if approximate && !all {
+                return None;
+            }
+            fields.push(Field {
+                name: arms.first()?.fields.get(at)?.name.clone(),
+                kind,
+                affinity,
+                approximate,
+            });
+        }
+        let mut order = Vec::new();
+        for term in &query.order {
+            // SQLite also looks in the other arms and for equal expressions.
+            let at = match query.nodes.get(term.expr)?.kind {
+                Syntax::Literal(Literal::Integer(number)) => {
+                    usize::try_from(number).ok()?.checked_sub(1)?
+                }
+                Syntax::Column(name) if name.qualifier.is_none() => {
+                    // An alias, or a column of the first arm, which SQLite
+                    // finds as an equal expression if only one source has it.
+                    let named = |item: &Item<'_>| match *item {
+                        Item::Term {
+                            alias: Some(alias), ..
+                        } => alias.eq_ignore_ascii_case(name.name),
+                        Item::Term { expr, alias: None } if query.joins.is_empty() => matches!(
+                            query.nodes.get(expr).map(|node| node.kind),
+                            Some(Syntax::Column(column))
+                                if column.name.eq_ignore_ascii_case(name.name)
+                        ),
+                        _ => false,
+                    };
+                    query.items.iter().any(named).then_some(())?;
+                    fields
+                        .iter()
+                        .position(|field| field.name.eq_ignore_ascii_case(name.name))?
+                }
+                _ => return None,
+            };
+            // A sum of reals goes to the output only.
+            (!fields.get(at)?.approximate).then_some(())?;
+            order.push((at, term.descending, term.nulls_first));
+        }
+        let mut chain = Compound {
+            sources: Vec::new(),
+            nodes: Vec::new(),
+            fields,
+            key: Vec::new(),
+            visible,
+            order: Vec::new(),
+            ties: 0,
+        };
+        chain.join(query, arms, nested)?;
+        chain.finish(if nested { &[] } else { &order })?;
+        Some(chain)
     }
 
     /// The source that the block of a nested query gives. `identity` is
@@ -1965,6 +2098,7 @@ impl<'a> Statement<'a> {
         mut block: Block<'a>,
         identity: Vec<Expr>,
         name: &'a str,
+        guarded: bool,
     ) -> Option<Scope<'a>> {
         // A collation of the output would hold for the query around.
         if query
@@ -1996,7 +2130,8 @@ impl<'a> Statement<'a> {
         }
         // The values that a program or a sum gives can be of several classes,
         // and a sum of them is not exact.
-        for computed in &mut block.computed {
+        // Those of an arm are guarded where its rows meet the others.
+        for computed in block.computed.iter_mut().filter(|_| guarded) {
             computed.guard = Guard {
                 equal: true,
                 extreme: true,
@@ -2036,7 +2171,11 @@ impl<'a> Statement<'a> {
         with: &With<'a, 'q>,
         outer: &mut Scopes<'a>,
     ) -> Option<Correlated<'a>> {
-        if query.distinct || !query.group.is_empty() || query.having.is_some() {
+        if query.distinct
+            || !query.group.is_empty()
+            || query.having.is_some()
+            || !query.compound.is_empty()
+        {
             return None;
         }
         let mut block = block(self, query, with, Some(outer))?;
@@ -2081,7 +2220,7 @@ impl<'a> Statement<'a> {
             }
         }
         let outputs = block.outputs.len();
-        let mut scope = self.finish(query, block, identity, "")?;
+        let mut scope = self.finish(query, block, identity, "", true)?;
         // No name reads it.
         scope.visible = 0;
         scope.subquery = true;
@@ -2306,6 +2445,216 @@ fn find_cte<'a, 'q>(
 /// How many blocks a statement can have.
 const MAX_BLOCKS: usize = 64;
 
+/// Whether the output at `at` is a literal NULL.
+fn null(query: &Query<'_>, at: usize) -> bool {
+    let terms = query.items.iter().map(|item| match *item {
+        Item::Term { expr, .. } => Some(expr),
+        Item::Wildcard(_) => None,
+    });
+    terms
+        .take(at.saturating_add(1))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|terms| query.nodes.get(*terms.get(at)?))
+        .is_some_and(|node| matches!(node.kind, Syntax::Literal(Literal::Null)))
+}
+
+/// The arms of a compound query as sources, and the nodes that combine them.
+struct Compound {
+    sources: Vec<PlanSource>,
+    nodes: Vec<Node>,
+    /// The columns of the last node.
+    fields: Vec<Field>,
+    /// Those that are different in each two of its rows.
+    key: Vec<usize>,
+    visible: usize,
+    order: Vec<SortColumn>,
+    ties: usize,
+}
+
+impl Compound {
+    /// Adds the scans of the arms and the nodes between them, from left to right.
+    fn join(&mut self, query: &Query<'_>, arms: Vec<Scope<'_>>, nested: bool) -> Option<()> {
+        let count = arms.len();
+        let mut keys = Vec::new();
+        let mut kinds = Vec::new();
+        for (source, arm) in arms.into_iter().enumerate() {
+            keys.push(arm.key);
+            let nested = Nested {
+                kinds: arm.fields.iter().map(|field| field.kind).collect(),
+                approximate: arm.fields.iter().map(|field| field.approximate).collect(),
+                plan: *arm.from.err()?,
+            };
+            kinds.push(arm.fields);
+            self.sources.push(PlanSource::Query(Box::new(nested)));
+            self.nodes.push(Node::Scan { source });
+        }
+        let visible = self.visible;
+        // The node of the arms so far.
+        let mut top = 0;
+        self.key = keys.first()?.clone();
+        let mut next = 1;
+        while next < count {
+            let kind = query.compound.get(next.checked_sub(1)?)?.0;
+            let named = |from: usize| (from, (0..visible).map(Cell::Column).collect::<Vec<_>>());
+            let inputs = if kind.is_some() {
+                let inputs = vec![named(top), named(next)];
+                next = next.checked_add(1)?;
+                self.fields.truncate(visible);
+                self.key = (0..visible).collect();
+                inputs
+            } else {
+                // A run of UNION ALL is one node, with one number for each arm.
+                let mut parts = vec![(top, std::mem::take(&mut self.key))];
+                while next < count && query.compound.get(next.checked_sub(1)?)?.0.is_none() {
+                    parts.push((next, keys.get(next)?.clone()));
+                    next = next.checked_add(1)?;
+                }
+                let mut hidden = Vec::new();
+                for (part, (_, key)) in parts.iter().enumerate() {
+                    for &at in key {
+                        hidden.push((part, at));
+                    }
+                }
+                let inputs = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(part, &(from, _))| {
+                        let mut cells = named(from).1;
+                        cells.push(Cell::Arm(i64::try_from(part).ok()?));
+                        cells.extend(hidden.iter().map(|&(of, at)| {
+                            if of == part {
+                                Cell::Column(at)
+                            } else {
+                                Cell::Null
+                            }
+                        }));
+                        Some((from, cells))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let mut fields: Vec<Field> = (0..visible)
+                    .map(|at| self.fields.get(at).cloned())
+                    .collect::<Option<_>>()?;
+                fields.push(Field {
+                    name: String::new(),
+                    kind: Some(Kind::Integer),
+                    affinity: Affinity::None,
+                    approximate: false,
+                });
+                for &(part, at) in &hidden {
+                    let (from, _) = *parts.get(part)?;
+                    // The first part is the arms before, the others are arms.
+                    let field = if part == 0 && from >= count {
+                        self.fields.get(at)?
+                    } else {
+                        kinds.get(from)?.get(at)?
+                    };
+                    fields.push(Field {
+                        name: String::new(),
+                        ..field.clone()
+                    });
+                }
+                self.fields = fields;
+                self.key = (visible..self.fields.len()).collect();
+                inputs
+            };
+            let last = next == count;
+            let guards = self
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(at, field)| {
+                    // Values of no kind can be 1 in one row and 1.0 in another.
+                    let computed = at < visible && field.kind.is_none();
+                    Guard {
+                        equal: computed && (kind.is_some() || nested && last),
+                        extreme: computed && nested && last,
+                    }
+                })
+                .collect();
+            top = self.nodes.len();
+            self.nodes.push(Node::Set {
+                kind,
+                inputs,
+                guards,
+            });
+        }
+        Some(())
+    }
+
+    /// Ends the nodes with the named columns and those that tell rows apart,
+    /// and orders the rows by `order`.
+    fn finish(&mut self, order: &[(usize, bool, bool)]) -> Option<()> {
+        let mut columns: Vec<usize> = (0..self.visible).collect();
+        columns.extend(self.key.iter().copied().filter(|&at| at >= self.visible));
+        let place = |at| columns.iter().position(|&column| column == at);
+        let key: Vec<usize> = self
+            .key
+            .iter()
+            .map(|&at| place(at))
+            .collect::<Option<_>>()?;
+        self.fields = columns
+            .iter()
+            .map(|&at| self.fields.get(at).cloned())
+            .collect::<Option<_>>()?;
+        self.ties = order.len();
+        let hidden = key
+            .iter()
+            .filter(|&&at| !order.iter().any(|term| term.0 == at))
+            .map(|&at| (at, false, true));
+        self.order = order
+            .iter()
+            .copied()
+            .chain(hidden)
+            .map(|(column, descending, nulls_first)| {
+                Some(SortColumn {
+                    column,
+                    descending,
+                    nulls_first,
+                    computed: self.fields.get(column)?.kind.is_none(),
+                })
+            })
+            .collect::<Option<_>>()?;
+        self.key = key;
+        let input = self.nodes.len().checked_sub(1)?;
+        self.nodes.push(Node::Map { input, columns });
+        Some(())
+    }
+
+    fn plan(self, window: Option<Window>) -> Plan {
+        let names = self.fields.iter().take(self.visible);
+        Plan {
+            sink: Sink {
+                names: names.map(|field| field.name.clone()).collect(),
+                order: self.order,
+                ties: self.ties,
+                window,
+            },
+            sources: self.sources,
+            nodes: self.nodes,
+            programs: Vec::new(),
+        }
+    }
+
+    /// The source that a nested compound query gives.
+    fn scope(mut self, name: &str) -> Scope<'_> {
+        let fields = self.fields.to_vec();
+        let key = std::mem::take(&mut self.key);
+        let visible = self.visible;
+        let mut plan = self.plan(None);
+        plan.sink.names = fields.iter().map(|field| field.name.clone()).collect();
+        Scope {
+            name,
+            required: (0..fields.len()).collect(),
+            fields,
+            visible,
+            key,
+            from: Err(Box::new(plan)),
+            subquery: false,
+            merged: Vec::new(),
+        }
+    }
+}
+
 /// Whether the blocks of a query, with each CTE in the place of its name, are
 /// few and not deeply nested: the stack of the storage thread and its memory
 /// bear only so much. It stops at the first block over a limit.
@@ -2336,6 +2685,9 @@ fn bounded<'a, 'q>(
             }
         }
     }
+    for (_, arm) in &query.compound {
+        bounded(arm, &with, level, blocks)?;
+    }
     for node in &query.nodes {
         // `IN` can read its query twice.
         let (at, times) = match node.kind {
@@ -2360,6 +2712,7 @@ fn reads(query: &Query<'_>, name: &str) -> bool {
         })
         || query.with.iter().any(|cte| reads(&cte.query, name))
         || query.subqueries.iter().any(|query| reads(query, name))
+        || query.compound.iter().any(|(_, arm)| reads(arm, name))
 }
 
 fn block<'a, 'q>(
@@ -2536,9 +2889,16 @@ fn block<'a, 'q>(
         }
     }
     let having = resolver.having(query.having, grouped)?;
-    let window = window(query, resolver.marks, params)?;
+    let (window, terms) = if query.compound.is_empty() {
+        (
+            window(query, resolver.marks, params)?,
+            query.order.as_slice(),
+        )
+    } else {
+        (None, [].as_slice())
+    };
     let mut order = Vec::new();
-    for term in &query.order {
+    for term in terms {
         let (bare, collations) = uncollated(query, term.expr)?;
         let named = match resolver.node(bare)?.kind {
             Syntax::Column(name) if name.qualifier.is_none() => resolver.alias(name),
@@ -3040,6 +3400,11 @@ pub(super) fn resolve(sql: &str, params: &[ParameterKind], specs: &[SourceSpec])
         marks: marks(sql, params)?,
         numbered,
     };
+    if !query.compound.is_empty() {
+        let window = window(&query, &statement.marks, params)?;
+        let chain = statement.compound(&query, &[], false)?;
+        return Some(chain.plan(window));
+    }
     let block = block(&statement, &query, &[], None)?;
     if block.uses_approximate(false) {
         return None;

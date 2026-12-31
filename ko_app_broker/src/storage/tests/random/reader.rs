@@ -501,7 +501,13 @@ impl Reader<'_> {
             self.registry.commit(Changes::Reset);
             self.from_sqlite = false;
             self.ended();
-            if started.elapsed() > Duration::from_secs(2) {
+            // A plan where the rules give none does not go away with time.
+            let limit = if want == WatchPlan::Sqlite {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(2)
+            };
+            if started.elapsed() > limit {
                 println!("PLAN {want:?} never came, {plan:?}");
                 break;
             }

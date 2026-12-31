@@ -213,13 +213,23 @@ impl Text<'_> {
     pub(super) fn body(&mut self, keys: bool) {
         let query = self.query;
         self.with();
+        let all = query.compound_all() == Some(true);
+        self.arm = all.then_some(0);
         self.head(keys, query.filter.as_ref());
         if let Some(form) = &query.form
             && form.shape == Shape::Compound
         {
             self.sql
                 .push_str([" UNION ", " UNION ALL ", " INTERSECT ", " EXCEPT "][form.variant % 4]);
+            self.arm = all.then_some(1);
             self.head(keys, form.arm.as_ref());
+            if self.hidden && all {
+                let names: Vec<String> = (0..query.hidden_count())
+                    .map(|at| format!("h{at}"))
+                    .collect();
+                self.sql.push_str(" ORDER BY ");
+                self.sql.push_str(&names.join(", "));
+            }
         }
     }
 }

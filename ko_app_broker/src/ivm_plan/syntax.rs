@@ -6,6 +6,7 @@ pub(super) use lex::{Span, Token, lex};
 
 use super::scalar;
 use super::{Comparison, JoinKind, execute::Real};
+use crate::ivm::SetKind;
 
 const RESERVED: [&str; 37] = [
     "SELECT",
@@ -198,6 +199,11 @@ pub(super) struct Order {
 pub(super) struct Query<'a> {
     pub with: Vec<Cte<'a>>,
     pub subqueries: Vec<Query<'a>>,
+    /// The arms after this one, each with its operator, `None` for UNION ALL.
+    /// ORDER BY and LIMIT of this query are those of the whole.
+    pub compound: Vec<(Option<SetKind>, Query<'a>)>,
+    /// An arm after the first one, whose names no one reads.
+    pub later: bool,
     pub distinct: bool,
     pub items: Vec<Item<'a>>,
     pub from: Table<'a>,
@@ -1022,6 +1028,44 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
+        let mut query = self.select()?;
+        loop {
+            let kind = if self.keyword("UNION") {
+                (!self.keyword("ALL")).then_some(SetKind::Union)
+            } else if self.keyword("INTERSECT") {
+                Some(SetKind::Intersect)
+            } else if self.keyword("EXCEPT") {
+                Some(SetKind::Except)
+            } else {
+                break;
+            };
+            // Each arm has its own expressions.
+            let nodes = std::mem::take(&mut self.nodes);
+            let subqueries = std::mem::take(&mut self.subqueries);
+            let chains = std::mem::take(&mut self.chains);
+            let mut arm = self.select()?;
+            arm.later = true;
+            arm.nodes = std::mem::replace(&mut self.nodes, nodes);
+            arm.subqueries = std::mem::replace(&mut self.subqueries, subqueries);
+            self.chains = chains;
+            query.compound.push((kind, arm));
+        }
+        let order = self.by("ORDER", Parser::order)?;
+        let mut bound_spans = Vec::new();
+        let bounds = self.bounds(&mut bound_spans)?;
+        self.chains = chains;
+        self.depth = self.depth.checked_sub(1)?;
+        query.with = with;
+        query.order = order;
+        query.bounds = bounds;
+        query.bound_spans = bound_spans;
+        query.subqueries = std::mem::replace(&mut self.subqueries, subqueries);
+        query.nodes = std::mem::replace(&mut self.nodes, nodes);
+        Some(query)
+    }
+
+    /// From SELECT to HAVING. The expressions stay in the parser.
+    fn select(&mut self) -> Option<Query<'a>> {
         self.keyword("SELECT").then_some(())?;
         let distinct = self.keyword("DISTINCT");
         let items = self.list(Parser::item)?;
@@ -1031,14 +1075,11 @@ impl<'a> Parser<'a> {
         let filter = self.condition("WHERE")?;
         let group = self.by("GROUP", Parser::expr)?;
         let having = self.condition("HAVING")?;
-        let order = self.by("ORDER", Parser::order)?;
-        let mut bound_spans = Vec::new();
-        let bounds = self.bounds(&mut bound_spans)?;
-        self.chains = chains;
-        self.depth = self.depth.checked_sub(1)?;
         Some(Query {
-            with,
-            subqueries: std::mem::replace(&mut self.subqueries, subqueries),
+            with: Vec::new(),
+            subqueries: Vec::new(),
+            compound: Vec::new(),
+            later: false,
             distinct,
             items,
             from,
@@ -1046,10 +1087,10 @@ impl<'a> Parser<'a> {
             filter,
             group,
             having,
-            order,
-            bounds,
-            bound_spans,
-            nodes: std::mem::replace(&mut self.nodes, nodes),
+            order: Vec::new(),
+            bounds: None,
+            bound_spans: Vec::new(),
+            nodes: Vec::new(),
         })
     }
 
