@@ -321,8 +321,14 @@ In a tool handler, `ctx.transact` commits when its callback ends. If the
 caller of the tool used a transaction, the handler joins it, and the
 caller commits.
 
-The first operation opens a connection. The page cannot publish tools
-or define tables.
+A page has no limit of the number of watches or operations. Tool calls wait for one of 8
+places and do not fail because of their number. The first
+operation opens one stream for all results. A watch gives the newest
+rows: it skips snapshots that you did not read. If the stream is lost,
+the page opens a new one. A write that was on the way then fails with
+`unknown_outcome`, and a watch goes on. A page with 64 MiB of requests
+without a result gets `busy`. The page cannot publish tools or define
+tables.
 
 An error has a `kind` (the type `ErrorKind`). For a call of a tool:
 
@@ -417,7 +423,9 @@ A stream is the only way for the server to push to the page.
   it.
 - A document can have at most four open streams (`MAX_STREAMS` in
   `client.ts`). The fifth fails at once. An app that needs more
-  kinds of events sends tagged records on one stream.
+  kinds of events sends tagged records on one stream. With `--ko-watch`,
+  a page that uses `ko:app/data` can have only three, because the build
+  stream and the data stream each take one of the six fetches of a page.
 - The runtime does not reconnect a stream that fails. An app that
   must resume passes its own cursor as an argument.
 

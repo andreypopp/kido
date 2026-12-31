@@ -1,6 +1,7 @@
 import type { Diagnostics } from "./dev-diagnostics.ts";
 
 export function devOverlay(build: string) {
+  (globalThis as { __koDevStream?: true }).__koDevStream = true;
   const source = new EventSource(`/@rpc/@dev?b=${encodeURIComponent(build)}`);
   source.addEventListener("reload", () => { source.close(); location.reload(); });
   const host = document.createElement("div");

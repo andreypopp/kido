@@ -15,7 +15,6 @@ export type { SqlRow, SqlScalar } from "./data-values.ts";
 
 export type DataPort = {
   readonly signal: AbortSignal;
-  readonly watchLease?: true;
   request(op: DataOperation, signal?: AbortSignal, tx?: TxHandle): Promise<DataResult>;
 };
 export type SqlStatement = { readonly sql: string; readonly params?: readonly SqlScalar[] };
@@ -66,7 +65,7 @@ function validate(op: DataOperation) {
   if (!isDataOperation(op)) throw new TypeError("Invalid data operation.");
 }
 
-function signalFor(signal: AbortSignal, options?: Options) {
+export function signalFor(signal: AbortSignal, options?: Options) {
   return options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
 }
 
@@ -105,8 +104,13 @@ export function tableAccess(port: DataPort): TableOperations {
   };
 }
 
-export function dataAccess(port: DataPort, limit = Infinity): Omit<DataClient, "define"> {
-  let watches = 0;
+export function watchOperation(sql: string, params?: readonly SqlScalar[]) {
+  const op = { type: "watch", statement: statement(sql, params) } as const;
+  validate(op);
+  return op;
+}
+
+export function dataAccess(port: DataPort): Omit<DataClient, "define"> {
   return {
     execute: dataExecute(port),
     async executeBatch(statements, options) {
@@ -118,13 +122,7 @@ export function dataAccess(port: DataPort, limit = Infinity): Omit<DataClient, "
       return reply.results.map(result);
     },
     watch<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options) {
-      const op = { type: "watch", statement: statement(sql, params) } as const;
-      validate(op);
-      return dataWatch<R>(port, op, () => {
-        if (watches >= limit) throw new Error("Too many active data watches.");
-        watches++;
-        return () => { watches--; };
-      }, signalFor(port.signal, options));
+      return dataWatch<R>(port, watchOperation(sql, params), signalFor(port.signal, options));
     },
   };
 }

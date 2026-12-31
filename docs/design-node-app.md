@@ -112,12 +112,30 @@ an `<img>`. Without a budget, a page with 6 open streams makes every
 call wait with no error. So the client runtime holds:
 
 - at most 4 open streams for each document (`MAX_STREAMS` in
-  `client.ts`); the fifth open fails at once, and 2 slots stay for
-  calls;
+  `client.ts`); the fifth open fails at once;
 - one active upload call for each document (`MAX_UPLOADS`); a
   further upload call waits in the page, with no request, until the
   active one ends. Two upload calls whose functions wait on each
   other could otherwise hold every free slot.
+
+The full count of the 6 slots:
+
+| Use | Slots |
+| --- | --- |
+| App streams | at most 4 |
+| The data stream of `ko:app/data` ("Page tools") | 1, from the first operation |
+| The dev stream of `--ko-watch` | 1 |
+| One active upload call | 1 |
+| Short data POSTs | at most 2, one for each lane |
+| Ordinary `/@rpc/` calls, byte calls and images | the rest |
+
+Four app streams and the data stream leave one free slot, which is
+sufficient for all data operations, because each POST ends as soon as
+the server admits it. With `--ko-watch`, the dev stream takes that slot,
+so a page that uses `ko:app/data` can have only 3 app streams there.
+The overlay and the data module each set a flag on `globalThis` for
+this. Long `/@rpc/` calls or an upload can still take the last slot and
+thus delay a transaction. This is not solved.
 
 The server's cap, `MAX_IN_FLIGHT` for each pane
 (`ko_wire/src/protocol/webview.rs`), does not change. It counts all
@@ -906,33 +924,82 @@ even when another tree serves the same app. An attached tree uses its
 own attach facts, not the environment of the shared host. A browser
 target has no access to the client, even when its launcher is in a pane.
 
-The page sends `POST /@rpc/@tools` through the page proxy. The
-request must have the proxy's pane ID and local host, the current
-build ID, a document token and a request ID. The server refuses
-foreign origins. Only the native document gets a token. Each GET of
-the document gets a new one. A new build invalidates the tokens of the
-previous build. A watch or transaction of one document cannot be used
-from another one. Node keeps the pane token, service credentials and
-broker handles. It maps each page handle to the connection that opened
-it. A later connection cannot take over that handle.
+All requests go to `/@rpc/@tools` through the page proxy. Each one
+must have the proxy's pane ID and local host, the current build ID and
+a document token. The server refuses foreign origins. Only the native
+document gets a token. Each GET of the document gets a new one. A new
+build invalidates the tokens of the previous build. A watch or
+transaction of one document cannot be used from another one. Node keeps
+the pane token, service credentials and broker handles. It maps each
+page handle to the connection that opened it. A later connection cannot
+take over that handle. `webview/app/tools/page-wire.ts` defines the
+entries, the records and the limits.
 
-The body is JSON, at most 1 MiB. The server permits only data reads
-and writes, watch operations, transaction control, tool lookup and tool
-calls. A cancellation uses the same document and request IDs. For a
-write or a tool call, the page waits for the original result. It does
-not replay a failed request or reload the page into a different grant.
+**One stream.** All results of a document arrive on one `EventSource`,
+which the page opens at its first operation and keeps. A second stream
+of a document replaces the first one. The server sends the event `open`
+first, with the watches that it holds for the document. The builtin
+`open` event of `EventSource` has no data, so the page can tell them
+apart. It sends `retired` when the build is replaced, stale or stopped.
+The page then opens no new stream and does not reload.
+
+**Short requests.** A POST holds a list of operations and cancels. The
+server checks the whole list, starts the entries in order and answers
+at once. If the document has no stream, it answers 503 and starts
+nothing. The page then puts the entries back in their order, opens a
+new stream and sends them after `open`. So a write
+that waits for the lock holds no fetch. The page has two lanes, each
+with one POST in flight: ordinary operations, and control (statements
+and calls of a transaction, commit, rollback, unwatch and cancels).
+Ordinary ones never delay control ones. A cancel goes only after the
+POST of its target has its answer. An abort of an operation that the
+page did not send removes it. For a write or a tool call that was sent,
+the page waits for the original result. It does not replay a request.
 Loss of a reply is not proof of rollback.
 
-A document can have three watches and four ordinary requests in flight.
-A separate request can close a watch or finish a transaction. An
-operation has no time limit. The server sends the head of the response
-when it admits the request, because Kido.app waits at most 40 seconds for
-it. The body follows when the operation ends, and carries its error. This
-limit still applies to a server function that returns one value. If the page goes away, its
-open requests end, and the server cancels their operations. A watch or a
-transaction without an open request ends after 90 seconds. Build
-replacement ends the previous build's operations and releases its handles
-before the new build uses the connection.
+**Limits.** A document has no fixed count of watches, operations or
+transactions. These limits only protect memory: 64 MiB of ordinary
+request bodies without a result in the page, and 16,384 ordinary
+operations of a document which did not end in the server. Both give
+`busy`. Control operations are never refused as `busy`. A request body
+has at most 1 MiB.
+
+**Tool calls.** The pane's connection permits 8 calls at a time, so the
+server queues them for all documents, each class in arrival order: at
+most 4 ordinary calls, 3 calls of `readOnly` transactions and 1 call of
+a transaction that can write. Further calls wait and do not fail. Only
+one transaction that can write holds the lock, so a call that waits
+never blocks the call for which it waits. A tool that is busy for other
+callers can still answer `busy`.
+
+**Watches are pushed.** After the first rows, the server asks `next`
+for each watch, writes the result and waits until the stream accepted
+it before the next `next`. So a stream that does not drain holds at
+most one update for each watch, and the broker merges the later
+changes. Only one watch update is written between two drains, so
+results of operations do not wait behind them. The page applies each
+update on arrival and keeps only the newest rows. A watch that nobody
+reads costs one snapshot and stops no other watch.
+
+**A lost stream.** A POST that fails on the network is also a lost
+stream. The page opens a new one, at once and then after waits of up to
+5 s; the waits start again only after a stream lived 5 s. Operations
+that it sent and that have no result fail: decisive ones with
+`unknown_outcome`, the others with `unavailable`. It keeps the others,
+and sends them after `open`. If an attempt to connect fails, the
+ordinary ones that wait fail with `unavailable`. The server cancels the
+operations of the lost stream. It keeps the watches and transactions for
+90 seconds. This lease runs only while the document has no stream, and
+for a transaction not while one of its statements runs. On a new stream,
+each watch asks `next` without a version, so the broker sends the
+complete rows. After 90 seconds without a stream, all watches and the
+control operations that wait fail with `unavailable`. `open` names the
+watches and transactions that the server holds. A watch of the page that
+it does not name fails with `unavailable`. The page closes a watch that
+it does not know, and rolls back a transaction whose end it does not
+have in work. Build replacement ends the previous build's operations,
+sends their results, and releases its handles before the new build uses
+the connection.
 
 ## Dashboard service modules
 

@@ -167,6 +167,22 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
   await stalled.promise;
 });
 
+test("with --ko-watch a page which uses ko:app/data has 3 app streams", async (t) => {
+  class Source extends EventTarget { close() {} }
+  const flags = globalThis as { __koDevStream?: true; __koDataStream?: true };
+  Object.defineProperty(globalThis, "EventSource", { configurable: true, value: Source });
+  t.after(() => {
+    delete flags.__koDevStream;
+    delete flags.__koDataStream;
+    Reflect.deleteProperty(globalThis, "EventSource");
+  });
+  flags.__koDevStream = flags.__koDataStream = true;
+  const open = Array.from({ length: 3 }, () => stream("fixture", "values")()[Symbol.asyncIterator]());
+  for (const iterator of open) void iterator.next();
+  await assert.rejects(stream("fixture", "values")()[Symbol.asyncIterator]().next(), { message: /with --ko-watch.*has 3/ });
+  for (const iterator of open) await iterator.return!();
+});
+
 test("client stream slots return on end, break, native error and abort", async (t) => {
   const opened: Source[] = [];
   class Source extends EventTarget {

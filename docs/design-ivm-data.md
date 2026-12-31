@@ -138,7 +138,8 @@ writes. The first snapshot includes all rows, even when
 the array is empty. Later snapshots also contain all rows. The caller
 does not receive keys, patches or versions. A pending pull can renew an
 idle request or skip an unchanged snapshot. There is no background poll
-or queue of pending pulls.
+or queue of pending pulls. In a page the server pushes the rows instead
+([design-node-app.md](design-node-app.md#page-tools), `page-watch.ts`).
 
 The adapter takes responsibility for a watch as soon as the port hands
 it the initial reset with a valid watch ID. It must release the watch

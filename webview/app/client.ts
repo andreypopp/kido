@@ -325,7 +325,14 @@ export function stream(module: string, name: string): (...args: unknown[]) => As
               else {
                 try {
                   const target = getTarget(rpcPath(module, name), args);
-                  if (active >= MAX_STREAMS) throw new TransportError("Too many RPC streams");
+                  // Kido.app runs 6 fetches of a page: with `--ko-watch`, a data stream leaves no slot for a fourth.
+                  const flags = globalThis as { __koDevStream?: true; __koDataStream?: true };
+                  const shared = flags.__koDevStream && flags.__koDataStream;
+                  if (active >= (shared ? MAX_STREAMS - 1 : MAX_STREAMS)) {
+                    throw new TransportError(shared
+                      ? "Too many RPC streams: with --ko-watch, a page that uses ko:app/data has 3, because the build and data streams take a slot each"
+                      : "Too many RPC streams");
+                  }
                   source = new EventSource(target);
                   active++;
                   signal?.addEventListener("abort", cancel, { once: true });

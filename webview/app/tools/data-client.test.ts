@@ -239,7 +239,7 @@ test("returns during a pending next without publishing a stale update", async ()
   assert.deepEqual(calls.map(op => op.type), ["watch", "next", "unwatch"]);
 });
 
-test("failed cleanup is sanitized, not retried, and retains a live slot", async () => {
+test("failed cleanup is sanitized and not retried", async () => {
   for (const reject of [true, false]) {
     const caller = new AbortController();
     let nextToken = 0;
@@ -253,7 +253,7 @@ test("failed cleanup is sanitized, not retried, and retains a live slot", async 
       if (reject) throw new Error("Private transport text.");
       return { type: "unwatched", watch: "99" };
     });
-    const client = dataAccess(port, 3);
+    const client = dataAccess(port);
     const first = client.watch("select", [], { signal: caller.signal });
     const iterator = first[Symbol.asyncIterator]();
     await iterator.next();
@@ -266,31 +266,8 @@ test("failed cleanup is sanitized, not retried, and retains a live slot", async 
       return true;
     });
     assert.equal(first.close(), closing);
-    const others = Array.from({ length: 2 }, () => client.watch("select"));
-    await Promise.all(others.map(watch => watch[Symbol.asyncIterator]().next()));
-    await assert.rejects(client.watch("overflow")[Symbol.asyncIterator]().next(), /Too many/);
-    await Promise.all(others.map(watch => watch.close()));
     assert.equal(calls.filter(op => op.type === "unwatch" && op.watch === "1").length, 1);
-    assert.equal(calls.filter(op => op.type === "watch").length, 3);
   }
-});
-
-test("limits starting watches and releases a slot on teardown", async () => {
-  const reply = Promise.withResolvers<DataResult>();
-  const { port, calls } = recorded(async op => op.type === "watch" ? reply.promise : { type: "unwatched", watch: "1" });
-  const client = dataAccess(port, 3);
-  const watches = Array.from({ length: 3 }, () => client.watch("select"));
-  const pending = watches.map(watch => watch[Symbol.asyncIterator]().next());
-  await assert.rejects(client.watch("overflow")[Symbol.asyncIterator]().next(), /Too many/);
-  assert.equal(calls.length, 3);
-  const closing = watches[0]!.close();
-  reply.resolve(reset);
-  assert.deepEqual(await pending[0], { done: true, value: undefined });
-  await Promise.all(pending);
-  await closing;
-  const extra = client.watch("extra");
-  await extra[Symbol.asyncIterator]().next();
-  await Promise.all([...watches, extra].map(watch => watch.close()));
 });
 
 test("sends number columns from the schema builders as they are", async () => {

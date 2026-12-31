@@ -48,14 +48,12 @@ test("close() of a watch resolves if its connection ended, and rejects if a live
     const connection = new AbortController();
     const sent = Promise.withResolvers<void>();
     const answer = Promise.withResolvers<never>();
-    let releases = 0;
     const port: DataPort = { signal: connection.signal, async request(op) {
       if (op.type === "watch") return reset;
       sent.resolve();
       return answer.promise;
     } };
-    const watch = dataWatch(port, { type: "watch", statement: { sql: "SELECT 1", params: [] } }, () => () => { releases++; },
-      new AbortController().signal);
+    const watch = dataWatch(port, { type: "watch", statement: { sql: "SELECT 1", params: [] } }, new AbortController().signal);
     await watch[Symbol.asyncIterator]().next();
     if (ends === "before the unwatch") connection.abort();
     const closed = watch.close();
@@ -65,6 +63,5 @@ test("close() of a watch resolves if its connection ended, and rejects if a live
     if (ends === "never") await assert.rejects(closed, /^Error: Data watch cleanup failed\.$/);
     else await closed;
     await watch.close().catch(() => undefined);
-    assert.equal(releases, ends === "never" ? 0 : 1, ends);
   }
 });

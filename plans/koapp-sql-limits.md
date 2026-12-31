@@ -500,7 +500,7 @@ aarch64-unknown-linux-musl'`.
      broker-storage-mgr adds its texts with the indexes. See
      `docs/design-node-app.md`.
 2. Done. Exact start, seeds in portions, watch counts. See
-   `docs/design-node-app.md`. A page still has at most three watches (step 5).
+   `docs/design-node-app.md`. Step 5 removed the limit of three watches of a page.
    Through the real threads, one run, 1,000,000 rows, a grouped watch:
    first result 233 ms, live after 1.37 s, a commit to its update 0.42 ms.
    A small INSERT takes 0.25 ms without a watch and 7.0 ms with 5,000
@@ -531,14 +531,13 @@ aarch64-unknown-linux-musl'`.
    When the limit of 32 statements in a batch goes away, increase `NUMBER`
    in `ko_app_broker/src/storage/sql/explain.rs`: a longer number would cut
    the position from a long error text.
-5. Page stream and page queue.
-   Also `/@rpc/`: a server function sends no response head until it
+5. Done. Page stream and page queue. See `docs/design-node-app.md`,
+   "Page tools".
+   Open: `/@rpc/`. A server function sends no response head until it
    returns, and Kido.app waits at most 40 s for it. So a function that
-   waits longer, for example for the write lock, fails in the app.
-   The page queue must keep one fetch free for the page's own write
-   transaction and one for cancels, which are lost after 5 s without one.
-   Now four waiting writes and two long reads can use all six
-   fetches; the transaction is then silent and can expire.
+   waits longer, for example for the write lock, fails in the app. Long
+   `/@rpc/` calls or an upload can also take the last free fetch and thus
+   delay a transaction.
 
 Move the lasting parts of this plan to `docs/` when a step lands.
 

@@ -7,8 +7,24 @@ import { pageToolsPath } from "./page-entry.ts";
 const bundled = await build({ entryPoints: [new URL("./page-client.ts", import.meta.url).pathname],
   bundle: true, write: false, format: "iife", globalName: "tools", platform: "browser" });
 
-function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protocol = "ko:", prelude = "", globals = {}) {
+/** Stands for a reply whose body ends early. */
+const cut = Symbol();
+
+/** `send` gets each operation, and null for a cancel. Its result arrives on the stream. */
+function sdk(send: (body: any, id: number) => unknown | Promise<unknown>, protocol = "ko:", prelude = "", globals = {}) {
   let parse: (text: string) => unknown;
+  let source: Source;
+  class Source extends EventTarget {
+    onerror?: () => void;
+    constructor(url: string) {
+      super();
+      assert.equal(url, `${pageToolsPath}?o=document&b=current`);
+      source = this;
+      setImmediate(() => this.emit("open", { watches: [], transactions: [] }));
+    }
+    emit(type: string, data: unknown) { this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }
+    close() {}
+  }
   const fetch = async (path: string, init: RequestInit) => {
     assert.equal(path, pageToolsPath);
     assert.equal(init.redirect, "error");
@@ -16,10 +32,19 @@ function sdk(send: (body: any, id: string) => unknown | Promise<unknown>, protoc
     const headers = new Headers(init.headers);
     assert.equal(headers.get("x-app-build"), "current");
     assert.equal(headers.get("x-app-tools-owner"), "document");
-    const answer = await send(JSON.parse(init.body as string), headers.get("x-app-tools-id")!);
-    return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => parse(JSON.stringify(answer)) };
+    let ends = false;
+    for (const { id, ...operation } of JSON.parse(init.body as string)) {
+      if (operation.cancel) { send(null, id); continue; }
+      const answer = send(operation, id);
+      ends ||= answer === cut;
+      if (answer === cut) continue;
+      void Promise.resolve(answer).then(reply => setImmediate(() => source.emit("message",
+        reply && typeof reply === "object" && "error" in reply ? { id, ...reply } : { id, reply })));
+    }
+    return { status: 200, headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ends ? parse("") : null };
   };
-  const context = { fetch, location: { protocol }, AbortController, AbortSignal, TextEncoder,
+  const context = { fetch, EventSource: Source, location: { protocol }, AbortController, AbortSignal, TextEncoder, setTimeout, clearTimeout,
     __APP_BUILD__: "current", __APP_TOOLS_OWNER__: "document", ...globals };
   const initialized = runInNewContext(`${prelude}\n${bundled.outputFiles![0]!.text}\n({ tools, parse: JSON.parse })`, context) as {
     tools: typeof import("./page-client.ts"); parse: (text: string) => unknown;
@@ -46,8 +71,8 @@ test("browser SDK accepts plain arguments with the native function text of WebKi
 });
 
 test("isolated browser SDK keeps SQL bit patterns and authoritative results through concurrent cancellation", { timeout: 5000 }, async () => {
-  const started = Promise.withResolvers<string>();
-  const cancel = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<number>();
+  const cancel = Promise.withResolvers<number>();
   const reply = Promise.withResolvers<unknown>();
   let executes = 0;
   const tools = sdk((body, id) => {
@@ -215,9 +240,9 @@ test("the page bundle has no node: import", async () => {
 });
 
 test("a reply body which ends early is unknown for a decisive operation", async () => {
-  const cut = (protocol: string) => sdk(() => undefined, protocol);
-  await assert.rejects(cut("ko:").execute("x"), { kind: "unknown_outcome" });
-  await assert.rejects(cut("ko:").search(), { kind: "unavailable" });
+  const tools = () => sdk(() => cut);
+  await assert.rejects(tools().execute("x"), { kind: "unknown_outcome" });
+  await assert.rejects(tools().search(), { kind: "unavailable" });
 });
 
 test("the end of one page transaction does not hold back the end of another", { timeout: 2000 }, async () => {

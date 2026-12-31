@@ -14,8 +14,8 @@ use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
 use crate::harness::{
-    Dir, Headers, Server, Ws, ko, poll, poll_detailed, poll_for, quote, start, start_in,
-    start_with, text_of, which,
+    Dir, Headers, Server, Steady, Ws, chunk, ko, poll, poll_detailed, poll_for, quote, start,
+    start_in, start_with, text_of, which,
 };
 
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
@@ -140,6 +140,44 @@ fn live_feed((status, body): (u16, Vec<u8>)) -> Vec<Value> {
     let value: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(value["kind"], "live");
     value["rows"].as_array().unwrap().clone()
+}
+
+/// The event stream of one page document, behind the page proxy.
+struct PageStream {
+    stream: Steady,
+    raw: Vec<u8>,
+    text: String,
+    records: Vec<Value>,
+}
+
+impl PageStream {
+    fn read(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            if let Some(at) = self.records.iter().position(&wanted) {
+                return self.records.remove(at);
+            }
+            while let Some((used, bytes)) = chunk(&self.raw) {
+                assert!(!bytes.is_empty(), "the page stream ended");
+                self.text.push_str(std::str::from_utf8(bytes).unwrap());
+                self.raw.drain(..used);
+            }
+            while let Some(end) = self.text.find("\n\n") {
+                let data = self.text[..end]
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .unwrap();
+                self.records.push(serde_json::from_str(data).unwrap());
+                self.text.drain(..end + 2);
+            }
+            if self.records.iter().any(&wanted) {
+                continue;
+            }
+            let mut part = [0; 65536];
+            let count = self.stream.read(&mut part).unwrap();
+            assert!(count > 0, "the page stream closed");
+            self.raw.extend_from_slice(&part[..count]);
+        }
+    }
 }
 
 fn dashboard_args() -> Vec<PathBuf> {
@@ -1847,22 +1885,49 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let owner = field(&html, "__APP_TOOLS_OWNER__");
     let other = field(&document(), "__APP_TOOLS_OWNER__");
     assert_ne!(owner, other);
-    let rpc = |id: u32, owner: &str, build: &str, body: Value| {
+    let open = |owner: &str| {
+        let mut headers = client_headers.clone();
+        headers.push(("Origin".into(), format!("ko://{pane}")));
+        let target = format!("{base}@rpc/@tools?o={owner}&b={build}");
+        let mut stream = s.send_request("GET", &target, &headers, b"");
+        let mut buffer = Vec::new();
+        let head = s.read_head(&mut stream, &mut buffer);
+        assert_eq!(head.status, 200);
+        let mut events = PageStream {
+            stream,
+            raw: buffer.split_off(head.size),
+            text: String::new(),
+            records: Vec::new(),
+        };
+        events.read(|record| record.get("watches").is_some());
+        std::cell::RefCell::new(events)
+    };
+    let events = open(&owner);
+    let others = open(&other);
+    let rpc = |id: u32, from: &str, build: &str, mut body: Value| {
         let mut headers = client_headers.clone();
         headers.extend([
             ("X-App-Build".into(), build.to_owned()),
-            ("X-App-Tools-Id".into(), id.to_string()),
-            ("X-App-Tools-Owner".into(), owner.to_owned()),
+            ("X-App-Tools-Owner".into(), from.to_owned()),
             ("Content-Type".into(), "application/json".into()),
             ("Origin".into(), format!("ko://{pane}")),
         ]);
+        body["id"] = json!(id);
         let (status, body) = s.exchange(
             "POST",
             &format!("{base}@rpc/@tools"),
             &headers,
-            body.to_string().as_bytes(),
+            json!([body]).to_string().as_bytes(),
         );
-        (status, serde_json::from_slice::<Value>(&body).unwrap())
+        let body = serde_json::from_slice::<Value>(&body).unwrap();
+        if status != 200 || !body.is_null() {
+            return (status, body);
+        }
+        let stream = if from == owner { &events } else { &others };
+        let mut record = stream.borrow_mut().read(|record| record["id"] == id);
+        let fields = record.as_object_mut().unwrap();
+        fields.remove("id");
+        (status, fields.remove("reply").unwrap_or(record))
     };
     let call = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Page row\"}"}});
     assert_eq!(rpc(1, &owner, "stale", call.clone()).0, 409);
@@ -1912,24 +1977,21 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         .1["type"],
         "committed"
     );
-    let next = |id, after: &Value| {
-        let op = json!({"type":"next","watch":watch["watch"],"after":after});
-        rpc(id, &owner, &build, json!({"lane":"data","op":op})).1
+    // The server pushes each change of the watch.
+    let next = || {
+        let record = events
+            .borrow_mut()
+            .read(|record| record["watch"] == watch["watch"]);
+        record["update"].clone()
     };
-    // A patch, or the reset of a plan which took over since the first rows.
-    let version_of = |changed: &Value| match changed["type"].as_str() {
-        Some("patch") => changed["to"].clone(),
-        Some("reset") => changed["version"].clone(),
+    // A patch, or the reset of a plan which took over since the first rows. Such a reset can also
+    // come before the change, with the old rows.
+    let row = |changed: &Value| match changed["type"].as_str() {
+        Some("patch") => changed["put"][0]["row"].clone(),
+        Some("reset") => changed["items"][0]["row"].clone(),
         other => panic!("{other:?}: {changed}"),
     };
-    let changed = next(8, &watch["version"]);
-    let mut version = version_of(&changed);
-    let items = if changed["type"] == "patch" {
-        &changed["put"]
-    } else {
-        &changed["items"]
-    };
-    assert_eq!(items[0]["row"][1], json!({"type":"bool","value":true}));
+    while row(&next())[1] != json!({"type":"bool","value":true}) {}
     let result = rpc(6, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT done FROM \"todo.Todo\"", "params":[]}}})).1;
     assert_eq!(
         result["result"]["rows"][0][0],
@@ -1955,10 +2017,14 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
             let op = json!({"type":"execute","statement":{"sql":sql,"params":[]}});
             let updated = rpc(id, &owner, &build, json!({"lane":"data","op":op})).1;
             assert_eq!(updated["type"], "executed", "{updated}");
-            let changed = next(id + 1, &version);
-            version = version_of(&changed);
-            patched = changed["type"] == "patch";
-            id += 2;
+            let want = json!({"type":"bool","value":done == "TRUE"});
+            patched = loop {
+                let changed = next();
+                if row(&changed)[1] == want {
+                    break changed["type"] == "patch";
+                }
+            };
+            id += 1;
         }
         if patched {
             break;
@@ -1967,7 +2033,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     }
     let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
     assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");
-    let nested_patch = next(10, &version);
+    let nested_patch = next();
     assert_eq!(nested_patch["type"], "patch", "{nested_patch}");
     assert_eq!(nested_patch["put"].as_array().unwrap().len(), 1);
     assert_eq!(rpc(11, &owner, &build, unwatch).1["type"], "unwatched");
