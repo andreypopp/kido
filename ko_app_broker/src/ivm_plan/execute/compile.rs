@@ -657,6 +657,7 @@ impl Graph<'_> {
             filter: program.filter.clone(),
             inputs: program.inputs.clone(),
             parameters,
+            queries: program.queries,
         })
     }
 

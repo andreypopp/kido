@@ -82,6 +82,8 @@ impl Form {
             // The first is `COUNT(DISTINCT)`.
             Shape::DistinctAggregate => self.variant.is_multiple_of(3),
             Shape::OuterJoin => STAGE >= 2,
+            // The second is `IN` over `json_each` in WHERE.
+            Shape::JsonEach => self.variant % 2 == 1,
             _ => false,
         }
     }

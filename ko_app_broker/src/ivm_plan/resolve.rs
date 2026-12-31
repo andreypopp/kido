@@ -141,12 +141,15 @@ struct Text {
     /// The parameters of its marks, in their order.
     marks: Vec<usize>,
     inputs: Vec<(Input, Expr)>,
+    /// The subqueries over `json_each` in the text.
+    queries: usize,
 }
 
 impl Text {
     fn push(&mut self, other: Text) {
         self.text.push_str(&other.text);
         self.marks.extend(other.marks);
+        self.queries = self.queries.saturating_add(other.queries);
         for input in other.inputs {
             if !self.inputs.iter().any(|old| old.0 == input.0) {
                 self.inputs.push(input);
@@ -673,7 +676,7 @@ fn function(name: &str, arguments: usize) -> Option<Function> {
     })
 }
 
-fn aggregate_call(kind: &Syntax<'_>, arguments: usize) -> bool {
+pub(super) fn aggregate_call(kind: &Syntax<'_>, arguments: usize) -> bool {
     let &Syntax::Call {
         name, filter, star, ..
     } = kind
@@ -921,6 +924,7 @@ impl<'a> Resolver<'a, '_> {
         Some(Text {
             text: format!("{}.{}", quote(&alias), quote(&name)),
             marks: Vec::new(),
+            queries: 0,
             inputs: vec![(
                 Input {
                     alias,
@@ -1000,6 +1004,26 @@ impl<'a> Resolver<'a, '_> {
             return self.input(key);
         }
         let mut text = Text::default();
+        if let Syntax::Each { name, left } = kind {
+            for &arg in args.iter().skip(usize::from(left)) {
+                if let Syntax::Column(column) = self.node(arg)?.kind {
+                    // The replaced name must not mean the source of the subquery,
+                    // and an alias of the output is not visible in each place.
+                    let columns = self.scopes.matching(column);
+                    if columns.is_empty()
+                        || columns.iter().any(|column| {
+                            self.scopes
+                                .0
+                                .get(column.source)
+                                .is_none_or(|scope| scope.name.eq_ignore_ascii_case(name))
+                        })
+                    {
+                        return None;
+                    }
+                }
+            }
+            text.queries = 1;
+        }
         if matches!(kind, Syntax::Literal(Literal::Marker)) {
             text.marks.push(*self.marks.get(&span.start)?);
         }
@@ -2757,6 +2781,7 @@ impl<'a> Statement<'a> {
                     "CASE WHEN {rows} = 0 THEN 0 WHEN {values} < {rows} THEN 2 ELSE 1 END"
                 ),
                 marks: Vec::new(),
+                queries: 0,
                 inputs: vec![input("v2", Expr::Rows), input("v1", Expr::Metric(0))],
             },
             guard: Guard::default(),
@@ -3658,6 +3683,7 @@ impl Block<'_> {
                 text: String::new(),
                 marks: computed.text.marks.clone(),
                 inputs: computed.text.inputs.clone(),
+                queries: computed.text.queries,
             });
         }
         if let Some(filter) = self.programs.get(&place) {
@@ -3666,6 +3692,7 @@ impl Block<'_> {
                 text: String::new(),
                 marks: filter.marks.clone(),
                 inputs: filter.inputs.clone(),
+                queries: filter.queries,
             });
         }
         if program.expressions.is_empty() && program.filter.is_none() {
@@ -3681,6 +3708,7 @@ impl Block<'_> {
             program.inputs.push(input);
         }
         program.parameters = all.marks;
+        program.queries = all.queries;
         if numbered {
             program.parameters.sort_unstable();
             program.parameters.dedup();

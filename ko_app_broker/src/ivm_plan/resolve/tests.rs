@@ -541,3 +541,46 @@ fn a_compound_query_resolves_to_these_nodes() {
         )
     );
 }
+
+#[test]
+fn another_meaning_of_json_each_and_of_its_columns_refuses_a_plan() {
+    let each = "EXISTS (SELECT 1 FROM json_each(t.name) WHERE value = t.region)";
+    let table = "\"sales.customer\"";
+    assert!(
+        resolve(
+            &format!("SELECT id FROM {table} t WHERE {each}"),
+            &[],
+            &specs()
+        )
+        .is_some()
+    );
+    for sql in [
+        format!("WITH json_each AS (SELECT id FROM {table}) SELECT id FROM {table} t WHERE {each}"),
+        format!(
+            "SELECT json_each.id FROM {table} json_each WHERE EXISTS (SELECT 1 FROM json_each(name))"
+        ),
+        format!("SELECT id FROM (SELECT * FROM {table}) AS json_each, {table} t WHERE {each}"),
+    ] {
+        assert!(resolve(&sql, &[], &specs()).is_none(), "{sql}");
+    }
+    // A name of the row outside, which the arguments can read.
+    let sql =
+        format!("SELECT id FROM {table} value WHERE EXISTS (SELECT 1 FROM json_each(value.name))");
+    assert!(resolve(&sql, &[], &specs()).is_some());
+}
+
+#[test]
+fn a_query_over_json_each_has_the_limits_of_an_expression() {
+    let resolves = |term: String| {
+        let sql = format!("SELECT id FROM \"sales.customer\" t WHERE {term}");
+        resolve(&sql, &[], &specs()).is_some()
+    };
+    let each = |term: String| format!("EXISTS (SELECT 1 FROM json_each(t.name) WHERE {term})");
+    assert!(resolves(each("NOT NOT 1".into())));
+    assert!(!resolves(each(format!("{}1", "NOT ".repeat(400)))));
+    // The stack of the storage thread.
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    let nested = (0..300).fold("1".to_owned(), |term, _| each(term));
+    let resolved = thread.spawn(move || resolves(nested)).unwrap();
+    assert!(!resolved.join().unwrap());
+}

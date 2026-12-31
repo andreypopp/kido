@@ -334,6 +334,9 @@ A nested query is a source of the query around it. It has its own scans,
 joins, filters and aggregate, and gives its changed rows to the join
 chain around it. No operator of the engine knows about subqueries.
 
+The queries over `json_each` in [Expressions](#expressions) are no nested
+queries.
+
 | Form | How it joins |
 | --- | --- |
 | Query in `FROM` or `JOIN`, member of `WITH` | At its place, as a table. A member that is used twice becomes two sources. |
@@ -489,16 +492,32 @@ row that leaves. The result is the same, because each function of a
 program depends only on its arguments.
 
 `storage/sql/scalar.rs` runs the programs on a private connection in
-memory without tables. Each plan with programs has its own, about 100 KB
-to 200 KB, which counts as memory of the plan. Its errors in a value
+memory without tables, where only `json_each` can be read. Each plan with
+programs has its own, about 100 KB to 200 KB, which counts as memory of the plan. Its errors in a value
 discard the plan. A failure of the connection itself ends the read with
 an error and is no reason to use SQLite.
 
+A query over `json_each` in `EXISTS` or `IN` is also a computed expression,
+if it reads only its own columns and columns of the row around it: `EXISTS
+(SELECT ... FROM json_each(t.tags) WHERE ...)` and `x IN (SELECT ... FROM
+json_each(t.tags))`, also with `NOT`, a path argument and an alias. It joins
+nothing and SQLite computes it with the row. The compiler reads names as
+SQLite does: a name of a column of `json_each`, such as `id`, means that
+column, not a column of the row. These queries use SQLite:
+
+- an aggregate, `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, a compound
+  query, a second source or another query inside
+- in the arguments of `json_each`, the name of one of its columns, which
+  SQLite reads as that column
+- a source around it with the name of the source inside, and an alias inside
+  or in the output that takes the name of an outer column
+- `json_each` as a name of a table, of a `WITH` member or of a source
+
 These forms use SQLite:
 
-- table functions, and the forms that [Nested queries](#nested-queries),
-  [Compound queries](#compound-queries) and
-  [Window functions](#window-functions) list
+- table functions in `FROM`, other table functions, and the forms that
+  [Nested queries](#nested-queries), [Compound queries](#compound-queries)
+  and [Window functions](#window-functions) list
 - the other aggregates, and `DISTINCT` in an aggregate other than `COUNT`
 - functions that read the clock or the time zone or give random values.
   The rows show the values of the last refresh, which only a change of a

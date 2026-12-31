@@ -210,6 +210,18 @@ function likely(field: Field): unknown {
   }
 }
 
+/** Whether an int() part of the value is outside the safe range. The broker refuses it, pi-schema does not. */
+function unsafe(field: Field, value: unknown): boolean {
+  if ("anyOf" in field) return value !== null && unsafe(field.anyOf[0], value);
+  if (field.type === "integer") return Number.isInteger(value) && !Number.isSafeInteger(value);
+  if (field.type === "array") return Array.isArray(value) && value.some(item => unsafe(field.items, item));
+  if (field.type !== "object" || typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return Object.entries(value).some(([name, part]) => {
+    const of = Object.hasOwn(field.properties, name) ? field.properties[name] : field.additionalProperties;
+    return typeof of === "object" && unsafe(of, part);
+  });
+}
+
 /** The value with one change at a random place. */
 function damage(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -238,7 +250,7 @@ export function generate(): string {
     let values: unknown[];
     if (schema.type === "array" || schema.type === "object") {
       values = [...JUNK, ...Array.from({ length: 10 }, () => likely(schema)),
-        ...Array.from({ length: 30 }, () => damage(likely(schema)))];
+        ...Array.from({ length: 30 }, () => damage(likely(schema)))].filter(value => !unsafe(schema, value));
     } else if (schema.type === "string") {
       const format = schema.format;
       if (schema.pattern?.startsWith("^")) {

@@ -1,4 +1,5 @@
-// Each function must accept exactly what pi-schema does (checks.js, formats/typebox/*.js).
+// Each function must accept exactly what pi-schema does (checks.js, formats/typebox/*.js),
+// but an int() part of a list or an object also has the safe integer range.
 
 use crate::TableName;
 use std::{
@@ -301,6 +302,10 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
     fn visit_f64<E: Error>(self, value: f64) -> Result<(), E> {
         match self.kind {
             Some(FieldType::Integer { .. }) if value.fract() != 0.0 => self.mismatch("a number"),
+            // As the CHECK of an `int()` column, although pi-schema accepts more.
+            Some(FieldType::Integer { .. }) if value.abs() > 9_007_199_254_740_991.0 => {
+                self.fail("is outside the safe integer range")
+            }
             Some(kind @ (FieldType::Integer { .. } | FieldType::Number { .. })) => {
                 self.keyword(broken_number(kind, value))
             }

@@ -391,6 +391,10 @@ await service.execute('INSERT INTO "todo.Todo" (tags, address) VALUES ($1, $2)',
   [["home"], { city: "Bern", zip: "3000" }]);
 const { rows } = await service.execute(
   `SELECT tags, address FROM "todo.Todo" WHERE address ->> 'city' = $1`, ["Bern"]);
+// All todos with one tag:
+await service.execute(
+  `SELECT * FROM "todo.Todo" t WHERE EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value = $1)`,
+  ["home"]);
 ```
 
 - The column holds JSON text. A parameter that is a list or a plain object
@@ -400,6 +404,8 @@ const { rows } = await service.execute(
   as `todo.Todo.tags[0]: expected a string, got a number`.
   Also in a part without a schema, a number beyond binary64 such as
   `1e400` and an escaped lone surrogate are refused.
+  An `int()` part refuses an integer outside the safe range, as an `int()`
+  column does.
 - For TypeScript a value of an `interface` is no parameter; use a `type`
   or `Static<typeof schema>`.
 - SQL compares, sorts and groups the text as written. Equal values are

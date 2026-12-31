@@ -102,14 +102,15 @@ impl Evaluator {
 
     fn prepare(&self, program: &Program, selects: &AtomicUsize) -> Result<Prepared, PrepareError> {
         let (sql, probe, aliases) = text(program).ok_or(PrepareError::Refused)?;
+        let queries = aliases.saturating_add(program.queries);
         let outputs = program.expressions.len();
         // An equal text passed the checks already, and the cache does not compile it again.
         let checked = self.programs.iter().any(|other| other.sql == sql);
         selects.store(0, Ordering::Relaxed);
         let statement = self.db.prepare_cached(&sql).map_err(refused)?;
         if !checked {
-            // A subquery adds a SELECT, and so does a window.
-            if selects.load(Ordering::Relaxed) != aliases.saturating_add(1)
+            // Another subquery adds a SELECT, and so does a window.
+            if selects.load(Ordering::Relaxed) != queries.saturating_add(1)
                 || statement.column_count() != outputs.max(1)
                 || !statement.readonly()
                 || statement.is_explain() != 0
@@ -318,6 +319,11 @@ fn open(programs: usize, time: bool) -> rusqlite::Result<(Connection, Arc<Atomic
             Class::Time if time => Authorization::Allow,
             _ => Authorization::Deny,
         },
+        // The one table: a function that reads only its arguments.
+        AuthAction::Read {
+            table_name: "json_each",
+            ..
+        } if matches!(ctx.database_name, None | Some("main")) => Authorization::Allow,
         _ => Authorization::Deny,
     }))?;
     Ok((db, selects))
@@ -521,7 +527,11 @@ fn text(program: &Program) -> Option<(String, String, usize)> {
     }
     let probe = format!("{sql} WHERE 0");
     if let Some(filter) = &program.filter {
-        sql = format!("{sql} WHERE ({filter}\n)");
+        // SQLite makes a join of an `EXISTS` over a table that is a term of
+        // WHERE, and then does not report its SELECT to the authorizer.
+        let each = has_word(program, |word| word.eq_ignore_ascii_case("json_each"));
+        let truth = if each { " IS TRUE" } else { "" };
+        sql = format!("{sql} WHERE ({filter}\n){truth}");
     }
     Some((sql, probe, count))
 }
@@ -621,7 +631,61 @@ mod tests {
             filter: filter.map(str::to_owned),
             inputs: inputs(names),
             parameters: Parameters::Positional(Vec::new()),
+            queries: 0,
         }
+    }
+
+    fn each(expressions: &[&str], filter: Option<&str>, queries: usize) -> Program {
+        Program {
+            queries,
+            ..program(expressions, filter, &["t.a:t"])
+        }
+    }
+
+    #[test]
+    fn the_only_table_is_json_each() {
+        let has = "EXISTS (SELECT 1 FROM json_each(\"t\".\"a\") WHERE value = 'x')";
+        let inside = "'x' IN (SELECT value FROM json_each(\"t\".\"a\"))";
+        for accepted in [
+            each(&[has], None, 1),
+            each(&[], Some(has), 1),
+            each(&[], Some(&format!("({has}) AND ({inside})")), 2),
+            each(&[has, inside], Some(has), 3),
+        ] {
+            let mut evaluator = Evaluator::new(&[accepted], later()).unwrap();
+            assert!(
+                run(&mut evaluator, &[text_value(r#"["x"]"#)])
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let other = |from: &str| format!("EXISTS (SELECT 1 FROM {from})");
+        let two = format!("{has} AND (SELECT 1)");
+        for refused in [
+            each(&[has], None, 0),
+            each(&[], Some(has), 0),
+            each(&[&two], None, 1),
+            each(&[], Some(&two), 1),
+            each(&[&other("json_tree(\"t\".\"a\")")], None, 1),
+            each(&[&other("jsonb_each(\"t\".\"a\")")], None, 1),
+            each(&[&other("sqlite_schema")], None, 1),
+            each(&[&other("pragma_function_list")], None, 1),
+        ] {
+            let result = Evaluator::new(std::slice::from_ref(&refused), later());
+            assert!(matches!(result, Err(PrepareError::Refused)), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_list_stops_at_the_deadline() {
+        let has = "EXISTS (SELECT 1 FROM json_each(\"t\".\"a\") WHERE value = 'x')";
+        let mut evaluator = Evaluator::new(&[each(&[has], None, 1)], later()).unwrap();
+        let list = text_value(&format!("[{}0]", "0,".repeat(2_000_000)));
+        evaluator.set_deadline(Instant::now() + Duration::from_millis(5));
+        assert!(matches!(
+            run(&mut evaluator, &[list]),
+            Err(ScalarError::Deadline)
+        ));
     }
 
     fn run(evaluator: &mut Evaluator, args: &[Value]) -> Result<Option<Vec<Value>>, ScalarError> {
@@ -827,6 +891,7 @@ mod tests {
                 affinity: Affinity::Real,
             }],
             parameters: Parameters::Positional(Vec::new()),
+            queries: 0,
         };
         let mut evaluator = Evaluator::new(&[program], later()).unwrap();
         let db = Connection::open_in_memory().unwrap();
@@ -2022,6 +2087,7 @@ mod tests {
                     affinity,
                 }],
                 parameters: Parameters::Positional(Vec::new()),
+                queries: 0,
             };
             Evaluator::new(&[program], later()).unwrap()
         };

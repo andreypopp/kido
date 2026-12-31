@@ -120,7 +120,8 @@ keyword.
 An optional or nullable field is a column that can be NULL. SQLite
 converts a value to the column type before the check. For example, the
 text "1" becomes 1 in an integer column. An integer must be in the safe
-range, although pi-schema accepts larger ones.
+range, also inside a list or an object, although pi-schema accepts larger
+ones.
 
 ### Lists and objects
 

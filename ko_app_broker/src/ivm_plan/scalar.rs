@@ -39,6 +39,8 @@ pub struct Program {
     pub filter: Option<String>,
     pub inputs: Vec<Input>,
     pub parameters: Parameters,
+    /// The subqueries over `json_each` that the texts have.
+    pub queries: usize,
 }
 
 #[derive(Debug)]

@@ -46,6 +46,7 @@ pub(super) struct Program {
     /// In the order of the marks in the texts, or the used numbers.
     pub parameters: Vec<usize>,
     pub numbered: bool,
+    pub queries: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
