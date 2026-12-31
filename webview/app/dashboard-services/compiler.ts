@@ -96,8 +96,7 @@ export class ServiceInputs {
 
   #watchManifests(path: string) {
     const { root, external } = this.#project;
-    const tree = contains(root, path) ? root : external?.root;
-    if (!tree || !contains(tree, path)) return;
+    const tree = [root, external?.root].find(tree => tree !== undefined && contains(tree, path)) ?? sep;
     for (let dir = dirname(path); contains(tree, dir); dir = dirname(dir)) {
       const manifest = join(dir, "package.json");
       if (!this.#files.has(manifest)) this.#files.set(manifest, { kind: "watch", version: fingerprint(manifest) });

@@ -277,6 +277,27 @@ export default service("todo", {
   `import type todo from "./todo.ts"`. If two services use each other's
   tools, TypeScript needs the return type of one `run`.
 
+### Trust a project
+
+The first `koapp dashboard` in a directory asks if you trust it, because
+its services run as programs with your user rights. Answer `y` or `yes`.
+All other answers cancel the start. The answer is remembered, also for
+later changes of the files. The dashboard asks again if the directory
+moves or is replaced. The answer also covers services that link to files
+out of the project.
+
+To take the trust back, stop the dashboard and run this in the project:
+
+```sh
+grep -lF "\"root\":\"$(pwd -P)\"" ~/.local/state/koapp/trust/* | xargs rm -v
+```
+
+The command prints the file that it deletes. If it does not print one, it
+did not find the project, for example because the path contains a quote.
+Then delete the directory `~/.local/state/koapp/trust`. This takes back
+the trust of all projects. If `XDG_STATE_HOME` is set, use it in place
+of `~/.local/state`.
+
 ### Use the data from a terminal
 
 These commands use the services and the data of the running dashboard.

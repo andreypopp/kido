@@ -35,7 +35,7 @@ async function fixture(t: TestContext, external = false) {
   if (external) symlinkSync(outside, dir);
   const project = await authorize(root, {
     stateHome: join(scratch, "state"), interactive: true,
-    ask: async () => "once", handoff: async () => {},
+    ask: async () => "y", notify() {}, handoff: async () => {},
   });
   assert(project.type === "approved");
   const approved = project;
@@ -179,12 +179,45 @@ test("syntax, export and missing import failures settle without restarting healt
   assert.deepEqual(events, ["ok", "recovered", "restored"]);
 });
 
-test("checks entry escapes, file URLs, package aliases and the post-build input identity", async t => {
+test("links which leave the project load, run and reload after a change or a new target", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const dep = join(f.outside, "node_modules", "dep");
+  mkdirSync(dep, { recursive: true });
+  writeFileSync(join(dep, "package.json"), '{"main":"a.js"}');
+  writeFileSync(join(dep, "a.js"), "export const name = 'a';");
+  writeFileSync(join(dep, "b.js"), "export const name = 'b';");
+  const first = join(f.outside, "first.ts");
+  const second = join(f.outside, "second.ts");
+  const body = (label: string) =>
+    `${record} import { name } from 'dep'; ${starting(`record('${label}:' + name)`, "linked")}`;
+  writeFileSync(first, body("first"));
+  writeFileSync(second, body("second"));
+  const entry = join(f.dir, "linked.ts");
+  symlinkSync(first, entry);
+  const events: string[] = [];
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }));
+  const step = async (expected: string) => {
+    await host.started();
+    assert.deepEqual(f.failures(), []);
+    assert.equal(events.at(-1), expected);
+  };
+  await step("first:a");
+  replace(first, body("edited"));
+  await step("edited:a");
+  replace(join(dep, "package.json"), '{"main":"b.js"}');
+  await step("edited:b");
+  rmSync(entry);
+  symlinkSync(second, entry);
+  await step("second:b");
+  assert.equal(events.length, 4);
+});
+
+test("checks file URLs, package aliases, links out and the post-build input identity", async t => {
   const f = await fixture(t);
   mkdirSync(f.dir);
   const escaped = join(f.outside, "escaped.js");
-  writeFileSync(escaped, "throw Error('Ran outside approval'); export const value = 0;");
-  symlinkSync(escaped, join(f.dir, "escape.ts"));
+  writeFileSync(escaped, "export const value = 'escaped';");
   const helper = join(f.root, "helper.js");
   const entry = join(f.dir, "main.ts");
   const modules = join(f.root, "node_modules");
@@ -194,13 +227,14 @@ test("checks entry escapes, file URLs, package aliases and the post-build input 
   for (const path of [modules, local, external]) mkdirSync(path);
   for (const path of [local, external]) {
     writeFileSync(join(path, "package.json"), '{"main":"index.js"}');
-    writeFileSync(join(path, "index.js"), `export const local = ${path === local ? "true" : "false"};`);
+    writeFileSync(join(path, "index.js"), `export const from = ${JSON.stringify(path === local ? "local" : "outside")};`);
   }
   symlinkSync(local, pkg);
   const events: string[] = [];
   let swap = false;
   const host = f.host(() => {
     if (swap) {
+      swap = false;
       rmSync(helper);
       symlinkSync(escaped, helper);
     }
@@ -208,36 +242,29 @@ test("checks entry escapes, file URLs, package aliases and the post-build input 
   });
   writeFileSync(helper, "export const value = 'safe';");
   writeFileSync(join(f.root, "tsconfig.json"), '{"compilerOptions":{"paths":{"helper-package":["./helper.js"],"ko:app/data":["./helper.js"]}}}');
-  const source = `${record}
-    import { local } from 'helper-package';
+  writeFileSync(entry, `${record}
+    import { from } from 'helper-package';
     import { value } from ${JSON.stringify(pathToFileURL(helper).href)};
-    ${starting("record(local ? value : 'bad package'); return () => record('close');")}
-  `;
-  writeFileSync(entry, source);
+    ${starting("record(from + ':' + value)")}
+  `);
   await host.started();
-  assert.deepEqual(events, ["safe"]);
-  assert.match(failed(f.failures())[0], /outside the approved/);
+  assert.deepEqual(events, ["local:safe"]);
   rmSync(pkg);
   symlinkSync(external, pkg);
   await host.started();
-  assert.deepEqual(events, ["safe", "close"]);
-  assert.equal(f.failures().length, 2);
-  assert.match(failed(f.failures())[1], /outside the approved/);
-  rmSync(pkg);
-  symlinkSync(local, pkg);
+  assert.deepEqual(f.failures(), []);
+  assert.deepEqual(events, ["local:safe", "outside:safe"]);
+  replace(join(external, "index.js"), "export const from = 'changed';");
   swap = true;
   await host.started();
-  assert.deepEqual(events, ["safe", "close"]);
-  assert.match(failed(f.failures())[1], /outside the approved/);
+  assert.equal(events.length, 2);
+  assert.match(failed(f.failures())[0], /changed/);
   await host.started();
-  assert.deepEqual(events, ["safe", "close"]);
-  swap = false;
-  replace(helper, "export const value = 'restored';");
-  await host.started();
-  assert.deepEqual(events, ["safe", "close", "restored"]);
+  assert.deepEqual(f.failures(), []);
+  assert.deepEqual(events.slice(2), ["changed:escaped"]);
 });
 
-test("a changed external grant closes services and cannot be restored by changing the link back", async t => {
+test("a changed external services directory closes services and cannot be restored by changing the link back", async t => {
   const f = await fixture(t, true);
   const events: string[] = [];
   const host = f.host(() => ({ record: (event: string) => events.push(event) }));

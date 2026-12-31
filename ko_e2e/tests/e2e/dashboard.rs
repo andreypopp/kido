@@ -50,8 +50,21 @@ fn session_lock(instance: &Instance, session: &Value) -> PathBuf {
     ))
 }
 
+// The dashboard remembers a yes only for a directory that has a creation time.
+fn remembers(project: &Path) -> bool {
+    fs::metadata(project)
+        .unwrap()
+        .created()
+        .is_ok_and(|birth| birth > std::time::UNIX_EPOCH)
+}
+
+fn yes(s: &Server, pane: &str) {
+    s.screen_has(pane, "[y] Yes");
+    s.text(pane, "y\n");
+}
+
 #[test]
-fn dashboard_terminal_consent_and_external_grant() {
+fn dashboard_terminal_consent_and_external_services() {
     let s = start(&[]);
     let project = s.scratch.join("project");
     fs::create_dir(&project).unwrap();
@@ -71,14 +84,14 @@ fn dashboard_terminal_consent_and_external_grant() {
     };
     let noncanonical = shell(r#"stty -icanon && exec "$@""#);
     s.screen_has(&noncanonical, "dashboard-refused:permission denied");
-    for answer in ["\n", "o\x04"] {
+    for answer in ["\n", "y\x04"] {
         let pane = launch(admission(&node, &gate()));
-        s.screen_has(&pane, "[o] Once");
+        s.screen_has(&pane, "[y] Yes");
         s.text(&pane, answer);
         s.screen_has(&pane, "dashboard-cancelled");
     }
     let oversized = shell(r#""$@"; IFS= read -r line; printf 'NEXT=<%s>\n' "$line""#);
-    s.screen_has(&oversized, "[o] Once");
+    s.screen_has(&oversized, "[y] Yes");
     s.text(&oversized, &format!("{}suffix\nnext\n", "x".repeat(128)));
     s.screen_has(&oversized, "dashboard-cancelled");
     s.screen_has(&oversized, "NEXT=<next>");
@@ -97,41 +110,39 @@ fn dashboard_terminal_consent_and_external_grant() {
     )
     .unwrap();
     let wrong = launch(admission(Path::new("/bin/sh"), &driver));
-    s.screen_has(&wrong, "[o] Once");
-    s.text(&wrong, "o\n");
+    yes(&s, &wrong);
     s.screen_has(&wrong, "dashboard-refused:invalid data");
 
     fs::create_dir(project.join(".koapp")).unwrap();
     symlink(&external, project.join(".koapp/services")).unwrap();
-    let reliable = fs::metadata(&project)
-        .unwrap()
-        .created()
-        .is_ok_and(|birth| birth > std::time::UNIX_EPOCH);
+    let granted = |pane: &str, target: &Path| {
+        s.screen_has(
+            pane,
+            &format!(
+                "dashboard-external:{}",
+                target.canonicalize().unwrap().display()
+            ),
+        );
+    };
     let pane = launch(admission(&node, &gate()));
-    if reliable {
-        s.screen_has(&pane, "[a] Always");
-        s.text(&pane, "a\n");
-    } else {
-        s.screen_has(&pane, "Always is unavailable");
-        s.text(&pane, "o\n");
-    }
-    s.screen_has(&pane, "Its modules and future edits");
-    s.text(&pane, "o\n");
-    s.screen_has(
-        &pane,
-        &format!(
-            "dashboard-external:{}",
-            external.canonicalize().unwrap().display()
-        ),
-    );
-    let reopened = launch(admission(&node, &gate()));
-    if !reliable {
-        s.screen_has(&reopened, "[o] Once");
-        s.text(&reopened, "o\n");
-    }
-    s.screen_has(&reopened, "Its modules and future edits");
-    s.text(&reopened, "\n");
-    s.screen_has(&reopened, "dashboard-cancelled");
+    yes(&s, &pane);
+    granted(&pane, &external);
+    let again = |target: &Path| {
+        let pane = launch(admission(&node, &gate()));
+        if !remembers(&project) {
+            yes(&s, &pane);
+        }
+        granted(&pane, target);
+        if remembers(&project) {
+            assert!(!s.screen(&pane).contains("[y] Yes"));
+        }
+    };
+    again(&external);
+    let moved = s.scratch.join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::remove_file(project.join(".koapp/services")).unwrap();
+    symlink(&moved, project.join(".koapp/services")).unwrap();
+    again(&moved);
     fs::remove_file(lock_file(&s)).unwrap();
 }
 
@@ -234,7 +245,7 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     let initial = dashboard_pane(&s, &project, None, dashboard_args());
     let cancelled = initial["pane"].as_str().unwrap();
     let session = &initial["session"];
-    s.screen_has(cancelled, "[o] Once");
+    s.screen_has(cancelled, "[y] Yes");
     s.text(cancelled, "\n");
     s.screen_has(cancelled, "DASHBOARD-DONE-1");
     assert_eq!(s.row(cancelled)["surface"]["webview"], Value::Null);
@@ -268,13 +279,17 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     }));
     let welcome = client.welcome();
     let headers = s.client_headers(welcome["client"].as_str().unwrap());
-    let enter = |s: &Server, pane: &str| {
-        s.screen_has(pane, "[o] Once");
-        s.text(pane, "o\n");
+    let enter = |s: &Server, pane: &str, asks: bool| {
+        if asks {
+            yes(s, pane);
+        }
         s.wait_row(pane, "dashboard document and serve stream", |row| {
             let view = &row["surface"]["webview"];
             view["page"]["path"] == "/" && view["serving"] == true
         });
+        if !asks {
+            assert!(!s.screen(pane).contains("Trust this directory?"));
+        }
         let (status, body) = s.exchange("GET", &format!("/panes/{pane}/webview/"), &headers, b"");
         assert_eq!(status, 200);
         let html = String::from_utf8(body).unwrap();
@@ -310,7 +325,8 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
         assert_eq!(status, 200);
         assert!(String::from_utf8(body).unwrap().contains(marker));
     };
-    let build = enter(&s, owner);
+    let build = enter(&s, owner, true);
+    let asks_again = !remembers(&project);
     let storage = project.join(".koapp");
     assert!(storage.join("db").is_file());
     assert_eq!(
@@ -328,9 +344,13 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     let competing = dashboard_pane(&s, &project, None, dashboard_args());
     assert_ne!(competing["session"], *session);
     let other = competing["pane"].as_str().unwrap();
-    s.screen_has(other, "[o] Once");
-    s.text(other, "o\n");
+    if asks_again {
+        yes(&s, other);
+    }
     s.screen_has(other, "DASHBOARD-DONE-1=1");
+    if !asks_again {
+        assert!(!s.screen(other).contains("Trust this directory?"));
+    }
     assert_eq!(s.row(other)["surface"]["webview"], Value::Null);
     let other_lock = session_lock(&instance, &competing["session"]);
     fs::File::open(&other_lock).unwrap().try_lock().unwrap();
@@ -504,7 +524,7 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
 
     s.text(owner, "again\n");
     s.screen_has(owner, "DASHBOARD-AGAIN");
-    let reused = enter(&s, owner);
+    let reused = enter(&s, owner, asks_again);
     assert_ne!(reused, build);
     let restarted = ready(&reused, "Tasks");
     assert_eq!(restarted["id"], restored["id"]);
@@ -531,7 +551,7 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
 
     let next = dashboard_pane(&s, &project, Some(session), dashboard_args());
     let next_owner = next["pane"].as_str().unwrap();
-    let next_build = enter(&s, next_owner);
+    let next_build = enter(&s, next_owner, asks_again);
     assert_eq!(
         rpc_status(
             &s,
@@ -601,7 +621,7 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     saved_owner(destination);
     s.text(next_owner, "again\n");
     s.screen_has(next_owner, "DASHBOARD-AGAIN");
-    let recovered = enter(&s, next_owner);
+    let recovered = enter(&s, next_owner, asks_again);
     assert_ne!(recovered, next_build);
     assert_eq!(
         rpc_status(&s, next_owner, &recovered, "@stop-build", b""),
@@ -676,15 +696,20 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     }));
     let welcome = client.welcome();
     let headers = s.client_headers(welcome["client"].as_str().unwrap());
-    let enter = || {
-        s.screen_has(owner, "[o] Once");
-        assert!(!socket.exists());
-        s.text(owner, "o\n");
+    let enter = |asks: bool| {
+        if asks {
+            s.screen_has(owner, "[y] Yes");
+            assert!(!socket.exists());
+            s.text(owner, "y\n");
+        }
         s.wait_row(owner, "dashboard document and serve stream", |row| {
             let view = &row["surface"]["webview"];
             view["page"]["path"] == "/" && view["serving"] == true
         });
         assert!(socket.exists());
+        if !asks {
+            assert!(!s.screen(owner).contains("Trust this directory?"));
+        }
     };
     let peer = |label: &str| {
         let file = s.scratch.join(label);
@@ -705,7 +730,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     };
     let (a_pane, a_token) = peer("peer-a");
     let (b_pane, b_token) = peer("peer-b");
-    enter();
+    enter(true);
     let connect = || {
         let stream = UnixStream::connect(&socket).unwrap();
         stream
@@ -967,7 +992,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     assert_eq!(b.read_line(&mut String::new()).unwrap(), 0);
     assert_eq!(fresh.read_line(&mut String::new()).unwrap(), 0);
     s.text(owner, "again\n");
-    enter();
+    enter(!remembers(&project));
     let mut restarted = connect();
     assert_eq!(call(&mut restarted, pinned)["database"], *database);
     assert_eq!(call(&mut restarted, auth(1))["service"], *service);
@@ -1053,8 +1078,7 @@ fn dashboard_data_survives_parked_next_and_retires_only_the_moved_peer() {
     }));
     let welcome = client.welcome();
     let mut headers = s.client_headers(welcome["client"].as_str().unwrap());
-    s.screen_has(owner, "[o] Once");
-    s.text(owner, "o\n");
+    yes(&s, owner);
     s.wait_row(owner, "dashboard serve stream", |row| {
         let view = &row["surface"]["webview"];
         view["page"]["path"] == "/" && view["serving"] == true
@@ -1209,8 +1233,7 @@ process.exit(9);
         };
         let made = dashboard_pane(&s, &project, None, args);
         let pane = made["pane"].as_str().unwrap();
-        s.screen_has(pane, "[o] Once");
-        s.text(pane, "o\n");
+        yes(&s, pane);
         s.screen_has(pane, "DASHBOARD-DONE-1=1");
         assert_eq!(s.row(pane)["surface"]["webview"], Value::Null);
         if matches!(case, "init" | "replace") {
@@ -1257,8 +1280,7 @@ fn dashboard_restore_opens_a_shell_and_refuses_page_admission_in_fallback_cwd() 
     );
     let pane = made["pane"].as_str().unwrap();
     let session = made["session"].as_str().unwrap();
-    s.screen_has(pane, "[o] Once");
-    s.text(pane, "o\n");
+    yes(&s, pane);
     s.screen_has(pane, "dashboard-approved");
     assert!(!project.join(".koapp").exists());
     let flag = s.scratch.join("started");
@@ -1355,8 +1377,7 @@ impl<'a> HostedDashboard<'a> {
         }));
         let welcome = client.welcome();
         let mut headers = server.client_headers(welcome["client"].as_str().unwrap());
-        server.screen_has(owner, "[o] Once");
-        server.text(owner, "o\n");
+        yes(server, owner);
         server.wait_row(owner, "dashboard document and serve stream", |row| {
             let view = &row["surface"]["webview"];
             view["page"]["path"] == "/" && view["serving"] == true

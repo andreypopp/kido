@@ -512,31 +512,35 @@ before it starts the dashboard, opens or connects to a database, or
 reads project configuration or code. The gate uses only filesystem
 metadata from the project. It does not create `.koapp`.
 
-The terminal shows the resolved directory and the access that approval
-gives. Services run as the user. Pages, apps and agents in the session
-can read and change the data and call tools without restriction. Trust
-includes future edits. It is not a sandbox. Only an explicit answer
-can give trust. No answer, an invalid answer or end of input cancels
-the start.
+The terminal shows the resolved directory and asks one question with
+yes and no. Services run as programs with the user's rights. Pages,
+apps and agents in the session can read and change the data and call
+tools without restriction. Trust includes future edits. It is not a
+sandbox. Only `y` or `yes` gives trust. No answer, another answer or
+end of input cancels the start.
 
 A grant applies to one canonical path and directory identity, not to
 its parent, its children as separate projects, or a replacement at
-the same path. Trust once lasts for one launch. Always trust saves the
-decision outside the project in `koapp/trust` under the user's state
-directory (`XDG_STATE_HOME` or `~/.local/state`). The gate checks the
-owner and permissions and refuses links in the path. If it cannot use
-that state safely or the filesystem supplies no reliable creation
-time, Always trust fails. The user can start again and trust once.
-Trust once does not require a creation time. For remembered trust,
-the creation time from the supervisor's open directory must agree
-with the gate's filesystem check. A change time is not a substitute.
+the same path. Yes is saved outside the project in `koapp/trust` under
+the user's state directory (`XDG_STATE_HOME` or `~/.local/state`), so
+the next start does not ask. The gate checks the owner and permissions
+and refuses links in the path. For a saved grant, the creation time
+from the supervisor's open directory must agree with the gate's
+filesystem check. A change time is not a substitute. If there is no
+reliable creation time, the question says that yes counts for this
+start only. If the save fails, the terminal says the same after the
+answer.
 
-An external target of `.koapp/services` needs separate approval on
-each launch, even for a remembered project. The terminal shows the
-resolved target. Approval covers only that directory and its subtree.
-An open directory prevents reuse of its inode. The supervisor holds
-the launch directory open. The gate holds the external directory open
-from before the prompt until the supervisor opens the same directory,
+The one yes covers all code that the services of the directory load. A
+`.koapp/services`, a service file or an import can link out of the
+project without another question: a trusted directory can run any code
+anyway.
+
+If `.koapp/services` is outside the project, its target stays the same
+directory for one run. This keeps the run consistent. It is not a
+second approval. An open directory prevents reuse of its inode. The
+supervisor holds the launch directory open. The gate holds the external
+directory open until the supervisor opens the same directory,
 checks its identity and acknowledges the handoff. The supervisor keeps
 both directories open for the life of the grant. The gate awaits the
 runner's `handoff` callback before it releases its handle. The runner
@@ -545,9 +549,15 @@ The supervisor must see the final success response, end of input and a
 clean exit before it starts work.
 The service host must call `checkProject` at discovery and use the
 canonical paths from `servicePath` for each load or reload, including
-the resolved imports. A changed external target or an input outside
-both approved trees stops the load. The host must not ask for terminal
-input from a running page.
+the resolved imports. If the external target changes, the run stops and
+needs a new start. The host must not ask for terminal input from a
+running page.
+
+To take back all trust, delete the directory `koapp/trust`. Each file
+in it is one grant and contains the path of its project as `root`. To
+take back the trust of one project, delete the file with its path
+(webview/app/README.md, "Trust a project"). A dashboard that runs keeps
+its grant until it stops.
 
 No answer permits a link in place of `.koapp`, the database file
 `.koapp/db` or its SQLite sidecars. The launch check does not secure
@@ -1025,7 +1035,7 @@ the connection.
 
 `webview/app/dashboard-services/host.ts` runs in a service process,
 not in the page or the dashboard launcher. Its caller supplies the
-approved directories and the tools module. The process must not have
+approved project and the tools module. The process must not have
 the pane token or the dashboard owner's credentials.
 
 Each scan looks at the files directly in `.koapp/services`. A project
@@ -1077,10 +1087,10 @@ A service that loses its connection starts again by itself, after one
 second and then after longer waits up to 30 seconds. An error of its own
 code does not start it again. An edit does.
 
-The compiler reads each source through its approved canonical path.
-This includes package sources and `file:` imports. Esbuild can consult
-package metadata to resolve names. It does not use the project's
-TypeScript configuration. Only built-ins and the injected tools module
+The compiler reads each source through its canonical path, also outside
+the project. This includes package sources and `file:` imports. Esbuild
+can consult package metadata to resolve names. It does not use the
+project's TypeScript configuration. Only built-ins and the injected tools module
 can remain as runtime imports. The host checks the inputs again before
 it runs the bundle. This is not a guard against a trusted service that
 uses Node to read other files.
@@ -1090,7 +1100,7 @@ it starts a replacement. A failed import can resolve on a later scan.
 The host watches the files of the bundle, not every possible import
 candidate. If a new file can take precedence over a file that still
 exists, edit the importing module to force a new build.
-A change to the project identity or the approved external directory
+A change to the project identity or the external services directory
 stops all services and requires a new launch. A `start()` or a cleanup
 that does not end in its time leaves resource ownership in doubt. The host
 then blocks both the entry and its target until restart. If `start()`
@@ -1237,7 +1247,7 @@ inspect packages.
 A missing `.koapp/apps` gives an empty list. An invalid apps directory
 or a change to the approved project stops discovery. A problem in one
 app gives an issue for that app and does not hide the other apps.
-Discovery rejects symbolic links, even to an approved services
+Discovery rejects symbolic links, even to the external services
 directory. It checks the app directory identity again before it reads
 an open manifest and before it lists the app. These checks do not lock
 the project against changes during the scan.
@@ -1422,7 +1432,7 @@ that terminal's webview. It does not create a second pane for itself,
 open a browser or start a listener on a TCP port.
 
 The supervisor starts `webview/app/dashboard-host.ts` as described in
-"Dashboard storage". It sends the approved directories and the bound
+"Dashboard storage". It sends the approved project and the bound
 pane and session IDs on a private socket. The host uses the packaged
 app modules, not modules from the project. The browser bundle includes
 the dashboard view, not the test fixture. It shows one scan for this
@@ -1545,10 +1555,10 @@ The gate uses the terminal for the prompt and a private socket for
 its answer. The broker checks the root against the directory that it
 held from the start. Only that directory's creation time, when the OS
 reports it, can supply the gate with evidence for a remembered grant.
-The gate holds any external service directory open from before its
-prompt until the broker opens the same directory
-and acknowledges the grant. The broker keeps both directories open
-for the life of the grant. This prevents reuse of an inode during the
+After the consent, the gate holds any external service directory open
+until the broker opens the same directory and acknowledges the grant.
+The broker keeps both directories open for the life of the grant. This
+prevents reuse of an inode during the
 handoff and while the host uses the grant.
 
 `webview/app/dashboard-gate.ts` runs in a separate Node process. It

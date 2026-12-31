@@ -691,7 +691,7 @@ test("serviceHost disposes a real client connection when start() fails", async t
     export default service("example", { start() { throw new Error("Startup failed."); } });
   `);
   const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
-    ask: async () => "once", handoff: async () => {} });
+    ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   let failures: string[] = [];
   const host = serviceHost(project, {
@@ -859,7 +859,7 @@ test("compiled service routes coalesced and idle invokes, nested calls, and data
     } });
   `);
   const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
-    ask: async () => "once", handoff: async () => {} });
+    ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   const host = serviceHost(project, {
     tools: scope => hostTools(b.binding, scope),
@@ -2079,7 +2079,7 @@ test("a service whose cleanup closes a watch starts again after an edit and afte
   const path = join(directory, "watch.ts");
   writeFileSync(path, source("first"));
   const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
-    ask: async () => "once", handoff: async () => {} });
+    ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   let failures: string[] = [];
   let time = 0;
