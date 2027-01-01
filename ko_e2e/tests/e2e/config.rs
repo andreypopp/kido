@@ -1,9 +1,13 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::harness::{Dir, history_lines, run_ko, start, start_in, test_env, write_config};
+use crate::harness::{
+    DEADLINE, Dir, history_lines, run_ko, run_program, start, start_in, test_env, write_config,
+};
+use crate::messages::{ack, open, received};
 
 #[test]
 fn server_allow_uid() {
@@ -35,6 +39,18 @@ fn server_allow_uid() {
             .mode()
             & 0o777,
         fs::metadata(probe).unwrap().permissions().mode() & 0o777
+    );
+    let (status, reply) = plain.exchange(
+        "GET",
+        "/version",
+        &plain.headers_with(&[("Remote-User", "ana")]),
+        b"",
+    );
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(
+        (status, &reply["kind"]),
+        (409, &json!("refused")),
+        "{reply}"
     );
     let invalid = run_ko(
         &s.scratch,
@@ -202,4 +218,86 @@ fn the_server_options_that_the_file_replaced_are_refused() {
         let error = run_ko(&dir, &test_env(&dir), &args, "").error(124);
         assert!(error.contains("unexpected argument"), "{option:?}: {error}");
     }
+}
+
+#[test]
+fn each_request_of_the_proxy_has_its_own_person() {
+    let s = start(&["--allow-uid", &ko_sys::sock::uid().to_string()]);
+    let ana = json!({"login": "ana", "name": "Ana Lind", "owner": false});
+    let bo = json!({"login": "bo", "owner": false});
+    let pane = s.token_pane("exec cat");
+    let mut messages = open(&s, &pane);
+    let mut connection = s.dial().unwrap();
+    let mut send = |headers: &[(&str, &str)], id: &str| {
+        let body = json!({"id": id, "kind": "message", "text": "hi"}).to_string();
+        s.write_request(
+            &mut connection,
+            "POST",
+            &format!("/panes/{pane}/messages"),
+            &s.headers_with(headers),
+            body.as_bytes(),
+        );
+        let message = received(&mut messages);
+        ack(&mut messages, id);
+        let message = message["from"].clone();
+        let (status, _) = s.reply_unless_cut(&mut connection).expect("a reply");
+        (status, message)
+    };
+    let named = [("Remote-User", "ana"), ("Remote-Name", "Ana Lind")];
+    let (status, from) = send(&named, "id000001");
+    assert_eq!(
+        (status, from),
+        (200, json!({"type": "user", "person": ana}))
+    );
+    let (status, from) = send(&[("Remote-User", "bo")], "id000002");
+    assert_eq!((status, from), (200, json!({"type": "user", "person": bo})));
+    let (status, from) = send(&[], "id000003");
+    let id = run_program(
+        &s.scratch,
+        Path::new("/usr/bin/id"),
+        &[],
+        &["-un"],
+        "",
+        DEADLINE,
+    )
+    .ok();
+    let owner = from["person"].clone();
+    assert_eq!(
+        (status, &from["type"], &owner["login"], &owner["owner"]),
+        (200, &json!("user"), &json!(id.trim()), &json!(true))
+    );
+    let (status, reply) = s.exchange(
+        "POST",
+        &format!("/panes/{pane}/messages"),
+        &s.headers_with(&[("Remote-User", "")]),
+        br#"{"id":"id000004","kind":"message","text":"hi"}"#,
+    );
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(
+        (status, &reply["kind"]),
+        (400, &json!("invalid")),
+        "{reply}"
+    );
+
+    let client = |headers: &[(&str, &str)], device: &str| {
+        let mut ws = s
+            .dial_ws("/client", Some(s.headers_with(headers)), 101)
+            .unwrap();
+        ws.send(&json!({
+            "type": "hello", "program": "ko", "device": device, "remote": false,
+            "webview": "none", "focused": false, "sizing": {"type": "disabled"},
+        }));
+        let welcome = ws.welcome();
+        (ws, welcome)
+    };
+    let (_first, plain) = client(&[], "desk");
+    let (_second, theirs) = client(&named, "phone");
+    assert_eq!((&plain["person"], &theirs["person"]), (&owner, &ana));
+    assert_eq!(
+        s.ko(&["api", "/clients"], "").json(),
+        json!([
+            {"client": plain["client"], "person": owner, "device": "desk", "program": "ko"},
+            {"client": theirs["client"], "person": ana, "device": "phone", "program": "ko"},
+        ])
+    );
 }

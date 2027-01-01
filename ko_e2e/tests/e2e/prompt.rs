@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::harness::{PRINT_TOKEN, Server, poll, run_ko, start, start_with, which};
 use crate::harness::{code, ko_command};
-use crate::messages::{ack, answer, open, received};
+use crate::messages::{ack, answer, of_owner, open, received};
 use crate::panes::as_pane;
 
 const AGENT_LOOP: &str =
@@ -381,8 +381,7 @@ fn a_prompt_goes_through_the_message_queue_when_the_agent_has_a_stream() {
             json!({"via": {"type": "message", "state": "acked", "seq": 2}})
         )
     );
-    assert_eq!(message["from"], json!({"type": "user"}));
-    assert_eq!(message.get("relation"), None);
+    assert_eq!(of_owner(message).get("relation"), None);
 
     let lost_body =
         json!({"from": from, "id": "prompt-lost-1", "target": {"pane":pane,"record":""}, "text": "lost reply"})
@@ -559,8 +558,7 @@ fn a_prompt_targets_only_published_promptable_records() {
     );
     let body = json!({"from":from,"id":"record-user-1","target":{"pane":pane,"record":"agents/kid"},"text":"as the user"});
     let waiting = s.send_request("POST", "/prompt", &s.headers(), body.to_string().as_bytes());
-    let message = received(&mut stream);
-    assert_eq!(message["from"], json!({"type":"user"}));
+    let message = of_owner(received(&mut stream));
     assert_eq!(message["record"], "agents/kid");
     assert_eq!(message.get("data"), None);
     ack(&mut stream, message["id"].as_str().unwrap());

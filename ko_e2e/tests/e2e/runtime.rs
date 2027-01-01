@@ -1118,7 +1118,12 @@ runtimes:
         ),
         "not available on a runtime connection",
     );
-    for path in ["/runtimes", "/runtimes/dev", "/runtimes/dev/wait"] {
+    for path in [
+        "/clients",
+        "/runtimes",
+        "/runtimes/dev",
+        "/runtimes/dev/wait",
+    ] {
         refuses(read(path, who), "not available on a runtime connection");
     }
     refuses(

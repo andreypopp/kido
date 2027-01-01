@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Every client that said hello, with its person, in id order. */
+        get: operations["ListClients"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/forward/{port}": {
         parameters: {
             query?: never;
@@ -850,6 +867,13 @@ export interface components {
             type: "runtime_deleted";
         };
         ClientId: string;
+        /** @description A client that is connected to the server. */
+        ClientListing: {
+            client: components["schemas"]["ClientId"];
+            device: string;
+            person?: components["schemas"]["Person"];
+            program: components["schemas"]["ClientProgram"];
+        };
         /** @enum {string} */
         ClientProgram: "kido" | "kido_ios" | "ko";
         ClientRequest: ({
@@ -1636,6 +1660,15 @@ export interface components {
             data?: components["schemas"]["Data"];
             text: string;
         };
+        /** @description A person who uses the server. The login is the key of the person. */
+        Person: {
+            login: components["schemas"]["PersonName"];
+            name?: components["schemas"]["PersonName"];
+            /** @description Whether the login is that of the account that runs the server. */
+            owner: boolean;
+        };
+        /** @description One to 256 bytes, without control characters or U+FFFD. */
+        PersonName: string;
         Phase: {
             /** @constant */
             type: "unknown";
@@ -1943,6 +1976,7 @@ export interface components {
             /** @constant */
             type: "pane";
         } | {
+            person: components["schemas"]["Person"];
             /** @constant */
             type: "user";
         };
@@ -2337,6 +2371,7 @@ export interface components {
             instance: components["schemas"]["Instance"];
             limits: components["schemas"]["Limits"];
             now: number;
+            person?: components["schemas"]["Person"];
             /** @description Runtimes with their link states, configured first by name, then by session. */
             runtimes: components["schemas"]["ClientRuntime"][];
             /** @description The latest runtime configuration error; absent after a successful read. */
@@ -2386,6 +2421,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The common error body. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ListClients: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientListing"][];
+                };
             };
             /** @description The common error body. */
             default: {

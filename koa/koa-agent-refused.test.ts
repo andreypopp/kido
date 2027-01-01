@@ -92,7 +92,7 @@ test('without a key, a message of an agent is kept and its run tells the error, 
   s.tree.openInbox();
   await s.idle(s.root);
   key.gone = true;
-  s.fx.feed({ id: 'prompt-refused', kind: 'user', record: '', text: 'typed in a shell', from: { type: 'user' } });
+  s.fx.feed({ id: 'prompt-refused', kind: 'user', record: '', text: 'typed in a shell', from: { type: 'user', person: { login: 'ana', owner: true } } });
   s.fx.feed({ id: 'from-a-pane', kind: 'message', text: 'from another pane', from: { type: 'pane', pane: 'pane_2', session: 'boss-session', name: 'boss' }, relation: 'sibling' });
   await pollUntil(() => s.fx.acks().length === 2);
   assert.deepEqual(s.fx.acks(), [{ type: 'refuse', id: 'prompt-refused' }, { type: 'ack', id: 'from-a-pane' }]);

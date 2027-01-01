@@ -33,6 +33,13 @@ impl Timing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Origin {
     Host,
+    Proxy,
+    Runtime(RuntimeKey),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Host { allow_uid: Option<u32> },
     Runtime(RuntimeKey),
 }
 
@@ -42,20 +49,19 @@ pub(crate) struct Verified(UnixStream, Origin);
 impl Verified {
     #[cfg(any(test, feature = "fuzz"))]
     pub(crate) fn admit(stream: UnixStream) -> Option<Verified> {
-        Verified::admit_from(stream, Origin::Host, None)
+        Verified::admit_from(stream, &Admission::Host { allow_uid: None })
     }
 
-    fn admit_from(stream: UnixStream, origin: Origin, allow_uid: Option<u32>) -> Option<Verified> {
-        let allowed = match origin {
-            Origin::Host => admits_uid(
+    fn admit_from(stream: UnixStream, admission: &Admission) -> Option<Verified> {
+        let origin = match admission {
+            Admission::Host { allow_uid } => admit_uid(
                 ko_sys::sock::peer_uid(stream.as_fd()).ok()?,
                 ko_sys::sock::uid(),
-                allow_uid,
-            ),
-            Origin::Runtime(_) => true,
+                *allow_uid,
+            )?,
+            Admission::Runtime(key) => Origin::Runtime(key.clone()),
         };
-        let ready = allowed
-            && ko_sys::sock::set_send_buffer(stream.as_fd(), SEND_BUFFER).is_ok()
+        let ready = ko_sys::sock::set_send_buffer(stream.as_fd(), SEND_BUFFER).is_ok()
             && stream.set_nonblocking(true).is_ok();
         ready.then_some(Verified(stream, origin))
     }
@@ -71,8 +77,14 @@ impl Verified {
     }
 }
 
-fn admits_uid(peer: u32, own: u32, allowed: Option<u32>) -> bool {
-    peer == own || allowed == Some(peer)
+fn admit_uid(peer: u32, own: u32, allowed: Option<u32>) -> Option<Origin> {
+    if allowed == Some(peer) {
+        Some(Origin::Proxy)
+    } else if peer == own {
+        Some(Origin::Host)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -81,8 +93,7 @@ pub(crate) struct Listener {
     token: Token,
     resume: Timer,
     retry: Duration,
-    origin: Origin,
-    allow_uid: Option<u32>,
+    admission: Admission,
 }
 
 impl Listener {
@@ -90,7 +101,7 @@ impl Listener {
         socket: UnixListener,
         poll: &mut Poll,
         retry: Duration,
-        origin: Origin,
+        admission: Admission,
     ) -> io::Result<Listener> {
         socket.set_nonblocking(true)?;
         Ok(Listener {
@@ -98,8 +109,7 @@ impl Listener {
             socket,
             resume: poll.timer(),
             retry,
-            origin,
-            allow_uid: None,
+            admission,
         })
     }
 
@@ -107,11 +117,7 @@ impl Listener {
         for _ in 0..ACCEPT_BURST {
             match ko_sys::retry::retry(|| self.socket.accept()) {
                 Ok((stream, _)) => {
-                    accepted.extend(Verified::admit_from(
-                        stream,
-                        self.origin.clone(),
-                        self.allow_uid,
-                    ));
+                    accepted.extend(Verified::admit_from(stream, &self.admission));
                 }
                 Err(error) if error.raw_os_error() == Some(libc::ECONNABORTED) => {}
                 Err(error)
@@ -186,8 +192,10 @@ impl Server {
         let signals = Signals::install(&[Signal::Child, Signal::Term, Signal::Int, Signal::Hup])?;
         let mut poll = Poll::new();
         let signal_token = poll.watch(signals.fd(), Interest::Read);
-        let mut listener = Listener::new(socket, &mut poll, timing.accept_retry, Origin::Host)?;
-        listener.allow_uid = config.allow_uid;
+        let admission = Admission::Host {
+            allow_uid: config.allow_uid,
+        };
+        let listener = Listener::new(socket, &mut poll, timing.accept_retry, admission)?;
         let state = State::new(
             config,
             Instance::mint()?,
@@ -359,12 +367,14 @@ pub(crate) mod tests {
 
     #[test]
     fn host_uid_admission() {
-        assert!(admits_uid(10, 10, Some(20)));
-        assert!(admits_uid(20, 10, Some(20)));
-        assert!(!admits_uid(30, 10, Some(20)));
-        assert!(admits_uid(10, 10, None));
-        assert!(!admits_uid(20, 10, None));
-        assert!(!admits_uid(30, 10, None));
+        let host = Some(Origin::Host);
+        let proxy = Some(Origin::Proxy);
+        assert_eq!(admit_uid(10, 10, Some(20)), host);
+        assert_eq!(admit_uid(20, 10, Some(20)), proxy);
+        assert_eq!(admit_uid(10, 10, Some(10)), proxy);
+        assert_eq!(admit_uid(30, 10, Some(20)), None);
+        assert_eq!(admit_uid(10, 10, None), host);
+        assert_eq!(admit_uid(20, 10, None), None);
     }
 
     #[test]
@@ -376,7 +386,7 @@ pub(crate) mod tests {
             UnixListener::bind(&path).unwrap(),
             &mut poll,
             Duration::from_millis(1),
-            Origin::Host,
+            Admission::Host { allow_uid: None },
         )
         .unwrap();
         let clients: Vec<_> = (0..20)
@@ -423,7 +433,7 @@ pub(crate) mod tests {
             UnixListener::bind(&path).unwrap(),
             &mut poll,
             Duration::from_millis(1),
-            Origin::Host,
+            Admission::Host { allow_uid: None },
         )
         .unwrap();
         let null = std::fs::File::open("/dev/null").unwrap();

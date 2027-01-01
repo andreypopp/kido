@@ -4,6 +4,7 @@ use super::*;
 use crate::authority::{self, acts_as};
 use crate::pane::Pane;
 use crate::pane_kind::{self, Kind, LocalKind};
+use crate::person::Caller;
 use crate::server::Origin;
 use ko_wire::api::routes;
 use ko_wire::http;
@@ -160,9 +161,10 @@ impl State {
         &mut self,
         poll: &mut Poll,
         index: usize,
-        (caller, origin): (Option<PaneId>, &Origin),
+        (who, origin): (Caller, &Origin),
         request: SendPrompt,
     ) -> Option<Result<Sent, Error>> {
+        let caller = who.pane();
         if request.text.is_empty() && request.images.is_empty() {
             return Some(Err(Error::new(ErrorKind::Invalid, "no prompt given")));
         }
@@ -214,7 +216,7 @@ impl State {
             });
         if inbox {
             let posting = Posting {
-                caller,
+                caller: who,
                 target: target.pane,
                 id: request.id,
                 content: Content::User(UserPrompt {

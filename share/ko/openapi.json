@@ -970,6 +970,29 @@
         "pattern": "^client_(0|[1-9][0-9]*)$",
         "type": "string"
       },
+      "ClientListing": {
+        "description": "A client that is connected to the server.",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/ClientId"
+          },
+          "device": {
+            "type": "string"
+          },
+          "person": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "program": {
+            "$ref": "#/components/schemas/ClientProgram"
+          }
+        },
+        "required": [
+          "client",
+          "device",
+          "program"
+        ],
+        "type": "object"
+      },
       "ClientProgram": {
         "enum": [
           "kido",
@@ -3863,6 +3886,32 @@
         ],
         "type": "object"
       },
+      "Person": {
+        "description": "A person who uses the server. The login is the key of the person.",
+        "properties": {
+          "login": {
+            "$ref": "#/components/schemas/PersonName"
+          },
+          "name": {
+            "$ref": "#/components/schemas/PersonName"
+          },
+          "owner": {
+            "description": "Whether the login is that of the account that runs the server.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "login",
+          "owner"
+        ],
+        "type": "object"
+      },
+      "PersonName": {
+        "description": "One to 256 bytes, without control characters or U+FFFD.",
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+      },
       "Phase": {
         "oneOf": [
           {
@@ -4854,13 +4903,17 @@
           },
           {
             "properties": {
+              "person": {
+                "$ref": "#/components/schemas/Person"
+              },
               "type": {
                 "const": "user",
                 "type": "string"
               }
             },
             "required": [
-              "type"
+              "type",
+              "person"
             ],
             "type": "object"
           }
@@ -6343,6 +6396,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "person": {
+            "$ref": "#/components/schemas/Person"
+          },
           "runtimes": {
             "description": "Runtimes with their link states, configured first by name, then by session.",
             "items": {
@@ -6468,6 +6524,37 @@
           },
           "send": {
             "$ref": "#/components/schemas/ClientRequest"
+          }
+        }
+      }
+    },
+    "/clients": {
+      "get": {
+        "description": "Every client that said hello, with its person, in id order.",
+        "operationId": "ListClients",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ClientListing"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The common error body."
           }
         }
       }

@@ -14,7 +14,7 @@ use ko_sys::event::{Poll, Ready, Timer, Token};
 use ko_sys::pid::{Exit, Pid, Waited};
 
 use crate::config::{Config, server_settings};
-use crate::server::{Listener, Origin, Timing, Verified};
+use crate::server::{Admission, Listener, Timing, Verified};
 use ko_sys::sock::SUN_PATH_MAX;
 use ko_wire::exec_wire::Start as ExecStart;
 use ko_wire::ids::{PaneId, PaneToken, SessionId};
@@ -528,7 +528,7 @@ fn bind(root: &Path, key: &RuntimeKey, poll: &mut Poll) -> Result<Listener, Stri
         socket_listener,
         poll,
         Timing::DEFAULT.accept_retry,
-        Origin::Runtime(key.clone()),
+        Admission::Runtime(key.clone()),
     )
     .map_err(failed("runtime socket"))
 }

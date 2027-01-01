@@ -165,7 +165,8 @@ child, or the program of `page_program.rs` for a page pane), the
 clients (`client.rs`), the layout document (`layout.rs`) and the
 waiters; `panes.rs` also holds the removed panes until their
 processes end, with the escalation; `state/pane_ops.rs` holds `POST /panes` and the pane stop.
-`authority.rs` decides who a request acts as and what that caller
+`person.rs` decides the person of a request, and the owner
+(protocol.md, section 1); `authority.rs` decides who a request acts as and what that caller
 reaches, and `removal.rs` orders a removal with its cascade; both
 are verified, as is the sweep's decision in `panes.rs`, which
 `state/sweep.rs` applies (verification.md, "Verus"). `view.rs` and `delivery.rs`
@@ -1049,7 +1050,8 @@ socket in a root-owned 0755 directory (`ko_wire/src/local.rs`).
 
 `ko server --allow-uid UID` admits one more uid on `DIR/socket`, as
 the user (docs/protocol.md, section 1). The flag does not repeat,
-changes only the host socket's admission, and a server that the
+changes only the host socket's admission and who may name a person
+(below), and a server that the
 launcher starts never has it. On a runtime's socket the allowed uid
 is as any other peer: it gets nothing without a live pane's token.
 With the flag, the server sets the socket's mode to 0660 after the
@@ -1062,6 +1064,16 @@ the modes are the second layer. A member of that group can open
 every name in `DIR` that it knows, as far as the file's own mode
 permits (the log is 0600), and a runtime's socket refuses it without
 a pane token.
+
+The peer uid also gives each admitted connection its `Origin`, and only
+`Origin::Proxy` can name the person of a request (protocol.md, section
+1). ko knows two headers. No standard names them; Authelia sends
+`Remote-User` and `Remote-Name`, and another proxy can copy its own
+header to them. The person is never an input of `authority.rs`. The
+server looks up the owner's account once, at its start, so a slow
+directory service never holds up the loop. The Linux build is static:
+its `getpwuid_r` is musl's, which reads `/etc/passwd` and asks nscd if
+one runs. An account that neither knows gets the name `uid-N`.
 
 `ko` connects. With no socket, or a refused connection (the one case
 in which the socket file is stale; a connect timeout means a busy

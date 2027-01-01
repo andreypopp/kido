@@ -718,6 +718,8 @@ routes! {
     /// In a pane that runs ko ssh, the file goes to the ssh target over the recorded connection,
     /// and `ssh` must be the pid of the pane's ssh foreground; otherwise it is refused with 409.
     UploadDrop { method: POST, path: /panes/{id: PaneId}/drops, query: { name: DropName, ssh: Option<u32> }, body: StreamBody, caller: optional, reply: crate::protocol::Dropped }
+    /// Every client that said hello, with its person, in id order.
+    ListClients { method: GET, path: /clients, reply: Vec<crate::protocol::ClientListing> }
     /// Every pane, with its status and variables.
     ListPanes { method: GET, path: /panes, reply: Vec<Listing> }
     /// One pane, with its status and variables.

@@ -12,6 +12,16 @@ use crate::harness::{
 };
 use crate::panes::{Headers, as_pane, post, raw, token_pane_in_new_session};
 
+pub(crate) fn of_owner(mut message: Value) -> Value {
+    let from = message.as_object_mut().unwrap().remove("from").unwrap();
+    assert_eq!(
+        (&from["type"], &from["person"]["owner"]),
+        (&json!("user"), &json!(true)),
+        "{from}"
+    );
+    message
+}
+
 pub(crate) fn path(pane: &str) -> String {
     format!("/panes/{pane}/messages")
 }
@@ -100,8 +110,8 @@ fn a_select_is_rejected_and_a_close_keeps_its_record_id() {
     );
     let mut stream = open(&s, &a);
     assert_eq!(
-        received(&mut stream),
-        json!({"seq": 1, "id": "msg-0001", "from": {"type": "user"}, "kind": "close", "text": id})
+        of_owner(received(&mut stream)),
+        json!({"seq": 1, "id": "msg-0001", "kind": "close", "text": id})
     );
 }
 
@@ -138,8 +148,8 @@ fn a_message_is_queued_written_acked_and_remembered_by_its_id() {
     );
     row_has_inbox(&s, &a, true);
     assert_eq!(
-        received(&mut stream),
-        json!({"seq": 1, "id": "msg-0001", "from": {"type": "user"}, "kind": "message", "text": "one"})
+        of_owner(received(&mut stream)),
+        json!({"seq": 1, "id": "msg-0001", "kind": "message", "text": "one"})
     );
     assert_eq!(
         received(&mut stream),
@@ -323,12 +333,8 @@ fn the_server_stamps_the_sender_and_what_it_is_to_the_receiver_and_keeps_the_sco
     );
 
     let mut stream = open(&s, &g);
-    let message = received(&mut stream);
-    assert_eq!(
-        (message["from"].clone(), message.get("relation")),
-        (json!({"type": "user"}), None),
-        "the user has no relation"
-    );
+    let message = of_owner(received(&mut stream));
+    assert_eq!(message.get("relation"), None, "the user has no relation");
 }
 
 #[test]

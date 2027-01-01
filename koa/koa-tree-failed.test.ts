@@ -137,7 +137,7 @@ test('the notice of a stop by the user says that work below a failed subagent ca
   await f.breaks();
   const shown = f.shown();
   s.tree.openInbox();
-  s.fx.feed({ id: 'close-kid', kind: 'close', text: String(liveRecords(s.root).children[0]?.record.id), from: { type: 'user' } });
+  s.fx.feed({ id: 'close-kid', kind: 'close', text: String(liveRecords(s.root).children[0]?.record.id), from: { type: 'user', person: { login: 'ana', owner: true } } });
   const texts = async () => (await s.custom(s.root, 'ko-notice')).map(({ text }) => text).filter(text => text.startsWith('the user stopped'));
   await pollUntil(async () => (await texts()).length === 1, 5000, 'the notice');
   assert.deepEqual([await texts(), shown], [[`the user stopped subagent @kid\n${below}`], [`@kid is stopped. ${below}`]]);

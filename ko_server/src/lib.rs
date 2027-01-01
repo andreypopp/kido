@@ -22,6 +22,7 @@ mod pane_kind;
 mod pane_proc;
 mod pane_status;
 mod panes;
+mod person;
 mod program_status;
 mod removal;
 mod resume;

@@ -1083,8 +1083,8 @@ impl Server {
         stream
     }
 
-    pub(crate) fn read_reply(&self, stream: Steady) -> (u16, Vec<u8>) {
-        self.reply_unless_cut(stream)
+    pub(crate) fn read_reply(&self, mut stream: Steady) -> (u16, Vec<u8>) {
+        self.reply_unless_cut(&mut stream)
             .expect("reply: body cut short")
     }
 
@@ -1097,10 +1097,10 @@ impl Server {
         headers: &Headers,
         body: &[u8],
     ) -> Option<(u16, Vec<u8>)> {
-        self.reply_unless_cut(self.send_request(method, path, headers, body))
+        self.reply_unless_cut(&mut self.send_request(method, path, headers, body))
     }
 
-    fn reply_unless_cut(&self, mut stream: Steady) -> Option<(u16, Vec<u8>)> {
+    pub(crate) fn reply_unless_cut(&self, stream: &mut Steady) -> Option<(u16, Vec<u8>)> {
         let deadline = Instant::now() + DEADLINE;
         let mut buffer = Vec::new();
         let Head {
@@ -1108,7 +1108,7 @@ impl Server {
             framing,
             size: head_len,
             ..
-        } = self.head_unless_cut(&mut stream, &mut buffer)?;
+        } = self.head_unless_cut(stream, &mut buffer)?;
         let mut body = buffer.split_off(head_len);
         loop {
             let done = match framing {

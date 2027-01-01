@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use super::*;
 use ko_wire::ids::PaneToken;
 
+use crate::person::Caller;
 use crate::runtime::pane::{self, Dir, Wrap};
 use crate::runtime::{RuntimeKey, Wait, Who};
 use ko_wire::protocol::{Error, ErrorKind, LinkState, VisitClient, VisitRequest, VisitServer};
@@ -252,7 +253,7 @@ impl State {
         self.inspect_visit_ended(poll, id, &key);
         for connection in &mut self.conns {
             if matches!(&connection.origin, Origin::Runtime(own) if own == &key)
-                && connection.caller == Some(id)
+                && connection.caller.as_ref().and_then(Caller::pane) == Some(id)
             {
                 connection.out.close();
             }

@@ -25,6 +25,7 @@ use crate::model::{self, Model};
 use crate::pane::{Birth, Pane};
 use crate::pane_proc::{self, Event, Io, PaneProc, Refusal, discard};
 use crate::panes::{AddError, Panes};
+use crate::person::Caller;
 use crate::router;
 use crate::runtime::Registry;
 use crate::runtime::leaving::Leaving;
@@ -37,9 +38,9 @@ use ko_wire::api::routes;
 use ko_wire::http::lossy;
 use ko_wire::ids::{ClientId, IdSpace, Instance, Name, PaneId, SessionId, VarName, WindowId};
 use ko_wire::protocol::{
-    self, CellPixels, ClientEvent, ClientRequest, CreatePane, DeleteVars, Input, Layout,
-    LayoutPanes, Limits, Listing, PaneDead, PasteResult, PutLayout, Pwd, Row, Selection, Snapshot,
-    StatusChange, Title, VarCondition, ViewEvent, ViewRequest, Welcome,
+    self, CellPixels, ClientEvent, ClientListing, ClientRequest, CreatePane, DeleteVars, Input,
+    Layout, LayoutPanes, Limits, Listing, PaneDead, PasteResult, Person, PutLayout, Pwd, Row,
+    Selection, Snapshot, StatusChange, Title, VarCondition, ViewEvent, ViewRequest, Welcome,
 };
 use ko_wire::protocol::{binary, page_view::WebviewSupport, webview::ServeIn};
 use ko_wire::vars::Refusal as VarRefusal;
@@ -126,6 +127,7 @@ pub(crate) struct State {
     pub(crate) config: Config,
     pub(crate) spill_dir: Arc<Path>,
     instance: Instance,
+    pub(crate) owner: Person,
     pub(crate) panes: Panes,
     document: Document,
     pub(crate) saved: crate::saved::Store,
@@ -288,6 +290,7 @@ impl State {
             spill_dir: Arc::from(config.dir.as_path()),
             config,
             instance,
+            owner: crate::person::owner(ko_sys::sock::uid()),
             panes: Panes::default(),
             document,
             saved,
@@ -2134,6 +2137,25 @@ impl State {
         }
     }
 
+    pub(crate) fn list_clients(&self) -> Vec<ClientListing> {
+        let mut clients: Vec<_> = self
+            .conns
+            .iter()
+            .filter_map(|conn| {
+                let client = client_of(conn)?;
+                let active = client.active.as_ref()?;
+                Some(ClientListing {
+                    client: client.id,
+                    person: conn.caller.as_ref().and_then(Caller::person).cloned(),
+                    device: active.device.clone(),
+                    program: active.program,
+                })
+            })
+            .collect();
+        clients.sort_by_key(|listing| listing.client);
+        clients
+    }
+
     fn webview_supported(&self) -> bool {
         self.conns.iter().filter_map(client_of).any(|client| {
             client
@@ -2236,6 +2258,11 @@ impl State {
                 ),
                 instance: self.instance.clone(),
                 now: ko_sys::clock::Mono::now().nanos(),
+                person: self
+                    .conns
+                    .get(index)
+                    .and_then(|conn| conn.caller.as_ref()?.person())
+                    .cloned(),
                 runtimes: self.client_runtimes(&read),
                 runtimes_error: self.runtimes.config_error().map(str::to_owned),
             }))

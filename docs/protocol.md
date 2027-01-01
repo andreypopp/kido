@@ -150,7 +150,8 @@ connection of the allowed uid has the user's authority, as one of the
 own uid: a request without identity headers is the user. The allowed
 uid is for a local proxy that terminates TLS for a remote device;
 that proxy passes the client's `Host` and adds `X-Forwarded-*`
-headers, which ko ignores, and the refusal of an `Origin` header
+headers, which ko ignores, names the person ("The person" below),
+and the refusal of an `Origin` header
 covers its requests too. Forwarded SSH connections arrive from sshd
 as the user, so they pass. ko itself has no TLS and no TCP listener.
 
@@ -184,6 +185,37 @@ unit. The `ko` CLI sends both headers from `KO_PANE` and
 server of its own `KO_SOCKET`; the terminal client, the user's
 client, sends none: a pane's identity means nothing to
 another server. What a pane identity may do is in sections 7 and 10.
+
+**The person.** Each request of the user has a person (`Person` in
+`ko_wire/src/protocol.rs`): a login name, maybe a display name, and
+whether the person is the owner. The owner is the account that runs the
+server. ko has no list of people, and a person is not a right: each
+person may do what the user may do. The login name is the key; one
+login name is one person, on any connection. ko does not check a name:
+it takes the name from the system that already checked the person.
+
+- On a connection of the server's own uid, the person is the owner.
+  The login name and the display name come from the account; when the
+  lookup finds no account, or a login name that is not valid, the login
+  name is `uid-N`.
+- On a connection of the `--allow-uid` account, the person comes from
+  the headers `Remote-User` (the login name) and `Remote-Name` (the
+  display name, optional) of each request, because a proxy can send the
+  requests of several people on one connection. A request without both
+  headers is the owner's. `Remote-User` with the owner's login name is
+  the owner also. The proxy must set both headers, or remove them, on
+  every request: ko cannot see that a device wrote them. When both uids
+  are equal, each connection of that uid is the proxy's.
+- On any other connection, a runtime's included, a request with one of
+  the two headers is `refused`, on every route.
+
+`PersonName` holds the rule of a name. It refuses U+FFFD, because ko puts
+it where a header is not UTF-8, so two such names could become one. A
+name that breaks the rule, a header that occurs twice and a
+`Remote-Name` without `Remote-User` are `invalid`: a request with a bad
+name is never the owner's. A request that acts as a pane has no person, because ko
+cannot know who typed into the pane; its headers are checked all the
+same. An upgraded connection keeps the person of its upgrade.
 
 A runtime's listener (section 15) is a second way in. A connection
 that it accepts belongs to that runtime for its life, whatever its
@@ -286,7 +318,8 @@ windows that it displays with their sizes. `webview` says whether it
 shows pages (section 16) and whether it also answers page asks
 (section 19). The app passes `remote`, because it reaches an ssh host
 through a local unix socket. The server answers with the
-`Welcome` event, which carries the client's id, the terminal
+`Welcome` event, which carries the client's id, its person
+(section 1; absent when a pane opened the connection), the terminal
 limits and the runtimes with their link states (section 15), then the
 full layout document with every pane's row (section 7), then events
 (section 6). Later the client sends a selection, a relative switch, a size
@@ -450,7 +483,12 @@ claims it. A reconnecting client sends a new hello with the
 state it shows and gets a new id; the client owns that state, not the
 server. Messages on one client connection are applied in order.
 
-Requests that act as a client send `Ko-Client`. The CLI uses no client
+`GET /clients` lists the clients that said hello (`ClientListing`), in
+the order of their ids. The user and a host pane can read it; a runtime
+connection cannot.
+
+Requests that act as a client send `Ko-Client`. It does not name a
+person: the person of a request comes from that request (section 1). The CLI uses no client
 id for a one-shot read; it acts as the pane it runs in (section 1).
 
 ## 4. Views: terminal content, resume, backpressure
@@ -1065,7 +1103,8 @@ stamps the sender, enforces the scope and carries the bytes.
   limit.
 - The server stamps `from` from the caller's identity: a pane, with
   its `koa.session` and `koa.name` under the trust rule of section 7,
-  or the user. `relation` is what the sender is to the receiver, from
+  or the user with the person of the request (section 1). A repeat does
+  not change the person of the original. `relation` is what the sender is to the receiver, from
   the `parent` edges (`relation` in `ko_server/src/authority.rs`):
   because a pane reaches only its scope, a receiver sees a pane
   sender only as its parent, child, sibling, descendant or a
@@ -1849,7 +1888,8 @@ piece without `more` ends its side. The program sees the method, the path with i
 decodes, so no client or proxy writes another target into a request
 line) and the headers as the page sent them, with the hop-by-hop headers,
 `Host` and the identity headers (`Ko-Pane`, `Ko-Pane-Token`,
-`Ko-Client`) removed, and the server's own `Ko-Pane` added.
+`Ko-Client`, `Remote-User`, `Remote-Name`) removed, and the server's
+own `Ko-Pane` added. So a page cannot give its program a person.
 `ko_wire::http::forwarded` owns the rule, which `ko webview serve` and
 the client core also apply; it also replaces `Accept-Encoding` with
 `identity`. The program answers requests in any order.

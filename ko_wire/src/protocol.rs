@@ -105,7 +105,7 @@ pub const BUILD: &str = env!("KO_BUILD");
 use crate::http::Status;
 use crate::ids::{
     ClientId, IdSpace, Instance, MAX_STATUS_LABEL, MAX_STATUS_MESSAGE, MAX_STATUS_TITLE, MessageId,
-    Name, PaneId, SessionId, StatusApp, StatusId, StatusText, VarName, WindowId,
+    Name, PaneId, PersonName, SessionId, StatusApp, StatusId, StatusText, VarName, WindowId,
 };
 use crate::route::{Body, Invalid};
 use crate::vars::{Loose, Vars};
@@ -245,6 +245,8 @@ const VT: &str = env!("KO_VT");
 pub const PANE_HEADER: &str = "Ko-Pane";
 pub const PANE_TOKEN_HEADER: &str = "Ko-Pane-Token";
 pub const CLIENT_HEADER: &str = "Ko-Client";
+pub const PERSON_LOGIN_HEADER: &str = "Remote-User";
+pub const PERSON_NAME_HEADER: &str = "Remote-Name";
 
 pub const PROTOCOL_HEADER: &str = "ko-protocol";
 pub const VT_HEADER: &str = "ko-vt";
@@ -2405,6 +2407,28 @@ impl RememberedSelection {
     }
 }
 
+/// A person who uses the server. The login is the key of the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Person {
+    pub login: PersonName,
+    /// The full name, when it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<PersonName>,
+    /// Whether the login is that of the account that runs the server.
+    pub owner: bool,
+}
+
+/// A client that is connected to the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientListing {
+    pub client: ClientId,
+    /// Absent for a client that a pane opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<Person>,
+    pub device: String,
+    pub program: page_view::ClientProgram,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Welcome {
     pub id_space: IdSpace,
@@ -2412,6 +2436,9 @@ pub struct Welcome {
     pub limits: Limits,
     pub instance: Instance,
     pub now: u64,
+    /// The person of this client; absent for a client that a pane opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<Person>,
     /// Runtimes with their link states, configured first by name, then by session.
     pub runtimes: Vec<ClientRuntime>,
     /// The latest runtime configuration error; absent after a successful read.
@@ -3103,7 +3130,9 @@ pub enum Sender {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
-    User,
+    User {
+        person: Person,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3580,7 +3609,7 @@ mod tests {
             r#"{"seq":1,"id":"abcdefgh","from":{"type":"pane","pane":"pane_3","name":"w"},"relation":"sibling_descendant","kind":"steer","text":"x"}"#,
         );
         same::<Message>(
-            r#"{"seq":2,"id":"abcdefgh","from":{"type":"user"},"kind":"user","text":"x","record":"agents/kid","topic":"t-1"}"#,
+            r#"{"seq":2,"id":"abcdefgh","from":{"type":"user","person":{"login":"ana","name":"Ana Lind","owner":false}},"kind":"user","text":"x","record":"agents/kid","topic":"t-1"}"#,
         );
         same::<webview::AttachStub>(
             r#"{"type":"attach","args":["x"],"cwd":"/tmp","env":{"MARK":"y"},"pid":42}"#,

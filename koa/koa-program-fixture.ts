@@ -307,7 +307,7 @@ export async function realFixture(t: After, options: Real) {
   if (options.start !== false) await app.until(ofType("state", record => record.life?.type === "ready"));
   let seq = 0;
   const feed = (message: { id: string; kind: string; text?: string; record?: string; topic?: string; images?: { name?: string; data: string }[]; data?: unknown; from?: object; relation?: string }) => {
-    const from = message.from ?? { type: "user" };
+    const from = message.from ?? { type: "user", person: { login: "ana", owner: true } };
     return appendFile(join(dir, "feed.jsonl"), JSON.stringify({ seq: ++seq, text: "", ...("pane" in from ? { relation: message.relation ?? "sibling" } : {}), ...message, from }) + "\n");
   };
   const acks = async () => (await readFile(join(dir, "acks.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line): { type: string; id: string } => JSON.parse(line));

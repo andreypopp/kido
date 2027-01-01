@@ -1,6 +1,7 @@
 use super::*;
 use crate::inbox::{Admit, Outcome, Status};
 use crate::pane_kind::{self, Kind, LocalKind};
+use crate::person::Caller;
 use ko_wire::api::routes;
 use ko_wire::ids::MessageId;
 use ko_wire::protocol::{
@@ -26,7 +27,7 @@ struct Wait {
 
 #[derive(Debug)]
 pub(super) struct Posting {
-    pub(super) caller: Option<PaneId>,
+    pub(super) caller: Caller,
     pub(super) target: PaneId,
     pub(super) id: MessageId,
     pub(super) content: Content,
@@ -149,11 +150,11 @@ impl State {
         &mut self,
         poll: &mut Poll,
         index: usize,
-        caller: Option<PaneId>,
+        caller: Caller,
         target: PaneId,
         body: SendMessage,
     ) -> Option<Result<Posted, Error>> {
-        let relation = match self.may_reach(caller, target) {
+        let relation = match self.may_reach(caller.pane(), target) {
             Ok(relation) => relation,
             Err(error) => return Some(Err(error)),
         };
@@ -191,8 +192,8 @@ impl State {
             return Some(Err(error));
         }
         let from = match caller {
-            Some(caller) => stamp(caller, self.panes.find(caller)),
-            None => Sender::User,
+            Caller::Pane(caller) => stamp(caller, self.panes.find(caller)),
+            Caller::User(person) => Sender::User { person },
         };
         let Some(pane) = self.panes.find_mut(target) else {
             return Some(Err(missing()));

@@ -364,6 +364,50 @@ fn plain(text: &str, max: usize) -> bool {
     text.len() <= max && !text.chars().any(char::is_control)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PersonName(String);
+
+impl PersonName {
+    /// The login of an account that has no usable one.
+    pub fn of_uid(uid: u32) -> PersonName {
+        PersonName(format!("uid-{uid}"))
+    }
+}
+
+impl JsonSchema for PersonName {
+    fn schema_name() -> Cow<'static, str> {
+        "PersonName".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_NAME,
+            "description": format!("One to {MAX_NAME} bytes, without control characters or U+FFFD.")
+        })
+    }
+}
+
+impl TryFrom<String> for PersonName {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<PersonName, &'static str> {
+        if !text.is_empty() && !text.contains('\u{fffd}') && plain(&text, MAX_NAME) {
+            Ok(PersonName(text))
+        } else {
+            Err("invalid person name")
+        }
+    }
+}
+
+impl From<PersonName> for String {
+    fn from(PersonName(text): PersonName) -> String {
+        text
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Name(String);

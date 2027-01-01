@@ -262,6 +262,8 @@ pub fn forwarded(
                 && ![
                     crate::protocol::PANE_TOKEN_HEADER,
                     crate::protocol::CLIENT_HEADER,
+                    crate::protocol::PERSON_LOGIN_HEADER,
+                    crate::protocol::PERSON_NAME_HEADER,
                 ]
                 .iter()
                 .any(|reserved| name.eq_ignore_ascii_case(reserved))
@@ -620,6 +622,8 @@ mod tests {
             ("KO-pAnE".into(), "pane_9".into()),
             ("Ko-Pane-Token".into(), "secret".into()),
             ("Ko-Client".into(), "client_9".into()),
+            ("rEmOtE-UsEr".into(), "ana".into()),
+            ("Remote-Name".into(), "Ana".into()),
             ("Content-Length".into(), "3".into()),
             ("X-Keep".into(), "yes".into()),
         ];

@@ -9,6 +9,7 @@ use crate::conn::{Conn, Payload, Phase, Request as Incoming};
 use crate::link::{Link, Role};
 use crate::page_view::{PictureStage, SessionStage, Stage};
 use crate::pane_proc::{Life, Refusal};
+use crate::person::{self, Caller};
 use crate::runtime::exec::Session;
 use crate::server::Origin;
 use crate::state::{Owner, PutFailure, State};
@@ -146,7 +147,7 @@ fn acting(
     origin: &Origin,
 ) -> Result<Option<PaneId>, Error> {
     let (origin, runtime) = match origin {
-        Origin::Host => (authority::Origin::Host, None),
+        Origin::Host | Origin::Proxy => (authority::Origin::Host, None),
         Origin::Runtime(runtime) => (authority::Origin::Runtime, Some(runtime)),
     };
     let headers = match (pane.map(str::parse::<PaneId>), token) {
@@ -231,6 +232,11 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             ),
             origin,
         )?;
+        let person = person::of_request(origin, &head, &state.owner)?;
+        let who = match caller {
+            Some(pane) => Caller::Pane(pane),
+            None => Caller::User(person),
+        };
         let route = route.ok_or_else(|| Error::new(ErrorKind::Missing, "resource not found"))?;
         if route
             .pane()
@@ -276,9 +282,9 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
         let request = route
             .with_body(bytes)
             .map_err(|invalid| Error::new(ErrorKind::Invalid, invalid.to_string()))?;
-        Ok((request, caller, client, method))
+        Ok((request, who, client, method))
     })();
-    let (request, caller, client, method) = match admitted {
+    let (request, who, client, method) = match admitted {
         Ok(admitted) => admitted,
         Err(error) => {
             state.conns[index]
@@ -287,7 +293,8 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             return;
         }
     };
-    state.conns[index].caller = caller;
+    let caller = who.pane();
+    state.conns[index].caller = Some(who.clone());
     let Some(token) = state.token(index) else {
         return;
     };
@@ -320,6 +327,10 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
                 status_record_byte_limit: protocol::MAX_STATUS_BYTES,
             };
             ok::<routes::Version>(&mut state.conns[index], &version);
+        }
+        Request::ListClients {} => {
+            let clients = state.list_clients();
+            ok::<routes::ListClients>(&mut state.conns[index], &clients);
         }
         Request::ListPanes {} => {
             let listing = match (&origin, caller) {
@@ -404,7 +415,7 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             state.start_forward(poll, index, port);
         }
         Request::PostMessage { id, body } => {
-            if let Some(result) = state.post_message(poll, index, caller, id, body) {
+            if let Some(result) = state.post_message(poll, index, who, id, body) {
                 reply::<routes::PostMessage>(&mut state.conns[index], result);
             }
         }
@@ -711,7 +722,7 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
         }
         Request::SendPrompt { body } => {
             let result = if body.images.is_empty() {
-                state.send_prompt(poll, index, (caller, &origin), body)
+                state.send_prompt(poll, index, (who, &origin), body)
             } else {
                 Some(Err(Error::new(
                     ErrorKind::Invalid,
@@ -729,7 +740,7 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
                     "no images given; send a prompt without images to /prompt",
                 )))
             } else {
-                state.send_prompt(poll, index, (caller, &origin), body)
+                state.send_prompt(poll, index, (who, &origin), body)
             };
             if let Some(result) = result {
                 reply::<routes::SendPromptImages>(&mut state.conns[index], result);

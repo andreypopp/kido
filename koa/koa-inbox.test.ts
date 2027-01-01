@@ -33,7 +33,7 @@ test("data.to picks the agent, data.from names the sender with its return addres
 
 test("a user text is plain, only a user can close a record, and a stop with a target is refused", async () => {
   const r = recorder();
-  const user = { type: "user" } as const;
+  const user = { type: "user", person: { login: "ana", owner: true } } as const;
   assert.equal(await handleMessage(api({ seq: 1, id: "user-id-0001", kind: "user", text: "typed", record: "agents/kid", from: user }), r.dispatch), "ack");
   assert.deepEqual(r.log[0], { to: "agents/kid", message: { kind: "user", text: "typed" } });
   assert.equal(await handleMessage(api({ seq: 3, id: "user-topic-01", kind: "user", text: "filed", record: "", topic: "Release notes", from: user }), r.dispatch), "ack");
@@ -58,7 +58,7 @@ test("the stream acks what it delivered, gives a repeat again with its id, and s
     const r = recorder();
     const inbox = openInbox("ko", "pane_1", process.env, r.dispatch, async () => {});
     await pollUntil(() => fx.streamOpens("/panes/pane_1/messages?images=true") === 1, 2000, "the stream");
-    fx.feed({ id: "once-0001", kind: "user", text: "hello", record: "", from: { type: "user" } });
+    fx.feed({ id: "once-0001", kind: "user", text: "hello", record: "", from: { type: "user", person: { login: "ana", owner: true } } });
     await pollUntil(() => fx.acks().length === 1, 2000, "the ack");
     assert.deepEqual(fx.acks(), [{ type: "ack", id: "once-0001" }]);
     fx.feedRaw({ id: "weird-0001", kind: "weird", text: "?", relation: "sibling" });

@@ -875,6 +875,7 @@ fn stream_client() -> ExitCode {
             &[],
         ),
         now: 0,
+        person: None,
         runtimes: Vec::new(),
         runtimes_error: None,
     }));

@@ -260,8 +260,9 @@ mod tests {
 
     use super::*;
     use ko_wire::ids::PaneId;
+    use ko_wire::ids::PersonName;
     use ko_wire::ids::StatusId;
-    use ko_wire::protocol::{Payload, PromptImage, Text, UserPrompt};
+    use ko_wire::protocol::{Payload, Person, PromptImage, Text, UserPrompt};
 
     fn id(number: usize) -> MessageId {
         MessageId::try_from(format!("id{number:06}")).unwrap()
@@ -324,7 +325,12 @@ mod tests {
             topic: None,
             images: images.try_into().unwrap(),
         });
-        inbox.admit(id(number), Sender::User, None, content)
+        let person = Person {
+            login: PersonName::of_uid(0),
+            name: None,
+            owner: true,
+        };
+        inbox.admit(id(number), Sender::User { person }, None, content)
     }
 
     #[test]

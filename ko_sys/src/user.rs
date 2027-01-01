@@ -4,9 +4,22 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub login: Option<String>,
+    pub full_name: Option<String>,
+    pub shell: Option<PathBuf>,
+}
+
 pub fn login_shell() -> io::Result<Option<PathBuf>> {
-    // SAFETY: getuid and sysconf do not take pointers.
-    let (uid, suggested) = unsafe { (libc::getuid(), libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX)) };
+    Ok(account(crate::sock::uid())?
+        .and_then(|account| account.shell)
+        .filter(|path| path.is_absolute()))
+}
+
+pub fn account(uid: u32) -> io::Result<Option<Account>> {
+    // SAFETY: sysconf does not take pointers.
+    let suggested = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
     let cap = 1024 * 1024;
     let mut size = usize::try_from(suggested).unwrap_or(1024).clamp(1024, cap);
     loop {
@@ -37,13 +50,18 @@ pub fn login_shell() -> io::Result<Option<PathBuf>> {
         }
         // SAFETY: getpwuid_r returned success with result pointing to pwd.
         let pwd = unsafe { pwd.assume_init() };
-        if pwd.pw_shell.is_null() {
-            return Ok(None);
-        }
-        // SAFETY: the successful lookup gives a terminated string in the live buffer.
-        let shell = unsafe { CStr::from_ptr(pwd.pw_shell) };
-        let path = PathBuf::from(OsString::from_vec(shell.to_bytes().to_vec()));
-        return Ok(path.is_absolute().then_some(path));
+        let bytes = |field: *const libc::c_char| {
+            if field.is_null() {
+                return None;
+            }
+            // SAFETY: the successful lookup gives terminated strings in the live buffer.
+            Some(unsafe { CStr::from_ptr(field) }.to_bytes().to_vec())
+        };
+        return Ok(Some(Account {
+            login: bytes(pwd.pw_name).and_then(|login| String::from_utf8(login).ok()),
+            full_name: bytes(pwd.pw_gecos).and_then(|name| String::from_utf8(name).ok()),
+            shell: bytes(pwd.pw_shell).map(|shell| PathBuf::from(OsString::from_vec(shell))),
+        }));
     }
 }
 

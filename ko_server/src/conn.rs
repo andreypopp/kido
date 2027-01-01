@@ -14,13 +14,13 @@ use ko_sys::mapping::Named;
 use vstd::prelude::*;
 
 use crate::link::{Link, Role, Wire};
+use crate::person::Caller;
 use crate::runtime::RuntimeKey;
 use crate::server::{Origin, Verified};
 use crate::spill::Spill;
 use crate::ws::{Header, Record};
 use ko_wire::api::Route;
 use ko_wire::http::{self, Framing, Head, MAX_HEAD, Parsed, Status};
-use ko_wire::ids::PaneId;
 use ko_wire::route::Intake;
 
 const SLICES: usize = 64;
@@ -899,7 +899,7 @@ pub(crate) struct Conn {
     input_state: InputState,
     pub(crate) phase: Phase,
     pub(crate) origin: Origin,
-    pub(crate) caller: Option<PaneId>,
+    pub(crate) caller: Option<Caller>,
     pub(crate) reads: Reads,
 }
 
