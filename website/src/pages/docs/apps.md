@@ -269,7 +269,7 @@ In Kido.app, `window.ko` exists before the first script of the page runs. In a b
 | `ko.select(target)`, `ko.selected`, `ko.onSelect(listener)` | The record that the page shows ([Sidebar rows](#sidebar-rows)) |
 | `ko.contextMenu(event, items)` | A native menu ([Context menus](#context-menus)) |
 | `ko.preview(url)` | Opens Quick Look for a URL of the page's own program |
-| `ko.focus(pane)` | Focuses another pane of the window, as a click on its sidebar row does |
+| `ko.focus(pane, record)` | Focuses another pane of the window, as a click on its sidebar row does. With the id of one of that pane's status records, as a click on the record's row does |
 
 ### The theme
 

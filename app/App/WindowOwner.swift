@@ -303,11 +303,20 @@ private class AlertEscape: NSView {
     private var koModel: KoModel? { received.ko }
     var snapshot: Snapshot? { received.snapshot }
     var projection: PaneProjection { received.projection }
-    private var pendingJump: (pane: PaneID, deadline: Date)?
+    private var pendingJump: (pane: PaneID, record: ShownRecord?, deadline: Date)?
 
-    func jumpWhenPlaced(_ pane: PaneID) {
+    func jumpWhenPlaced(_ pane: PaneID, record: ShownRecord? = nil) {
         selectionIntent += 1
-        pendingJump = (pane, Date().addingTimeInterval(2))
+        pendingJump = (pane, record, Date().addingTimeInterval(2))
+    }
+
+    /// With a record, what a click on the record's sidebar row does.
+    func jump(to position: Snapshot.Position, record: ShownRecord?, selectionAlreadyRequested: Bool = false) {
+        guard let record, let instance = snapshot?.serverInstance else {
+            return perform(.jump(position), selectionAlreadyRequested: selectionAlreadyRequested)
+        }
+        let target = SessionMenuRow.Target(place: connection.id, instance: instance, session: position.session)
+        sidebar.list.activateDestination(.init(target: target, selection: .pane(position, record: record)), .pane)
     }
     struct History {
         private(set) var idSpace: IDSpace?
@@ -1965,11 +1974,15 @@ private class AlertEscape: NSView {
         if let session = ko.selection.session, let pane = ko.selection.pane { histories[host]?.sessionPanes[session] = pane }
         history.prune(closed: ko.layout.layout.closedSessions) { projection.placements[$0] }
         defer { editor?.layoutChanged(revision: ko.layout.revision) }
+        // A record's pick selects initially, which the rest of this adoption would undo.
+        var recordJump: (position: Snapshot.Position, record: ShownRecord)?
+        defer { if let recordJump { jump(to: recordJump.position, record: recordJump.record) } }
         if let wanted = pendingJump {
             if wanted.deadline < Date() { pendingJump = nil }
             else if let position = projection.placements[wanted.pane] {
                 pendingJump = nil
-                perform(.jump(position), selectionAlreadyRequested: true)
+                if let record = wanted.record { recordJump = (position, record) }
+                else { jump(to: position, record: nil, selectionAlreadyRequested: true) }
             }
         }
         guard welcomed else { return }

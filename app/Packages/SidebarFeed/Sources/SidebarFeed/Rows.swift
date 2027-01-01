@@ -328,6 +328,12 @@ public enum ShownRecord: Equatable, Sendable {
 
     public init(id: String) { self = id.isEmpty ? .root : .record(id) }
 
+    /// Nil for an id that no record can have.
+    public init?(checking id: String) {
+        guard isStatusID(id) else { return nil }
+        self.init(id: id)
+    }
+
     public var id: String {
         switch self {
         case .root: ""

@@ -797,8 +797,6 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                         XCTAssertNil(toolbar.items.first { $0.itemIdentifier.rawValue == "windowTabs" })
                         let pane = sidebar.content.convert(sidebar.content.bounds, to: root)
                         XCTAssertEqual(pane.maxY, root.bounds.maxY, accuracy: 0.5)
-                        let titlebar = try XCTUnwrap(root.subviews.first { String(describing: type(of: $0)) == "NSTitlebarContainerView" })
-                        XCTAssertLessThanOrEqual(titlebar.frame.maxX, sidebar.list.convert(sidebar.list.bounds, to: root).maxX + 0.5)
                         if index == 0, mode == "wide" {
                             for flags in [NSEvent.ModifierFlags(), .option] {
                                 let point = NSPoint(x: plusRect.midX, y: plusRect.midY)

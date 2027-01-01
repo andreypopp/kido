@@ -26,7 +26,7 @@ type Ko = Selection & {
   cell?: { width: number; height: number };
   contextMenu?: (event: MouseEvent, items: readonly { id: string; title: string }[]) => Promise<string | null>;
   preview?: (url: string) => void;
-  focus?: (pane: string) => void;
+  focus?: (pane: string, record?: string) => void;
 };
 
 function checked(record: ShownRecord): ShownRecord {

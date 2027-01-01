@@ -258,7 +258,11 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         }
     }
     let list: SidebarView
-    let content = NSView()
+    private final class PaneArea: NSView {
+        // AppKit subtracts this rect from the region where the window server starts a window drag; mouseDownCanMoveWindow does not do it here.
+        @objc func _opaqueRectForWindowMoveWhenInTitlebar() -> NSRect { bounds }
+    }
+    let content: NSView = PaneArea()
     let tabs = WindowTabs()
     private final class TerminalHost: NSView {
         weak var sidebar: Sidebar?
@@ -628,19 +632,6 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             for (index, id) in desired.enumerated() where toolbar.items.count <= index || toolbar.items[index].itemIdentifier != id {
                 toolbar.insertItem(withItemIdentifier: id, at: index)
             }
-        }
-        if let root = view.window?.contentView?.superview,
-           let titlebar = root.subviews.first(where: { String(describing: type(of: $0)) == "NSTitlebarContainerView" }) {
-            let right = hasPaneHeader ? root.bounds.maxX : dock.convert(dock.bounds, to: root).maxX
-            titlebar.autoresizesSubviews = false
-            titlebar.clipsToBounds = true
-            let width = max(0, right - titlebar.frame.minX)
-            if titlebar.frame.width != width { titlebar.setFrameSize(NSSize(width: width, height: titlebar.frame.height)) }
-            // AppKit does not resize these children while their container disables autoresizing.
-            for child in titlebar.subviews where String(describing: type(of: child)) == "NSTitlebarView" && child.frame.width != root.bounds.width {
-                child.setFrameSize(NSSize(width: root.bounds.width, height: child.frame.height))
-            }
-            titlebar.autoresizesSubviews = hasPaneHeader
         }
         if let host = sessionTitle.window { resizeToolbarHost(host) }
         for item in view.window?.toolbar?.items ?? [] where item.itemIdentifier.rawValue == "sessionTitle" {
