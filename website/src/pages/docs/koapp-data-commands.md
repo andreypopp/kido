@@ -184,14 +184,8 @@ Two options change what you see:
 - **`--initial`** prints also the rows that are in the result at the start, as added rows. Without it, the command prints only later changes.
 - **`--no-removed`** prints no removed rows.
 
-Some rules:
-
-- **Select the `id`.** If each row of the result has an `id`, the command follows a row by it, and an update is one `changed` line. Without an `id`, an update is a `removed` line and an `added` line, as in a query with `GROUP BY`.
-- Rows that only change their place in the order are no change.
-- The command compares a list or an object by its content. A write that only changes the order of the keys or the spaces of the stored text is no change.
-- The command keeps the complete result in memory and compares it at each change. Give it a query with a small result.
-- In a terminal, the command prints `watching, N rows` when it starts, as a message.
-- When the dashboard stops, the command prints `The connection to the dashboard is lost.` and ends with the status 1. It does not connect again. Start it again with `--initial` to see also what changed in between.
+- **Select the `id`.** With an `id` in each row, an update is one `changed` line. Without it, an update is a `removed` line and an `added` line.
+- When the dashboard stops, the command ends with an error. Start it again with `--initial` to see also what changed in between.
 
 ## Use the commands in a script
 
@@ -220,9 +214,3 @@ The exit status of each command:
 | 124 | Wrong arguments: an unknown option, a parameter that is not JSON, a missing statement. |
 
 No command repeats a statement or a call. If the connection breaks during a write, or you stop the command then, it tells you that the outcome is unknown. Read the data before you run the write again.
-
-A number in a result that a JSON number cannot hold exactly, above 9007199254740991, is an error. Select it as text: `CAST(n AS TEXT)`.
-
-## What a tool sees
-
-For a tool, the caller of each of these commands is the service `koapp:cli`, in [`ctx.caller`](../koapp-services/#the-context-of-a-tool). The name is the same in each terminal. A tool cannot tell which person or program ran the command.

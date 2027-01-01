@@ -66,6 +66,12 @@ the middle and the headings of the page at the right. A page names its
 pages, with the topic colour of each group. The markdown pages are
 placeholders.
 
+A docs page can show one screenshot after its first paragraph: the frontmatter
+key `shot` has the `name` of a pair `src/assets/shot-NAME-light.png` and
+`-dark.png`, and the `alt` text. The picture is wider than the text, up
+to the right edge of the layout, and the "On this page" list then starts
+below it.
+
 `src/pages/docs/ko-api.astro` is the reference of the server's HTTP API,
 in the same layout. The build generates it from `share/ko/openapi.json`
 of this checkout: `src/lib/openapi.ts` reads the description and turns

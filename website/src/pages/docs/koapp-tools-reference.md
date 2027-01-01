@@ -11,7 +11,7 @@ Not each export works in each place:
 
 | Place | Exports that work |
 | --- | --- |
-| A service file | `service`, `tool`, the schema functions, `id`, `newId`, and all types. A tool gets the data through its context, and `start` through its first argument. |
+| A service file | `service`, `table`, `tool`, the schema functions, `id`, `newId`, and all types. A tool gets the data through its context, and `start` through its first argument. |
 | A page | `execute`, `executeBatch`, `watch`, `transact`, `tables`, `describeTable`, `client`, `call`, `search`, `describe`, `newId`, `DataWatchError`, and all types. |
 
 An `options` argument is always optional and always has `signal?: AbortSignal`, which stops the operation.
@@ -24,7 +24,7 @@ An `options` argument is always optional and always has `signal?: AbortSignal`, 
 service<N extends string, T extends Tools = {}>(name: N, options?: {
   title?: string;
   description?: string;
-  tables?: { [name: string]: Table };
+  tables?: readonly Table[];
   tools?: T;
   start?: Start;
 }): ServiceDefinition<N, T>
@@ -32,15 +32,32 @@ service<N extends string, T extends Tools = {}>(name: N, options?: {
 
 Declares a service. Its result is the default export of a file in `.koapp/services`. An option with another name is an error. See [A service file](../koapp-services/#a-service-file).
 
-### `Table`, `TableEntry`, `IndexEntry`
+### `table`
 
 ```ts
-type Table = Schema | TableEntry;
-type TableEntry = { schema: Schema; indexes?: readonly IndexEntry[]; unique?: readonly IndexEntry[] };
+table(name: string, fields: Properties, options?: TableOptions): Table
+```
+
+Makes one table for the `tables` list of a service. It adds the field `id`, the row id of the table. The result is also the schema of a row: use it in `Static`, `arr()`, `nullable()` and as the `input` or `output` of a tool. See [Tables](../koapp-tables/).
+
+```ts
+const todo = table("Todo", { title: str(), done: bool() }, { indexes: [["done"]] });
+```
+
+### `Table`, `TableOptions`, `IndexEntry`
+
+```ts
+type Table<Row> = Schema<Row>;   // only from table()
+type TableOptions = {
+  title?: string;
+  description?: string;
+  indexes?: readonly IndexEntry[];
+  unique?: readonly IndexEntry[];
+};
 type IndexEntry = readonly string[] | { on: readonly string[]; where: string };
 ```
 
-One table of a service: its schema, or its schema with the lists of its indexes. A field name in an entry can end with ` asc` or ` desc`. See [Indexes and unique lists](../koapp-tables/#indexes-and-unique-lists).
+A field name in an entry can end with ` asc` or ` desc`. TypeScript accepts only names of fields of the table. See [Indexes and unique lists](../koapp-tables/#indexes-and-unique-lists).
 
 ### `Start`, `Cleanup`, `RunningService`
 
@@ -136,7 +153,7 @@ type Static<S>
 The TypeScript type of the values that a schema accepts.
 
 ```ts
-const note = obj({ id: id("Note"), text: str() });
+const note = table("Note", { text: str() });
 type Note = Static<typeof note>;   // { id: string; text: string }
 ```
 
@@ -146,7 +163,7 @@ type Note = Static<typeof note>;   // { id: string; text: string }
 id(table: string, options?: { description?: string }): Schema<string>
 ```
 
-The schema of a row id of `table`: `id("Todo")` accepts `todo_01jgc3k9x2v7m4q8t5wz`. Each table has the field `id: id("ItsName")`. In another field it is a [reference](../koapp-tables/#references).
+The schema of a row id of `table`: `id("Todo")` accepts `todo_01jgc3k9x2v7m4q8t5wz`. `table()` adds this field as `id` to each table. In a field of another table it is a [reference](../koapp-tables/#references).
 
 ### `newId`
 

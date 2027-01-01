@@ -10,7 +10,13 @@ export const groups = [
   { name: 'kow', t: 3 },
 ] as const;
 export type Group = (typeof groups)[number]['name'];
-export type Frontmatter = { title: string; group: Group; order: number };
+export type Frontmatter = {
+  title: string;
+  group: Group;
+  order: number;
+  /** A picture after the first paragraph: the name NAME of `assets/shot-NAME-light.png` and `-dark.png`, and its text. */
+  shot?: { name: string; alt: string };
+};
 
 const files = import.meta.glob<Frontmatter>('../pages/docs/*.{md,astro}', { import: 'frontmatter' });
 export const loadPages = async () =>

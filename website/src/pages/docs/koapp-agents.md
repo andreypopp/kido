@@ -19,7 +19,7 @@ The agent looks for a tool that adds a todo item, reads its schema, and calls `t
 - **A dashboard runs in the same ko session** as the agent. The agent finds the project through the session, as a page does. It connects at the first use of a tool. If no dashboard runs, the tool says so, and the next use tries again.
 - **The agent runs on your machine.** An agent that works in a runtime or on a remote host, and an agent that sends its commands to a runtime, do not have these tools. Subagents on your machine have them.
 
-An agent has the same access as a page: all tools and all tables of the project. The [approval question](../koapp-dashboard/#the-approval-question) of the dashboard says this. Do not start a dashboard for a project whose data the agents of that session must not change.
+An agent has the same access as a page: all tools and all tables of the project. The approval question of the [dashboard](../koapp-dashboard/#start-the-dashboard) says this. Do not start a dashboard for a project whose data the agents of that session must not change.
 
 ## The six tools
 
@@ -41,13 +41,7 @@ Three tools are for the data:
 
 They are the same operations that a page has in `ko:app/data`: `search`, `describe`, `call`, `tables`, `describeTable` and `execute`. The same rules apply: [which SQL is allowed](../koapp-sql/#which-sql-is-allowed), the rules of the fields, and the [error kinds](../koapp-services/#errors).
 
-Some points are special for an agent:
-
-- A parameter of `data_query` can be a list or an object, for a [field of that kind](../koapp-tables/#lists-and-objects). The agent gets such a field back as a list or an object, also in the lines of `koapp watch`.
-- `data_query` shows the agent 2,000 rows and 50 KB at most, and tells it how many rows it left out.
-- If a tool of a service fails, the agent gets the message of the tool, and a warning that the tool can have saved changes before that.
-- koa does not repeat a call or a query. After a lost connection during a write, ask the agent to check the result before it writes again.
-- An agent cannot publish tools or declare tables.
+An agent cannot publish tools or declare tables. [Implementation details](../koapp-implementation/#agents) has the limits of the output.
 
 ## React to changes
 

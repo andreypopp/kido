@@ -26,17 +26,16 @@ Make the file `.koapp/services/todo.ts`:
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
+import { arr, bool, id, nullable, obj, opt, service, str, table, tool, type Static } from "ko:app/data";
 
 // The fields of one row of the table Todo.
 const title = str({ minLength: 1, pattern: "\\S" });
-const todo = obj({
-  id: id("Todo"),
+const todo = table("Todo", {
   title,
   dueTo: nullable(str({ format: "date-time" })),
   done: bool(),
   eventId: nullable(id("Event")),
-});
+}, { indexes: [["done", "dueTo"]] });
 type Todo = Static<typeof todo>;
 
 const columns = `id, title, "dueTo", done, "eventId"`;
@@ -73,7 +72,7 @@ const tools = {
 export default service("todo", {
   title: "Todo",
   description: "Add, list and complete todo items.",
-  tables: { Todo: { schema: todo, indexes: [["done", "dueTo"]] } },
+  tables: [todo],
   tools,
 });
 ```
@@ -82,12 +81,12 @@ Some points about this file:
 
 - `obj`, `str`, `bool` and the others make a **schema**: a description of a value that koapp checks when the program runs and that TypeScript reads as a type. `Static<typeof todo>` is that type.
 - The table `Todo` of the service `todo` has the name `"todo.Todo"` in SQL: the service name, a period, and the table name as you declared it. The double quotes are necessary because of the period.
-- `id("Todo")` is the id of a row. You do not set it in the `INSERT`: the dashboard gives each new row an id such as `todo_01jgc3k9x2v7m4q8t5wz`.
-- `console.log` in a tool writes to the log of the service, which the **Services** view shows.
+- `table("Todo", ...)` makes the table `Todo` with these fields, and with one index for the order of the list. It adds the field `id` by itself. You do not set the id in the `INSERT`: the dashboard gives each new row an id such as `todo_01jgc3k9x2v7m4q8t5wz`. `id("Event")` is the id of a row of another table.
+- `console.log` in a tool writes to the log of the service, which the dashboard shows in the details of the service.
 - `$1` and `$2` are parameters. Their values are in the array after the SQL text. Never put a value from a user into the SQL text itself.
 - `to_timestamp` writes each date in the same form, so that `ORDER BY "dueTo"` sorts by time. [SQL and live queries](../koapp-sql/#dates-and-times) explains it.
-- `tables` gives the table `Todo` its schema and one index, for the order of the list. [Tables](../koapp-tables/#indexes-and-unique-lists) explains indexes.
-- The field `eventId` is not used yet. It is here now because you cannot change the fields of a table after the dashboard made it. Step 7 uses the field.
+- The table is also the schema of its rows, so the tools use `todo` for their results. `tables` lists the tables of the service. [Tables](../koapp-tables/#indexes-and-unique-lists) explains indexes.
+- The field `eventId` is not used yet. It is here now so that the table needs no change later: a new field in a table that exists needs one more step, which [Tables](../koapp-tables/#change-the-fields-of-a-table) describes. Step 7 uses the field.
 
 ## 3. Start the dashboard
 
@@ -97,9 +96,9 @@ In a terminal pane of Kido.app, in `~/planner`, run:
 koapp dashboard
 ```
 
-The terminal asks if you trust this directory, because the service runs as your user. Type `o` and press Return to start once. [Dashboard](../koapp-dashboard/#the-approval-question) explains the answers.
+The terminal asks if you trust this directory, because the service runs as your user. Type `y` and press Return. The dashboard remembers the answer and does not ask again for this directory.
 
-The dashboard shows in the pane. Select **Services ›**. You see the service `todo` with its tools `todo.add` and `todo.list`. If the list shows a failure for `todo.ts`, read its reason, correct the file and save it. The dashboard loads the file again when you save it.
+The dashboard shows in the pane. It has no apps yet, and one line for the services: `1 service runs`. Click the line, then the service `todo`, to see its tools and its table. If the dashboard shows a failure for `todo.ts`, read its reason, correct the file and save it. The dashboard loads the file again when you save it.
 
 The dashboard made the file `.koapp/db`, which holds the table, and `.koapp/.gitignore`, which keeps the data out of git.
 
@@ -112,21 +111,23 @@ An **app** is a page in `.koapp/apps`. The page imports `ko:app/data` to call to
 import { client } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
+export const app = { title: "Todos", description: "Things to do, with due dates" };
+
 const todos = client<typeof todo>("todo");
 
 document.body.innerHTML = `
-  <main style="font: 14px system-ui; max-width: 480px; margin: 24px">
+  <main>
     <h1>Todos</h1>
     <form>
-      <input name="title" placeholder="What to do" required>
+      <input name="title" placeholder="What to do" aria-label="What to do" required>
       <button>Add</button>
     </form>
-    <p id="error" style="color: #c33"></p>
-    <ul style="list-style: none; padding: 0"></ul>
+    <p role="alert"></p>
+    <ul role="list" data-empty="Nothing to do."></ul>
   </main>`;
 const form = document.querySelector("form")!;
 const list = document.querySelector("ul")!;
-const error = document.querySelector("#error")!;
+const error = document.querySelector("[role=alert]")!;
 
 async function attempt(work: () => Promise<unknown>) {
   error.textContent = "";
@@ -135,15 +136,6 @@ async function attempt(work: () => Promise<unknown>) {
   } catch (e) {
     error.textContent = String(e);
   }
-}
-
-async function show() {
-  const rows = await todos.list();
-  list.replaceChildren(...rows.map(row => {
-    const item = document.createElement("li");
-    item.textContent = row.title;
-    return item;
-  }));
 }
 
 form.onsubmit = event => {
@@ -156,8 +148,21 @@ form.onsubmit = event => {
   });
 };
 
+async function show() {
+  const rows = await todos.list();
+  list.replaceChildren(...rows.map(row => {
+    const item = document.createElement("li");
+    item.textContent = row.title;
+    return item;
+  }));
+}
+
 void attempt(show);
 ```
+
+The page is plain HTML without styles. An app without an HTML file of its own gets the look of Kido, in light and dark: `<main>` has the margins, `<ul role="list">` is a list of rows, `data-empty` is the text of an empty list, and `<p role="alert">` is the place of an error. [The look of a page](../koapp-data-pages/#the-look-of-a-page) has the rules.
+
+`export const app` gives the app its title and its description in the dashboard. Both values must be plain strings in quotes, because the dashboard reads them without a run of the file.
 
 `client<typeof todo>("todo")` gives an object with one method for each tool of the service `todo`. The import of the service file is a type import (`import type`): the page gets the types of the arguments and results, and none of the service's code. TypeScript also checks the name: `client<typeof todo>("calendar")` is an error.
 
@@ -167,13 +172,15 @@ Check the types of the page and of the service that it imports:
 koapp check .koapp/apps/todos.ts
 ```
 
-Go to the pane of the dashboard and select **‹ Apps**. After a moment the view has the tile `todos`; you do not have to start the dashboard again. Select the tile. The app opens in a new tab. Add an item: it shows in the list.
+Go to the pane of the dashboard. After a moment it shows the app `Todos` with its description; you do not have to start the dashboard again. Click it. The app opens inside the dashboard. Add an item: it shows in the list.
+
+The name of the project above the app goes back to the list of the apps. The app stays loaded, so the next click on `Todos` shows it at once.
 
 ## 5. Make the list live
 
 The page asks for the list again after each change that it makes itself. It does not see a change that another page, a service or an agent makes. A **live query** solves this: the page gives a `SELECT` statement to `watch`, and gets the complete result again each time it changes.
 
-In `.koapp/apps/todos.ts`, change the import and replace the function `show` and the last line:
+In `.koapp/apps/todos.ts`, change the first import, add the type `Row` after the line `export const app`, and replace the function `show`:
 
 ```ts
 import { client, watch } from "ko:app/data";
@@ -192,13 +199,17 @@ async function show() {
     }));
   }
 }
-
-void attempt(show);
 ```
 
 Remove `await show();` from `form.onsubmit`. The loop gets the first result at once, also when the table is empty. Then it waits, and runs again each time the result is different.
 
-Reload the app. Open the same tile a second time from the dashboard, add an item in one tab and look at the other: both lists show it.
+Save the file. An app that you opened from the dashboard loads again by itself when its file changes. Now add an item from the second terminal pane, and look at the app:
+
+```sh
+koapp call todo.add '{"title":"From the terminal"}'
+```
+
+The list shows the new item, although the page did not add it.
 
 ## 6. Add a tool that changes a row
 
@@ -220,7 +231,7 @@ Add the tool `complete` to the `tools` object in `.koapp/services/todo.ts`, afte
   }),
 ```
 
-Save the file. The dashboard loads the service again, and **Services** shows three tools.
+Save the file. The dashboard loads the service again, and its details in the dashboard show three tools: click the name of the project above the app, then the line of the services under the apps, then `todo`.
 
 In the page, show a checkbox for each row. Replace the body of the `for await` loop:
 
@@ -233,13 +244,15 @@ In the page, show a checkbox for each row. Replace the body of the `for await` l
       box.checked = row.done;
       box.disabled = row.done;
       box.onchange = () => void attempt(() => todos.complete({ id: row.id }));
-      label.append(box, ` ${row.title}${row.dueTo ? ` (due ${new Date(row.dueTo).toLocaleString()})` : ""}`);
+      const title = document.createElement(row.done ? "s" : "span");
+      title.textContent = row.title;
+      label.append(box, title);
       item.append(label);
       return item;
     }));
 ```
 
-Reload the app and select a checkbox. The page does not change the list itself: the tool changes the row, and the live query gives the new list to each open page.
+Save the page, and select a checkbox when it has loaded again. The page does not change the list itself: the tool changes the row, and the live query gives the new list to each open page.
 
 ## 7. A second service and one transaction
 
@@ -247,13 +260,13 @@ Now a todo item with a date also gets an event in a calendar. The calendar is a 
 
 ```ts
 // .koapp/services/calendar.ts
-import { arr, id, obj, service, str, tool, type Static } from "ko:app/data";
+import { arr, obj, service, str, table, tool, type Static } from "ko:app/data";
 
 const fields = {
   title: str({ minLength: 1, pattern: "\\S" }),
   startsAt: str({ format: "date-time" }),
 };
-const event = obj({ id: id("Event"), ...fields });
+const event = table("Event", fields, { indexes: [["startsAt"]] });
 type Event = Static<typeof event>;
 
 const tools = {
@@ -288,7 +301,7 @@ const tools = {
 export default service("calendar", {
   title: "Calendar",
   description: "Schedule and list events.",
-  tables: { Event: { schema: event, indexes: [["startsAt"]] } },
+  tables: [event],
   tools,
 });
 ```
@@ -339,7 +352,20 @@ In the page, add a checkbox to the form, send a date with the item, and show the
 <label><input name="due" type="checkbox"> Tomorrow, on the calendar</label>
 ```
 
-Add `<h2>Calendar</h2><ol></ol>` after the `<ul>` element in the HTML text. Then replace `form.onsubmit` and add the second query:
+Add these two lines after the `<ul>` element in the HTML text:
+
+```html
+<h2>Calendar</h2>
+<ol role="list" data-empty="No events."></ol>
+```
+
+Add this line after the line of `const list`:
+
+```ts
+const events = document.querySelector("ol")!;
+```
+
+Replace `form.onsubmit`, and add the function `time` after it:
 
 ```ts
 form.onsubmit = event => {
@@ -352,8 +378,22 @@ form.onsubmit = event => {
   });
 };
 
-const events = document.querySelector("ol")!;
+function time(at: string) {
+  const node = document.createElement("time");
+  node.textContent = new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return node;
+}
+```
 
+In `show`, add this line after `item.append(label);`, so that an item shows its date:
+
+```ts
+      if (row.dueTo) item.append(time(row.dueTo));
+```
+
+Then add the second query after `show`, and its start as the last line of the file:
+
+```ts
 async function showEvents() {
   const rows = watch<{ title: string; startsAt: string }>(
     `SELECT title, "startsAt" FROM "calendar.Event" ORDER BY "startsAt", id`,
@@ -361,7 +401,9 @@ async function showEvents() {
   for await (const items of rows) {
     events.replaceChildren(...items.map(row => {
       const item = document.createElement("li");
-      item.textContent = `${new Date(row.startsAt).toLocaleString()}: ${row.title}`;
+      const title = document.createElement("span");
+      title.textContent = row.title;
+      item.append(title, time(row.startsAt));
       return item;
     }));
   }
@@ -370,7 +412,7 @@ async function showEvents() {
 void attempt(showEvents);
 ```
 
-Reload the app. Add an item with the checkbox selected. The item shows in the list with its date, and the event shows in the calendar. Both live queries got the change at the commit of the one transaction.
+Save the page. Add an item with the checkbox selected. The item shows in the list with its date, and the event shows in the calendar. Both live queries got the change at the commit of the one transaction.
 
 Now see what the transaction does when a step fails. In `todo.ts`, add the line `throw new Error("Stop.");` before the `return rows[0];` of `add`, and save. Add one more item with the checkbox selected. The page shows `Error: Stop.`: the message of an error that a tool throws goes to its caller. The list has no new item and the calendar has no new event, although `calendar.schedule` ran without an error. Remove the line again.
 
@@ -380,17 +422,16 @@ Now see what the transaction does when a step fails. In `todo.ts`, add the line 
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
+import { arr, bool, id, nullable, obj, opt, service, str, table, tool, type Static } from "ko:app/data";
 import type calendar from "./calendar.ts";
 
 const title = str({ minLength: 1, pattern: "\\S" });
-const todo = obj({
-  id: id("Todo"),
+const todo = table("Todo", {
   title,
   dueTo: nullable(str({ format: "date-time" })),
   done: bool(),
   eventId: nullable(id("Event")),
-});
+}, { indexes: [["done", "dueTo"]] });
 type Todo = Static<typeof todo>;
 
 const columns = `id, title, "dueTo", done, "eventId"`;
@@ -448,7 +489,7 @@ const tools = {
 export default service("todo", {
   title: "Todo",
   description: "Add, list and complete todo items.",
-  tables: { Todo: { schema: todo, indexes: [["done", "dueTo"]] } },
+  tables: [todo],
   tools,
 });
 ```
@@ -458,26 +499,29 @@ export default service("todo", {
 import { client, watch } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
+export const app = { title: "Todos", description: "Things to do, with due dates" };
+
 type Row = { id: string; title: string; dueTo: string | null; done: boolean };
 
 const todos = client<typeof todo>("todo");
 
 document.body.innerHTML = `
-  <main style="font: 14px system-ui; max-width: 480px; margin: 24px">
+  <main>
     <h1>Todos</h1>
     <form>
-      <input name="title" placeholder="What to do" required>
+      <input name="title" placeholder="What to do" aria-label="What to do" required>
       <label><input name="due" type="checkbox"> Tomorrow, on the calendar</label>
       <button>Add</button>
     </form>
-    <p id="error" style="color: #c33"></p>
-    <ul style="list-style: none; padding: 0"></ul>
-    <h2>Calendar</h2><ol></ol>
+    <p role="alert"></p>
+    <ul role="list" data-empty="Nothing to do."></ul>
+    <h2>Calendar</h2>
+    <ol role="list" data-empty="No events."></ol>
   </main>`;
 const form = document.querySelector("form")!;
 const list = document.querySelector("ul")!;
 const events = document.querySelector("ol")!;
-const error = document.querySelector("#error")!;
+const error = document.querySelector("[role=alert]")!;
 
 async function attempt(work: () => Promise<unknown>) {
   error.textContent = "";
@@ -498,6 +542,12 @@ form.onsubmit = event => {
   });
 };
 
+function time(at: string) {
+  const node = document.createElement("time");
+  node.textContent = new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return node;
+}
+
 async function show() {
   const rows = watch<Row>(
     `SELECT id, title, "dueTo", done FROM "todo.Todo" ORDER BY done, "dueTo" NULLS LAST, id`,
@@ -511,8 +561,11 @@ async function show() {
       box.checked = row.done;
       box.disabled = row.done;
       box.onchange = () => void attempt(() => todos.complete({ id: row.id }));
-      label.append(box, ` ${row.title}${row.dueTo ? ` (due ${new Date(row.dueTo).toLocaleString()})` : ""}`);
+      const title = document.createElement(row.done ? "s" : "span");
+      title.textContent = row.title;
+      label.append(box, title);
       item.append(label);
+      if (row.dueTo) item.append(time(row.dueTo));
       return item;
     }));
   }
@@ -525,7 +578,9 @@ async function showEvents() {
   for await (const items of rows) {
     events.replaceChildren(...items.map(row => {
       const item = document.createElement("li");
-      item.textContent = `${new Date(row.startsAt).toLocaleString()}: ${row.title}`;
+      const title = document.createElement("span");
+      title.textContent = row.title;
+      item.append(title, time(row.startsAt));
       return item;
     }));
   }

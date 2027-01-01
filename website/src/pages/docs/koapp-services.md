@@ -13,9 +13,9 @@ This page describes the service file, the tools, transactions and errors. [Table
 
 ```ts
 // .koapp/services/notes.ts
-import { arr, id, obj, service, str, tool, type Static } from "ko:app/data";
+import { arr, obj, service, str, table, tool, type Static } from "ko:app/data";
 
-const note = obj({ id: id("Note"), text: str({ minLength: 1 }) });
+const note = table("Note", { text: str({ minLength: 1 }) });
 type Note = Static<typeof note>;
 
 const tools = {
@@ -45,7 +45,7 @@ const tools = {
 export default service("notes", {
   title: "Notes",
   description: "Keep short notes.",
-  tables: { Note: note },
+  tables: [note],
   tools,
 });
 ```
@@ -54,14 +54,12 @@ The file has one default export, the result of `service(name, options)`. One fil
 
 | Part | Meaning |
 | --- | --- |
-| `name` | The name of the service. It starts with a small letter and has only small letters, digits and `_`, 48 characters at most. It is the first part of each tool name (`notes.add`) and of each table name in SQL (`"notes.Note"`). |
+| `name` | The name of the service, in small letters, digits and `_`. It is the first part of each tool name (`notes.add`) and of each table name in SQL (`"notes.Note"`). |
 | `title` | A short name for people. The dashboard shows it. |
 | `description` | One or two sentences about the service. |
-| `tables` | The tables that the service owns: for each name, a schema, or `{ schema, indexes, unique }`. See [Tables](../koapp-tables/). |
-| `tools` | The tools, one for each key. Each one comes from `tool()`. A service can have 64 tools. |
+| `tables` | The list of the tables that the service owns. Each one comes from `table()`. See [Tables](../koapp-tables/). |
+| `tools` | The tools, one for each key. Each one comes from `tool()`. |
 | `start` | A function for work that the service does by itself. See [Work at the start](#work-at-the-start). |
-
-When the dashboard loads the file, it makes the tables, then publishes the tools, then runs `start`. After that the service is ready, and calls arrive.
 
 Pages and other services import the default export as a type, to call the tools with types:
 
@@ -69,23 +67,7 @@ Pages and other services import the default export as a type, to call the tools 
 import type notes from "../services/notes.ts";
 ```
 
-The dashboard loads the file again each time you save it. A new load starts with new variables, so put each state that must stay into a table.
-
-### When a service fails
-
-If the file does not load, a table or a tool is wrong, or `start` throws, the service does not become ready. The **Services** view of the dashboard shows the error with the file and the part, for example:
-
-```
-Table "Note": Index indexes[0]: "txet" is not a field of the table.
-```
-
-For an error of your own code, the view shows the message and the stack with the positions in your source. The stack shows only there and in the log file.
-
-### The log of a service
-
-Each line that the code of a service writes with `console.log`, `console.warn`, `console.error` and the other `console` functions goes to the log of that service, with the time and the level. The **Services** view of the dashboard shows the log of the selected service, and the file `.koapp/logs/services.log` has the same text for all services. Errors of the service are in the same log.
-
-Output of `process.stdout.write`, and of a child process that the service starts, is not in the log. It goes nowhere.
+The dashboard loads the file again each time you save it. A new load starts with new variables, so put each state that must stay into a table. You can change, add or remove a tool at any time, with the same database: the file is what counts. A caller that still sends the old arguments gets the kind `invalid`, and a call of a removed tool gets `unavailable`. The fields of a table are different: a change of them needs [`koapp migrate`](../koapp-tables/#change-the-fields-of-a-table). If the file has an error, the dashboard shows it. The details of the service there also show what the service writes with `console.log`. [Implementation details](../koapp-implementation/#services) describes the start, the failures and the log.
 
 ## A tool
 
@@ -98,7 +80,7 @@ Output of `process.stdout.write`, and of a child process that the service starts
 
 The dashboard checks the arguments against `input` before `run` starts. A call with wrong arguments fails with the kind `invalid`, and `run` does not start. It checks the result against `output` after `run` returns. Thus `run` can use `args` without more checks.
 
-The arguments and the result are JSON, of 1 MiB at most each. A `Date`, a `Map` or a class does not pass. Send a date as text.
+The arguments and the result are JSON. A `Date`, a `Map` or a class does not pass. Send a date as text.
 
 ## Schemas
 
@@ -136,8 +118,6 @@ This file has no service, so it is in a subdirectory: each file directly in `.ko
 - `nullable(schema)`: the value or `null`.
 - `union([a, b])`: a value that fits one of the schemas.
 - `id("Table")`: the id of a row of that table.
-
-`opt()` accepts a key that is not there. It does not accept `null`. At the border of a tool, koapp drops a `null` under an `opt()` key from the arguments and from the result. Thus a row of a table, in which an empty field is `null`, is a valid result for a schema with `opt()`.
 
 Each function also takes `title` and `description`. A description of a field helps an agent to fill it in correctly.
 
@@ -190,9 +170,7 @@ The import is a type import. Your service does not load the code of the other se
 
 A tool with an empty `input` takes no argument: `.list()`. Each other tool takes one object: `.add({ text: "Milk" })`.
 
-If the tools of two services call each other in this way, TypeScript cannot find the types of both. Write the result type on one `run` then: `async run(args, ctx): Promise<Note> { ... }`.
-
-If the other service does not run, or has no such tool, the call fails with the kind `unavailable`. A service runs 32 calls of its tools at the same time. A call above that fails with the kind `failed` and a message that says so; try it again.
+If the other service does not run, or has no such tool, the call fails with the kind `unavailable`.
 
 `ctx.call("notes.add", { text: "Milk" })` does the same without types. The name is a string. It returns a JSON value that you check yourself. Use it for a tool whose name you learn when the program runs, together with `ctx.search` and `ctx.describe`.
 
@@ -204,12 +182,12 @@ A service can also read and write the tables of another service with SQL. A tool
 
 ```ts
 // .koapp/services/cleaner.ts
-import { bool, id, obj, service, str } from "ko:app/data";
+import { bool, service, str, table } from "ko:app/data";
 
-const job = obj({ id: id("Job"), name: str(), done: bool() });
+const job = table("Job", { name: str(), done: bool() });
 
 export default service("cleaner", {
-  tables: { Job: job },
+  tables: [job],
   start(service, signal) {
     const timer = setInterval(() => {
       if (signal.aborted) return;
@@ -221,14 +199,9 @@ export default service("cleaner", {
 });
 ```
 
-- The first argument has `execute`, `executeBatch`, `watch`, `transact`, `client`, `call`, `search`, `describe`, `tables` and `describeTable`, as a [page](../koapp-data-pages/) has them. It also has `identity`, the id and name of this service, and `listServices()`, which gives the services that are connected.
-- No tool call arrives before `start` has ended. Thus `start` can fill a table, or set a variable, that the tools use. If `start` throws, the service does not become ready.
-- `start` has 60 seconds. Do not `await` work that goes on for longer. Begin it, return, and stop it in the function that you return.
-- `signal` aborts when the service stops, for example because you saved the file. Then the dashboard calls the function that `start` returned. The connection to the data is closed at that time, so this function cannot use the database. It can close a watch.
-- That function has four seconds. If it throws, the service can still start again. If it does not end in that time, the service cannot start again until you start the dashboard again.
-- A service that loses its connection to the dashboard starts again by itself, after 1 to 30 seconds. `start` then runs again.
-- Do not wait in `start` for a tool of another service. That service can wait for this one in the same way, and then no one becomes ready. Call it from the work that goes on.
-- Work that goes on must catch its errors. An error that nothing catches stops all services of the dashboard. The **Services** view then names the file.
+The first argument, `service`, has the same operations as a [page](../koapp-data-pages/): `execute`, `executeBatch`, `watch`, `transact`, `client`, `call` and the others. No tool call arrives before `start` has ended, so `start` can fill a table that the tools use.
+
+`start` must end in 60 seconds. For work that goes on, begin it, return, and stop it in the function that you return, as the example does. Such work must catch its errors. [Implementation details](../koapp-implementation/#rules-for-start) has all rules.
 
 ## Transactions
 
@@ -236,9 +209,9 @@ One `ctx.execute` saves its change at once. When a tool makes several changes th
 
 ```ts
 // .koapp/services/transfer.ts
-import { id, int, obj, service, tool } from "ko:app/data";
+import { id, int, obj, service, table, tool } from "ko:app/data";
 
-const account = obj({ id: id("Account"), balance: int({ minimum: 0 }) });
+const account = table("Account", { balance: int({ minimum: 0 }) });
 
 const tools = {
   move: tool({
@@ -255,39 +228,19 @@ const tools = {
   }),
 };
 
-export default service("transfer", { tables: { Account: account }, tools });
+export default service("transfer", { tables: [account], tools });
 ```
 
 If the first account has too little money, its `minimum: 0` refuses the first `UPDATE`. `tx.execute` throws, the function that you gave to `transact` ends with that error, and nothing is saved.
 
 The rules:
 
-- `transact` commits when your function returns, and gives you its result. If your function throws, the transaction is rolled back (nothing is saved) and `transact` throws the same error.
-- Inside the function, use only `tx`: `tx.execute`, `tx.call` and `tx.client`. `ctx.execute` and `ctx.call` throw there, with a text that names the correct form.
-- `await` each operation before your function returns. Do not keep `tx`, or a client made from it, for later: they stop working when the function returns.
-- Do not call `transact` inside the function. Use the same `tx` for all the work.
-- Start one `transact` at a time in a tool, and wait for it before the tool returns. A tool can run a second `transact` after the first one. Each one commits separately, so an error in the second does not undo the first.
-- A transaction cannot make a table or start a live query.
+- `transact` commits when your function returns, and gives you its result. If your function throws, nothing is saved, and `transact` throws the same error.
+- Inside the function, use only `tx`: `tx.execute`, `tx.call` and `tx.client`. `await` each operation before your function returns.
+- A tool that you call through `tx` is a part of your transaction: its changes are saved or dropped together with yours.
+- Keep a transaction short. While it runs, each other write of the project waits. Do slow work, such as a `fetch`, before it.
 
-### Tools in a transaction
-
-A call through `tx.client` or `tx.call` is a part of your transaction. The tool that you call sees your changes that are not committed yet, and its changes are saved or dropped together with yours.
-
-For the tool that is called, the rule is: if the caller has a transaction, `ctx.execute`, `ctx.call` and `ctx.transact` of this tool all work in the caller's transaction. Its `ctx.transact` does not commit; the caller commits, at the end of the outermost function. The tutorial uses this: `todo.add` calls `calendar.schedule` through `tx`, and one commit saves both rows.
-
-There is no part rollback. If a tool that you called through `tx` fails, the complete transaction is lost, also when you catch the error. Catch it only to clean up or to report.
-
-If an SQL statement of that tool fails, your call throws the kind `failed` with only the text `A statement in the transaction failed.` The text of the SQL error is in the log of the service that owns the tool, once for each call, with the place in its source: `Tool "add": no such table: missing`.
-
-### Waiting writers
-
-Only one write transaction runs at a time in a project. From the start of your function to its end, each other write waits: a statement of another tool, a page or an agent, and each other `transact`. They do not fail; they continue when yours ends. Reads do not wait.
-
-Thus keep a transaction short. Do slow work, such as a `fetch` or a call of a model, before `transact`, and only save the result inside it.
-
-### `expired`
-
-If your function runs no statement for ten seconds while another writer waits, the dashboard ends your transaction. Nothing is saved, and the next operation in it throws an error of the kind `expired`. The usual causes are slow work inside the function, and an operation that does not go through `tx`.
+[Implementation details](../koapp-implementation/#transactions) describes the waiting, the kind `expired` and the tools in a transaction.
 
 ### Read-only transactions
 
@@ -315,13 +268,7 @@ const tools = {
 export default service("report", { tools });
 ```
 
-All statements in it see the data of one moment. It makes no writer wait and waits for none. A write in it fails with the kind `refused`. A tool that you call through its `tx` can read, but it cannot start a write transaction.
-
-The second argument of `transact` can also have `signal`, an `AbortSignal` that stops the transaction.
-
-### What a commit does not undo
-
-The dashboard checks the result of a tool against `output` after `run` returns. If a tool commits in `ctx.transact` and then returns a wrong result, or throws, the caller gets an error of the kind `failed`, but the changes stay saved. Make the result inside the function of `transact` if the tool must undo its changes in that case.
+All statements in it see the data of one moment. It makes no writer wait and waits for none, and it cannot write.
 
 ## Errors
 
@@ -355,8 +302,6 @@ try {
 | `unknown_outcome` | The connection or the reply was lost. koapp cannot tell if the changes were saved. | Read the data to find out. koapp does not repeat the operation, and you must not just repeat a write. |
 | `internal`, `credential` | A fault in koapp or in its files. | Start the dashboard again. |
 
-The message of a SQL error is the text of the database, with the position in the statement, or with the field that refused the value.
-
 ### An error in your tool
 
 When `run` throws, the caller gets an error with the same message and the kind `failed`. Thus a tool reports a problem to its caller with a plain `throw`:
@@ -365,18 +310,15 @@ When `run` throws, the caller gets an error with the same message and the kind `
 if (!rows[0]) throw new Error("Todo item not found.");
 ```
 
-- Only the message goes to the caller. The stack is in the **Services** view and in the log.
-- Write the message for the caller: a page shows it to a user, and an agent reads it.
-- A value that does not fit `output` is also `failed`.
-- `failed` does not say that nothing was saved. Changes that the tool committed before the error stay. To save all or nothing, do the work in one `ctx.transact` and throw inside its function.
+Write the message for the caller: a page shows it to a user, and an agent reads it. `failed` does not say that nothing was saved: to save all or nothing, do the work in one `ctx.transact` and throw inside its function.
 
 For a result that is usual and not a fault, such as "no note with this id", a value in the result is often simpler for the caller than an error:
 
 ```ts
 // .koapp/services/lookup.ts
-import { id, nullable, obj, service, str, tool } from "ko:app/data";
+import { id, nullable, obj, service, str, table, tool } from "ko:app/data";
 
-const note = obj({ id: id("Note"), text: str() });
+const note = table("Note", { text: str() });
 
 const tools = {
   get: tool({
@@ -393,5 +335,3 @@ const tools = {
 
 export default service("lookup", { tools });
 ```
-
-Some mistakes in the use of the SDK throw an ordinary `Error` without a kind, before anything is sent: for example `ctx.execute` inside `transact`. Their text names the correct call.

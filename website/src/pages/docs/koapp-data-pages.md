@@ -26,6 +26,34 @@ Without these, each operation fails with an error of the kind `unavailable`. The
 
 The page connects at its first operation. An app that you open from the dashboard and an app that you start with `koapp run` in a pane of the same session have the same access: all tools and all data of the project.
 
+## The look of a page
+
+An app without an HTML file of its own gets the look of Kido: the colours and the font size of your Kido.app theme, in light and dark. Write plain HTML and no CSS:
+
+```ts
+document.body.innerHTML = `
+  <main>
+    <h1>Notes</h1>
+    <form>
+      <label>Title<input name="title" required></label>
+      <button>Add</button>
+    </form>
+    <p role="alert"></p>
+    <ul role="list" data-empty="No notes yet.">
+      <li><span>Buy coffee beans</span><time>10:30</time></li>
+    </ul>
+  </main>`;
+```
+
+- Put the page in `<main>`, which has the side margin and a maximum width. Start with one `<h1>`, and use `<h2>` for a part.
+- `<ul role="list">` is a list of rows. In a row, the first element takes the room, and the next elements stand at the end. A list whose items start with a `<label>` is a list of rows without the attribute.
+- `data-empty` on an element is the text that shows while the element is empty: no child, and no space or line break either.
+- `<small>` and `<time>` are secondary text, and `<s>` is something done.
+- In a form, `<label>Name<input></label>` puts the text above the field. The submit button is the main button.
+- `<p role="alert">` is the place for an error. It takes no room while it is empty.
+
+Your own CSS always wins over the look, also with a plain element selector. Set the background of the page on `:root`, not on `body`. So that your colours follow the theme, use the variables of the look: `--bg`, `--fg`, `--secondary`, `--faint-text`, `--line-color`, `--accent`, `--action`, `--error`, `--code` for the font of code, and `--side` for the side margin. An app with its own HTML file (`page.html` beside `page.ts`) gets no look at all. The koapp guide has all rules in its section "The look of an app".
+
 ## Call tools
 
 `client<typeof service>(name)` gives an object with one method for each tool. The type comes from a type import of the service file:
@@ -83,9 +111,9 @@ A page can write with SQL, too. For a change that has rules, call a tool of the 
 
 `watch` gives the result of a `SELECT` again each time it changes. [SQL and live queries](../koapp-sql/#live-queries) describes it. These points are special for a page:
 
-- A page has no fixed number of live queries. Each one costs the dashboard work at each change of its tables, so close a watch that the page no longer shows.
-- Read the values in a `for await` loop. If the loop is slow, it gets the newest result at its next turn and not each step between. A slow loop stops no other watch and no other operation.
+- A page has no fixed number of live queries. Close a watch that the page no longer shows.
 - When the user leaves or reloads the page, its watches end by themselves.
+- When the dashboard stops, a live query ends with an error. Start it again, or load the page again, after the dashboard runs again.
 
 In a framework, start the watch when the component shows and close it when the component goes away. With React, for example:
 
@@ -125,12 +153,7 @@ The rules are those of a [transaction in a tool](../koapp-services/#transactions
 - A write transaction makes each other writer of the project wait, from its start to its end. Do a `fetch` or other slow work before it.
 - Pass `{ readOnly: true }` as the second argument to read several results of one moment. It makes nobody wait and cannot write.
 
-A page has one more risk than a tool. In a tool, `ctx.execute` inside `transact` always throws at once, with a text that names the mistake. In a page, an `execute` or `call` that does not go through `tx` throws at once only before the first `await` of your function. After an `await`, the page cannot find the mistake:
-
-- A read, such as a `SELECT` with `execute`, runs outside the transaction. It does not see the changes that the transaction made.
-- A write waits for the transaction, and the transaction waits for it. After ten seconds the transaction ends with the kind `expired` and saves nothing. The write that waited can then succeed alone.
-
-If you see `expired` in a page, look for an operation in the function that does not go through `tx`. The message of the error says so when this was the cause.
+In a page, an `execute` or a `call` that does not go through `tx` is a mistake that the page cannot always find. If a transaction ends with the kind `expired`, look for such an operation in its function.
 
 ## Many operations at a time
 
@@ -149,20 +172,7 @@ const [list, counts] = await Promise.all([
 console.log(list.length, counts.rows[0]?.n);
 ```
 
-Operations that cannot run at once wait for their turn. They do not fail because of their number:
-
-- A write waits while another write or a transaction runs.
-- Eight tool calls of a pane run at a time. Further calls wait.
-
-These limits apply:
-
-| What | Limit | When you reach it |
-| --- | --- | --- |
-| Size of one request: the SQL text with its parameters, or the arguments of a tool | 1 MiB | It throws with the kind `invalid`. |
-| Requests that wait for their result | 64 MiB together | The next one throws with the kind `busy`. |
-| [One statement and its result](../koapp-sql/#limits-of-one-statement) | As everywhere | It throws. |
-
-A page that also uses [streams of its own server functions](../koapp-server-functions/#streams) with `koapp run --ko-watch` can have three such streams, not four: the connection to the dashboard takes one place.
+Operations that cannot run at once, such as two writes, wait for their turn. They do not fail because of their number. [Implementation details](../koapp-implementation/#pages) has the limits.
 
 ## What a page cannot do
 
@@ -178,16 +188,6 @@ A tool that throws gives the page an error of the kind `failed` with the message
 
 koapp never repeats an operation by itself. If a call throws `unknown_outcome`, the reply did not arrive, and the change can be saved. For both kinds, read the data before you repeat a write, or the user gets two rows.
 
-### A lost connection
-
-If the connection of the page to the dashboard breaks, the page opens a new one by itself.
-
-- An `execute`, a tool call or a transaction that was on its way fails with `unknown_outcome`. The page cannot tell a read from a write, so a `SELECT` gets this kind too; you can repeat a read.
-- A `search`, `describe`, `tables` or `describeTable` that was on its way fails with `unavailable`. You can repeat it.
-- A live query goes on. Its next value is the complete result, as always.
-
-If the page gets no connection for 90 seconds, its live queries and its open transactions end with `unavailable`.
-
-When the dashboard stops, each operation fails with `unavailable`, and a live query ends with an error. Start the live queries again, or load the page again, after the dashboard runs again.
-
 Each operation takes `signal`, an `AbortSignal`, in its last argument. If you abort a read, it ends with the kind `cancelled`. If you abort a write or a tool call after it started, the page still waits for the real result.
+
+If the connection to the dashboard breaks, the page opens a new one by itself, and a live query goes on. [Implementation details](../koapp-implementation/#a-lost-connection) says what happens to an operation that was on its way.
