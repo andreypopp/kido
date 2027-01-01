@@ -1593,10 +1593,11 @@ sheet or an open command palette does not take this focus. A click on a
 pane in a key window goes to the terminal. The pane hover
 toolbar's zoom, split, float and close buttons do not accept first mouse
 either, so a first click on one only activates the window. The grip
-accepts it, and the toolbar is not part of the title bar's window-drag
-region (`mouseDownCanMoveWindow`): in the title bar band AppKit takes a
+accepts it, and the toolbar refuses window drags
+(`mouseDownCanMoveWindow`): in the title bar band AppKit takes a
 refused mouse-down as a window drag, which would move the window from
-the top pane's grip.
+the top pane's grip. The window server starts other window drags itself
+([Sidebar](#sidebar), "drag region").
 
 ### Runtime marks
 
@@ -3320,15 +3321,20 @@ collapsed the tracking separator leaves the toolbar, so the toggle
 follows the title directly; the title keeps its x in all states. While the
 docked sidebar is open, also in full screen, the window has no band
 over the panes: the list shows every window, the tabs item leaves the
-toolbar, the terminal area starts at the window's top edge, and the
-title bar region ends at the sidebar's edge, so clicks, drags and
-selections in the panes' first rows reach the terminal. The window then
-drags only by the sidebar's top band; a drag that starts on the title
-moves the window, and a click opens the session menu. Only then the +
-shows; it acts as the tab strip's + (Option-click: New Agent). The
-title bar region's children keep the window's width while their
-container clips at the sidebar, because AppKit does not resize them
-while the container's autoresizing is off. With the sidebar closed or
+toolbar, the terminal area starts at the window's top edge, and clicks,
+drags and selections in the panes' first rows reach the terminal. The
+window then drags only by the sidebar's top band; a drag that starts on
+the title moves the window, and a click opens the session menu. Only
+then the + shows; it acts as the tab strip's + (Option-click: New
+Agent). AppKit gives the window server a drag region, in which the
+server moves the window before a view gets the press. The region is the
+title bar band of the whole window width, without the
+`_opaqueRectForWindowMoveWhenInTitlebar` of each view under the title
+bar, so the view that holds the panes, `Sidebar.content`, returns its
+bounds there. Its `mouseDownCanMoveWindow` does not cut it out. AppKit
+cuts out a view only where it overlaps the title bar container's frame, so
+the container keeps the window's width. A synthetic event does not pass
+the window server, so the test reads the region. With the sidebar closed or
 floating, the band and the tabs with their own + come back. The
 toolbar has no New Session, Back or Forward button; ⌘N and the menus
 stay ([Navigation history](#navigation-history)).
