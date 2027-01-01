@@ -23,50 +23,19 @@ const draftWindow = (window: Api["Window"]): Api["DraftWindow"] => ({
 
 type Spot = { type: "tiled"; window: Api["Window"] } | { type: "float"; float: Api["Float"] };
 
-const FLOAT_SHARE = 0.8;
-const MIN_FLOAT = { cols: 60, rows: 16 };
+const FLOAT = { cols: 96, rows: 32 };
 type Rect = { x: number; y: number; cols: number; rows: number };
 
-// A split puts one separator cell between its children.
-function tiledRect(node: Api["LeafNode"], pane: string, x: number, y: number): Rect | undefined {
-  if (!("children" in node)) return node.pane === pane ? { x, y, cols: node.cols, rows: node.rows } : undefined;
-  let offset = 0;
-  for (const child of node.children) {
-    const found = tiledRect(child, pane, node.split === "h" ? x + offset : x, node.split === "h" ? y : y + offset);
-    if (found) return found;
-    const size = leafSize(child);
-    offset += (node.split === "h" ? size.cols : size.rows) + 1;
-  }
-  return undefined;
-}
-
-function leafSize(node: Api["LeafNode"]): { cols: number; rows: number } {
-  if (!("children" in node)) return node;
-  const sizes = node.children.map(leafSize);
-  return node.split === "h"
-    ? { cols: sizes.reduce((sum, size) => sum + size.cols, sizes.length - 1), rows: Math.max(...sizes.map(size => size.rows)) }
-    : { cols: Math.max(...sizes.map(size => size.cols)), rows: sizes.reduce((sum, size) => sum + size.rows, sizes.length - 1) };
-}
-
-export function floatRect(spot: Spot, self: string): Rect {
+/** One size and one place in the window, whatever the size and the place of the koa pane in it. */
+export function floatRect(spot: Spot): Rect {
   if (spot.type === "float") {
-    const parent = spot.float;
-    if (parent.cols < MIN_FLOAT.cols || parent.rows < MIN_FLOAT.rows) return { x: parent.x, y: parent.y, ...MIN_FLOAT };
-    const cols = Math.max(MIN_FLOAT.cols, Math.floor(parent.cols * FLOAT_SHARE));
-    const rows = Math.max(MIN_FLOAT.rows, Math.floor(parent.rows * FLOAT_SHARE));
-    return { x: parent.x + Math.floor((parent.cols - cols) / 2), y: parent.y + Math.floor((parent.rows - rows) / 2), cols, rows };
+    const { x, y, cols, rows } = spot.float;
+    return { x: Math.max(1, x + Math.floor((cols - FLOAT.cols) / 2)), y: Math.max(1, y + Math.floor((rows - FLOAT.rows) / 3)), ...FLOAT };
   }
-  const window = spot.window;
-  const pane = tiledRect(window.tree, self, 0, 0) ?? { x: 0, y: 0, cols: window.cols, rows: window.rows };
-  const small = pane.cols < MIN_FLOAT.cols || pane.rows < MIN_FLOAT.rows;
-  const over = small ? { x: 0, y: 0, cols: window.cols, rows: window.rows } : pane;
-  const fit = (wanted: number, room: number) => Math.max(1, Math.min(wanted, room - 2));
-  const cols = fit(small ? MIN_FLOAT.cols : Math.max(MIN_FLOAT.cols, Math.floor(over.cols * FLOAT_SHARE)), window.cols);
-  const rows = fit(small ? MIN_FLOAT.rows : Math.max(MIN_FLOAT.rows, Math.floor(over.rows * FLOAT_SHARE)), window.rows);
-  const place = (at: number, room: number, size: number, whole: number) => Math.max(1, Math.min(at + Math.floor((room - size) / 2), whole - size - 1));
-  return { x: place(over.x, over.cols, cols, window.cols), y: place(over.y, over.rows, rows, window.rows), cols, rows };
+  const { window } = spot;
+  const cols = Math.max(1, Math.min(FLOAT.cols, window.cols - 2)), rows = Math.max(1, Math.min(FLOAT.rows, window.rows - 2));
+  return { x: Math.max(1, Math.floor((window.cols - cols) / 2)), y: Math.max(1, Math.floor((window.rows - rows) / 3)), cols, rows };
 }
-
 
 export async function placeFloat(pane: Api["CreatePane"], self: string, host: CommandEnv, valid: () => boolean = () => true): Promise<{ pane: string } | { error: string }> {
   for (let attempt = 0; ; attempt++) {
@@ -94,7 +63,7 @@ export async function placeFloat(pane: Api["CreatePane"], self: string, host: Co
     const { session: target, spot } = located;
     const cell_px = spot.type === "tiled" ? spot.window.cell_px : spot.float.cell_px;
     const known = new Set(target.floats.map(float => float.pane));
-    const float: Api["DraftFloat"] = { pane: { new: pane }, border: true, ...floatRect(spot, self), ...(cell_px ? { cell_px } : {}) };
+    const float: Api["DraftFloat"] = { pane: { new: pane }, border: true, ...floatRect(spot), ...(cell_px ? { cell_px } : {}) };
     const draft: Api["DraftLayout"] = { sessions: sessions.map(session => ({ id: session.id, name: session.name, vars: session.vars, windows: session.windows.map(draftWindow), floats: [...session.floats, ...(session.id === target.id ? [float] : [])] })) };
     const put = await apiCall(host, "PUT", "/layout", { revision: snapshot.revision, layout: draft } satisfies Api["PutLayout"]);
     if ("error" in put) return put;

@@ -3437,11 +3437,11 @@ Control-G opens a private draft through `koa/koa-editor.ts` and
 `koa/koa-float.ts`. The editor is a child float of the koa pane, with
 a terminal and the login environment. A float belongs to the koa
 pane's session, not to a window, so the terminal client shows it over
-every window of that session. It is centred over the koa pane: over
-a tiled pane, inside the pane's window, and when the pane is too
-small, over the whole window; over a floating koa pane, inside that
-float's rectangle, with no window to fit, and when the float is too
-small, at its origin with the minimum size. The new float takes the
+every window of that session. It is always 96 by 32 cells,
+in the middle of the window and a third from its top, whatever the size
+and the place of the koa pane. A smaller window gets a smaller float.
+Over a floating koa pane, which has no window, the same size is placed
+over that float. The new float takes the
 cell size of the koa pane's window or float. Its command follows the
 order of pi's editor setting. The draft stays visible but locked while the
 editor opens or runs. A repeated action focuses the same float.

@@ -56,7 +56,7 @@ test('an editor from a session float writes session floats and inherits cell pix
   assert.equal(session.floats.length, 2);
   assert.deepEqual(session.floats[0].cell_px, cell_px);
   assert.deepEqual(session.floats[1].cell_px, cell_px);
-  assert.deepEqual({ ...session.floats[1], pane: undefined, cell_px: undefined }, { pane: undefined, cell_px: undefined, border: true, x: 160, y: 74, cols: 80, rows: 32 });
+  assert.deepEqual({ ...session.floats[1], pane: undefined, cell_px: undefined }, { pane: undefined, cell_px: undefined, border: true, x: 152, y: 72, cols: 96, rows: 32 });
   assert.equal(session.windows.some((window: object) => Object.hasOwn(window, 'floats')), false);
 });
 
@@ -120,7 +120,7 @@ test("an edit with exit 0 replaces the draft, does not send it and leaves nothin
   assert.equal(pane.close, "on_exit");
   assert.equal(pane.fixed_title, "Draft for @koa");
   assert.equal(pane.close_confirm, "never");
-  assert.deepEqual({ ...pane.float }, { x: 8, y: 2, cols: 64, rows: 19, z: 0, border: true, title: "", cell_px: null });
+  assert.deepEqual({ ...pane.float }, { x: 1, y: 1, cols: 78, rows: 22, z: 0, border: true, title: "", cell_px: null });
   assert.match(file, /koa-draft-pane_1\.md$/);
   assert.equal((await stat(file)).mode & 0o777, 0o600);
   assert.equal((await stat(dirname(file))).mode & 0o777, 0o700);

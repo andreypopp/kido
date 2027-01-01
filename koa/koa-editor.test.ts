@@ -53,29 +53,22 @@ type Window = components["schemas"]["Window"];
 const leaf = (pane: string, cols: number, rows: number) => ({ pane, cols, rows });
 const window = (cols: number, rows: number, tree: Window["tree"]): Window => ({ id: "window_1", name: "w", vars: {}, cols, rows, focus: "pane_1", tree });
 
-test("the float is centred over koa's pane and 80% of it", () => {
-  assert.deepEqual(floatRect({ type: 'tiled', window: window(80, 24, leaf("pane_1", 80, 24)) }, "pane_1"), { x: 8, y: 2, cols: 64, rows: 19 });
-  const split = window(201, 40, { split: "h", children: [leaf("pane_2", 100, 40), leaf("pane_1", 100, 40)] });
-  assert.deepEqual(floatRect({ type: 'tiled', window: split }, "pane_1"), { x: 111, y: 4, cols: 80, rows: 32 }, "the pane on the right starts after the left pane and its separator");
+test("the float has one size and one place in the window, for every pane in it", () => {
+  const place = { x: 52, y: 6, cols: 96, rows: 32 };
+  const wide = window(201, 50, leaf("pane_1", 201, 50));
+  const narrow = window(201, 50, { split: "h", children: [leaf("pane_2", 160, 50), leaf("pane_1", 40, 50)] });
+  assert.deepEqual(floatRect({ type: 'tiled', window: wide }), place);
+  assert.deepEqual(floatRect({ type: 'tiled', window: narrow }), place);
 });
 
-test("a pane whose 80% is under the minimum grows the float to 60x16, shifted to stay inside the window", () => {
-  const top = window(100, 30, { split: "v", children: [leaf("pane_1", 100, 18), leaf("pane_2", 100, 11)] });
-  assert.deepEqual(floatRect({ type: 'tiled', window: top }, "pane_1"), { x: 10, y: 1, cols: 80, rows: 16 });
-  const bottom = window(100, 30, { split: "v", children: [leaf("pane_2", 100, 13), leaf("pane_1", 100, 16)] });
-  assert.deepEqual(floatRect({ type: 'tiled', window: bottom }, "pane_1"), { x: 10, y: 13, cols: 80, rows: 16 }, "centred at row 14 it would touch the bottom border");
+test("a small window gets a smaller float, inside its border", () => {
+  assert.deepEqual(floatRect({ type: 'tiled', window: window(50, 12, leaf("pane_1", 50, 12)) }), { x: 1, y: 1, cols: 48, rows: 10 });
 });
 
-test("a pane under the minimum gives way to the whole window, clipped to it", () => {
-  const narrow = window(100, 30, { split: "h", children: [leaf("pane_1", 40, 30), leaf("pane_2", 59, 30)] });
-  assert.deepEqual(floatRect({ type: 'tiled', window: narrow }, "pane_1"), { x: 20, y: 7, cols: 60, rows: 16 });
-  assert.deepEqual(floatRect({ type: 'tiled', window: window(50, 12, leaf("pane_1", 50, 12)) }, "pane_1"), { x: 1, y: 1, cols: 48, rows: 10 });
-});
-
-test('a floating parent centres its helper without a window clamp and retains the minimum at its origin', () => {
-  const parent = { pane: 'pane_1', x: 150, y: 70, cols: 100, rows: 40, z: 0, border: true, title: '' };
-  assert.deepEqual(floatRect({ type: 'float', float: parent }, 'pane_1'), { x: 160, y: 74, cols: 80, rows: 32 });
-  assert.deepEqual(floatRect({ type: 'float', float: { ...parent, cols: 30, rows: 10 } }, 'pane_1'), { x: 150, y: 70, cols: 60, rows: 16 });
+test('over a floating parent the float keeps its size, and the top left corner stays on the grid', () => {
+  const parent = { pane: 'pane_1', x: 150, y: 70, cols: 100, rows: 41, z: 0, border: true, title: '' };
+  assert.deepEqual(floatRect({ type: 'float', float: parent }), { x: 152, y: 73, cols: 96, rows: 32 });
+  assert.deepEqual(floatRect({ type: 'float', float: { ...parent, x: 2, y: 3, cols: 30, rows: 10 } }), { x: 1, y: 1, cols: 96, rows: 32 });
 });
 
 test('a floating pane has a session but no window in the agent projection', () => {
