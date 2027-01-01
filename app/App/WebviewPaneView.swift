@@ -1216,11 +1216,13 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard pendingDocument == nil, let raw = data["pane"] as? String, let id = PaneID(ko: raw),
               let window, attended(window),
               let owner = window.delegate as? WindowOwner else { return }
-        guard let target = owner.projection.placements[id] else { owner.jumpWhenPlaced(id); return }
+        let record = (data["record"] as? String).flatMap(ShownRecord.init(checking:))
+        guard data["record"] == nil || record != nil else { return }
+        guard let target = owner.projection.placements[id] else { owner.jumpWhenPlaced(id, record: record); return }
         #if KIDO_VISUAL
         if let visualFocus { visualFocus(target); return }
         #endif
-        owner.perform(.jump(target))
+        owner.jump(to: target, record: record)
     }
 
     private func preview(_ data: [String: Any]) {
@@ -1546,7 +1548,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     (()=>{
       const bridge=window.webkit.messageHandlers.koSocket, sockets=new Map();let serial=0;
       const documentID='__KO_DOCUMENT__',MAX_PENDING_BYTES=1048576,MAX_PENDING_SENDS=256;
-      window.__koFocus=(pane)=>window.webkit.messageHandlers.koFocus.postMessage({document:documentID,pane:String(pane)});
+      window.__koFocus=(pane,record)=>window.webkit.messageHandlers.koFocus.postMessage({document:documentID,pane:String(pane),...(record==null?{}:{record:String(record)})});
       window.__koComposer=(state)=>window.webkit.messageHandlers.koComposer.postMessage({document:documentID,state});
       window.__koPreview=(url)=>window.webkit.messageHandlers.koPreview.postMessage({document:documentID,url});
       const post=(s,action,args={})=>bridge.postMessage({document:documentID,id:s._id,action,...args});
