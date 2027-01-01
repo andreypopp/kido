@@ -124,8 +124,9 @@ struct PaletteEntry {
                     operation: window.effectiveZoom == nil ? .enter(.move(.place(pane: pane, window: window.id))) : .inert)
             }
             if targets.newWindow {
+                let edit = PaneMove.newWindow(session: session.id, source: targets.source).edit(pane)
                 rows.append(PaletteEntry(id: .moveNewWindow, title: "New Window", detail: "the pane alone", icon: .text("+"),
-                    operation: .run { [weak owner] in owner?.submitSelecting(PaneMove.newWindow.edit(pane)) }))
+                    operation: .run { [weak owner] in owner?.submitSelecting(edit) }))
             }
             return rows
         case .place(let pane, let id):

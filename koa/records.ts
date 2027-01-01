@@ -62,7 +62,7 @@ export function jobEndText(end: JobEnd): string {
 }
 
 export type InProcessMessage =
-  | { kind: "user"; text: string; topic?: string }
+  | { kind: "user"; text: string; topic?: string; images?: components["schemas"]["PromptImage"][] }
   | { kind: "message" | "steer" | "interrupt"; text: string; agent: AgentRef; relation: Relation | undefined; runtime?: string; returnTo?: { session: string; pane: string } }
   | { kind: "notice"; text: string; agent: AgentRef }
   | { kind: "system"; text: string; child?: string };

@@ -961,9 +961,9 @@ export function createTree(options: TreeOptions): Tree {
         return 'ack';
       };
       inbox = openInbox(facts.ko, facts.pane, facts.env, {
-        async user(record, text, topic, id) {
+        async user(record, text, topic, id, images) {
           const agent = record === '' ? root : byRecord(record);
-          return agent ? agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}) }, id)) : 'refuse';
+          return agent ? agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}), ...(images?.length ? { images } : {}) }, id)) : 'refuse';
         },
         async message(target, message, id) {
           if (target !== undefined) await reach(target);

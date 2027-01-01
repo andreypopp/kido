@@ -49,7 +49,7 @@ import { endSessionRuns, QUIT_KILL_MS, type UserCommand } from "./koa-jobs.ts";
 import { dropTopics, submitPrompt, takenBack } from "./koa-submit.ts";
 import { shellComplete } from "./koa-shell.ts";
 import schema from "./openapi.json" with { type: "json" };
-import { attachments } from "./koa-attach.ts";
+import { attachments, inputFiles } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 
 import { bashCommand, slashCommand, storedText } from "./prompt.ts";
@@ -677,8 +677,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       return v.serial(async () => {
         owned(req, owner);
         const disposition = await submitPrompt({ session: owner, view: v, topic, draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.answer(textResult(warning, 'warning'), topic); }, input: {
-          type: 'user', id, sendId: id, mode: mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
-          ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}), ...(spoken && { spoken, literal: true as const }),
+          type: 'user', id, sendId: id, mode: mode === 'follow_up' ? 'followUp' : 'steer', text, ...inputFiles(files), ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
+          ...(spoken && { spoken, literal: true as const }),
         } });
         v.attached.consume(attachments, disposition === 'queued' ? 'queued' : 'used');
         return disposition;

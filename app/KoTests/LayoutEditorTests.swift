@@ -56,7 +56,9 @@ private final class Gate: @unchecked Sendable {
         XCTAssertNil(session.moveTargets(PaneID(number: 99)))
         XCTAssertEqual(PaneMove.beside(third, .right).edit(first), .dock(.init(edge: .right, pane: first, target: third)))
         XCTAssertEqual(PaneMove.windowEdge(destination, .bottom).edit(first), .dockWindow(.init(edge: .bottom, pane: first, window: destination)))
-        XCTAssertEqual(PaneMove.newWindow.edit(first), .breakPane(.init(pane: first)))
+        let source = WindowID(number: 1)
+        XCTAssertEqual(PaneMove.newWindow(session: session.id, source: source).edit(first), .breakPane(.init(pane: first, session: session.id, source: .init(window: source))))
+        XCTAssertEqual(PaneMove.newWindow(session: session.id, source: nil).edit(first), .breakPane(.init(pane: first, session: session.id)))
         session.windows.removeFirst()
         XCTAssertNil(session.moveTargets(third))
     }

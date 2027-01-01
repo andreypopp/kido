@@ -17,6 +17,13 @@ pub enum Edge {
     Bottom,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BreakWindow {
+    pub window: WindowId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<PaneId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Edit {
@@ -92,6 +99,9 @@ pub enum Edit {
     },
     BreakPane {
         pane: PaneId,
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<BreakWindow>,
     },
     AddFloat {
         session: SessionId,
@@ -777,21 +787,37 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
             };
             Ok(())
         }
-        Edit::BreakPane { pane } => {
+        Edit::BreakPane {
+            pane,
+            session,
+            source,
+        } => {
             let (s, spot) = layout
                 .locate(*pane)
                 .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
-            let at = match spot {
-                DraftSpot::Tiled(w) => {
-                    if alone(window_at(layout, (s, w), *pane)?) {
+            let original = layout
+                .sessions
+                .get(s)
+                .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+            if original.id != Some(*session) {
+                return invalid("the pane changed session");
+            }
+            let at = match (spot, source) {
+                (DraftSpot::Tiled(w), Some(source)) => {
+                    let window = window_at(layout, (s, w), *pane)?;
+                    if window.id != Some(source.window) {
+                        return invalid("the pane changed window");
+                    }
+                    if window.zoom != source.zoom {
+                        return invalid("the window changed zoom");
+                    }
+                    if alone(window) {
                         return invalid("the pane is alone in the window");
                     }
                     w + 1
                 }
-                DraftSpot::Float(_) => layout
-                    .sessions
-                    .get(s)
-                    .map_or(0, |session| session.windows.len()),
+                (DraftSpot::Float(_), None) => original.windows.len(),
+                _ => return invalid("the pane changed layer"),
             };
             let leaf = take(layout, *pane)?;
             let session = layout
@@ -1728,26 +1754,49 @@ mod tests {
     fn break_pane_keeps_the_other_leaves_and_inserts_after_its_window() {
         let mut draft = layout(&["h(1@40x24,2@39x24)", "3@80x24"]);
         draft.sessions[0].windows[0].zoom = Some(pane(2));
-        apply(&mut draft, &Edit::BreakPane { pane: pane(2) }).unwrap();
+        apply(
+            &mut draft,
+            &Edit::BreakPane {
+                pane: pane(2),
+                session: session_id(1),
+                source: Some(BreakWindow {
+                    window: window_id(1),
+                    zoom: Some(pane(2)),
+                }),
+            },
+        )
+        .unwrap();
         assert_eq!(show(&draft), ["1@40x24", "2", "3@80x24"]);
         assert_eq!(draft.sessions[0].windows[0].zoom, None);
         assert_eq!(
             applied(
                 &["1@80x24", "3@80x24 | 2@1,2,20x10,0"],
-                Edit::BreakPane { pane: pane(2) }
+                Edit::BreakPane {
+                    pane: pane(2),
+                    session: session_id(1),
+                    source: None,
+                }
             ),
             ["1@80x24", "3@80x24", "2"]
         );
         let mut alone = layout(&["1@80x24"]);
         let before = alone.clone();
+        let edit = Edit::BreakPane {
+            pane: pane(1),
+            session: session_id(1),
+            source: Some(BreakWindow {
+                window: window_id(1),
+                zoom: None,
+            }),
+        };
         assert_eq!(
-            apply(&mut alone, &Edit::BreakPane { pane: pane(1) }),
+            apply(&mut alone, &edit),
             invalid("the pane is alone in the window")
         );
         assert_eq!(alone, before);
         let mut floats = layout(&["1@80x24 | 2@1,2,20x10,0"]);
         assert_eq!(
-            apply(&mut floats, &Edit::BreakPane { pane: pane(1) }),
+            apply(&mut floats, &edit),
             invalid("the pane is alone in the window")
         );
     }
@@ -1780,7 +1829,19 @@ mod tests {
                 }
             }),
             any_pane().prop_map(|pane| Edit::Equalize { pane }),
-            any_pane().prop_map(|pane| Edit::BreakPane { pane }),
+            (
+                any_pane(),
+                1u64..4,
+                prop::option::of((1u64..4, prop::option::of(any_pane())))
+            )
+                .prop_map(|(pane, session, source)| Edit::BreakPane {
+                    pane,
+                    session: session_id(session),
+                    source: source.map(|(window, zoom)| BreakWindow {
+                        window: window_id(window),
+                        zoom,
+                    }),
+                }),
             (1u64..4, prop::option::of(any_pane())).prop_map(|(window, pane)| Edit::Zoom {
                 window: window_id(window),
                 pane

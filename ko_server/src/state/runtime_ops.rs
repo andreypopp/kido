@@ -649,7 +649,8 @@ impl State {
             | Route::WebviewServe { .. }
             | Route::PostMessage { .. }
             | Route::PromptResolve { .. }
-            | Route::SendPrompt { .. } => Ok(()),
+            | Route::SendPrompt { .. }
+            | Route::SendPromptImages { .. } => Ok(()),
             Route::GetPane { id } => self.shown_to(runtime, caller, *id),
             Route::ListPageViews { pane: None } => Ok(()),
             Route::ListPageViews { pane: Some(id) }

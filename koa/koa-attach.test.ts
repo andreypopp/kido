@@ -79,3 +79,21 @@ test('a close keeps the files of drafts, and a draft of another session takes it
   store.close();
   assert.deepEqual([await readdir(join(root, 'one')), await readdir(dir)], [[named.id], [moved.id]]);
 });
+
+test('the files of a delivered prompt are kept by a close, count against no limit and go all together', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-upload-delivered-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const signal = new AbortController().signal, store = attachments(() => dir);
+  for (let count = 0; count < ATTACHMENT_LIMITS.files; count++) await store.add(new File([], 'empty'), signal);
+  const data = Buffer.from('\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01', 'latin1').toString('base64');
+  await assert.rejects(store.deliver([{ data }, { name: 'notes.txt', data: 'dGV4dA==' }]), /notes.txt: koa does not support this form of image/);
+  assert.equal((await readdir(dir)).length, ATTACHMENT_LIMITS.files);
+  const delivered = await store.deliver([{ data }]);
+  store.reset();
+  store.close();
+  const prepared = await store.prepare(delivered.ids);
+  assert.deepEqual([prepared.files.map(file => file.name), prepared.images.length], [['image.png'], 1]);
+  assert.equal((await readdir(dir)).length, 1);
+  store.reset();
+  delivered.discard();
+  assert.deepEqual(await readdir(dir), []);
+});

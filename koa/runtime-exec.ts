@@ -19,16 +19,19 @@ function isExecServer(value: unknown): value is Api["ExecServer"] {
 }
 
 export function lineReader(hold: { partial: Buffer }, onLine: (line: string) => void, cap?: { bytes: number; overflow(): void }): (chunk: Buffer) => void {
+  // The pieces of the open line are joined only at its newline: a copy for each chunk blocks on a long line.
+  let parts = [hold.partial], held = hold.partial.length;
   return (chunk) => {
-    let rest = Buffer.concat([hold.partial, chunk]);
+    let rest = chunk;
     for (let at = rest.indexOf(0x0a); at >= 0; at = rest.indexOf(0x0a)) {
-      if (cap && at > cap.bytes) { cap.overflow(); return; }
-      const line = rest.subarray(0, at).toString("utf8");
+      if (cap && held + at > cap.bytes) { cap.overflow(); return; }
+      const line = Buffer.concat([...parts, rest.subarray(0, at)]).toString("utf8");
+      parts = []; held = 0;
       rest = rest.subarray(at + 1);
       if (line) onLine(line);
     }
-    if (cap && rest.length > cap.bytes) { cap.overflow(); return; }
-    hold.partial = Buffer.from(rest);
+    if (cap && held + rest.length > cap.bytes) { cap.overflow(); return; }
+    if (rest.length) { parts.push(Buffer.from(rest)); held += rest.length; }
   };
 }
 

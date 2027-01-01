@@ -257,8 +257,8 @@ pub fn add_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::Edge;
-    use ko_wire::protocol::{Axis, Cells};
+    use crate::edit::{BreakWindow, Edge};
+    use ko_wire::protocol::{Axis, Cells, Leaf, Node};
 
     fn busy(revision: u64, extra: bool) -> Snapshot {
         let more = if extra {
@@ -390,6 +390,19 @@ mod tests {
                 target: pane(2),
                 edge,
             },
+            Edit::BreakPane {
+                pane: pane(2),
+                session: SessionId::new(1),
+                source: Some(BreakWindow {
+                    window: "window_1".parse().unwrap(),
+                    zoom: None,
+                }),
+            },
+            Edit::BreakPane {
+                pane: pane(4),
+                session: SessionId::new(1),
+                source: None,
+            },
             Edit::AddWindow {
                 session: "session_1".parse().unwrap(),
                 after: "window_1".parse().unwrap(),
@@ -449,6 +462,125 @@ mod tests {
                         - usize::from(matches!(edit, Edit::AddSession { .. })),
                 "{edit:?}"
             );
+        }
+    }
+
+    #[test]
+    fn break_pane_refuses_a_conflict_that_changes_its_source() {
+        #[derive(Debug, Clone, Copy)]
+        enum Change {
+            Session,
+            Window,
+            ToFloat,
+            ToTiled,
+            ZoomIn,
+            ZoomOther,
+            ZoomOut,
+            Alone,
+            Gone,
+        }
+        for (change, refusal) in [
+            (
+                Change::Session,
+                Refusal::Invalid("the pane changed session".into()),
+            ),
+            (
+                Change::Window,
+                Refusal::Invalid("the pane changed window".into()),
+            ),
+            (
+                Change::ToFloat,
+                Refusal::Invalid("the pane changed layer".into()),
+            ),
+            (
+                Change::ToTiled,
+                Refusal::Invalid("the pane changed layer".into()),
+            ),
+            (
+                Change::ZoomIn,
+                Refusal::Invalid("the window changed zoom".into()),
+            ),
+            (
+                Change::ZoomOther,
+                Refusal::Invalid("the window changed zoom".into()),
+            ),
+            (
+                Change::ZoomOut,
+                Refusal::Invalid("the window changed zoom".into()),
+            ),
+            (
+                Change::Alone,
+                Refusal::Invalid("the pane is alone in the window".into()),
+            ),
+            (Change::Gone, Refusal::Gone("pane_2".into())),
+        ] {
+            let mut first = busy(1, true);
+            let mut newer = busy(2, true);
+            let session = newer.layout.sessions[0].open_mut().unwrap();
+            let original = &mut session.windows[0];
+            let expected_zoom =
+                matches!(change, Change::ZoomOther | Change::ZoomOut).then_some(pane(2));
+            first.layout.sessions[0].open_mut().unwrap().windows[0].zoom = expected_zoom;
+            let tiled = !matches!(change, Change::ToTiled);
+            let edit = Edit::BreakPane {
+                pane: pane(if tiled { 2 } else { 4 }),
+                session: SessionId::new(1),
+                source: tiled.then_some(BreakWindow {
+                    window: original.id,
+                    zoom: expected_zoom,
+                }),
+            };
+            match change {
+                Change::Session => {
+                    let window = session.windows.remove(0);
+                    newer.layout.sessions[1]
+                        .open_mut()
+                        .unwrap()
+                        .windows
+                        .push(window);
+                }
+                Change::Window => {
+                    let (first, rest) = session.windows.split_at_mut(1);
+                    std::mem::swap(&mut first[0].tree, &mut rest[0].tree);
+                    std::mem::swap(&mut first[0].focus, &mut rest[0].focus);
+                }
+                Change::ToFloat | Change::ToTiled => {
+                    let Node::Split { children, .. } = &mut original.tree else {
+                        unreachable!()
+                    };
+                    let Node::Leaf(leaf) = &mut children[1] else {
+                        unreachable!()
+                    };
+                    std::mem::swap(&mut leaf.pane, &mut session.floats[0].pane);
+                }
+                Change::ZoomIn | Change::ZoomOther => original.zoom = Some(pane(1)),
+                Change::ZoomOut => original.zoom = None,
+                Change::Alone | Change::Gone => {
+                    original.focus = pane(if matches!(change, Change::Alone) {
+                        2
+                    } else {
+                        1
+                    });
+                    original.tree = Node::Leaf(Leaf {
+                        pane: original.focus,
+                        cols: original.cols,
+                        rows: original.rows,
+                    });
+                }
+            }
+            let expected_revision = first.revision;
+            let mut puts = 0;
+            let result = edit_from(first, &edit, |revision, _| {
+                puts += 1;
+                assert_eq!(revision, expected_revision, "{change:?}");
+                Ok(Err(newer.clone()))
+            });
+            assert_eq!(
+                result.unwrap_err(),
+                EditError::Refused(refusal),
+                "{change:?}"
+            );
+            assert_eq!(puts, 1, "{change:?}");
         }
     }
 

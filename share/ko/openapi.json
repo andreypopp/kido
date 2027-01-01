@@ -4253,6 +4253,29 @@
         ],
         "type": "string"
       },
+      "PromptImage": {
+        "description": "A picture of a prompt: the bytes of a PNG, JPEG, GIF or WebP file.",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Base64"
+          },
+          "name": {
+            "$ref": "#/components/schemas/DropName"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "PromptImages": {
+        "description": "PNG, JPEG, GIF or WebP files, at most 5 MiB (5242880 bytes) decoded together.",
+        "items": {
+          "$ref": "#/components/schemas/PromptImage"
+        },
+        "maxItems": 16,
+        "type": "array"
+      },
       "PromptTarget": {
         "description": "A live agent pane and one of its records. The root record names the pane's own agent;\nanother record must be published as promptable by the pane's program.",
         "properties": {
@@ -4778,6 +4801,14 @@
               }
             ],
             "description": "The id of the message when the prompt goes through the agent's message stream."
+          },
+          "images": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PromptImages"
+              }
+            ],
+            "description": "The pictures of the prompt. Only /prompt/images takes them, and it needs at least one."
           },
           "target": {
             "$ref": "#/components/schemas/PromptTarget"
@@ -5834,6 +5865,9 @@
       },
       "UserPrompt": {
         "properties": {
+          "images": {
+            "$ref": "#/components/schemas/PromptImages"
+          },
           "record": {
             "allOf": [
               {
@@ -7305,7 +7339,7 @@
     },
     "/panes/{id}/messages": {
       "get": {
-        "description": "The messages that other panes and the user send to a pane, one text message each, in the order of the pane's queue. The receiver answers each with an ack or a refuse. Only the pane itself may open the stream, and a pane has one stream at most.",
+        "description": "The messages that other panes and the user send to a pane, one text message each, in the order of the pane's queue. The receiver answers each with an ack or a refuse. Only the pane itself may open the stream, and a pane has one stream at most. images says that the program that opens the stream takes prompts with images; without it a queued one is refused.",
         "operationId": "Messages",
         "parameters": [
           {
@@ -7315,6 +7349,15 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/PaneId"
+            }
+          },
+          {
+            "example": "true",
+            "in": "query",
+            "name": "images",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -8498,6 +8541,64 @@
       "post": {
         "description": "Sends a prompt to an agent pane or a promptable record of it.",
         "operationId": "SendPrompt",
+        "parameters": [
+          {
+            "example": "pane_1",
+            "in": "header",
+            "name": "Ko-Pane",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          },
+          {
+            "example": "0123456789abcdef0123456789abcdef",
+            "in": "header",
+            "name": "Ko-Pane-Token",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneToken"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendPrompt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The common error body."
+          }
+        }
+      }
+    },
+    "/prompt/images": {
+      "post": {
+        "description": "Sends a prompt with at least one image to a koa agent whose stream takes images. It is never pasted. The text may be empty and is at most 1 MiB.",
+        "operationId": "SendPromptImages",
         "parameters": [
           {
             "example": "pane_1",

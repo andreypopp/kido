@@ -7,6 +7,9 @@ use ko_wire::ids::MessageId;
 use ko_wire::protocol::{self, Content, Data, Message, Relation, Sender};
 
 const WINDOW: usize = 16;
+// The output queue of a stream holds 64 MiB (config::QUEUE_BYTES), and past it the connection
+// closes.
+const WINDOW_BYTES: usize = 32 << 20;
 const CAP_BYTES: usize = 64 << 20;
 const CAP_MESSAGES: usize = 1 << 16;
 const SETTLED: usize = 4096;
@@ -21,6 +24,8 @@ enum Place {
 #[derive(Debug)]
 struct Entry {
     seq: u64,
+    id: MessageId,
+    images: bool,
     frame: Utf8Bytes,
     size: usize,
     place: Place,
@@ -58,9 +63,15 @@ enum Known {
     Settled(Outcome, u64),
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Stream {
+    token: Token,
+    images: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Inbox {
-    stream: Option<Token>,
+    stream: Option<Stream>,
     last: u64,
     fifo: VecDeque<Entry>,
     bytes: usize,
@@ -70,19 +81,24 @@ pub(crate) struct Inbox {
 
 impl Inbox {
     pub(crate) fn stream(&self) -> Option<Token> {
-        self.stream
+        self.stream.map(|stream| stream.token)
     }
 
-    pub(crate) fn open(&mut self, stream: Token) -> bool {
+    /// None without an open stream.
+    pub(crate) fn takes_images(&self) -> Option<bool> {
+        self.stream.map(|stream| stream.images)
+    }
+
+    pub(crate) fn open(&mut self, token: Token, images: bool) -> bool {
         let free = self.stream.is_none();
         if free {
-            self.stream = Some(stream);
+            self.stream = Some(Stream { token, images });
         }
         free
     }
 
     pub(crate) fn close(&mut self, stream: Token) -> bool {
-        let ours = self.stream == Some(stream);
+        let ours = self.stream() == Some(stream);
         if ours {
             self.stream = None;
             for entry in self
@@ -101,7 +117,7 @@ impl Inbox {
         self.bytes = 0;
         self.known.clear();
         self.settled.clear();
-        self.stream.take()
+        self.stream.take().map(|stream| stream.token)
     }
 
     fn at(&self, seq: u64) -> Option<usize> {
@@ -135,6 +151,7 @@ impl Inbox {
             return Admit::Repeat(seen);
         }
         let size = size(&content);
+        let images = matches!(&content, Content::User(prompt) if !prompt.images.is_empty());
         if self.fifo.len() >= CAP_MESSAGES || self.bytes.saturating_add(size) > CAP_BYTES {
             return Admit::Full;
         }
@@ -142,6 +159,7 @@ impl Inbox {
         let seq = self.last;
         self.bytes = self.bytes.saturating_add(size);
         self.known.insert(id.clone(), Known::Pending(seq));
+        let kept = id.clone();
         let message = Message {
             seq,
             id,
@@ -151,6 +169,8 @@ impl Inbox {
         };
         self.fifo.push_back(Entry {
             seq,
+            id: kept,
+            images,
             frame: protocol::json(&message).into(),
             size,
             place: Place::Fresh,
@@ -158,13 +178,29 @@ impl Inbox {
         Admit::New(seq)
     }
 
+    /// A message with images at the head of a stream that takes none is settled as refused. No
+    /// request waits for it: it was not written to this stream.
     pub(crate) fn next_write(&mut self) -> Option<Utf8Bytes> {
-        self.stream?;
-        let head = self
+        let stream = self.stream?;
+        let head = loop {
+            let head = self
+                .fifo
+                .iter()
+                .position(|entry| entry.place != Place::Out)?;
+            if stream.images || !self.fifo.get(head)?.images {
+                break head;
+            }
+            self.remove(head, Outcome::Refused);
+        };
+        let entry = self.fifo.get(head)?;
+        let unanswered: usize = self
             .fifo
             .iter()
-            .position(|entry| entry.place != Place::Out)?;
-        if head >= WINDOW {
+            .take(head)
+            .map(|entry| entry.frame.len())
+            .sum();
+        if head >= WINDOW || head > 0 && unanswered.saturating_add(entry.frame.len()) > WINDOW_BYTES
+        {
             return None;
         }
         let entry = self.fifo.get_mut(head)?;
@@ -180,10 +216,14 @@ impl Inbox {
         if self.fifo.get(at)?.place == Place::Fresh {
             return None;
         }
-        let entry = self.fifo.remove(at)?;
-        self.bytes = self.bytes.saturating_sub(entry.size);
-        *self.known.get_mut(id)? = Known::Settled(outcome, seq);
-        self.settled.push_back(id.clone());
+        self.remove(at, outcome)
+    }
+
+    fn remove(&mut self, at: usize, outcome: Outcome) -> Option<u64> {
+        let Entry { seq, id, size, .. } = self.fifo.remove(at)?;
+        self.bytes = self.bytes.saturating_sub(size);
+        *self.known.get_mut(&id)? = Known::Settled(outcome, seq);
+        self.settled.push_back(id);
         if self.settled.len() > SETTLED
             && let Some(oldest) = self.settled.pop_front()
         {
@@ -204,10 +244,13 @@ fn size(content: &Content) -> usize {
             .text
             .len()
             .saturating_add(payload.data.as_ref().map_or(0, Data::byte_len)),
-        Content::User(prompt) => prompt
-            .text
-            .len()
-            .saturating_add(prompt.record.as_str().len()),
+        Content::User(prompt) => prompt.images.as_slice().iter().fold(
+            prompt
+                .text
+                .len()
+                .saturating_add(prompt.record.as_str().len()),
+            |total, image| total.saturating_add(image.data.0.len().div_ceil(3).saturating_mul(4)),
+        ),
     }
 }
 
@@ -217,7 +260,8 @@ mod tests {
 
     use super::*;
     use ko_wire::ids::PaneId;
-    use ko_wire::protocol::Payload;
+    use ko_wire::ids::StatusId;
+    use ko_wire::protocol::{Payload, PromptImage, Text, UserPrompt};
 
     fn id(number: usize) -> MessageId {
         MessageId::try_from(format!("id{number:06}")).unwrap()
@@ -267,6 +311,55 @@ mod tests {
             .collect()
     }
 
+    fn admit_images(inbox: &mut Inbox, number: usize, bytes: usize) -> Admit {
+        let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+        data.resize(bytes, 0);
+        let images = vec![PromptImage {
+            name: None,
+            data: Text(data),
+        }];
+        let content = Content::User(UserPrompt {
+            text: String::new(),
+            record: StatusId::root(),
+            topic: None,
+            images: images.try_into().unwrap(),
+        });
+        inbox.admit(id(number), Sender::User, None, content)
+    }
+
+    #[test]
+    fn unanswered_frames_hold_at_most_32_mib_and_one_is_always_written() {
+        let mut inbox = Inbox::default();
+        for number in 1..=8 {
+            admit_images(&mut inbox, number, 5 << 20);
+        }
+        inbox.open(stream(), true);
+        assert_eq!(written(&mut inbox), [1, 2, 3, 4]);
+        inbox.settle(&id(1), Outcome::Acked);
+        assert_eq!(written(&mut inbox), [5]);
+    }
+
+    #[test]
+    fn a_stream_that_takes_no_images_refuses_them_and_gets_the_next_message() {
+        let mut inbox = Inbox::default();
+        let [first, second] = streams();
+        inbox.open(first, true);
+        admit_images(&mut inbox, 1, 100);
+        assert_eq!(written(&mut inbox), [1]);
+        inbox.close(first);
+        admit_images(&mut inbox, 2, 100);
+        admit(&mut inbox, 3, 1);
+        inbox.open(second, false);
+        assert_eq!(written(&mut inbox), [3]);
+        for number in [1, 2] {
+            assert_eq!(
+                inbox.seen(&id(number)).map(|seen| seen.status),
+                Some(Status::Settled(Outcome::Refused))
+            );
+        }
+        assert_eq!(inbox.bytes, 1);
+    }
+
     #[test]
     fn nothing_is_written_without_a_stream_and_at_most_sixteen_wait_for_an_ack() {
         let mut inbox = Inbox::default();
@@ -274,7 +367,7 @@ mod tests {
             assert_eq!(admit(&mut inbox, number, 1), Admit::New(number as u64));
         }
         assert_eq!(written(&mut inbox), Vec::<u64>::new());
-        assert!(inbox.open(stream()));
+        assert!(inbox.open(stream(), false));
         assert_eq!(written(&mut inbox), (1..=16).collect::<Vec<_>>());
         assert_eq!(inbox.settle(&id(3), Outcome::Acked), Some(3));
         assert_eq!(written(&mut inbox), [17]);
@@ -292,8 +385,8 @@ mod tests {
     fn a_closed_stream_puts_the_written_messages_back_in_seq_order() {
         let mut inbox = Inbox::default();
         let [first, second] = streams();
-        assert!(inbox.open(first));
-        assert!(!inbox.open(second), "a pane has one stream");
+        assert!(inbox.open(first, false));
+        assert!(!inbox.open(second, false), "a pane has one stream");
         for number in 1..=5 {
             admit(&mut inbox, number, 1);
         }
@@ -310,7 +403,7 @@ mod tests {
             })
         );
         assert_eq!(written(&mut inbox), Vec::<u64>::new());
-        assert!(inbox.open(second));
+        assert!(inbox.open(second, false));
         assert_eq!(written(&mut inbox), [1, 3, 4, 5, 6]);
     }
 
@@ -321,7 +414,7 @@ mod tests {
         admit(&mut inbox, 1, 1);
         assert_eq!(inbox.settle(&id(1), Outcome::Acked), None, "never written");
         assert_eq!(inbox.settle(&id(9), Outcome::Acked), None, "unknown");
-        inbox.open(first);
+        inbox.open(first, false);
         written(&mut inbox);
         inbox.close(first);
         assert_eq!(
@@ -344,7 +437,7 @@ mod tests {
         admit(&mut inbox, 2, 1);
         admit(&mut inbox, 3, 1);
         assert_eq!(repeat(&mut inbox, 1), (1, Status::Queued));
-        inbox.open(open);
+        inbox.open(open, false);
         inbox.next_write();
         inbox.next_write();
         assert_eq!(repeat(&mut inbox, 1), (1, Status::Delivered));
@@ -376,7 +469,7 @@ mod tests {
             "no byte is no excess"
         );
         let open = stream();
-        inbox.open(open);
+        inbox.open(open, false);
         written(&mut inbox);
         assert_eq!(
             admit(&mut inbox, 67, 1),
@@ -400,7 +493,7 @@ mod tests {
     #[test]
     fn the_ring_keeps_the_last_4096_settled_ids_and_forgets_the_oldest_first() {
         let mut inbox = Inbox::default();
-        inbox.open(stream());
+        inbox.open(stream(), false);
         let total = SETTLED + 3;
         for number in 0..total {
             admit(&mut inbox, number, 0);
@@ -454,7 +547,7 @@ mod tests {
             for op in ops {
                 match op {
                     Op::Admit(number) => { admit(&mut inbox, number, number); }
-                    Op::Open => { inbox.open(streams[next % 2]); }
+                    Op::Open => { inbox.open(streams[next % 2], false); }
                     Op::Close => { inbox.close(streams[next % 2]); next += 1; }
                     Op::Write => { inbox.next_write(); }
                     Op::Settle(number, acked) => {

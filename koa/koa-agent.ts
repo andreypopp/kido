@@ -13,12 +13,14 @@ import { readInput, envelope, customDraft, ABORTED, CUSTOM, USER } from './exten
 import type { components } from '../webview/ko-api.d.ts';
 import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBackoff, runningRows, VAR_ACTIVITY, VAR_NAME, VAR_RUNTIME, VAR_SESSION, VAR_TASK, type AgentRow, type PaneInfo, type Where } from './agents.ts';
 import type { Agent, AgentExtension, AgentHost, SpawnPlan } from './koa-agents.ts';
+import { inputFiles } from './koa-attach.ts';
 import { readPlace } from './koa-place.ts';
 import type { AgentsDoc, CloseReason, Input, QuitMarks, Session, StoredEntry } from './koa-contract.ts';
 import { agentDetails, agentInput, MESSAGE_CUSTOM_TYPE, STEER_CUSTOM_TYPE } from './koa-delivery.ts';
 import { failureText, lostToCompaction, settledEvent } from './koa-live.ts';
 import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
 import { conversationOf, listedSession } from './koa-store.ts';
+import { submissionOf } from './koa-submit.ts';
 import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, SPOKEN, topicLabel, topicListing, storedLine } from './koa-topics.ts';
 import { isAgentFailure, parseTopicId, parseTopicName, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
 import { apiCall, apiCallSync, envMs, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
@@ -706,7 +708,24 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
   type Held = { agent: AgentRef; relation: Relation | undefined; text: string; runtime?: string; returnTo?: { session: string; pane: string } };
   const deliverAgentMessage = (id: string, { agent, relation, text, runtime, returnTo }: Held & { relation: Relation }, aborts = false): Promise<unknown> => custom(id, 'followUp', MESSAGE_CUSTOM_TYPE, `${senderHeader(agent.name, relation, runtime, returnTo)}\n${text}`,
     { ...topicOf(agent.session), from: agent.name, work: relation === 'parent', agent, body: text, inbound: { form: 'message', relation, ...(runtime ? { runtime } : {}) } } satisfies MessageDetails, true, aborts);
-  const deliverText = (id: string, text: string, topic?: TopicId, aborts = false): Promise<unknown> => submit({ type: 'user', id, mode: 'followUp', text, images: [], literal: true, ...(topic ? { topic, sendId: id } : {}) }, aborts);
+  const deliverText = async (id: string, text: string, topic?: TopicId, aborts = false, images: readonly Api['PromptImage'][] = []): Promise<unknown> => {
+    const send = (files: ReturnType<typeof inputFiles>) => submit({ type: 'user', id, mode: 'followUp', text, ...files, literal: true, ...(topic ? { topic, sendId: id } : {}) }, aborts);
+    if (!images.length) return send({ images: [] });
+    const { attached } = host.self.view, delivered = await attached.deliver(images);
+    let files: ReturnType<typeof inputFiles>;
+    try { files = inputFiles(await attached.prepare(delivered.ids)); }
+    catch (error) { delivered.discard(); throw error; }
+    try {
+      const result = await send(files);
+      if (result === 'duplicate') delivered.discard(); else delivered.accept();
+      return result;
+    } catch (error) {
+      // A submit can fail after its commit, and then the stored input names the files.
+      const unsent = await Promise.resolve().then(() => submissionOf(current(), id)).then(state => state === 'none', () => false);
+      if (unsent) delivered.discard(); else delivered.accept();
+      throw error;
+    }
+  };
   const deliverMessage = async (id: string, held: Held, aborts = false): Promise<void> => {
     if (!held.text) return;
     if (held.relation) await deliverAgentMessage(id, { ...held, relation: held.relation }, aborts);
@@ -723,9 +742,9 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
   const receive = async (m: InProcessMessage, id: string): Promise<void> => {
     switch (m.kind) {
       case 'user': {
-        if (!m.text) return;
+        if (!m.text && !m.images) return;
         const topic = m.topic === undefined ? undefined : await host.self.view.promptTopic(m.topic);
-        await deliverText(id, m.text, topic);
+        await deliverText(id, m.text, topic, false, m.images);
         return;
       }
       case 'message': return deliverMessage(id, m);

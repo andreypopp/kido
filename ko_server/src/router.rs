@@ -263,9 +263,14 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             _ => {}
         }
         let bytes = match &payload {
-            Payload::Bytes(bytes) => Some(bytes.as_slice()),
-            Payload::Oversized => None,
-            Payload::Stream(_) => Some([].as_slice()),
+            Payload::Bytes(bytes) => bytes.as_slice(),
+            Payload::Oversized { length, limit } => {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("the body is {length} bytes; the limit is {limit} bytes"),
+                ));
+            }
+            Payload::Stream(_) => &[],
         };
         let method = route.method();
         let request = route
@@ -494,7 +499,7 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
                 }
             }
         }
-        Request::Messages { id } => {
+        Request::Messages { id, images } => {
             if let Err(Error { kind, message }) =
                 state.admit_stream(caller, id, crate::state::Stream::Messages)
             {
@@ -505,7 +510,7 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             };
             let ws = Ws::new(state.conns[index].rest());
             upgrade(state, poll, index, response, Role::Messages(id), ws);
-            state.open_stream(id, token);
+            state.open_stream(id, token, images == Some(true));
             state.read_ws(poll, index);
         }
         Request::PatchPane { id, body } => {
@@ -705,8 +710,29 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             reply::<routes::PromptResolve>(&mut state.conns[index], result);
         }
         Request::SendPrompt { body } => {
-            if let Some(result) = state.send_prompt(poll, index, (caller, &origin), body) {
+            let result = if body.images.is_empty() {
+                state.send_prompt(poll, index, (caller, &origin), body)
+            } else {
+                Some(Err(Error::new(
+                    ErrorKind::Invalid,
+                    "send images to /prompt/images",
+                )))
+            };
+            if let Some(result) = result {
                 reply::<routes::SendPrompt>(&mut state.conns[index], result);
+            }
+        }
+        Request::SendPromptImages { body } => {
+            let result = if body.images.is_empty() {
+                Some(Err(Error::new(
+                    ErrorKind::Invalid,
+                    "no images given; send a prompt without images to /prompt",
+                )))
+            } else {
+                state.send_prompt(poll, index, (caller, &origin), body)
+            };
+            if let Some(result) = result {
+                reply::<routes::SendPromptImages>(&mut state.conns[index], result);
             }
         }
         Request::Image {
@@ -1070,7 +1096,7 @@ mod tests {
                     .to_owned(),
                 "HTTP/1.1 431 Request Header Fields Too Large\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"
                     .to_owned(),
-                json("400 Bad Request", r#"{"kind":"invalid","message":"body exceeds 1 MiB"}"#)
+                json("400 Bad Request", r#"{"kind":"invalid","message":"the body is 1048577 bytes; the limit is 1048576 bytes"}"#)
                     + &json("200 OK", &version),
                 json("400 Bad Request", r#"{"kind":"invalid","message":"Didn't pass scrutiny"}"#),
                 json("426 Upgrade Required", &mismatch),

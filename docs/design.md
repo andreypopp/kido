@@ -61,7 +61,8 @@ stream is open, and every record target, gets the text as a message
 of kind `user` that names the target's record. `--topic TOPIC` names
 a topic of a koa agent's root (design-koa.md, "Identity and
 entries"); the server refuses it for any other target, and such a
-prompt is never pasted, because a paste cannot carry the topic. The CLI
+prompt is never pasted, because a paste cannot carry the topic.
+`--image FILE` adds a picture, which only a koa agent takes. The CLI
 sends once: a paste has no id, and a prompt that the user did not see
 arrive is the user's to send again.
 

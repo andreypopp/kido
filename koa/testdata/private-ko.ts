@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pollUntil } from '../koa-agent-fixture.ts';
+import { share } from '../koa-build-fixture.ts';
 import { stopChild } from '../koa-program-fixture.ts';
 
 export const ko = join(import.meta.dirname, '../../build/ko/bin/ko');
@@ -30,11 +31,31 @@ export async function startKo(dir: string, runtimes: object = {}): Promise<() =>
   return stop;
 }
 
-// The identity of a new pane, whose program waits.
-export async function startPane(dir: string): Promise<{ KO_PANE: string; KO_PANE_TOKEN: string }> {
+// The identity of a new pane, whose program waits. pane: more of the request, such as its parent.
+export async function startPane(dir: string, pane: object = {}): Promise<{ KO_PANE: string; KO_PANE_TOKEN: string }> {
   const script = `printf '%s' "$KO_PANE $KO_PANE_TOKEN" > '${dir}/pane.new'; mv '${dir}/pane.new' '${dir}/pane'; exec cat`;
-  koApi(dir, 'POST', '/panes', { command: { type: 'argv', argv: ['/bin/sh', '-c', script] } });
+  koApi(dir, 'POST', '/panes', { ...pane, command: { type: 'argv', argv: ['/bin/sh', '-c', script] } });
   await pollUntil(() => existsSync(join(dir, 'pane')), 10000, 'the pane');
   const [KO_PANE = '', KO_PANE_TOKEN = ''] = (await readFile(join(dir, 'pane'), 'utf8')).split(' ');
   return { KO_PANE, KO_PANE_TOKEN };
 }
+
+// Makes a pane whose program is koa, and prints each address that koa writes to it: after a /reload, a
+// koa in browser mode writes its address again and opens no browser.
+export const launcher = (dir: string, pane: object) => `
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const env = Object.entries(process.env).filter(([name]) => !name.startsWith('KO_')).map(([name, value]) => name + '=' + value);
+const argv = ['/bin/sh', '-c', 'cd "$0" && exec "$@"', process.cwd(), '/usr/bin/env', ...env, process.execPath, ${JSON.stringify(join(share, 'server.js'))}, ...process.argv.slice(2)];
+const api = (args, input) => spawnSync(${JSON.stringify(ko)}, ['api', ...args], { encoding: 'utf8', input });
+const { stdout, stderr } = api(['/panes', '--input', '-'], JSON.stringify({ cwd: process.cwd(), ...${JSON.stringify(pane)}, command: { type: 'argv', argv } }));
+process.stderr.write(stderr);
+writeFileSync(${JSON.stringify(join(dir, 'pane.json'))}, stdout);
+const screen = '/panes/' + JSON.parse(stdout).pane + '/screen';
+let printed = 0;
+setInterval(() => {
+  const urls = api([screen]).stdout.match(/^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/$/gm) ?? [];
+  for (const url of urls.slice(printed)) { process.stdout.write(url + '\\n'); printed++; }
+}, 50);
+process.stdin.resume();
+`;

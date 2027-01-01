@@ -10,7 +10,8 @@ and runs agents as subagents of each other. Kido.app is the native
 macOS client. koa is Kido's own agent harness, built on pi's packages: it
 shows its session as a page in a pane and has subagents, messages between
 agents, background commands and a memory. It needs no installed pi. kodiff is a review page for a diff: comments on its lines
-go to an agent as one prompt.
+go to an agent as one prompt. koapp is a tool of its own: it builds and runs
+TypeScript apps whose page shows in a pane.
 
 ## Install
 
@@ -191,7 +192,8 @@ text from stdin to the one other agent that shows with your pane
 (the tiled panes of its window and the session's floats; from a
 float, the whole session), over its message stream or as a paste for
 a native agent. Use `--target PANE` to send to another live agent
-pane in your session.
+pane in your session, and `--image FILE` to add pictures for a koa
+agent.
 
 In a ko pane, Neovim loads ko's plugin: `:KSend` sends a prompt, with
 the selected lines, to an agent, and `:KAdd` collects prompts for
@@ -208,7 +210,10 @@ agent takes a picture of such a page and debugs it
 
 `koapp` builds and starts a TypeScript app whose page shows in a
 pane and calls its own Node functions; see
-[webview/app/README.md](webview/app/README.md).
+[webview/app/README.md](webview/app/README.md) and
+<https://kido.tools/docs/koapp-getting-started/>. A program that does
+not use koapp shows a page with `ko webview` or the Node SDK in
+`webview/index.ts`; see <https://kido.tools/docs/apps/>.
 
 ## Development
 

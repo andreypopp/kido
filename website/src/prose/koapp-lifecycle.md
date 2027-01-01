@@ -1,0 +1,1 @@
+A server module declares the app's command line and its start with `onInit`. The runtime parses the arguments, shows the page and handles the signals. This page gives the order of the start, what happens at a stop, and how an app restarts.

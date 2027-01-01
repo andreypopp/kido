@@ -162,6 +162,13 @@ pub(crate) fn push_query<T: Param + PartialEq>(
     }
 }
 
+/// How the server takes the body of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intake {
+    Stream,
+    Buffer { limit: usize },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BodyFormat {
     Json,
@@ -171,15 +178,12 @@ pub(crate) enum BodyFormat {
 
 pub(crate) trait Body: Sized {
     const FORMAT: BodyFormat = BodyFormat::Json;
-    const OVERSIZED: &'static str = "body exceeds 1 MiB";
-
-    fn decode(payload: Option<&[u8]>) -> Result<Self, Invalid>;
+    fn decode(payload: &[u8]) -> Result<Self, Invalid>;
 }
 
 impl<T: Serialize + DeserializeOwned> Body for T {
-    fn decode(payload: Option<&[u8]>) -> Result<T, Invalid> {
-        let bytes = payload.ok_or_else(|| Invalid::message(Self::OVERSIZED))?;
-        protocol::decode(bytes).map_err(|error| Invalid::message(error.to_string()))
+    fn decode(payload: &[u8]) -> Result<T, Invalid> {
+        protocol::decode(payload).map_err(|error| Invalid::message(error.to_string()))
     }
 }
 
@@ -189,9 +193,9 @@ pub struct StreamBody;
 impl Body for StreamBody {
     const FORMAT: BodyFormat = BodyFormat::Stream;
 
-    fn decode(payload: Option<&[u8]>) -> Result<Self, Invalid> {
+    fn decode(payload: &[u8]) -> Result<Self, Invalid> {
         match payload {
-            Some([]) => Ok(Self),
+            [] => Ok(Self),
             _ => Err(Invalid::message("this body must be streamed")),
         }
     }
@@ -212,10 +216,8 @@ pub struct RawBody(pub Vec<u8>);
 
 impl Body for RawBody {
     const FORMAT: BodyFormat = BodyFormat::Binary;
-    fn decode(payload: Option<&[u8]>) -> Result<Self, Invalid> {
-        payload
-            .map(|bytes| RawBody(bytes.to_vec()))
-            .ok_or_else(|| Invalid::message(Self::OVERSIZED))
+    fn decode(payload: &[u8]) -> Result<Self, Invalid> {
+        Ok(RawBody(payload.to_vec()))
     }
 }
 
@@ -299,9 +301,9 @@ pub(crate) const fn declared(code: u16) -> Status {
     }
 }
 
-pub(crate) fn no_body(payload: Option<&[u8]>) -> Result<(), Invalid> {
+pub(crate) fn no_body(payload: &[u8]) -> Result<(), Invalid> {
     match payload {
-        Some([]) => Ok(()),
+        [] => Ok(()),
         _ => Err(Invalid::message("this route takes no body")),
     }
 }
@@ -340,6 +342,7 @@ pub(crate) struct RouteInfo {
     pub(crate) path_params: &'static [ParamInfo],
     pub(crate) query: &'static [ParamInfo],
     pub(crate) body: Option<(SchemaFn, BodyFormat)>,
+    pub(crate) limit: usize,
     pub(crate) caller: Caller,
     pub(crate) kind: Kind,
 }
@@ -437,6 +440,16 @@ macro_rules! body_of {
 }
 pub(crate) use body_of;
 
+macro_rules! limit_of {
+    () => {
+        $crate::http::MAX_BODY
+    };
+    ($limit:ident) => {
+        $limit
+    };
+}
+pub(crate) use limit_of;
+
 macro_rules! default_of {
     ($ty:ty) => {
         None
@@ -465,6 +478,7 @@ macro_rules! routes {
             path: $( / $( $lit:ident )? $( { $pn:ident : $pt:ty } )? )*
             $(, query: { $( $qn:ident : $qt:ty $( = $qd:ident )? ),* $(,)? } )?
             $(, body: $bt:ty )?
+            $(, limit: $limit:ident )?
             $(, caller: $caller:ident )?
             $(, reply: $reply:ty )?
             $(, errors: { $( $es:literal $( : $et:ty )? ),* $(,)? } )?
@@ -539,6 +553,7 @@ macro_rules! routes {
                         },
                     )* )? ],
                     body: $crate::route::body_of!($($bt)?),
+                    limit: $crate::route::limit_of!($($limit)?),
                     caller: $crate::route::caller_of!($($caller)?),
                     kind: $crate::route::kind!($method $(($verb))? {
                         reply: [$($reply)?],
@@ -621,13 +636,20 @@ macro_rules! routes {
                 match self { $( Route::$name { .. } => &ROUTES[RouteIndex::$name as usize].kind, )* }
             }
 
-            pub fn streams_body(method: &str, target: &str) -> bool {
+            pub fn intake(method: &str, target: &str) -> $crate::route::Intake {
                 let path = target.split('?').next().unwrap_or_default();
-                ROUTES.iter().any(|route| {
-                    matches!(route.body, Some((_, $crate::route::BodyFormat::Stream)))
-                        && route.method.http() == method
+                let found = ROUTES.iter().find(|route| {
+                    route.method.http() == method
                         && $crate::route::captures(route.path, path, false).is_some()
-                })
+                });
+                match found {
+                    Some(route) if matches!(route.body, Some((_, $crate::route::BodyFormat::Stream))) => {
+                        $crate::route::Intake::Stream
+                    }
+                    found => $crate::route::Intake::Buffer {
+                        limit: found.map_or($crate::http::MAX_BODY, |route| route.limit),
+                    },
+                }
             }
 
             pub fn is_proxy(&self) -> bool {
@@ -663,7 +685,7 @@ macro_rules! routes {
             #[allow(unused_variables)]
             pub fn with_body(
                 self,
-                payload: Option<&[u8]>,
+                payload: &[u8],
             ) -> Result<Request, $crate::route::Invalid> {
                 Ok(match self {
                     $(

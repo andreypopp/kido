@@ -170,6 +170,15 @@ public enum KoSchema {
         case v
     }
 
+    public struct BreakWindow: Codable, Equatable, Sendable {
+        public var window: WindowId
+        public var zoom: PaneId?
+        public init(window: WindowId, zoom: PaneId? = nil) {
+            self.window = window
+            self.zoom = zoom
+        }
+    }
+
     public struct Candidate: Codable, Equatable, Sendable {
         public var session: SessionId
         public var target: PromptTarget
@@ -710,8 +719,12 @@ public enum KoSchema {
 
     public struct EditBreakPane: Codable, Equatable, Sendable {
         public var pane: PaneId
-        public init(pane: PaneId) {
+        public var session: SessionId
+        public var source: BreakWindow?
+        public init(pane: PaneId, session: SessionId, source: BreakWindow? = nil) {
             self.pane = pane
+            self.session = session
+            self.source = source
         }
     }
 

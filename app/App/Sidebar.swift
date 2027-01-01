@@ -232,15 +232,16 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     }
     private let cardEdge = CardEdge()
     private let cardMask = CAShapeLayer()
-    func paneDrop(at point: NSPoint, source: PaneID, arrived: WindowID? = nil) -> PaneDropPlace {
-        guard let window = view.window else { return .refuses }
-        if !window.frame.contains(window.convertPoint(toScreen: point)) { return .panes }
+    func paneDrop(at point: NSPoint, source: PaneID, route: PaneDropRoute = .tiled(arrived: nil), newWindow: PaneDragOffer.NewWindow? = nil) -> PaneDropHit {
+        guard let window = view.window else { return .init(place: .refuses) }
+        let screen = window.convertPoint(toScreen: point)
+        if !window.frame.contains(screen) { return .init(place: .panes) }
         if content.bounds.contains(content.convert(point, from: nil)),
-           !(isFloating && cardEdge.bounds.contains(cardEdge.convert(point, from: nil))) { return .panes }
-        if !list.isHiddenOrHasHiddenAncestor, list.bounds.contains(list.convert(point, from: nil)) {
-            return list.paneDropPlace(at: point, source: source, arrived: arrived)
+           !(isFloating && cardEdge.bounds.contains(cardEdge.convert(point, from: nil))) { return .init(place: .panes) }
+        if !isCollapsed, !list.isHiddenOrHasHiddenAncestor, list.bounds.contains(list.convert(point, from: nil)) {
+            return list.paneDropHit(at: point, source: source, route: route, newWindow: newWindow)
         }
-        return .refuses
+        return .init(place: .refuses)
     }
     #if KIDO_VISUAL
     var visualCard: NSView { cardEdge }
@@ -291,7 +292,6 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         override func rightMouseDown(with event: NSEvent) { dismiss() }
     }
     private var outside: Outside?
-    private var resignKey: NSObjectProtocol?
     var focusTerminal: () -> Void = {}
     private var sidebarItem: NSSplitViewItem!
     private var collapseObservation: NSKeyValueObservation?
@@ -784,9 +784,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             self.outside = outside
             splitView.addSubview(outside, positioned: .above, relativeTo: terminalHost)
             isCollapsed = false
-            resignKey = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: view.window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.list.leave() }
-            }
+
         }
         Self.grantFocus(in: view.window) { list.focus() }
     }
@@ -794,8 +792,6 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     private func endFloating() {
         outside?.removeFromSuperview()
         outside = nil
-        if let resignKey { NotificationCenter.default.removeObserver(resignKey) }
-        resignKey = nil
         leading.isActive = false
         leading = content.leadingAnchor.constraint(equalTo: terminalHost.safeAreaLayoutGuide.leadingAnchor)
         leading.isActive = true

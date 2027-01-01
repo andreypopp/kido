@@ -5,9 +5,10 @@ description: Read it to write, run or debug a koapp app or any page pane of ko; 
 
 # koapp
 
-`koapp` builds, checks and runs small TypeScript programs for ko. `ko:app`
-is the module that only `koapp` resolves. No configuration file and no
-`package.json` are necessary.
+`koapp` builds, checks and runs small TypeScript programs for ko. It is a
+tool of its own, not a part of ko or Kido.app. `ko:app` is the module that
+only `koapp` resolves. No configuration file and no `package.json` are
+necessary.
 
 - An **app** is a page. It shows in a pane of Kido.app, or in a browser. A
   module whose first statement is `"use server"` runs in Node, and the page

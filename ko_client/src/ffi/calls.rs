@@ -219,6 +219,7 @@ pub unsafe extern "C" fn ko_client_prompt(
         return Code::Io;
     };
     let body = protocol::json(&SendPrompt {
+        images: Default::default(),
         from,
         id: message,
         target: Some(target),

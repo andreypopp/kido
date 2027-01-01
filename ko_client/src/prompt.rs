@@ -7,11 +7,10 @@ use crate::api::{ReplyError, call};
 use crate::wire::{self, Caller};
 
 pub fn send(dir: &Path, caller: Option<Caller>, request: &SendPrompt) -> Result<Sent, ReplyError> {
-    call(
-        dir,
-        &Route::SendPrompt {},
-        caller,
-        Some(request),
-        wire::READ_TIMEOUT,
-    )
+    let route = if request.images.is_empty() {
+        Route::SendPrompt {}
+    } else {
+        Route::SendPromptImages {}
+    };
+    call(dir, &route, caller, Some(request), wire::READ_TIMEOUT)
 }

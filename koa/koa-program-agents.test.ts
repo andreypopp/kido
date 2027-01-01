@@ -217,7 +217,8 @@ test("the pane's one queue reaches the agent that data.to names", async t => {
   const kid = viewOf(await app.until(listed("kid")), "kid");
   const recordId = sidebarId(app, 'kid');
   await pollUntil(async () => (await statusRecords(app)).some(post => post.id === recordId && post.promptable === true), 5000, "the promptable child record");
-  await app.feed({ id: "user-to-kid-5", kind: "user", text: "hello kid", record: recordId });
+  const data = Buffer.from('\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01', 'latin1').toString('base64');
+  await app.feed({ id: "user-to-kid-5", kind: "user", text: "hello kid", record: recordId, images: [{ data }] });
   await app.feed({ id: "message-kid-6", kind: "message", text: "ping", data: { to: kid, from: { session: "0123456789abcdef", name: "external" } }, from: { type: "pane", pane: "pane_2", session: "other", name: "root-of-pane-2" } });
   await app.feed({ id: "unknown-to-7", kind: "message", text: "lost", data: { to: "no-such-session" }, from: { type: "pane", pane: "pane_2", session: "other", name: "x" } });
   await app.feed({ id: "stop-to-8", kind: "stop", text: "", data: { to: kid } });
@@ -234,6 +235,7 @@ test("the pane's one queue reaches the agent that data.to names", async t => {
   assert.ok(!headers().some(text => text.includes("lost")));
   const childPrompt = app.provider.requests.find(request => JSON.stringify(request.body.messages.at(-1)).includes("hello kid"));
   assert.ok(childPrompt, "the child received the user's text");
+  assert.ok(JSON.stringify(childPrompt.body.messages.at(-1)).includes(`data:image/png;base64,${data}`), "the child's model got the picture");
   assert.ok(!JSON.stringify(childPrompt.body.messages).includes("spawn one"), "the prompt did not reach the root's conversation");
 });
 

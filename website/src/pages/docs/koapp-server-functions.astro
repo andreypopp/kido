@@ -1,0 +1,13 @@
+---
+import KoappSource from '../../components/KoappSource.astro';
+import Docs from '../../layouts/Docs.astro';
+import { guide } from '../../lib/koapp';
+import { Content, getHeadings } from '../../prose/koapp-server-functions.md';
+export const frontmatter = { title: 'Server functions', group: 'koapp', order: 1 } as const;
+const { html, headings } = guide('koapp-server-functions');
+---
+<Docs frontmatter={frontmatter} headings={[...getHeadings(), ...headings]}>
+  <Content />
+  <Fragment set:html={html} />
+  <KoappSource />
+</Docs>

@@ -137,7 +137,9 @@ ko.select({ id: "notes/7", title: "Shopping" });     // the page shows this reco
 page selects it; a record of the server always wins. Add the listener
 before the first `await` of the page, else a pick is refused. There is no
 row while the pane has no root record: call `view.status` in the server
-code. In a page without `koapp`, the same members are in `window.ko`.
+code. In a page without `koapp`, the same members are in `window.ko`;
+<https://kido.tools/docs/apps/> describes that lower level (`ko webview`,
+the Node SDK, `window.ko`, the sandbox).
 
 ## Traps
 

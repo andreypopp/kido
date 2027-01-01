@@ -1416,6 +1416,16 @@ runtimes:
         ),
         "would get a paste",
     );
+    refuses(
+        via(
+            &s,
+            "dev",
+            ("POST", "/prompt/images"),
+            as_child,
+            &json!({"from": child, "id": "prompt-0002", "target": {"pane":agent,"record":""}, "text": "hello", "images": [{"data": "iVBORw0KGgo="}]}),
+        ),
+        "images",
+    );
 }
 
 #[test]
