@@ -45,7 +45,11 @@ const note = table("Note", { id: str({ minLength: 1 }), text: str() }, {
       await mkdir(directory, { recursive: true });
       const { ino } = await stat(directory);
       // Watch before the first read, or a change between the two is lost.
-      const events = on(watch(directory, { signal }), "change", { signal });
+      const watcher = watch(directory, { signal });
+      const events = on(watcher, "change", { signal });
+      // On macOS a watcher can lose an event when another one of the process opens or closes.
+      const again = setInterval(() => watcher.emit("change", "rename", null), 60_000);
+      signal.addEventListener("abort", () => clearInterval(again));
       await rows.replace(await readAll());
       // One event after the other: a slow read must not overwrite a newer one.
       for await (const [, name] of events) {

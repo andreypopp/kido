@@ -2,12 +2,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once, EventEmitter } from "node:events";
-import { existsSync, watch } from "node:fs";
+import fs, { existsSync, type FSWatcher } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { serviceDefinition } from "../tools/service.ts";
@@ -30,14 +31,21 @@ async function example(t: TestContext) {
 
 /** Runs `start` of the source into a map in place of the table. */
 function run(t: TestContext, source: Awaited<ReturnType<typeof example>>["source"], replaced?: () => Promise<unknown>) {
+  // The minute after which the source reads all again is one of the test.
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const minute = () => t.mock.timers.tick(60_000);
   const table = new Map<string, string>();
   const calls = new EventEmitter();
-  /** Waits until the calls of the source have made the table `expected`. */
-  const holds = async (expected: Record<string, string>) => {
-    const signal = AbortSignal.timeout(10_000);
+  /**
+   * Waits until the calls of the source have made the table `expected`. A watcher can lose an event, so
+   * with `lost` the minute passes when no call comes.
+   */
+  const holds = async (expected: Record<string, string>, lost = true) => {
+    const end = Date.now() + 10_000;
     const wanted = JSON.stringify(Object.entries(expected).sort());
     while (JSON.stringify([...table].sort()) !== wanted) {
-      await once(calls, "call", { signal }).catch(() => assert.deepEqual(Object.fromEntries(table), expected));
+      if (Date.now() > end) assert.deepEqual(Object.fromEntries(table), expected);
+      await once(calls, "call", { signal: AbortSignal.timeout(1000) }).catch(() => { if (lost) minute(); });
     }
   };
   const rows = {
@@ -63,7 +71,7 @@ function run(t: TestContext, source: Awaited<ReturnType<typeof example>>["source
   t.after(() => stop.abort());
   const write = async (...list: { before?: Note; after?: Note }[]) =>
     source.write!(list as never, AbortSignal.timeout(5000));
-  return { holds, write, stop, running };
+  return { table, minute, holds, write, stop, running };
 }
 
 const note = (id: string, text: string): Note => ({ id, text });
@@ -86,16 +94,29 @@ test("the example notes reads its files, follows them and writes them", { timeou
 
   const watchers = () => process.getActiveResourcesInfo().filter(kind => kind === "FSEventWrap").length;
   const before = watchers();
+  // The watcher of the source, for its events: a second one would make it lose some.
+  let watcher: FSWatcher | undefined;
+  const watch = fs.watch;
+  const spy = t.mock.method(fs, "watch", (...args: Parameters<typeof watch>) => watcher = watch(...args));
+  syncBuiltinESMExports();
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports(); });
   // An event which arrives during the first replace, before the source asks for one.
-  const { holds, write, stop, running } = run(t, source, async () => {
-    const own = watch(notes);
-    const seen = once(own, "change");
-    await save("late.md", "during");
-    await seen;
-    own.close();
+  const { table, minute, holds, write, stop, running } = run(t, source, async () => {
+    let seen = false;
+    watcher!.once("change", () => { seen = true; });
+    for (let turn = 0; !seen && turn < 50; turn++) {
+      await save("late.md", "during");
+      await delay(200);
+    }
+    assert.ok(seen);
   });
 
   const start = { "a.md": "one", "bom.md": "﻿marked", "late.md": "during" };
+  // Only the event can bring late.md.
+  await holds(start, false);
+  // The minute reads all again.
+  table.delete("a.md");
+  minute();
   await holds(start);
   assert.match(String(errors.mock.calls[0]?.arguments[0]), /notes\/bad\.md is not valid UTF-8/);
   await save("b.md", "two");
@@ -190,10 +211,12 @@ for (const replaced of [false, true]) {
     const { notes, source } = await example(t);
     await mkdir(notes, { recursive: true });
     await writeFile(join(notes, "a.md"), "one");
-    const { holds, running } = run(t, source);
+    const { minute, holds, running } = run(t, source);
     await holds({ "a.md": "one" });
     await rename(notes, `${notes}.away`);
     if (replaced) await mkdir(notes);
+    // The event of the move can be lost.
+    AbortSignal.timeout(1000).addEventListener("abort", minute);
     const late = new Promise((_, reject) => AbortSignal.timeout(10_000).addEventListener("abort", () => reject(new Error("still runs"))));
     // A new start reads the directory which is there then.
     await assert.rejects(Promise.race([running, late]), replaced ? /notes\/ was moved/ : /ENOENT/);

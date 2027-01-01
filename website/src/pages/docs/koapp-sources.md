@@ -27,7 +27,11 @@ const link = table("Link", { id: str({ minLength: 1 }), title: str() }, {
   source: {
     async start(rows, signal) {
       // Watch before the first read, or a change between the two is lost.
-      const events = on(watch(directory, { signal }), "change", { signal });
+      const watcher = watch(directory, { signal });
+      const events = on(watcher, "change", { signal });
+      // A watcher can lose an event, so read all again each minute.
+      const again = setInterval(() => watcher.emit("change", "rename", null), 60_000);
+      signal.addEventListener("abort", () => clearInterval(again));
       await rows.replace(await read());
       // One event after the other: a slow read must not overwrite a newer one.
       for await (const [, name] of events) {
@@ -65,6 +69,7 @@ export default service("links", { title: "Links", tables: [link] });
 
 - `rows.replace(list)` gives the complete set: it deletes each row that is not in the list. `rows.put` inserts or updates one row or a list of rows by `id`. `rows.delete` takes one id or a list. A row that is equal to the stored one is no change.
 - Use this order: start to watch, read all, call `replace`, then handle the events one after the other.
+- A watcher can lose an event. Read all again from time to time, such as each minute: an equal row is no change.
 - Call `replace` first. Before it ends, or before `start` returns, each SQL write is refused with `still reads its rows. Try again.`
 - A `start` that returns has done its work. Its table still takes writes.
 - If `start` throws, only its service stops. It starts again and reads all.

@@ -99,6 +99,8 @@ const link = table("Link", { id: str({ minLength: 1 }), title: str() }, {
   and throws if it is different. It checks all entries before it changes
   something. A throw refuses the SQL with its message. It cannot use the
   database.
+- A watcher can lose an event: read all again each minute, as the example
+  does. An equal row is no change.
 - Ask the user before a source writes files outside the project.
 - A service with `node:` imports cannot give its type to a page: use SQL
   and `call` there.
