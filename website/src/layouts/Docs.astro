@@ -96,14 +96,17 @@ const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
         const current = heads.filter((h) => h.getBoundingClientRect().top < 140).at(-1) ?? heads[0];
         links.forEach((a, id) => a.toggleAttribute('data-here', id === current?.id));
       };
+      const panels = () => document.querySelectorAll<HTMLElement>('.side, .toc');
       const fade = () => {
-        side.style.setProperty('--fade-top', side.scrollTop > 1 ? '40px' : '0px');
-        side.style.setProperty('--fade-bottom', side.scrollTop + side.clientHeight < side.scrollHeight - 1 ? '40px' : '0px');
+        for (const panel of panels()) {
+          panel.style.setProperty('--fade-top', panel.scrollTop > 1 ? '40px' : '0px');
+          panel.style.setProperty('--fade-bottom', panel.scrollTop + panel.clientHeight < panel.scrollHeight - 1 ? '40px' : '0px');
+        }
       };
       // The menu and the page list end at the same distance from the bottom of the window, also while the top bar is in view.
       const size = () => {
         (window as unknown as { placeToc(): void }).placeToc();
-        for (const panel of document.querySelectorAll<HTMLElement>('.side, .toc')) {
+        for (const panel of panels()) {
           const sticky = getComputedStyle(panel).position === 'sticky';
           const gap = parseFloat(getComputedStyle(panel).top) || 0;
           panel.style.maxHeight = sticky ? `${Math.max(innerHeight - Math.max(gap, panel.getBoundingClientRect().top) - gap, 120)}px` : '';
@@ -119,7 +122,7 @@ const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
         }
         fit();
         mark();
-        if (!side.onscroll) side.onscroll = fade;
+        for (const panel of panels()) panel.onscroll = fade;
         size();
       };
       wide.addEventListener('change', () => fit());

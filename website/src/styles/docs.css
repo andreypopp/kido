@@ -87,10 +87,10 @@ html{scroll-padding-top:2rem}
   .api .fields tr:last-child{border-bottom:0}
   .api .fields td:empty{display:none}
 }
-/* The menu fades at an edge where more of it is out of view. The layout's script sets the two lengths. */
+/* The menu and the page list fade at an edge where more of them is out of view. The layout's script sets the two lengths. */
 @property --fade-top{syntax:"<length>";inherits:false;initial-value:0px}
 @property --fade-bottom{syntax:"<length>";inherits:false;initial-value:0px}
-.side{mask-image:linear-gradient(to bottom,transparent,#000 var(--fade-top),#000 calc(100% - var(--fade-bottom)),transparent);transition:--fade-top .15s,--fade-bottom .15s}
+.side,.toc{mask-image:linear-gradient(to bottom,transparent,#000 var(--fade-top),#000 calc(100% - var(--fade-bottom)),transparent);transition:--fade-top .15s,--fade-bottom .15s}
 /* A picture is wider than the text: it has the room from the menu to the right edge of the layout, and at most the size of its window (1312px), as on the landing page. In the layout of one column it has the width of the column. */
 .shell{container-type:inline-size}
 .doc .shot{margin:1.5rem 0;width:calc(100cqw - 18.5rem);max-width:1312px}
