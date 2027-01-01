@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from enum import Enum, auto
 import fcntl
 import hashlib
+import http.server
 import io
 import inspect
 import ipaddress
@@ -16,6 +17,8 @@ import re
 import runpy
 import shlex
 import shutil
+import socket
+import socketserver
 import ssl
 import stat
 import subprocess
@@ -23,6 +26,7 @@ import sys
 import tarfile
 import tempfile
 import termios
+import threading
 import urllib.request
 from textwrap import dedent, indent
 import time
@@ -91,8 +95,15 @@ FILES_CADDYFILE = r'''{
 			}
 		}
 	}
+	map {tls_client_fingerprint} {ko_user} {ko_name} {
+		import @PEOPLE@
+		default me me
+	}
 	reverse_proxy unix/@SOCKET@ {
 		flush_interval -1
+		# Not request_header: a Connection header can make Caddy remove what it sets.
+		header_up Remote-User {ko_user}
+		header_up Remote-Name {ko_name}
 	}
 }
 import @IMPORT@
@@ -127,6 +138,7 @@ def render(source, target, port, host, cidrs, certificate=(), mode='', sandbox=N
     values = {"HOST": host, "ENROLL": enroll, "PAIR_PORT": port,
               "CERTIFICATE": cert, "TLS_POLICY": policy, "ENROLL_TLS": enroll_tls,
               "ADMIN": "/run/caddy/admin.sock", "DEVICES": "/var/lib/ko-devices",
+              "PEOPLE": "/var/lib/ko-devices/people.map",
               "SOCKET": "/var/lib/ko/socket", "IMPORT": "/etc/caddy/sites.d/*.caddy",
               "BIND": "", "LISTEN": "", "AUTO_HTTPS": "disable_redirects",
               **{f"SSH{version}": ", ".join(map(str, ipaddress.collapse_addresses(
@@ -172,6 +184,7 @@ profile caddy /usr/bin/caddy {
   /run/caddy/** rw,
   /var/lib/ko-devices/ r,
   /var/lib/ko-devices/*.pem r,
+  /var/lib/ko-devices/people.map r,
   /var/lib/ko/socket rw,
   /sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,
   /etc/machine-id r,
@@ -453,6 +466,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from functools import partial
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
@@ -488,23 +502,26 @@ def atomic(name, data):
             os.unlink(temporary)
 
 
-def restart():
-    override = os.environ.get("KO_PAIR_RESTART")
-    if override is not None:
-        subprocess.run(override, shell=True, check=True, timeout=10)
-        return
-    subprocess.run(["systemctl", "restart", "caddy"], check=True, timeout=10)
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        active = subprocess.run(["systemctl", "is-active", "--quiet", "caddy"], timeout=1).returncode == 0
-        if active:
-            try:
-                with socket.create_connection(("127.0.0.1", 443), timeout=0.2):
-                    return
-            except OSError:
-                pass
-        time.sleep(0.1)
-    raise RuntimeError("Caddy did not become ready within 10 seconds; device files stay as written")
+def restart(outcome):
+    try:
+        override = os.environ.get("KO_PAIR_RESTART")
+        if override is not None:
+            subprocess.run(override, shell=True, check=True, timeout=10)
+            return
+        subprocess.run(["systemctl", "restart", "caddy"], check=True, timeout=10)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            active = subprocess.run(["systemctl", "is-active", "--quiet", "caddy"], timeout=1).returncode == 0
+            if active:
+                try:
+                    with socket.create_connection(("127.0.0.1", 443), timeout=0.2):
+                        return
+                except OSError:
+                    pass
+            time.sleep(0.1)
+        raise RuntimeError("Caddy did not become ready within 10 seconds")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"Caddy activation failed; {outcome}: {error}") from error
 
 
 def decode(value, limit):
@@ -537,7 +554,75 @@ def valid_name(name):
     return isinstance(name, str) and 1 <= len(name) <= 64 and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)
 
 
-def pair(host, port, name):
+def valid_login(login):
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}", login) is not None
+
+
+def valid_full_name(name):
+    # Quotes, backslashes, braces and backticks are Caddyfile syntax; "-" is no value in a map.
+    return (valid_name(name) and name == name.strip(" ") and name != "-"
+            and not re.search(r'["\\{}`\ufffd\ud800-\udfff]', name))
+
+
+def write_people():
+    lines = []
+    for path in DIRECTORY.glob("*.json"):
+        data = json.loads(path.read_text())
+        if "user" in data:
+            lines.append(f'{path.stem} "{data["user"]}" "{data.get("full_name", data["user"])}"\n')
+    atomic("people.map", "".join(sorted(lines)).encode())
+
+
+def restore(path, data):
+    if data is None:
+        path.unlink(missing_ok=True)
+    else:
+        atomic(path.name, data)
+
+
+def assigned(fd, fingerprint, device, login, full_name, pem=None):
+    devices = {path: json.loads(path.read_text()) for path in DIRECTORY.glob("*.json")}
+    target = DIRECTORY / (fingerprint + ".json")
+    same = {path: data for path, data in devices.items() if path != target and data.get("user", "me") == login}
+    changes = {}
+    if full_name is None:
+        full_name = next((data["full_name"] for data in (device, *same.values())
+                          if data.get("user", "me") == login and "full_name" in data), None)
+    else:
+        changes = {path: {**data, "user": login, "full_name": full_name} for path, data in same.items()}
+    changes[target] = {key: value for key, value in device.items() if key != "full_name"} | {"user": login}
+    if full_name is not None:
+        changes[target]["full_name"] = full_name
+    certificate_path = DIRECTORY / (fingerprint + ".pem")
+    before = {} if pem is None else {certificate_path: None}
+    before |= {path: path.read_bytes() if path.exists() else None for path in changes}
+    try:
+        for path, data in changes.items():
+            atomic(path.name, json.dumps(data).encode())
+        write_people()
+        if pem is not None:
+            atomic(certificate_path.name, pem)
+        os.fsync(fd)
+        validate()
+    except BaseException:
+        for step in (*(partial(restore, *item) for item in before.items()), write_people, partial(os.fsync, fd)):
+            try:
+                step()
+            except (OSError, ValueError) as error:
+                print(f"cannot undo the change: {error}", file=sys.stderr)
+        raise
+
+
+def validate():
+    try:
+        subprocess.run(''' + repr(CADDY_CLI) + r''' + ["validate", "--config", "/etc/caddy/Caddyfile"],
+                       cwd="/", stdin=subprocess.DEVNULL, stdout=sys.stderr, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Caddy validation failed: {error}", file=sys.stderr)
+        raise
+
+
+def pair(host, port, name, login, full_name):
     seconds = float(os.environ.get("KO_PAIR_SECONDS", "120"))
     if not 0 < seconds <= 120:
         raise ValueError("KO_PAIR_SECONDS must be greater than zero and at most 120")
@@ -633,22 +718,8 @@ def pair(host, port, name):
                             pem = DIRECTORY / (fingerprint + ".pem")
                             if pem.exists():
                                 raise ValueError("device already exists")
-                            try:
-                                atomic(fingerprint + ".json", json.dumps({"name": name, "enrolled": int(time.time())}).encode())
-                                atomic(fingerprint + ".pem", cert.public_bytes(serialization.Encoding.PEM))
-                                os.fsync(fd)
-                                try:
-                                    subprocess.run(''' + repr(CADDY_CLI) + r''' + ["validate", "--config", "/etc/caddy/Caddyfile"],
-                                                   cwd="/", stdin=subprocess.DEVNULL, stdout=sys.stderr,
-                                                   check=True, timeout=10)
-                                except (OSError, subprocess.SubprocessError) as error:
-                                    print(f"Caddy validation failed: {error}", file=sys.stderr)
-                                    raise
-                            except (OSError, ValueError, subprocess.SubprocessError):
-                                pem.unlink(missing_ok=True)
-                                (DIRECTORY / (fingerprint + ".json")).unlink(missing_ok=True)
-                                os.fsync(fd)
-                                raise
+                            assigned(fd, fingerprint, {"name": name, "enrolled": int(time.time())}, login, full_name,
+                                     cert.public_bytes(serialization.Encoding.PEM))
                         paired = (name, fingerprint)
                         status = 200
             except (ValueError, TypeError, KeyError, RecursionError, InvalidSignature, x509.ExtensionNotFound, binascii.Error, OSError, subprocess.SubprocessError):
@@ -679,14 +750,27 @@ def pair(host, port, name):
             server.timeout = min(0.2, max(0.001, deadline - time.monotonic()))
             server.handle_request()
     if paired:
-        try:
-            restart()
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            raise RuntimeError(f"Caddy activation failed; device {paired[1]} stays installed: {error}") from error
-        print(f"paired {paired[0]} {paired[1]}", flush=True)
+        restart(f"device {paired[1]} stays installed")
+        print(f"paired {paired[0]} {paired[1]} user {login}", flush=True)
         return 0
     print("no device paired", file=sys.stderr)
     return 1
+
+
+def device(prefix):
+    if not re.fullmatch(r"[0-9a-f]{8,64}", prefix):
+        raise ValueError("use a lowercase fingerprint or at least 8 hex digits")
+    matches = list(DIRECTORY.glob(prefix + "*.pem"))
+    if len(matches) != 1:
+        raise ValueError("fingerprint is absent or ambiguous")
+    return matches[0]
+
+
+def check_person(parser, login, full_name):
+    if not valid_login(login):
+        parser.error("use a login of 1 to 64 letters, digits or . _ @ + -, which starts with a letter or digit")
+    if full_name is not None and not valid_full_name(full_name):
+        parser.error('use a full name of 1 to 64 characters, not -, without " \\ { } `, control characters or outer spaces')
 
 
 def main():
@@ -696,10 +780,16 @@ def main():
     if command == "ko-pair":
         parser = argparse.ArgumentParser(prog=command)
         parser.add_argument("--name", default=socket.gethostname())
+        parser.add_argument("--user", metavar="LOGIN")
+        parser.add_argument("--full-name", metavar="NAME")
         parser.add_argument("server", nargs="*", metavar="HOST PORT")
         args = parser.parse_args()
         if not valid_name(args.name):
             parser.error("use a name of 1 to 64 characters, without control characters")
+        if args.full_name is not None and args.user is None:
+            parser.error("--full-name needs --user")
+        login = "me" if args.user is None else args.user
+        check_person(parser, login, args.full_name)
         if len(args.server) not in (0, 2):
             parser.error("use HOST PORT, or no server arguments")
         if not args.server:
@@ -711,32 +801,41 @@ def main():
             raise ValueError("invalid port")
         if len("enroll." + host) > 253 or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*[a-z0-9]", host):
             raise ValueError("invalid host name")
-        return pair(host, port, args.name)
-    if command == "ko-revoke" and len(sys.argv) == 2:
-        prefix = sys.argv[1]
-        if not re.fullmatch(r"[0-9a-f]{8,64}", prefix):
-            raise ValueError("use a lowercase fingerprint or at least 8 hex digits")
+        return pair(host, port, args.name, login, args.full_name)
+    if command == "ko-set-user":
+        parser = argparse.ArgumentParser(prog=command)
+        parser.add_argument("fingerprint", metavar="FP")
+        parser.add_argument("login", metavar="LOGIN")
+        parser.add_argument("--full-name", metavar="NAME")
+        args = parser.parse_args()
+        check_person(parser, args.login, args.full_name)
         with locked() as fd:
-            matches = list(DIRECTORY.glob(prefix + "*.pem"))
-            if len(matches) != 1:
-                raise ValueError("fingerprint is absent or ambiguous")
-            pem = matches[0]
+            pem = device(args.fingerprint)
+            data = json.loads(pem.with_suffix(".json").read_text())
+            assigned(fd, pem.stem, data, args.login, args.full_name)
+            restart(f"device {pem.stem} stays changed")
+        print(f"set user {args.login} {pem.stem}")
+        return 0
+    if command == "ko-revoke" and len(sys.argv) == 2:
+        with locked() as fd:
+            pem = device(sys.argv[1])
             pem.unlink()
-            pem.with_suffix(".json").unlink(missing_ok=True)
-            os.fsync(fd)
             try:
-                restart()
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                raise RuntimeError(f"Caddy activation failed; device {pem.stem} stays removed: {error}") from error
+                os.fsync(fd)
+            finally:
+                restart(f"device {pem.stem} stays removed")
+            pem.with_suffix(".json").unlink(missing_ok=True)
+            write_people()
         print(f"revoked {pem.stem}")
         return 0
     if command == "ko-devices" and len(sys.argv) == 1:
         with locked():
             for pem in sorted(DIRECTORY.glob("*.pem")):
                 data = json.loads(pem.with_suffix(".json").read_text())
-                print(f"{data['name']}\t{pem.stem}\t{data['enrolled']}")
+                print(f"{data['name']}\t{pem.stem}\t{data['enrolled']}\t{data.get('user', 'me')}\t{data.get('full_name', '')}")
         return 0
-    raise ValueError("usage: ko-pair [--name NAME] [HOST PORT] | ko-revoke FP | ko-devices")
+    raise ValueError("usage: ko-pair [--name NAME] [--user LOGIN [--full-name NAME]] [HOST PORT] | "
+                     "ko-revoke FP | ko-set-user FP LOGIN [--full-name NAME] | ko-devices")
 
 
 if __name__ == "__main__":
@@ -802,7 +901,9 @@ safe_directory() {
     (( (8#$mode & 022) == 0 ))
 }
 choose_tls() {
-    echo 'Cannot determine a safe TLS mode before activation. Inspect the server and retry with --tls strict-staging or --tls strict-production.' >&2
+    local hint='Inspect'
+    [[ ${1:-} != caddyfile ]] || hint='The usual cause is an update of the Caddyfile of kow: then run the install once with --tls strict-production, if the server has a production certificate. Else inspect'
+    echo "Cannot determine a safe TLS mode before activation. $hint the server and retry with --tls strict-staging or --tls strict-production." >&2
     exit 1
 }
 if [[ -e $state || -L $state ]]; then
@@ -835,8 +936,8 @@ if [[ -e $strict_marker || -L $strict_marker ]]; then
         if [[ -e $pending || -L $pending ]]; then
             safe_directory "$pending" || choose_tls
         fi
-        [[ ! -e $pending/caddy && ! -L $pending/caddy && ! -L $caddyfile && -f $caddyfile ]] &&
-            cmp -s "$work/Caddyfile" "$caddyfile" || choose_tls
+        [[ ! -e $pending/caddy && ! -L $pending/caddy && ! -L $caddyfile && -f $caddyfile ]] || choose_tls
+        cmp -s "$work/Caddyfile" "$caddyfile" || choose_tls caddyfile
     fi
 elif [[ -z $tls ]]; then
     if [[ ${#certificate[@]} == 0 && ( -e $pending/caddy || -L $pending/caddy ) ]]; then
@@ -848,7 +949,7 @@ elif [[ -z $tls ]]; then
         if ! cmp -s "$work/Caddyfile" "$caddyfile"; then
             render local '' "$@"
             if ! cmp -s "$work/Caddyfile" "$caddyfile"; then
-                [[ ${#certificate[@]} != 0 ]] || choose_tls
+                [[ ${#certificate[@]} != 0 ]] || choose_tls caddyfile
                 expected=$(dpkg-query -W -f='${Conffiles}' caddy 2>/dev/null |
                     awk -v path="$caddyfile" '$1 == path && NF == 2 { print $2 }') || choose_tls
                 actual=$(md5sum < "$caddyfile") || choose_tls
@@ -955,6 +1056,7 @@ fi
 version=$(caddy_cli version | awk '{print $1}')
 dpkg --compare-versions "${version#v}" ge 2.11.4 || { echo 'Caddy 2.11.4 or later is required' >&2; exit 1; }
 install -d -o root -g caddy -m 0750 /var/lib/ko-devices
+[[ -e /var/lib/ko-devices/people.map ]] || install -o root -g caddy -m 0640 /dev/null /var/lib/ko-devices/people.map
 install -d -o caddy -g caddy -m 0750 /var/log/caddy
 [[ -d /etc/caddy/sites.d ]] || install -d -o root -g root -m 0755 /etc/caddy/sites.d
 install -d /opt/ko/bin /opt/ko/share
@@ -1006,7 +1108,7 @@ install_changed "$work/ko.service" /etc/systemd/system/ko.service ko
 printf 'export KO_STATE_DIR=/var/lib/ko\nexport PATH=/opt/ko/bin:/opt/koa/bin:$PATH\n' > "$work/profile"
 install_changed "$work/profile" /etc/profile.d/ko.sh
 install_changed "$base/ko-devices" /usr/local/sbin/ko-devices '' 0755
-for name in ko-revoke ko-pair; do
+for name in ko-revoke ko-pair ko-set-user; do
     [[ $(readlink "/usr/local/sbin/$name" || true) == ko-devices ]] || ln -sfn ko-devices "/usr/local/sbin/$name"
 done
 python3 - "$1" "$pair_port" > "$work/ko-pair.json" <<'PY'
@@ -2028,6 +2130,7 @@ python3 - "$base" <<'PY'
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import selectors
 import subprocess
@@ -2053,6 +2156,10 @@ with tempfile.TemporaryDirectory(prefix="ko-devices-", dir="/tmp") as temporary:
 if [ -e {json.dumps(str(devices / 'fail-validation'))} ]; then
     echo 'stub Caddy cannot load configuration' >&2
     exit 42
+fi
+if [ -e {json.dumps(str(devices / 'hang-validation'))} ]; then
+    touch {json.dumps(str(root / 'validating'))}
+    exec sleep 30
 fi
 echo 'Valid configuration'
 ''')
@@ -2087,7 +2194,7 @@ with (folder / "restarts").open("a") as stream:
     print("PASS fixed OpenSSL message vector", flush=True)
     serial = 0
 
-    def start(fixed_token_run=False, seconds="3"):
+    def start(fixed_token_run=False, seconds="3", options=()):
         global serial
         serial += 1
         with socket.socket() as sock:
@@ -2096,7 +2203,7 @@ with (folder / "restarts").open("a") as stream:
         local = {**env, "KO_PAIR_SECONDS": seconds}
         output = root / f"out-{serial}"
         errors = root / f"err-{serial}"
-        args = [str(base / "ko-pair"), "ko.example.test", str(port)]
+        args = [str(base / "ko-pair"), *options, "ko.example.test", str(port)]
         if fixed_token_run:
             args[1:1] = ["--name", "Test Server"]
             args = ["python3", "-c", 'import runpy,secrets,sys; secrets.token_bytes=lambda n: bytes(range(n)); sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name="__main__")', *args]
@@ -2222,6 +2329,104 @@ with (folder / "restarts").open("a") as stream:
         (devices / "fail-validation").unlink(missing_ok=True)
         assert not list(devices.glob("*.pem")) and not list(devices.glob("*.json")), label
         print("PASS " + label, flush=True)
+
+    def pairing(label, *options, status="200"):
+        key, cert = root / (label + ".key"), root / (label + ".cert")
+        run("openssl", "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-noenc", "-subj", "/CN=" + label,
+            "-days", "1", "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=clientAuth",
+            "-keyout", str(key), "-out", str(cert))
+        state = start(seconds="60", options=options)
+        assert post(state[2], body(state[1], cert, key))[1] == status, label
+        output, _ = finish(state, 0 if status == "200" else 1)
+        state[3].rename(state[3].with_name(state[3].name.replace("out-", "finished-")))
+        if status != "200":
+            return None
+        fingerprint = json.loads((root / "response").read_text())["fingerprint"]
+        login = options[options.index("--user") + 1] if "--user" in options else "me"
+        assert f"paired test device {fingerprint} user {login}\n" in output
+        return fingerprint
+
+    def person(fingerprint):
+        data = json.loads((devices / (fingerprint + ".json")).read_text())
+        return data.get("user"), data.get("full_name")
+
+    def people(*lines):
+        expected = "".join(sorted(f'{fp} "{login}" "{name}"\n' for fp, login, name in lines))
+        assert (devices / "people.map").read_text() == expected, (devices / "people.map").read_text()
+        assert (devices / "people.map").stat().st_mode & 0o777 == 0o640
+
+    def files():
+        return {path.name: path.read_bytes() for path in devices.iterdir() if path.name != "restarts"}
+
+    def command(*args, expected=0):
+        result = subprocess.run([str(base / args[0]), *args[1:]], env=env, capture_output=True, timeout=5)
+        assert result.returncode == expected, (args, result.stdout, result.stderr)
+        return result
+
+    alice = pairing("alice-1", "--user", "alice", "--full-name", "Alice Ünal")
+    people((alice, "alice", "Alice Ünal"))
+    second = pairing("alice-2", "--user", "alice")
+    assert person(second) == ("alice", "Alice Ünal")
+    bob = pairing("bob", "--user", "bob")
+    own = pairing("own")
+    assert person(bob) == ("bob", None) and person(own) == ("me", None)
+    older = devices / (own + ".json")
+    older.write_text(json.dumps({"name": "test device", "enrolled": 1}))
+    command("ko-set-user", second[:8], "alice")
+    people((alice, "alice", "Alice Ünal"), (second, "alice", "Alice Ünal"), (bob, "bob", "bob"))
+    assert f"test device\t{own}\t1\tme\t\n" in command("ko-devices").stdout.decode()
+    print("PASS pairing with and without a person, shared full name, older device JSON", flush=True)
+
+    third = pairing("alice-3", "--user", "alice", "--full-name", "A. Smith")
+    assert {person(fp) for fp in (alice, second, third)} == {("alice", "A. Smith")}
+    command("ko-set-user", bob, "alice")
+    assert person(bob) == ("alice", "A. Smith")
+    result = command("ko-set-user", bob, "me")
+    assert result.stdout.decode().endswith(f"set user me {bob}\n") and person(bob) == ("me", None)
+    command("ko-set-user", bob, "me", "--full-name", "Owner")
+    assert person(bob) == person(own) == ("me", "Owner")
+    command("ko-set-user", bob, "bob", "--full-name", "Bob")
+    print("PASS set-user, to me, and a full name for every device of a login", flush=True)
+
+    before, restarts = files(), (devices / "restarts").read_text()
+    for login in ("", "_a", "a b", 'a"b', "x" * 65, "é"):
+        command("ko-set-user", alice, login, expected=2)
+    for name in ("", "-", " a", "a ", 'a"b', "a\\b", "a{b", "a}b", "a`b", "a�", "a\udcff", "a\nb", "x" * 65):
+        command("ko-set-user", alice, "alice", "--full-name=" + name, expected=2)
+    command("ko-pair", "--user=a b", "ko.example.test", "1", expected=2)
+    command("ko-pair", "--user=alice", "--full-name=a{b", "ko.example.test", "1", expected=2)
+    command("ko-pair", "--full-name=Alice", "ko.example.test", "1", expected=2)
+    assert files() == before
+    print("PASS refused logins and full names", flush=True)
+
+    (devices / "fail-validation").touch()
+    before = files()
+    command("ko-set-user", alice, "bob", "--full-name", "Changed", expected=1)
+    command("ko-set-user", own, "alice", "--full-name", "Changed", expected=1)
+    assert files() == before and (devices / "restarts").read_text() == restarts
+    pairing("refused", "--user", "alice", "--full-name", "Changed", status="400")
+    assert files() == before
+    (devices / "fail-validation").unlink()
+    print("PASS failed validation leaves the devices and the map", flush=True)
+
+    (devices / "hang-validation").touch()
+    before = files()
+    with subprocess.Popen([str(base / "ko-set-user"), own, "alice", "--full-name", "Changed"], env=env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+        deadline = time.monotonic() + 5
+        while not (root / "validating").exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (root / "validating").exists()
+        process.send_signal(signal.SIGINT)
+        _, errors = process.communicate(timeout=5)
+    assert process.returncode and b"KeyboardInterrupt" in errors, errors
+    assert files() == before and (devices / "restarts").read_text() == restarts
+    (devices / "hang-validation").unlink()
+    print("PASS interrupted validation leaves the devices and the map", flush=True)
+
+    command("ko-revoke", bob)
+    people(*((fp, "alice", "A. Smith") for fp in (alice, second, third)), (own, "me", "Owner"))
+    print("PASS revocation leaves the other people in the map", flush=True)
 PY
 """
 
@@ -2388,6 +2593,7 @@ TOOLS_PACKAGE_JSON = r'''{
 
 PROVISION_TEST_PY = r"""import hashlib
 import os
+import re
 import shutil
 from pathlib import Path
 import subprocess
@@ -2600,7 +2806,7 @@ for product in ('ko', 'koa'):
 
 def snapshot():
     result = {}
-    for root in ('/etc', '/opt', '/usr/local/sbin', '/usr/share/keyrings', '/home/me', '/var/lib/kow'):
+    for root in ('/etc', '/opt', '/usr/local/sbin', '/usr/share/keyrings', '/home/me', '/var/lib/kow', '/var/lib/ko-devices'):
         for path in Path(root).rglob('*'):
             if path.is_symlink():
                 result[str(path)] = (path.lstat().st_mtime_ns, os.readlink(path))
@@ -2713,6 +2919,10 @@ for origin, label, codename, site in (
 for key in ('Update-Package-Lists', 'Unattended-Upgrade'):
     assert config.find('APT::Periodic::' + key) == '1', key
 print('PASS unattended-upgrades origins, site restrictions and periodic settings')
+people = Path('/var/lib/ko-devices/people.map')
+assert (people.owner(), people.group(), people.stat().st_mode & 0o777, people.read_bytes()) == ('root', 'caddy', 0o640, b'')
+assert os.readlink('/usr/local/sbin/ko-set-user') == 'ko-devices'
+people.write_text('0123 "alice" "Alice"\n')
 before = snapshot()
 log.write_text('')
 start = time.monotonic()
@@ -2993,6 +3203,16 @@ subprocess.run(automatic, check=True, env=env)
 assert caddyfile.read_text() == production_config and marker.is_dir()
 repeat(automatic)
 print('PASS ambiguous files and markers refused; unmarked legacy TLS upgrades')
+older = re.sub(r'(?s)\tmap \{tls_client_fingerprint\}.*?\n\t\}\n', '', production_config)
+older = re.sub(r'\t\t(# Not request_header|header_up Remote-)[^\n]*\n', '', older)
+assert not re.search('people|Remote-', older), older
+caddyfile.write_text(older)
+refuse(message=b'update of the Caddyfile of kow')
+subprocess.run(production, check=True, env=env)
+assert caddyfile.read_text() == production_config
+repeat(automatic)
+assert people.read_text() == '0123 "alice" "Alice"\n'
+print('PASS the Caddyfile of an older kow needs --tls strict-production; the people map is kept')
 """
 
 FILES = {
@@ -3124,7 +3344,7 @@ def extract(folder):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode())
         path.chmod(mode)
-    for name in ('ko-pair', 'ko-revoke'):
+    for name in ('ko-pair', 'ko-revoke', 'ko-set-user'):
         (folder / name).symlink_to('ko-devices')
     (folder / 'tree-identity.py').write_text(
         'import hashlib, json, os, sys\nfrom pathlib import Path\n' +
@@ -4724,9 +4944,10 @@ def tls_sandbox(root):
     group = TLSProbe.group
     config, admin, devices = (root / name for name in ('Caddyfile', 'admin.sock', 'devices'))
     devices.mkdir()
+    (devices / 'people.map').touch()
     imported = root / 'import.caddy'
     imported.write_text('http://127.0.0.1:18444 {\n\tbind 127.0.0.1\n\trespond 204\n}\n')
-    sandbox = {'ADMIN': admin, 'DEVICES': devices, 'SOCKET': root / 'absent.sock',
+    sandbox = {'ADMIN': admin, 'DEVICES': devices, 'PEOPLE': devices / 'people.map', 'SOCKET': root / 'absent.sock',
                'IMPORT': root / '*.caddy', 'BIND': '\tbind 127.0.0.1\n', 'LISTEN': f':{port}'}
 
     def invoke(*args, request='', required=False, timeout=5):
@@ -4745,7 +4966,8 @@ def tls_sandbox(root):
     print('Caddy Go:', build[0].split()[1], flush=True)
     req = ('openssl', 'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc')
     invoke(*req, '-x509', '-days', '1', '-subj', '/CN=Kow Test CA', '-keyout', 'ca.key',
-           '-out', 'ca.pem', '-addext', 'basicConstraints=critical,CA:TRUE', required=True)
+           '-out', 'ca.pem', '-addext', 'basicConstraints=critical,CA:TRUE',
+           '-addext', 'keyUsage=critical,keyCertSign,cRLSign', required=True)
     invoke(*req, '-subj', f'/CN={host}', '-keyout', 'server.key', '-out', 'server.csr', required=True)
     (root / 'server.ext').write_text(f'subjectAltName=DNS:{host},DNS:{enroll}\nextendedKeyUsage=serverAuth\n')
     invoke('openssl', 'x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key',
@@ -4882,6 +5104,107 @@ def tls_sandbox(root):
     with serving(True):
         probe.device_refusal(host, paired, 42, 'revoked')
         probe.http(enroll, True, None, 404)
+
+    devices_env = {**env, 'KO_DEVICES_DIR': str(devices), 'KO_PAIR_RESTART': 'true', 'KO_PAIR_SECONDS': '20'}
+
+    def pairing(label, *options):
+        identity = (root / (label + '.pem'), root / (label + '.key'))
+        invoke(*req, '-x509', '-days', '1', '-subj', f'/CN={label}', '-keyout', identity[1], '-out', identity[0],
+               '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'extendedKeyUsage=clientAuth', required=True)
+        with socket.socket() as probe_port:
+            probe_port.bind(('127.0.0.1', 0))
+            pairing_port = probe_port.getsockname()[1]
+        with subprocess.Popen([root / 'ko-pair', *options, host, str(pairing_port)], env=devices_env,
+                              stdout=subprocess.PIPE, text=True) as process:
+            try:
+                token = json.loads(process.stdout.readline().removeprefix('kido-pair: '))['token']
+                request = invoke('python3', root / 'enroll-request.py', identity[0], identity[1], label,
+                                 request=token, required=True).stdout
+                answer = invoke('curl', '-qfsS', '--data-binary', '@-', f'http://127.0.0.1:{pairing_port}/v1/enroll',
+                                request=request, required=True).stdout
+                process.communicate(timeout=10)
+                require(process.returncode == 0, f'{label} paired')
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+        return identity, json.loads(answer)['fingerprint']
+
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_GET(self):
+            seen = [[value.encode('latin-1').decode() for value in self.headers.get_all(name, [])]
+                    for name in ('Remote-User', 'Remote-Name')]
+            upgrade = self.headers.get('Upgrade') == 'websocket'
+            self.send_response_only(101 if upgrade else 200)
+            for name, value in (('Upgrade', 'websocket'), ('Connection', 'Upgrade')) if upgrade else (('Content-Length', '0'),):
+                self.send_header(name, value)
+            self.send_header('X-Seen', json.dumps(seen))
+            self.end_headers()
+            self.close_connection = True
+
+        def log_message(self, *_):
+            pass
+
+    forged = ('remote-user: mallory', 'remote-user: eve', 'remote-name: Mallory', 'remote-name: Eve')
+
+    def websocket(identity):
+        context = ssl.create_default_context(cafile=str(root / 'ca.pem'))
+        context.load_cert_chain(*identity)
+        head = [f'GET /client HTTP/1.1', f'Host: {host}', 'Connection: Upgrade, Remote-User, Remote-Name',
+                'Upgrade: websocket', 'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', *forged]
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
+            with context.wrap_socket(raw, server_hostname=host) as stream:
+                stream.sendall(('\r\n'.join(head) + '\r\n\r\n').encode())
+                answer = b''
+                while b'\r\n\r\n' not in answer:
+                    chunk = stream.recv(4096)
+                    require(chunk, 'WebSocket upgrade answered')
+                    answer += chunk
+        return answer.decode()
+
+    def check_people(expected):
+        for label, (identity, login, full_name) in expected.items():
+            answers = {'WebSocket': websocket(identity)}
+            for version, option in (('1.1', '--http1.1'), ('2', '--http2'), ('3', '--http3-only')):
+                headers = [part for header in (*forged, 'connection: Remote-User, Remote-Name') for part in ('-H', header)]
+                response = probe.curl(host, option, '--dump-header', '-', '--output', '/dev/null',
+                                      *probe.identity_args(identity, '--'), *headers)
+                require(response.returncode == 0 and response.stdout.startswith(f'HTTP/{version} 200'),
+                        f'{label} HTTP/{version} answered')
+                answers['HTTP/' + version] = response.stdout
+            for transport, answer in answers.items():
+                seen = re.search(r'(?im)^x-seen: (.*?)\r?$', answer)
+                require(seen and json.loads(seen[1]) == [[login], [full_name]], f'{label} {transport} identity')
+            print(f'PASS {label}: {login} over HTTP/1.1, HTTP/2, HTTP/3 and WebSocket', flush=True)
+
+    everyone = {}
+    fingerprints = {}
+    for label, options, login, full_name in (
+            ('older', (), 'me', 'me'),
+            ('alice', ('--user', 'alice', '--full-name', 'Alice Ünal'), 'alice', 'Alice Ünal'),
+            ('alice second', ('--user', 'alice'), 'alice', 'Alice Ünal'),
+            ('bob', ('--user', 'bob'), 'bob', 'bob')):
+        identity, fingerprints[label] = pairing(label.replace(' ', '-'), *options)
+        everyone[label] = (identity, login, full_name)
+        if label == 'older':
+            (devices / (fingerprints[label] + '.json')).write_text(json.dumps({'name': label, 'enrolled': 1}))
+    with socketserver.ThreadingUnixStreamServer(str(sandbox['SOCKET']), Upstream) as upstream:
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with serving(True):
+                check_people(everyone)
+            invoke('env', f'KO_DEVICES_DIR={devices}', 'KO_PAIR_RESTART=true', root / 'ko-revoke',
+                   fingerprints['bob'], required=True)
+            revoked = everyone.pop('bob')[0]
+            with serving(True):
+                probe.strict = True
+                probe.device_refusal(host, revoked, 42, 'revoked person')
+                check_people(everyone)
+        finally:
+            upstream.shutdown()
+            thread.join(timeout=5)
 
 
 class TLSProbe:
@@ -5236,7 +5559,7 @@ def main():
             run(['bash', root / 'test.sh'])
         return
     commands = ('init', 'ssh', 'plan', 'deploy', 'plan-destroy', 'destroy', 'pin', 'install', 'pair', 'unpair',
-                'list-devices', 'smoke', 'check')
+                'set-user', 'list-devices', 'smoke', 'check')
     parser = argparse.ArgumentParser(prog='kow', usage='kow NAME {' + ','.join(commands) + '} ...', allow_abbrev=False)
     parser.add_argument('name')
     parser.add_argument('command', choices=commands)
@@ -5320,15 +5643,19 @@ def main():
                 extract(root)
                 run(['bash', root / 'smoke.sh', folder / 'ssh_config', host, destination, policy])
     else:
-        if command == 'pair' and not (not extra or len(extra) == 2 and extra[0] == '--name'):
-            parser.error('pair accepts only --name NAME')
+        if command == 'pair':
+            if len(extra) % 2 or not set(extra[::2]) <= {'--name', '--user', '--full-name'}:
+                parser.error('pair accepts only [--name NAME] [--user LOGIN [--full-name NAME]]')
+        if command == 'set-user' and not (len(extra) == 2 or len(extra) == 4 and extra[2] == '--full-name'):
+            parser.error('set-user needs FP LOGIN [--full-name NAME]')
         if command == 'unpair' and len(extra) != 1:
             parser.error('unpair needs a fingerprint')
         target = workspace_target(folder)
         ssh = pinned_ssh_command(folder, target)
         preflight(ssh, target.address)
         if command != 'ssh':
-            remote = {'pair': 'ko-pair', 'unpair': 'ko-revoke', 'list-devices': 'ko-devices'}[command]
+            remote = {'pair': 'ko-pair', 'unpair': 'ko-revoke', 'set-user': 'ko-set-user',
+                      'list-devices': 'ko-devices'}[command]
             extra = [shlex.join(['sudo', remote, *extra])]
         run([*ssh, *(['-t'] if command == 'pair' else []), '--', target.address, *extra])
 

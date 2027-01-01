@@ -29,7 +29,8 @@ certificate and fails TLS.
     kow NAME pin ssh-ed25519 KEY   optionally require a known server key
     kow NAME install [OPTIONS]     copy ko, koa and the payload; provision
     kow NAME ssh [COMMAND...]      connect as me
-    kow NAME pair [--name N]       sudo ko-pair, with a terminal
+    kow NAME pair [OPTIONS]        sudo ko-pair, with a terminal
+    kow NAME set-user FP LOGIN [--full-name N]   sudo ko-set-user
     kow NAME unpair FP             sudo ko-revoke FP
     kow NAME list-devices          sudo ko-devices
     kow NAME check [--host HOST] [ADDRESS]   inspect the transports
@@ -287,6 +288,13 @@ an interrupted install, it stops. Inspect the server, correct any
 unsafe file or directory permissions and repeat with
 `--tls strict-staging` or `--tls strict-production` for the intended
 issuer. Do not remove the marker to retry.
+
+An update of kow can change its Caddyfile. Then the installed file
+matches no configuration of the new kow, and the install stops in the
+same way, before it changes anything. On a server with production
+certificates, run `kow NAME install --tls strict-production` once. Later
+installs need no option. The kow that added people ("People") is such an
+update.
 
 **iOS and production renewal are unverified.** See "Public test results"
 for the limits of the macOS and staging tests.
@@ -881,6 +889,54 @@ site that does not validate stops the next install at its `caddy
 validate`. Such a site is public unless it adds `tls { client_auth
 ... }` like the ko host. `sudo systemctl reload caddy` applies it.
 
+### People
+
+Several people can use one server. Each person pairs their own devices,
+with a login name that you choose:
+
+```sh
+kow NAME pair --user ana --full-name "Ana Lind"
+```
+
+ko and koa then know who sends each request. All devices with the same
+login name are one person. The full name is optional. It belongs to the
+login name: kow keeps the last one that you give, for all devices of that
+person, so you give it once. A login name has 1 to 64 letters, digits and
+`.`, `_`, `@`, `+` or `-`, and starts with a letter or a digit.
+
+A name is not a right. Each paired device gives root on the server
+("Threat model"), whoever it belongs to. So pair only people who you
+trust with that.
+
+A device without a user is the owner's. The owner's login name is `me`,
+the account on the server. Devices that an earlier kow paired have no
+user, so after an update they stay the owner's and need no new pairing.
+
+`kow NAME list-devices` prints for each device its name, fingerprint, time
+of pairing, login name and full name. Change the person of a paired device
+with its fingerprint, or a prefix as for `unpair`:
+
+```sh
+kow NAME set-user 3f9a1c02 ana --full-name "Ana Lind"
+kow NAME set-user 3f9a1c02 me     # the owner's again
+```
+
+This restarts Caddy, as a pairing does, and the device needs no new
+pairing. Messages that the device sent before keep their earlier name.
+
+`--user` needs a server that this kow installed. The names show only with
+a ko and a koa that know people.
+
+### Another proxy
+
+ko does not need kow. Another proxy, for example with Authelia, gives ko
+the person if it follows the rules in docs/protocol.md, "The person". It
+runs as the one account of `ko server --allow-uid UID`, and opens the
+socket through a group, as `ko-tmpfiles.conf` in `kow/kow` shows. It must
+refuse an unknown person itself, because a request without `Remote-User`
+is the owner's. It must set or remove the headers after it handles the
+client's `Connection` header (see "Threat model").
+
 ## Threat model
 
 The facts that the operator must know:
@@ -888,8 +944,8 @@ The facts that the operator must know:
 - A paired certificate and its key give root: the device is `me`,
   and `me` has sudo without a password.
 - Caddy refuses a TLS handshake without a certificate from
-  `/var/lib/ko-devices`. ko has no TCP listener; its socket accepts
-  only `me` and `caddy`.
+  `/var/lib/ko-devices`. ko has no TCP listener; only `me` and `caddy`
+  can open its socket.
 - Caddy is root-equivalent. A request on ko's socket from `caddy`
   (`--allow-uid`) acts as the user, so code that runs inside Caddy
   can start a pane as `me` and use sudo without a password. AppArmor
@@ -932,7 +988,8 @@ The facts that the operator must know:
 
 The decisions behind these facts:
 
-- **One user.** The droplet has one user, `me`. Every part is judged
+- **One account.** The droplet has one account, `me`, for all people
+  ("People"). Every part is judged
   against the fact that a pinned certificate with its key is a shell
   as `me`, and so root.
 - **No private CA and no database.** Each device has its own
@@ -940,6 +997,15 @@ The decisions behind these facts:
   device folder. The folder is the one store, and a device exists
   while its `.pem` exists: a pairing writes the sidecar first and the
   `.pem` last, and a revocation deletes the `.pem` first.
+- **Caddy always names the person.** A request without the headers is the
+  owner's for ko, so Caddy sets both on every request, `me` for a device
+  without a user. It finds the login name by the SHA-256 fingerprint of
+  the client certificate that it verified, in
+  `/var/lib/ko-devices/people.map`, which the `ko-` commands make from the
+  sidecars. The Caddyfile uses `header_up`, which runs after Caddy removes
+  the headers that the request's `Connection` names. With
+  `request_header`, a device could send `Connection: Remote-User` and
+  become the owner.
 - **Revocation is a restart.** Caddy reads the folder's `*.pem` files
   only when its configuration is provisioned, so a removed file has
   no effect on a running Caddy. A connection policy with client
@@ -1022,7 +1088,7 @@ mount only a copy of the script, not a workspace.
       printf "#!/bin/sh\nexit 101\n" >/usr/sbin/policy-rc.d
       chmod 755 /usr/sbin/policy-rc.d
       apt-get update
-      apt-get install -y python3 openssl curl ca-certificates
+      apt-get install -y python3 python3-cryptography qrencode openssl curl ca-certificates
       python3 /work/kow --extract /tmp/payload
       install -m 644 /tmp/payload/files/caddy.asc /usr/share/keyrings/caddy.asc
       echo "deb [signed-by=/usr/share/keyrings/caddy.asc] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main" >/etc/apt/sources.list.d/caddy.list
@@ -1057,7 +1123,7 @@ container run --rm --mount type=bind,source="$PWD",target=/work,readonly \
 
 Tests use a private folder under `/tmp`. Only tests set
 `KO_DEVICES_DIR`, `KO_PAIR_RESTART` and `KO_PAIR_SECONDS`.
-Tests pass the ko host and port as `ko-pair [--name NAME] HOST PORT`.
+Tests pass the ko host and port as `ko-pair [OPTIONS] HOST PORT`.
 The restart override replaces the complete restart and readiness check.
 The pairing duration must be greater than zero and at most 120 seconds.
 

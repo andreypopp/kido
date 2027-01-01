@@ -133,6 +133,7 @@ impl Container {
         let devices = container.dir.join("devices");
         std::fs::create_dir(&devices).unwrap();
         std::fs::write(devices.join("paired.pem"), pem(&certs.client.der)).unwrap();
+        std::fs::write(devices.join("people.map"), "").unwrap();
         // kow's own renderer fails on a placeholder that it does not know.
         let render = r#"
 import runpy, sys
@@ -160,7 +161,7 @@ runpy.run_path(root / "kow/render.py")["render"](
             )
             .unwrap();
         assert_eq!(run.exit, Exit::Exited(0), "kow render: {}", run.stderr);
-        std::fs::write(container.dir.join("supervisord.conf"),"[unix_http_server]\nfile=/run/supervisor.sock\n[supervisord]\nnodaemon=true\nlogfile=/fixtures/supervisor.log\npidfile=/run/supervisord.pid\n[rpcinterface:supervisor]\nsupervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface\n[supervisorctl]\nserverurl=unix:///run/supervisor.sock\n[program:ko]\ncommand=/opt/ko/bin/ko --server /var/lib/ko server\nenvironment=HOME=\"/tmp\"\nstartsecs=0\nstopwaitsecs=1\nautorestart=false\nstdout_logfile=/fixtures/ko.log\nstdout_logfile_maxbytes=0\nredirect_stderr=true\n[program:caddy]\ncommand=/usr/bin/caddy run --config /fixtures/Caddyfile --adapter caddyfile\nstartsecs=0\nstopwaitsecs=4\nautorestart=false\nstdout_logfile=/fixtures/caddy.log\nstdout_logfile_maxbytes=0\nredirect_stderr=true\n").unwrap();
+        std::fs::write(container.dir.join("supervisord.conf"),"[unix_http_server]\nfile=/run/supervisor.sock\n[supervisord]\nnodaemon=true\nlogfile=/fixtures/supervisor.log\npidfile=/run/supervisord.pid\n[rpcinterface:supervisor]\nsupervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface\n[supervisorctl]\nserverurl=unix:///run/supervisor.sock\n[program:ko]\ncommand=/opt/ko/bin/ko --server /var/lib/ko server --allow-uid 0\nenvironment=HOME=\"/tmp\"\nstartsecs=0\nstopwaitsecs=1\nautorestart=false\nstdout_logfile=/fixtures/ko.log\nstdout_logfile_maxbytes=0\nredirect_stderr=true\n[program:caddy]\ncommand=/usr/bin/caddy run --config /fixtures/Caddyfile --adapter caddyfile\nstartsecs=0\nstopwaitsecs=4\nautorestart=false\nstdout_logfile=/fixtures/caddy.log\nstdout_logfile_maxbytes=0\nredirect_stderr=true\n").unwrap();
         let mounted_layout = format!("{}:/opt/ko:ro", layout.display());
         let mounted_fixture = format!("{}:/fixtures", container.dir.display());
         let mounted_devices = format!("{}:/var/lib/ko-devices:ro", devices.display());
