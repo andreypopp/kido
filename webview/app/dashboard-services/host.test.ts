@@ -1047,7 +1047,7 @@ test("the old name of the data module is an error with its place", async t => {
 /** A service whose tables have rows which go nowhere. */
 function sourced(signal: AbortSignal = new AbortController().signal) {
   const fake = fakeService({ signal });
-  tableRows.set(fake, () => ({}) as Rows<unknown>);
+  tableRows.set(fake, () => ({ rows: {} as Rows<unknown>, started: async () => {} }));
   return fake;
 }
 
@@ -1066,6 +1066,31 @@ test("a source which waits holds back neither readiness nor start(), and the sto
   while (!events.includes("start")) await new Promise(setImmediate);
   await host.close();
   assert.deepEqual(events, ["source", "start", "ended", "cleanup"]);
+});
+
+test("the stop waits for a running write()", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const done = Promise.withResolvers<void>();
+  let write: ((work: () => Promise<void>) => Promise<void>) | undefined;
+  const fake = fakeService({ signal: new AbortController().signal });
+  tableRows.set(fake, table => {
+    write = table.track;
+    return { rows: {} as Rows<unknown>, started: async () => {} };
+  });
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), { connect: () => fake });
+  writeFileSync(join(f.dir, "main.ts"), withSource(`start() { record('source'); }`, `, start() { return () => record('cleanup'); }`));
+  await host.scan();
+  while (!events.includes("source")) await new Promise(setImmediate);
+  await host.idle();
+  const written = write!(async () => { await done.promise; events.push("written"); });
+  const closed = host.close();
+  await new Promise(setImmediate);
+  await assert.rejects(write!(async () => { events.push("late"); }), { message: "The service stops." });
+  done.resolve();
+  await Promise.all([written, closed]);
+  assert.deepEqual(events, ["source", "written", "cleanup"]);
 });
 
 for (const [name, source] of [
@@ -1116,6 +1141,27 @@ test("a source which does not end keeps its service stopped", async t => {
   await host.started();
   assert.deepEqual(events, ["source", "cleanup"]);
   assert.deepEqual(failed(f.failures()), ['Start the dashboard again. Table "T" source: did not end after the service stopped.']);
+});
+
+test("a write() which does not end keeps its service stopped", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  let write: ((work: () => Promise<void>) => Promise<void>) | undefined;
+  const fake = fakeService({ signal: new AbortController().signal });
+  tableRows.set(fake, table => {
+    write = table.track;
+    return { rows: {} as Rows<unknown>, started: async () => {} };
+  });
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), { timeoutMs: 200, connect: () => fake });
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, withSource(`start() { record('source'); }`, `, start() { return () => record('cleanup'); }`));
+  await host.started();
+  void write!(() => new Promise(() => {}));
+  rmSync(path);
+  await host.started();
+  assert.deepEqual(events, ["source", "cleanup"]);
+  assert.deepEqual(failed(f.failures()), ['Start the dashboard again. Table "T" write: did not end after the service stopped.']);
 });
 
 test("a source which throws while start() waits cleans up once and starts again once", async t => {

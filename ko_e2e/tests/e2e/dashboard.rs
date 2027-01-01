@@ -3891,3 +3891,86 @@ fn dashboard_source_fills_a_table_which_only_rows_writes() {
     assert!(out.contains("/a") && out.contains("/b"), "{out}");
     dashboard.stop();
 }
+
+#[test]
+fn dashboard_sql_writes_a_source_table_through_its_service() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    let files = project.join("files");
+    fs::create_dir_all(&services).unwrap();
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join("a"), "one").unwrap();
+    let file = services.join("files.ts");
+    fs::write(&file, include_str!("dashboard_fixtures/files.ts")).unwrap();
+    fs::write(
+        services.join("other.ts"),
+        r#"import { appendFileSync, existsSync } from "node:fs";
+import { service } from "ko:app/data";
+export default service("other", { start(self, signal) {
+  void (async () => {
+    while (!existsSync(new URL("../../go", import.meta.url))) {
+      signal.throwIfAborted();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await self.execute(`INSERT INTO "files.File" VALUES ('other', 'service')`);
+    appendFileSync(new URL("../../went", import.meta.url), "ok");
+  })().catch(error => appendFileSync(new URL("../../went", import.meta.url), String(error)));
+} });
+"#,
+    )
+    .unwrap();
+
+    let dashboard = HostedDashboard::start(&s, &project);
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let read = |id: &str| fs::read_to_string(files.join(id)).ok();
+    let query = |sql: &str| koapp(&format!(r#"query "{}""#, sql.replace('"', r#"\""#)));
+    // The source has to read its rows first.
+    let mut returned = String::new();
+    poll("the table takes writes", || {
+        let (ok, out) = query(r#"INSERT INTO "files.File" VALUES ('b', 'two') RETURNING id, text"#);
+        returned = out;
+        ok
+    });
+    assert!(returned.contains("two"), "{returned}");
+    assert_eq!(read("b").as_deref(), Some("two"));
+    let (ok, out) = query(r#"UPDATE "files.File" SET text = 'three' WHERE id = 'a'"#);
+    assert!(ok, "{out}");
+    assert_eq!(read("a").as_deref(), Some("three"));
+    let (ok, out) = query(r#"DELETE FROM "files.File" WHERE id = 'b'"#);
+    assert!(ok, "{out}");
+    assert_eq!(read("b"), None);
+
+    let (ok, out) = query(r#"UPDATE "files.File" SET text = 'refused'"#);
+    assert!(!ok);
+    assert!(out.contains("the disk says no"), "{out}");
+    assert_eq!(read("a").as_deref(), Some("three"));
+    let (ok, out) = query(r#"SELECT id, text FROM "files.File""#);
+    assert!(ok && out.contains("three"), "{out}");
+    // The host logs the throw once, under the service of the table.
+    let log = || fs::read_to_string(project.join(".koapp/logs/services.log")).unwrap_or_default();
+    let thrown = |log: String| {
+        log.lines()
+            .filter(|line| line.contains(r#"Table "File" write: the disk says no"#))
+            .count()
+    };
+    poll("the log has the throw", || thrown(log()) > 0);
+    assert_eq!(thrown(log()), 1, "{}", log());
+
+    fs::write(project.join("go"), "").unwrap();
+    let went = || fs::read_to_string(project.join("went")).unwrap_or_default();
+    poll("the other service writes", || !went().is_empty());
+    assert_eq!(went(), "ok");
+    assert_eq!(read("other").as_deref(), Some("service"));
+
+    fs::remove_file(&file).unwrap();
+    poll("the service stops", || dashboard.services().len() == 1);
+    let (ok, out) = query(r#"DELETE FROM "files.File""#);
+    assert!(!ok);
+    assert!(
+        out.contains(r#""files.File" is read-only now: the service "files" does not run"#),
+        "{out}"
+    );
+    assert_eq!(read("a").as_deref(), Some("three"));
+    dashboard.stop();
+}

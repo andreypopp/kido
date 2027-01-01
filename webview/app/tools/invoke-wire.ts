@@ -1,3 +1,4 @@
+import { isTableChange } from "./data-wire.ts";
 const TEXT_BYTES = 4096;
 const SCHEMA_BYTES = 64 * 1024;
 const JSON_BYTES = 1024 * 1024;
@@ -279,6 +280,7 @@ export const isInvokeEvent = choice(
   record({ type: literal("invoke"), invocation: invokeId, caller, name: isLocalName, args,
     read_only: (value: unknown): value is true => value === true }),
   record({ type: literal("interrupt"), invocation: invokeId }),
+  record({ type: literal("write"), invocation: invokeId, change: isTableChange }),
 );
 export type InvokeOperation = Checked<typeof isInvokeOperation>;
 export type InvokeOutcome = Checked<typeof isInvokeOutcome>;

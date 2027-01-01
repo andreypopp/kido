@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 use ko_sys::event::Interest;
 use ko_wire::protocol::tools::{
     Service,
-    data::{Operation, Outcome, Version, Watch},
+    data::{Operation, Outcome, TableChange, Version, Watch},
 };
 
 use super::frame::{Input, Output};
 use super::{
-    Command, Failure, Reply, Request, ToolOp, ToolResult, TxOp, TxResult, checked_command, invalid,
+    Command, Failure, Refused, Reply, Request, ToolOp, ToolResult, TxOp, TxResult, checked_command,
+    invalid,
 };
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -49,6 +50,14 @@ pub struct Completion<T = Outcome> {
     pub result: Result<T, Failure>,
     /// The text of a statement error.
     pub message: Option<Message>,
+}
+
+/// A job which waits for the service of a source table.
+#[derive(Debug)]
+pub(crate) struct SourceWrite {
+    pub(crate) receipt: Receipt,
+    pub(crate) owner: Service,
+    pub(crate) change: TableChange,
 }
 
 #[derive(Debug)]
@@ -115,6 +124,8 @@ pub struct DataLink {
     jobs: BTreeMap<Receipt, Job>,
     writing: Option<Record>,
     control: VecDeque<Request>,
+    /// One job at a time holds the write lock, so at most one `Write` is here.
+    write: Option<SourceWrite>,
     prepares: VecDeque<Receipt>,
     prepared: BTreeSet<Receipt>,
     /// Bytes of the requests of the jobs that did not end or park.
@@ -177,6 +188,7 @@ impl DataLink {
             jobs: BTreeMap::new(),
             writing: None,
             control: VecDeque::new(),
+            write: None,
             prepares: VecDeque::new(),
             prepared: BTreeSet::new(),
             held: 0,
@@ -366,6 +378,20 @@ impl DataLink {
         Ok(())
     }
 
+    pub(crate) fn take_write(&mut self) -> Option<SourceWrite> {
+        self.write.take()
+    }
+
+    /// Answers a write. A job which ended takes no answer.
+    pub(crate) fn settle(&mut self, receipt: Receipt, refused: Option<Refused>) {
+        if self.jobs.contains_key(&receipt) {
+            self.control.push_back(Request::Settle {
+                sequence: receipt.1,
+                refused,
+            });
+        }
+    }
+
     pub fn retire_peer(&mut self, peer: PeerHandle) -> io::Result<()> {
         if self.peers.remove(&peer).is_none() {
             return Ok(());
@@ -441,6 +467,7 @@ impl DataLink {
                     .iter()
                     .any(|done| !(self.tools_held && matches!(done, Finished::Tool(_))))
                 || !self.dispatched.is_empty()
+                || self.write.is_some()
                 || outstanding)
                 .then(Instant::now),
         ]
@@ -711,7 +738,35 @@ impl DataLink {
     }
 
     fn receive(&mut self, reply: Reply) -> io::Result<()> {
+        if let Reply::Write {
+            sequence,
+            owner,
+            change,
+        } = reply
+        {
+            let receipt = Receipt(self.epoch, sequence);
+            let job = self.jobs.get(&receipt).ok_or_else(invalid)?;
+            if !matches!(job.state, State::Sent)
+                || !matches!(
+                    job.expected,
+                    JobKind::Data(_, Expected::Execute | Expected::Batch(_))
+                        | JobKind::Tx(_, TxExpected::Commit)
+                )
+            {
+                return Err(invalid());
+            }
+            let write = SourceWrite {
+                receipt,
+                owner,
+                change,
+            };
+            if self.write.replace(write).is_some() {
+                return Err(invalid());
+            }
+            return Ok(());
+        }
         let sequence = match &reply {
+            Reply::Write { .. } => return Err(invalid()),
             Reply::Pong { sequence } => {
                 if sequence.get() > self.pings {
                     return Err(invalid());
@@ -791,6 +846,8 @@ impl DataLink {
         if let Some(job) = self.jobs.remove(&receipt) {
             self.held = self.held.saturating_sub(job.bytes);
         }
+        // A job which ended takes no answer.
+        self.write.take_if(|write| write.receipt == receipt);
         self.completions.push_back(completion);
         Ok(())
     }

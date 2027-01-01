@@ -945,3 +945,153 @@ fn a_call_in_progress_over_a_new_registration_ends_with_the_old_handlers_result(
         )
     );
 }
+
+mod source_write {
+    use ko_wire::protocol::tools::data::{Cell, Row, RowChange, TableChange};
+
+    use super::*;
+    use crate::storage::data::Failure;
+
+    fn change(text: &str) -> TableChange {
+        TableChange {
+            table: "Note".to_owned(),
+            columns: vec!["id".to_owned()],
+            rows: vec![RowChange {
+                before: None,
+                after: Some(Row(vec![Cell::Text {
+                    value: text.to_owned(),
+                }])),
+            }],
+        }
+    }
+
+    fn write(h: &mut Harness, owner: &Service, text: &str) -> Result<PeerKey, Failure> {
+        let Stream::Live(lease) = &h.observer else {
+            panic!("expected lease")
+        };
+        h.tools
+            .write(owner, change(text), lease)
+            .map_err(|refused| refused.kind)
+    }
+
+    fn said(refused: &crate::storage::data::Refused) -> Option<&str> {
+        let message = refused.message.as_ref()?;
+        Some(AsRef::<String>::as_ref(message))
+    }
+
+    fn asked(frame: Reply) -> (InvocationId, TableChange) {
+        let Reply::Event {
+            tx: None,
+            event: Event::Write { invocation, change },
+        } = frame
+        else {
+            panic!("expected a write: {frame:?}")
+        };
+        (invocation, change)
+    }
+
+    fn service(h: &mut Harness) -> (UnixStream, Service) {
+        let (b, meta) = connected(h, "b", 2);
+        register(h, &b);
+        ready(h, &b, 3);
+        (b, meta.service)
+    }
+
+    #[test]
+    fn a_write_arrives_with_eight_calls_in_work_and_its_answer_is_taken() {
+        let mut h = Harness::new();
+        let (a, am) = connected(&mut h, "a", 1);
+        let (b, owner) = service(&mut h);
+        for n in 0..8 {
+            call(&a, 10 + n, "b.run");
+            invocation(h.reply(&b), &am.service);
+        }
+        write(&mut h, &owner, "x").unwrap();
+        let (job, got) = asked(h.reply(&b));
+        assert_eq!(got, change("x"));
+        assert!(h.tools.take_written().is_none());
+        let wrong = InvocationId::try_from("0".repeat(32)).unwrap();
+        finish(&b, 30, wrong);
+        assert_eq!(h.reply(&b), error(30, ErrorKind::Refused));
+        assert!(h.tools.take_written().is_none());
+        finish(&b, 31, job.clone());
+        assert_eq!(h.reply(&b), response(31, Outcome::Returned {}));
+        assert!(h.tools.take_written().unwrap().is_ok());
+        finish(&b, 32, job);
+        assert_eq!(h.reply(&b), error(32, ErrorKind::Refused));
+    }
+
+    #[test]
+    fn a_failed_write_is_a_refusal_with_its_text_cut_to_a_message() {
+        let mut h = Harness::new();
+        let (b, owner) = service(&mut h);
+        for (n, thrown, text) in [
+            (30, "disk full".to_owned(), "disk full".to_owned()),
+            (31, "é".repeat(600), format!("{}…", "é".repeat(510))),
+        ] {
+            write(&mut h, &owner, "x").unwrap();
+            let (job, _) = asked(h.reply(&b));
+            fail(&b, n, job, &thrown.try_into().unwrap());
+            assert_eq!(h.reply(&b), response(n, Outcome::Returned {}));
+            let refused = h.tools.take_written().unwrap().unwrap_err();
+            assert_eq!(refused.kind, Failure::Refused);
+            assert_eq!(said(&refused), Some(text.as_str()));
+        }
+    }
+
+    #[test]
+    fn a_write_needs_a_ready_service_and_ends_with_its_loss() {
+        let mut h = Harness::new();
+        let (b, meta) = connected(&mut h, "b", 2);
+        let Stream::Live(lease) = &h.observer else {
+            panic!("expected lease")
+        };
+        let refused = h
+            .tools
+            .write(&meta.service, change("x"), lease)
+            .unwrap_err();
+        assert_eq!(refused.kind, Failure::Unavailable);
+        assert_eq!(
+            said(&refused),
+            Some(r#""b.Note" is read-only now: the service "b" does not run"#)
+        );
+        register(&mut h, &b);
+        ready(&mut h, &b, 3);
+        write(&mut h, &meta.service, "x").unwrap();
+        asked(h.reply(&b));
+        disconnect(b);
+        h.until(|tools| tools.peers.is_empty());
+        let refused = h.tools.take_written().unwrap().unwrap_err();
+        assert_eq!(refused.kind, Failure::Unavailable);
+        assert_eq!(
+            said(&refused),
+            Some(
+                r#"the service "b" stopped while it wrote "b.Note"; nothing is saved in the table"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_write_of_15_mib_arrives() {
+        let mut h = Harness::new();
+        let (b, owner) = service(&mut h);
+        let text = "x".repeat(15 << 20);
+        write(&mut h, &owner, &text).unwrap();
+        b.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + GUARD;
+        let mut frame = Vec::new();
+        while !frame.ends_with(b"\n") {
+            assert!(Instant::now() < deadline);
+            h.tick();
+            let mut chunk = [0; 65536];
+            match std::io::Read::read(&mut &b, &mut chunk) {
+                Ok(0) => panic!("unexpected disconnect"),
+                Ok(n) => frame.extend_from_slice(&chunk[..n]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                Err(error) => panic!("{error}"),
+            }
+        }
+        let frame = Reply::decode(&frame, FrameLimit::Established).unwrap();
+        assert_eq!(asked(frame).1, change(&text));
+    }
+}

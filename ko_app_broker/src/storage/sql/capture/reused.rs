@@ -1,4 +1,5 @@
 use crate::TableName;
+use crate::ivm_plan::ColumnSpec;
 use crate::storage::hooks::Transaction;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -453,13 +454,7 @@ impl Recording {
         if matches!(self.tables.get(&slot), Some(SlotLog::All)) {
             return Ok(());
         }
-        let text = |index| {
-            let value = ctx.get_raw(index).as_str_or_null()?;
-            if value.is_some_and(|value| value.len() > 45) {
-                return Err(invalid());
-            }
-            Ok(value)
-        };
+        let text = |index| ctx.get_raw(index).as_str_or_null();
         let (old, new) = (text(1)?, text(2)?);
         if old.is_none() && new.is_none() {
             return Err(invalid());
@@ -610,24 +605,32 @@ impl Recording {
 fn read_image(ctx: &Context<'_>, start: usize, spec: &SourceSpec, id: &str) -> Image {
     let mut values = Vec::with_capacity(spec.columns.len());
     for (index, column) in spec.columns.iter().enumerate() {
-        let value = match (ctx.get_raw(start.saturating_add(index)), column.kind) {
-            (ValueRef::Null, _) if column.nullable => Scalar::Null,
-            (ValueRef::Integer(value @ (0 | 1)), Kind::Bool) => Scalar::Boolean(value == 1),
-            (ValueRef::Integer(value), Kind::Integer) if INTEGERS.contains(&value) => {
-                Scalar::Integer(value)
+        let value = match scalar(ctx.get_raw(start.saturating_add(index)), column) {
+            Some(Scalar::Text(text)) if index == spec.primary_key && text != id => {
+                return Image::Unknown;
             }
-            (ValueRef::Real(value), Kind::Real) if value.is_finite() => Scalar::Real(value),
-            (ValueRef::Text(bytes), Kind::Text) => match std::str::from_utf8(bytes) {
-                Ok(text) if index != spec.primary_key || text == id => {
-                    Scalar::Text(text.to_owned())
-                }
-                _ => return Image::Unknown,
-            },
-            _ => return Image::Unknown,
+            Some(value) => value,
+            None => return Image::Unknown,
         };
         values.push(value);
     }
     Image::Row(values)
+}
+
+/// The value of a column of a table, if the CHECKs of the table allow it.
+pub(in crate::storage) fn scalar(value: ValueRef<'_>, column: &ColumnSpec) -> Option<Scalar> {
+    Some(match (value, column.kind) {
+        (ValueRef::Null, _) if column.nullable => Scalar::Null,
+        (ValueRef::Integer(value @ (0 | 1)), Kind::Bool) => Scalar::Boolean(value == 1),
+        (ValueRef::Integer(value), Kind::Integer) if INTEGERS.contains(&value) => {
+            Scalar::Integer(value)
+        }
+        (ValueRef::Real(value), Kind::Real) if value.is_finite() => Scalar::Real(value),
+        (ValueRef::Text(bytes), Kind::Text) => {
+            Scalar::Text(std::str::from_utf8(bytes).ok()?.to_owned())
+        }
+        _ => return None,
+    })
 }
 
 #[derive(Debug)]

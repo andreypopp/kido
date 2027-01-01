@@ -525,7 +525,8 @@ export class ToolsSocket {
     }
     let reply = decodeFrame("reply", line, "established");
     if (reply.type === "event") {
-      if (!eventsAllowed || !this.#acceptsEvents || !this.#event || line.length > INVOKE_CREDIT) throw new Error();
+      if (!eventsAllowed || !this.#acceptsEvents || !this.#event
+          || line.length > INVOKE_CREDIT && reply.event.type !== "write") throw new Error();
       this.#event(reply.event, reply.tx);
       return;
     }

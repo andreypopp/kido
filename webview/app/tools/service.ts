@@ -78,8 +78,9 @@ export function table(name: string, fields: Properties, options: TableOptions & 
   const { source } = options;
   if (source !== undefined) {
     if (!isRecord(source) || typeof source.start !== "function") fail("Expected source to be an object with a start() function.");
-    const other = Object.keys(source).find(key => key !== "start");
+    const other = Object.keys(source).find(key => key !== "start" && key !== "write");
     if (other !== undefined) fail(`Unknown source option "${other}".`);
+    if (source.write !== undefined && typeof source.write !== "function") fail("Expected source.write to be a function.");
   }
   const own = Object.hasOwn(fields, "id");
   if (own && source === undefined) fail('The field "id" is there already. Remove it.');
@@ -162,6 +163,8 @@ export type Steps = {
   step<T>(label: string, work: () => Promise<T>): Promise<T>;
   /** Runs the source of a table. Nothing waits for it. */
   source(label: string, work: () => void | Promise<void>): void;
+  /** Runs one call of the write() of a source. A stop waits for it. */
+  write(label: string, work: () => Promise<void>): Promise<void>;
   /** Owns the time limit of start() and keeps its cleanup function. */
   start(work: () => Promise<Cleanup | undefined>): Promise<void>;
 };
@@ -201,8 +204,12 @@ export async function runDefinition(definition: Definition, service: Service, si
   for (const { name, schema, unique, source } of definition.tables) {
     if (!source) continue;
     const life = lifetime();
-    const rows = tableRows.get(service)!({ name, schema: tableSchema(schema), unique: !!unique?.length }, life);
-    steps.source(`Table "${name}" source`, () => source.start(rows, life));
+    const { rows, started } = tableRows.get(service)!({ name, schema: tableSchema(schema), unique: !!unique?.length,
+      write: source.write?.bind(source), track: work => steps.write(`Table "${name}" write`, work) }, life);
+    steps.source(`Table "${name}" source`, async () => {
+      await source.start(rows, life);
+      await started();
+    });
   }
   const { start } = definition;
   if (start) {

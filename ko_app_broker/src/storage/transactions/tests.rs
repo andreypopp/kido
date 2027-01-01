@@ -1360,3 +1360,440 @@ fn a_transaction_inserts_rows_with_the_default_row_id() {
     assert_ne!(new.rows[0].0[0], id);
     assert_eq!(end(&mut slots, &mut db, key(1), true).unwrap(), Ok(true));
 }
+
+mod source {
+    use std::num::NonZeroU64;
+
+    use ko_wire::protocol::tools::data::{Cell, Row, RowChange, Rows, TableChange};
+    use ko_wire::protocol::{decode, tools::Service, tools::data};
+    use rusqlite::TransactionBehavior;
+
+    use super::{key, owner, text};
+    use crate::ipc::GUARD;
+    use crate::storage::sql;
+    use crate::storage::tests::{Project, workloads::consumer::Consumer};
+    use crate::storage::transactions::{Pool, Slots};
+    use crate::storage::watch::{Peer, Registry};
+    use crate::storage::worker::data::{Command, Failure, Refused};
+    use crate::storage::{Database, sql::Allowance};
+
+    const NOTE: &str = r#"{"name":"Note","source":true,"schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"n":{"type":"integer"},"text":{"type":"string"}},"required":["id","text"]},"indexes":[{"unique":true,"on":[{"field":"text","desc":false}]}]}"#;
+    const TAG: &str = r#"{"name":"Tag","source":true,"schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}}"#;
+
+    /// A row of `Note` as its columns `id`, `n` and `text`.
+    fn note(id: &str, n: Option<&str>, value: &str) -> Row {
+        let n = n.map_or(Cell::Null {}, |n| Cell::Integer {
+            value: n.to_owned().try_into().unwrap(),
+        });
+        Row(vec![text(id), n, text(value)])
+    }
+
+    fn notes(rows: Vec<(Option<Row>, Option<Row>)>) -> TableChange {
+        TableChange {
+            table: "Note".to_owned(),
+            columns: ["id", "n", "text"].map(str::to_owned).to_vec(),
+            rows: rows
+                .into_iter()
+                .map(|(before, after)| RowChange { before, after })
+                .collect(),
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Mode {
+        Single,
+        Batch,
+        Transact,
+    }
+
+    struct Fixture {
+        db: Database,
+        actor: Service,
+        registry: Registry,
+        watched: Option<Consumer>,
+        _project: Project,
+    }
+
+    fn peer() -> Peer {
+        Peer::new(NonZeroU64::MIN)
+    }
+
+    impl Fixture {
+        /// `pressure`: the capture has no memory, so it gives `All`.
+        #[allow(clippy::fn_params_excessive_bools)]
+        fn new(watched: bool, pressure: bool) -> Self {
+            let project = Project::new();
+            let mut db = project.open();
+            let actor = owner(&mut db, "notes", NOTE);
+            let definition = decode(TAG.as_bytes()).unwrap();
+            db.store
+                .transaction(GUARD, |tx| sql::define(tx, &actor, &definition))
+                .unwrap();
+            let allowance = Allowance::new(1 << 30);
+            let mut registry = Registry::with_allowance(db.id(), allowance.clone());
+            registry.time_limit(None);
+            let mut this = Self {
+                db,
+                actor,
+                registry,
+                watched: None,
+                _project: project,
+            };
+            if watched {
+                this.watched = Some(this.watch());
+            }
+            if pressure {
+                // The views take all the memory, so the recording keeps no key.
+                allowance.set_views(1 << 30);
+            }
+            this
+        }
+
+        fn query() -> sql::Statement {
+            sql::Statement {
+                sql: r#"SELECT id, n, text FROM "notes.Note" ORDER BY id"#.to_owned(),
+                params: Vec::new(),
+            }
+        }
+
+        fn watch(&mut self) -> Consumer {
+            let (registry, actor) = (&mut self.registry, &self.actor);
+            let reset =
+                self.db
+                    .store
+                    .checked_transaction(TransactionBehavior::Deferred, GUARD, |tx| {
+                        let compiled = sql::compiled(tx);
+                        let reset = registry
+                            .watch(tx, &compiled, peer(), actor, Self::query())
+                            .unwrap();
+                        Ok::<_, ()>(reset)
+                    });
+            Consumer::new(reset.ok().unwrap())
+        }
+
+        fn rows(&mut self) -> Vec<Row> {
+            let result = self
+                .db
+                .store
+                .transaction(GUARD, |tx| {
+                    sql::execute(tx, &Self::query(), sql::Mode::Watch)
+                })
+                .unwrap();
+            data::Query::try_from(result).unwrap().rows
+        }
+
+        fn check_watch(&mut self, client: &mut Consumer) {
+            let registry = &mut self.registry;
+            let dirty = registry
+                .needs_refresh(peer(), client.watch, Some(client.version))
+                .unwrap();
+            if dirty {
+                let next =
+                    self.db
+                        .store
+                        .checked_transaction(TransactionBehavior::Deferred, GUARD, |tx| {
+                            let next = registry
+                                .next(
+                                    tx,
+                                    &sql::compiled(tx),
+                                    peer(),
+                                    client.watch,
+                                    Some(client.version),
+                                )
+                                .unwrap();
+                            Ok::<_, ()>(next)
+                        });
+                match next.ok().unwrap() {
+                    crate::storage::watch::Next::Ready(outcome) => {
+                        client.deliver(outcome).unwrap();
+                    }
+                    crate::storage::watch::Next::Current(_) => (),
+                }
+            }
+            assert_eq!(client.rows(), self.rows());
+        }
+
+        /// Runs the statements up to the first change.
+        fn start(
+            &mut self,
+            slots: &mut Slots<'_>,
+            mode: Mode,
+            statements: &[&str],
+        ) -> Result<Option<sql::Change>, Failure> {
+            let key = key(1);
+            assert_eq!(slots.begin(&mut self.db, key).unwrap(), Ok(()));
+            let statement = |sql: &&str| sql::Statement {
+                sql: (*sql).to_owned(),
+                params: Vec::new(),
+            };
+            let parsed: Vec<_> = statements.iter().map(statement).collect();
+            let db = &mut self.db;
+            let result = match mode {
+                Mode::Single => {
+                    assert_eq!(parsed.len(), 1);
+                    let write = sql::Write::One(&parsed[0]);
+                    slots
+                        .run(db, &self.registry, key, &self.actor, write, |_| Ok(()))
+                        .unwrap()
+                }
+                Mode::Batch => {
+                    let write = sql::Write::Batch(&parsed);
+                    slots
+                        .run(db, &self.registry, key, &self.actor, write, |_| Ok(()))
+                        .unwrap()
+                }
+                Mode::Transact => parsed.iter().try_for_each(|one| {
+                    let command = Command::Statement(data::Statement {
+                        sql: one.sql.clone(),
+                        params: Vec::new(),
+                    });
+                    slots
+                        .command(db, &self.registry, key, &self.actor, command)
+                        .unwrap()
+                        .map(|_| ())
+                }),
+            };
+            result?;
+            slots.commit(db, &mut self.registry, key).unwrap()
+        }
+
+        /// Runs and accepts everything. Gives the changes.
+        fn write(
+            &mut self,
+            slots: &mut Slots<'_>,
+            mode: Mode,
+            statements: &[&str],
+        ) -> Vec<TableChange> {
+            let mut changes = Vec::new();
+            let mut next = self.start(slots, mode, statements).unwrap();
+            while let Some(change) = next {
+                assert_eq!(change.owner, self.actor);
+                changes.push(change.change);
+                next = slots
+                    .settle(&mut self.db, &mut self.registry, key(1), None)
+                    .unwrap()
+                    .unwrap();
+            }
+            changes
+        }
+    }
+
+    const SEED: &str = r#"INSERT INTO "notes.Note" VALUES ('a', 1, 'x'), ('b', NULL, 'y')"#;
+
+    type Pairs = Vec<(Option<Row>, Option<Row>)>;
+
+    /// Each kind of change: the statements, and the changes of `Note` from the seed.
+    fn cases() -> Vec<(Vec<&'static str>, Pairs)> {
+        let a = || Some(note("a", Some("1"), "x"));
+        let b = || Some(note("b", None, "y"));
+        vec![
+            (
+                vec![r#"INSERT INTO "notes.Note" VALUES ('c', 2, 'z')"#],
+                vec![(None, Some(note("c", Some("2"), "z")))],
+            ),
+            (
+                vec![r#"UPDATE "notes.Note" SET n = 5 WHERE id = 'b'"#],
+                vec![(b(), Some(note("b", Some("5"), "y")))],
+            ),
+            (
+                vec![r#"DELETE FROM "notes.Note" WHERE id = 'a'"#],
+                vec![(a(), None)],
+            ),
+            (
+                vec![r#"DELETE FROM "notes.Note""#],
+                vec![(a(), None), (b(), None)],
+            ),
+            (
+                vec![
+                    r#"INSERT INTO "notes.Note" VALUES ('a', 7, 'x') ON CONFLICT (id) DO UPDATE SET n = excluded.n"#,
+                ],
+                vec![(a(), Some(note("a", Some("7"), "x")))],
+            ),
+            (
+                // Removes `b` by the unique index.
+                vec![r#"INSERT OR REPLACE INTO "notes.Note" VALUES ('c', NULL, 'y')"#],
+                vec![(b(), None), (None, Some(note("c", None, "y")))],
+            ),
+            (
+                vec![r#"UPDATE "notes.Note" SET id = 'd' WHERE id = 'a'"#],
+                vec![(a(), None), (None, Some(note("d", Some("1"), "x")))],
+            ),
+            (
+                vec![
+                    r#"WITH v AS (SELECT 3 AS n) UPDATE "notes.Note" SET n = v.n FROM v WHERE id = 'a'"#,
+                ],
+                vec![(a(), Some(note("a", Some("3"), "x")))],
+            ),
+        ]
+    }
+
+    #[test]
+    fn each_write_gives_the_net_change_and_commits_after_settle() {
+        // All modes with one setup of the capture, and the other setups with one mode.
+        let runs = [
+            (true, false, Mode::Single),
+            (true, false, Mode::Batch),
+            (true, false, Mode::Transact),
+            (false, false, Mode::Transact),
+            (true, true, Mode::Transact),
+        ];
+        for (watched, pressure, mode) in runs {
+            for (statements, expected) in cases() {
+                let mut f = Fixture::new(watched, pressure);
+                let mut pool = Pool::open(&mut f.db).unwrap();
+                let mut slots = pool.slots();
+                f.write(&mut slots, Mode::Single, &[SEED]);
+                let before = f.rows();
+                let changes = f.write(&mut slots, mode, &statements);
+                let label = (watched, pressure, mode, &statements);
+                assert_eq!(changes, [notes(expected)], "{label:?}");
+                assert_ne!(f.rows(), before, "{label:?}");
+                if let Some(mut client) = f.watched.take() {
+                    f.check_watch(&mut client);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_changed_twice_gives_its_ends_and_one_changed_back_gives_no_change() {
+        for mode in [Mode::Batch, Mode::Transact] {
+            let mut f = Fixture::new(true, false);
+            let mut pool = Pool::open(&mut f.db).unwrap();
+            let mut slots = pool.slots();
+            f.write(&mut slots, Mode::Single, &[SEED]);
+            let twice = [
+                r#"UPDATE "notes.Note" SET n = 2 WHERE id = 'a'"#,
+                r#"UPDATE "notes.Note" SET n = 3 WHERE id = 'a'"#,
+            ];
+            let a = Some(note("a", Some("1"), "x"));
+            let changed = vec![(a, Some(note("a", Some("3"), "x")))];
+            assert_eq!(f.write(&mut slots, mode, &twice), [notes(changed)]);
+            let back = [
+                r#"UPDATE "notes.Note" SET n = 9 WHERE id = 'a'"#,
+                r#"UPDATE "notes.Note" SET n = 3 WHERE id = 'a'"#,
+            ];
+            assert_eq!(f.write(&mut slots, mode, &back), []);
+            let mut client = f.watched.take().unwrap();
+            f.check_watch(&mut client);
+        }
+    }
+
+    #[test]
+    fn two_source_tables_ask_in_name_order_and_a_refusal_saves_nothing() {
+        let mut f = Fixture::new(true, false);
+        let mut pool = Pool::open(&mut f.db).unwrap();
+        let mut slots = pool.slots();
+        let statements = [
+            r#"INSERT INTO "notes.Tag" VALUES ('t')"#,
+            r#"INSERT INTO "notes.Note" VALUES ('c', 2, 'z')"#,
+        ];
+        let first = f.start(&mut slots, Mode::Transact, &statements).unwrap();
+        assert_eq!(first.unwrap().change.table, "Note");
+        let second = slots
+            .settle(&mut f.db, &mut f.registry, key(1), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.unwrap().change.table, "Tag");
+        let refused = Refused {
+            kind: Failure::Refused,
+            message: "no".to_owned().try_into().ok(),
+        };
+        let end = slots
+            .settle(&mut f.db, &mut f.registry, key(1), Some(refused))
+            .unwrap();
+        assert_eq!(end.unwrap_err(), Failure::Refused);
+        assert_eq!(slots.take_message().unwrap().as_ref(), "no");
+        assert!(!slots.holds(key(1)));
+        assert_eq!(f.rows(), []);
+        let mut client = f.watched.take().unwrap();
+        assert!(
+            !f.registry
+                .needs_refresh(peer(), client.watch, Some(client.version))
+                .unwrap()
+        );
+        f.check_watch(&mut client);
+    }
+
+    #[test]
+    fn a_watch_which_opens_before_the_settle_sees_the_commit() {
+        let mut f = Fixture::new(false, false);
+        let mut pool = Pool::open(&mut f.db).unwrap();
+        let mut slots = pool.slots();
+        f.start(&mut slots, Mode::Single, &[SEED]).unwrap().unwrap();
+        let mut client = f.watch();
+        assert_eq!(client.rows(), []);
+        let end = slots
+            .settle(&mut f.db, &mut f.registry, key(1), None)
+            .unwrap()
+            .unwrap();
+        assert!(end.is_none());
+        f.check_watch(&mut client);
+        assert_eq!(client.rows().len(), 2);
+    }
+
+    #[test]
+    fn a_change_which_does_not_fit_a_frame_is_refused() {
+        let mut f = Fixture::new(false, false);
+        let mut pool = Pool::open(&mut f.db).unwrap();
+        let mut slots = pool.slots();
+        let large = r#"WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 20)
+            INSERT INTO "notes.Note" SELECT 'id' || i, NULL, i || hex(zeroblob(500000)) FROM s"#;
+        let end = f.start(&mut slots, Mode::Single, &[large]);
+        assert_eq!(end.unwrap_err(), Failure::Refused);
+        assert_eq!(
+            slots.take_message().unwrap().as_ref(),
+            r#"the change of "notes.Note" is larger than 15.9 MiB; write fewer rows at a time"#
+        );
+        assert_eq!(f.rows(), []);
+    }
+
+    #[test]
+    fn sql_and_rows_cannot_write_source_tables_in_one_transaction() {
+        let mixed = "SQL and rows cannot write a table with a source in one transaction";
+        let rows = || {
+            Command::Rows(Rows {
+                table: "Tag".to_owned(),
+                columns: vec!["id".to_owned()],
+                put: vec![Row(vec![text("r")])],
+                delete: Vec::new(),
+            })
+        };
+        let insert = || {
+            Command::Statement(data::Statement {
+                sql: r#"INSERT INTO "notes.Tag" VALUES ('s')"#.to_owned(),
+                params: Vec::new(),
+            })
+        };
+        for [first, second] in [[rows(), insert()], [insert(), rows()]] {
+            let mut f = Fixture::new(false, false);
+            let mut pool = Pool::open(&mut f.db).unwrap();
+            let mut slots = pool.slots();
+            let key = key(1);
+            slots.begin(&mut f.db, key).unwrap().unwrap();
+            slots
+                .command(&mut f.db, &f.registry, key, &f.actor, first)
+                .unwrap()
+                .unwrap();
+            let end = slots
+                .command(&mut f.db, &f.registry, key, &f.actor, second)
+                .unwrap();
+            assert_eq!(end.unwrap_err(), Failure::Refused);
+            assert_eq!(slots.take_message().unwrap().as_ref(), mixed);
+        }
+        // `rows` alone commits at once.
+        let mut f = Fixture::new(false, false);
+        let mut pool = Pool::open(&mut f.db).unwrap();
+        let mut slots = pool.slots();
+        slots.begin(&mut f.db, key(1)).unwrap().unwrap();
+        slots
+            .command(&mut f.db, &f.registry, key(1), &f.actor, rows())
+            .unwrap()
+            .unwrap();
+        let end = slots
+            .commit(&mut f.db, &mut f.registry, key(1))
+            .unwrap()
+            .unwrap();
+        assert!(end.is_none());
+    }
+}

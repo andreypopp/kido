@@ -5,7 +5,7 @@ use ko_wire::protocol::{
     json,
     tools::{
         Message, Service, ToolName,
-        data::{Operation, Outcome, Rows, Statement},
+        data::{Operation, Outcome, Rows, Statement, TableChange},
         invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
         tables::{TableDescription, TableName, TableSummaries},
     },
@@ -13,6 +13,14 @@ use ko_wire::protocol::{
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::invocations::MAX_NAMES_BYTES;
+
+/// Why the service of a source table did not take a change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Refused {
+    pub(crate) kind: Failure,
+    pub(crate) message: Option<Message>,
+}
 
 /// What one request of a transaction runs.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -32,6 +40,7 @@ mod relay;
 mod watches;
 
 pub(super) use child::Child;
+pub(crate) use link::SourceWrite;
 pub use link::{Completion, DataLink, Dispatch, PeerHandle, Receipt};
 pub(super) use read::Readers;
 pub(super) use relay::Relay;
@@ -82,6 +91,11 @@ enum Request {
     Retire {
         peer: NonZeroU64,
     },
+    /// The answer to `Reply::Write`.
+    Settle {
+        sequence: NonZeroU64,
+        refused: Option<Refused>,
+    },
     Ping {
         sequence: NonZeroU64,
     },
@@ -92,6 +106,12 @@ enum Request {
 enum Reply {
     Parked {
         sequence: NonZeroU64,
+    },
+    /// The job changed a source table. Its transaction stays open until `Request::Settle`.
+    Write {
+        sequence: NonZeroU64,
+        owner: Service,
+        change: TableChange,
     },
     Pong {
         sequence: NonZeroU64,

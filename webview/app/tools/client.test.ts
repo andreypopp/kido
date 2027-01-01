@@ -883,6 +883,34 @@ test("compiled service routes coalesced and idle invokes, nested calls, and data
     ["register", "ready", "list_services", "call", "return", "data", "return", "call", "cancel"]);
 });
 
+test("a write event can be larger than an invoke event", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const returned = Promise.withResolvers<unknown>();
+  const text = "x".repeat(3 << 20);
+  const b = await f.broker({ request(frame, peer) {
+    const { id } = frame;
+    if (frame.type === "ready") {
+      peer.send({ type: "ready", id });
+      peer.send({ type: "event", event: { type: "write", invocation: "1".repeat(32),
+        change: { table: "Note", columns: ["id"], rows: [{ after: [{ type: "text", value: text }] }] } } });
+    } else if (frame.type === "invoke" && frame.op.type === "return") {
+      peer.send({ type: "invoke", id, outcome: { type: "returned" } });
+      returned.resolve(frame.op.outcome);
+    } else return false;
+    return true;
+  } });
+  const service = await hostTools(b.binding, f.scope).connect("example", { signal: f.scope.signal, onSecret() {} });
+  await service.ready();
+  assert.deepEqual(await returned.promise, { type: "failure", kind: "failed",
+    message: '"example.Note" gets its rows from its service, so SQL cannot write it' });
+  assert.equal(service.signal.aborted, false);
+  // The same length of line for an invoke event is refused.
+  const invoke = encodeFrame("reply", { type: "event", event: { type: "invoke", invocation: "2".repeat(32), name: "add",
+    args: "{}", caller: identity } }, "established");
+  f.peers[0].socket.write(Buffer.concat([Buffer.from("{"), Buffer.alloc(3 << 20, " "), invoke.subarray(1)]));
+  await once(service.signal, "abort");
+});
+
 test("Call stays authoritative after abort; eight calls retain credit until both replies drain", { timeout: 5000 }, async t => {
   const f = await fixture(t);
   for (const kind of ["success", "unknown_outcome", "lost"] as const) {

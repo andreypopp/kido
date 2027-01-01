@@ -24,7 +24,7 @@ pub(in crate::storage) use allowance::{Allowance, Charge};
 
 const MAX_MUTATIONS: usize = 10_000;
 pub(super) const HEAP: &str = "koapp_capture";
-pub(super) use reused::CONTROL;
+pub(super) use reused::{CONTROL, scalar};
 const HEAP_DDL: &str = "CREATE TABLE koapp_capture (source TEXT, old_id TEXT, new_id TEXT)";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -368,7 +368,7 @@ fn read_log(tx: &Transaction<'_>, contains: impl Fn(&str) -> bool) -> rusqlite::
                         before: Image::Unknown,
                         after: Image::Unknown,
                     };
-                    keys.insert(bounded_text(row, i, 45)?, unknown);
+                    keys.insert(row.get(i)?, unknown);
                 }
             }
         }

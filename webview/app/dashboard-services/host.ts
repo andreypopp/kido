@@ -269,6 +269,15 @@ export function serviceHost(project: Approved, edge: Edge) {
       }).finally(() => { gen.sources.delete(label); }));
     }
 
+    function write(label: string, work: () => Promise<void>): Promise<void> {
+      // A write which comes after the stop would write while a new start reads.
+      if (signal.aborted) return Promise.reject(new Error("The service stops."));
+      const run = work();
+      const ended = () => { gen.sources.delete(label); };
+      gen.sources.set(label, run.then(ended, ended));
+      return run;
+    }
+
     async function start(work: () => Promise<Cleanup | undefined>) {
       signal.throwIfAborted();
       gen.step = "Run start()";
@@ -325,13 +334,13 @@ export function serviceHost(project: Approved, edge: Edge) {
       gen.name = name;
       const service = await step("Connect", () => connect(name, {
         title, description, signal, onSecret: secret => { secrets.add(secret); },
-        onToolFailure(tool, text, failure) {
-          if (failure) logError(gen, `Tool "${tool}"`, failure.error);
+        onToolFailure(label, text, failure) {
+          if (failure) logError(gen, label, failure.error);
           return redact(text, secrets);
         },
       }));
       connection = service.signal;
-      await runDefinition(definition, service, signal, { step, source, start });
+      await runDefinition(definition, service, signal, { step, source, write, start });
       signal.throwIfAborted();
       conflicts.delete(entry.target);
       gen.ready = now();

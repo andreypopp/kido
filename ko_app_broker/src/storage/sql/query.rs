@@ -4,7 +4,10 @@ use std::ops::ControlFlow;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use rusqlite::{
@@ -102,11 +105,25 @@ pub(in crate::storage) type RowSink<'a> = &'a mut dyn FnMut(&[Scalar]) -> Contro
 /// Each table that SQLite read, with the columns that it reported.
 type Reads = BTreeMap<TableName, BTreeSet<String>>;
 
-fn recorded(reads: Arc<Mutex<Reads>>) -> Result<Reads, QueryError> {
-    Arc::try_unwrap(reads)
-        .map_err(|_| QueryError::Storage(function_error("SQL authorizer still active")))?
+/// What the authorizer saw of one statement.
+#[derive(Default)]
+struct Seen {
+    reads: Mutex<Reads>,
+    /// The text of the first refusal.
+    refused: OnceLock<String>,
+    /// An `Execute` statement writes a source table.
+    source: AtomicBool,
+}
+
+/// The reads, and the refusal.
+fn recorded(seen: Arc<Seen>) -> Result<(Reads, OnceLock<String>), QueryError> {
+    let seen = Arc::try_unwrap(seen)
+        .map_err(|_| QueryError::Storage(function_error("SQL authorizer still active")))?;
+    let reads = seen
+        .reads
         .into_inner()
-        .map_err(|_| QueryError::Storage(function_error("invalid SQL authorizer state")))
+        .map_err(|_| QueryError::Storage(function_error("invalid SQL authorizer state")))?;
+    Ok((reads, seen.refused))
 }
 
 #[derive(Debug)]
@@ -185,6 +202,7 @@ pub(super) fn schema(
         }
     }
     Ok(Arc::new(Schema {
+        sources: tables.values().any(|table| table.definition.source),
         tables,
         non_ctes,
         roots: roots(tx)?,
@@ -438,9 +456,8 @@ fn authorize<'db>(
     hooks: &'db Hooks,
     mode: Mode,
     policy: Arc<Policy>,
-    sources: Arc<Mutex<Reads>>,
+    seen: Arc<Seen>,
     counters: Counters,
-    refused: Arc<OnceLock<String>>,
 ) -> Guard<'db, Authorizer> {
     hooks.authorize(move |ctx: AuthContext<'_>| {
         use AuthAction::*;
@@ -481,7 +498,7 @@ fn authorize<'db>(
                 Function { function_name } => match counters.refusal(function_name) {
                     Some(text) => {
                         // The first refusal ends the statement.
-                        let _ = refused.set(text.to_owned());
+                        let _ = seen.refused.set(text.to_owned());
                         false
                     }
                     None => function_allowed(function_name),
@@ -494,8 +511,8 @@ fn authorize<'db>(
                     let name = TableName::from(table_name);
                     let defined = policy.schema.table(&name);
                     if let Some(declared) = defined.filter(|_| main || empty_read) {
-                        sources.lock().is_ok_and(|mut sources| {
-                            let columns = sources.entry(declared.clone()).or_default();
+                        seen.reads.lock().is_ok_and(|mut reads| {
+                            let columns = reads.entry(declared.clone()).or_default();
                             if !column_name.is_empty() && !columns.contains(column_name) {
                                 columns.insert(column_name.to_owned());
                             }
@@ -526,7 +543,10 @@ fn authorize<'db>(
                             Some(_) => new.is_some_and(|new| new.tables.contains_key(&name)),
                             None => {
                                 main && policy.schema.tables.get(&name).is_some_and(|table| {
-                                    mode == Mode::Rows || !table.definition.source
+                                    if table.definition.source && mode == Mode::Execute {
+                                        seen.source.store(true, Ordering::Relaxed);
+                                    }
+                                    true
                                 })
                             }
                         }
@@ -547,25 +567,13 @@ fn authorize<'db>(
                     .and_then(|new| new.tables.get_key_value(&table_name.into())),
                 _ => None,
             };
-            let _ = refused.set(match target {
+            let _ = seen.refused.set(match target {
                 _ if mode == Mode::Watch && write => "a watch can only read".to_owned(),
                 Some((name, _)) => format!(
                     "a migration writes only the new tables: write new.\"{}\"",
                     name.as_str()
                 ),
-                None => match ctx.action {
-                    Insert { table_name } | Delete { table_name } | Update { table_name, .. }
-                        if policy.new.is_none()
-                            && policy
-                                .schema
-                                .tables
-                                .get(&table_name.into())
-                                .is_some_and(|table| table.definition.source) =>
-                    {
-                        explain::source_write(table_name)
-                    }
-                    _ => explain::denial(&ctx.action),
-                },
+                None => explain::denial(&ctx.action),
             });
             Authorization::Deny
         }
@@ -1209,12 +1217,29 @@ fn run_statement(
 pub(in crate::storage) enum QueryError {
     Statement(rusqlite::Error),
     Storage(rusqlite::Error),
+    /// The statement writes a source table and this context does not take it. No step ran.
+    Held,
+    /// A refusal of the broker with its text.
+    Refused(String),
+}
+
+pub(in crate::storage) const MIXED: &str =
+    "SQL and rows cannot write a table with a source in one transaction";
+
+/// What a context does with a statement which writes a source table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::storage) enum Sources {
+    Stop,
+    Take,
+    Taken,
 }
 
 impl QueryError {
     pub(in crate::storage) fn into_sql(self) -> rusqlite::Error {
         match self {
             Self::Statement(error) | Self::Storage(error) => error,
+            Self::Held => explain::refused(MIXED.to_owned()),
+            Self::Refused(text) => explain::refused(text),
         }
     }
 }
@@ -1223,6 +1248,7 @@ impl QueryError {
 pub(in crate::storage) struct QueryContext<'tx, 'conn> {
     tx: &'tx Transaction<'conn>,
     policy: Arc<Policy>,
+    pub(in crate::storage) source_writes: Cell<Sources>,
 }
 
 impl<'tx, 'conn> QueryContext<'tx, 'conn> {
@@ -1366,6 +1392,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     ) -> rusqlite::Result<Self> {
         Ok(Self {
             tx,
+            source_writes: Cell::new(Sources::Stop),
             policy: Arc::new(Policy {
                 schema: compiled.schema.clone(),
                 new: Some(New {
@@ -1412,6 +1439,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         };
         Ok(Self {
             tx,
+            source_writes: Cell::new(Sources::Stop),
             policy: Arc::new(Policy {
                 schema: compiled.schema.clone(),
                 new: None,
@@ -1451,20 +1479,18 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 "the columns of \"{name}\" must be its fields, with id"
             )));
         }
-        let refused = Arc::<OnceLock<String>>::default();
-        let reads = Arc::default();
+        let seen = Arc::<Seen>::default();
         let _guard = authorize(
             self.tx.hooks(),
             Mode::Rows,
             self.policy.clone(),
-            reads,
+            Arc::clone(&seen),
             Counters::Refused,
-            refused.clone(),
         );
         let target = format!("main.\"{}\"", declared.as_str());
         let failed = |error: rusqlite::Error, sql: &str| {
             let error = explain::refused_id(error, &self.policy.schema.tables);
-            QueryError::Statement(explained(error, sql, &refused))
+            QueryError::Statement(explained(error, sql, &seen.refused))
         };
         if !rows.delete.is_empty() {
             let sql = format!("DELETE FROM {target} WHERE \"id\" = $1");
@@ -1588,15 +1614,13 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                     .transpose()
             })
             .map_err(QueryError::Statement)?;
-        let reads = Arc::default();
-        let refused = Arc::<OnceLock<String>>::default();
+        let seen = Arc::<Seen>::default();
         let guard = authorize(
             self.tx.hooks(),
             Mode::Watch,
             self.policy.clone(),
-            Arc::clone(&reads),
+            Arc::clone(&seen),
             Counters::Refused,
-            Arc::clone(&refused),
         );
         let opened = self
             .tx
@@ -1608,9 +1632,9 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             .and_then(|()| self.opened(&statement.sql, Some(&statement.params)));
         drop(guard);
         let opened = opened
-            .map_err(|error| explained(error, &statement.sql, &refused))
+            .map_err(|error| explained(error, &statement.sql, &seen.refused))
             .map_err(QueryError::Statement)?;
-        let mut reads = recorded(reads)?;
+        let (mut reads, _) = recorded(seen)?;
         if merging == Some(false) {
             for table in &opened {
                 reads.entry(table.clone()).or_default();
@@ -1699,21 +1723,21 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                         .transpose()
                 })
                 .map_err(QueryError::Statement)?;
-            let refused = Arc::<OnceLock<String>>::default();
+            let seen = Arc::<Seen>::default();
             let guard = authorize(
                 self.tx.hooks(),
                 Mode::Execute,
                 self.policy.clone(),
-                Arc::default(),
+                Arc::clone(&seen),
                 counters,
-                Arc::clone(&refused),
             );
             let readonly = self
                 .tx
                 .prepare(&statement.sql)
                 .map(|prepared| prepared.readonly());
             drop(guard);
-            let readonly = readonly.map_err(|error| explained(error, &statement.sql, &refused));
+            let readonly =
+                readonly.map_err(|error| explained(error, &statement.sql, &seen.refused));
             if !readonly.map_err(QueryError::Statement)? {
                 return Ok(false);
             }
@@ -1775,22 +1799,31 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 merging.map_or(Ok(Vec::new()), |merging| self.policy.joined(merging.names))
             })
             .map_err(QueryError::Statement)?;
-        let sources = Arc::default();
-        let refused = Arc::<OnceLock<String>>::default();
+        let seen = Arc::<Seen>::default();
         let guard = authorize(
             self.tx.hooks(),
             mode,
             self.policy.clone(),
-            Arc::clone(&sources),
+            Arc::clone(&seen),
             counters,
-            Arc::clone(&refused),
         );
         let mut opened = None;
         check::clear_refusal();
         let readonly = Cell::new(false);
+        let stopped = Cell::new(false);
+        let written = &seen.source;
         let prepared = |value| {
             readonly.set(value);
-            prepared(value)
+            // The refusals of the caller come first: a reader says that the statement writes.
+            prepared(value)?;
+            if written.load(Ordering::Relaxed) {
+                if self.source_writes.get() == Sources::Stop {
+                    stopped.set(true);
+                    return Err(explain::refused(MIXED.to_owned()));
+                }
+                self.source_writes.set(Sources::Taken);
+            }
+            Ok(())
         };
         let check = || {
             opened = Some(self.verdict(&statement.sql, &statement.params, readonly.get())?);
@@ -1802,7 +1835,11 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 explain::refused_id(error, tables.unwrap_or(&self.policy.schema.tables))
             });
         drop(guard);
-        let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
+        if stopped.get() {
+            return Err(QueryError::Held);
+        }
+        let (reads, refused) = recorded(seen)?;
+        let mut sources = reads.into_keys().collect::<BTreeSet<_>>();
         sources.extend(joined);
         let mut result = result
             .map_err(|error| explained(error, &statement.sql, &refused))
@@ -1862,7 +1899,6 @@ impl QueryContext<'_, '_> {
             self.policy.clone(),
             Arc::default(),
             Counters::Refused,
-            Arc::default(),
         );
         let mut statements = Vec::new();
         for source in sources {

@@ -3,17 +3,19 @@ use std::io;
 
 use ko_wire::protocol::tools::{
     ErrorKind, Reply, RequestId, Service, ToolName,
+    data::TableChange,
     invoke::{Args, Completion, Event, FailureKind, FailureText, InvocationId, Operation, Outcome},
     transaction::Handle,
 };
 
 use crate::invocations::{Effect, Error, Router};
 use crate::lease::Lease;
+use crate::storage::data::{Failure, Refused};
 use crate::transactions::{self, Effect as TxEffect};
 
 use super::transaction::TransactionResult;
 
-use super::peer::{Credit, Peer, Phase};
+use super::peer::{Credit, FRAME_BYTES, Peer, Phase};
 use super::{PeerKey, Ticket, Tools, message};
 
 const DIRECTION_LIMIT: usize = 8;
@@ -40,6 +42,32 @@ enum Action {
 pub(super) struct Invocations {
     pub(super) router: Router<PeerKey, Ticket>,
     calls: BTreeMap<Ticket, Call>,
+    write: Option<Write>,
+}
+
+/// The `Write` event which a service has now.
+#[derive(Debug)]
+struct Write {
+    provider: PeerKey,
+    invocation: InvocationId,
+    service: String,
+    table: String,
+    answer: Option<Result<(), Refused>>,
+}
+
+/// Cut to the limit of [`Message`], at a character boundary.
+fn refused(kind: Failure, text: &str) -> Refused {
+    const LIMIT: usize = 1024;
+    let text = if text.len() <= LIMIT {
+        text.to_owned()
+    } else {
+        let end = text.floor_char_boundary(LIMIT.saturating_sub('…'.len_utf8()));
+        format!("{}…", text.get(..end).unwrap_or_default())
+    };
+    Refused {
+        kind,
+        message: text.try_into().ok(),
+    }
 }
 
 impl Invocations {
@@ -47,6 +75,7 @@ impl Invocations {
         Self {
             router: Router::new(),
             calls: BTreeMap::new(),
+            write: None,
         }
     }
 
@@ -285,6 +314,73 @@ impl Tools {
             .ok_or(Error::Unavailable)
     }
 
+    /// Asks the service of `owner` to write `change` outside.
+    pub(crate) fn write(
+        &mut self,
+        owner: &Service,
+        change: TableChange,
+        lease: &Lease,
+    ) -> Result<PeerKey, Refused> {
+        let service = owner.name.as_ref().to_owned();
+        let table = format!("{service}.{}", change.table);
+        let unavailable = || {
+            let text =
+                format!("\"{table}\" is read-only now: the service \"{service}\" does not run");
+            refused(Failure::Unavailable, &text)
+        };
+        // An old connection which ends can still be here.
+        let provider = self
+            .peers
+            .iter()
+            .filter(|peer| {
+                matches!(&peer.phase, Phase::Live(row)
+                    if row.ready && row.id == owner.id && row.name == owner.name)
+                    && peer.current(lease)
+            })
+            .filter_map(|peer| peer.key)
+            .max()
+            .ok_or_else(unavailable)?;
+        let invocation = ko_sys::entropy::hex(16)
+            .ok()
+            .and_then(|id| InvocationId::try_from(id).ok())
+            .ok_or_else(unavailable)?;
+        let event = Reply::Event {
+            event: Event::Write {
+                invocation: invocation.clone(),
+                change,
+            },
+            tx: None,
+        };
+        if !self.deliver_invocation(None, provider, &event, FRAME_BYTES, Credit::Write) {
+            return Err(unavailable());
+        }
+        self.invocations.write = Some(Write {
+            provider,
+            invocation,
+            service,
+            table,
+            answer: None,
+        });
+        Ok(provider)
+    }
+
+    /// The answer of the service to the last [`Self::write`].
+    pub(crate) fn take_written(&mut self) -> Option<Result<(), Refused>> {
+        let answer = self.invocations.write.as_mut()?.answer.take()?;
+        self.invocations.write = None;
+        Some(answer)
+    }
+
+    /// Ends the connection of a service after its reply is sent, so that it starts again.
+    pub(crate) fn restart(&mut self, key: PeerKey) {
+        if let Some(at) = self.peers.iter().position(|peer| peer.key == Some(key)) {
+            let mut peer = self.peers.remove(at);
+            peer.close_after_reply();
+            // It is no service from now on, and no later step of this pass drops its reply.
+            self.finish(peer, true);
+        }
+    }
+
     pub(super) fn return_invocation(
         &mut self,
         peer: &mut Peer,
@@ -296,6 +392,20 @@ impl Tools {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let key = peer.key.ok_or(io::ErrorKind::InvalidData)?;
+        if let Some(write) = &mut self.invocations.write
+            && write.provider == key
+            && write.invocation == *invocation
+            && write.answer.is_none()
+        {
+            write.answer = Some(match completion {
+                Completion::Success { .. } => Ok(()),
+                Completion::Failure { message, .. } => {
+                    Err(refused(Failure::Refused, message.as_ref()))
+                }
+            });
+            let reply = invocation_reply(id, Ok(Outcome::Returned {}))?;
+            return peer.invocation_reply(&reply, CONTROL_BYTES, Credit::Write);
+        }
         let (outcome, credit) = match self
             .invocations
             .router
@@ -330,6 +440,16 @@ impl Tools {
     }
 
     pub(super) fn retire_generation(&mut self, key: PeerKey) {
+        if let Some(write) = &mut self.invocations.write
+            && write.provider == key
+            && write.answer.is_none()
+        {
+            let text = format!(
+                "the service \"{}\" stopped while it wrote \"{}\"; nothing is saved in the table",
+                write.service, write.table
+            );
+            write.answer = Some(Err(refused(Failure::Unavailable, &text)));
+        }
         let effects = self.invocations.router.retire(key);
         self.apply_invocation_effects(None, effects);
         let mut effects = self.tx.engine.disconnect(key);

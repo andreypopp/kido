@@ -7,15 +7,16 @@ use std::time::Instant;
 
 use ko_sys::event::Wake;
 use ko_wire::protocol::tools::{
-    Service,
+    Message, Service,
     data::{Operation, Outcome},
 };
 use uuid::Uuid;
 
 use super::frame::Output;
 use super::job;
+use super::relay::HELD;
 use super::watches::{Report, Watches};
-use super::{Failure, Reply, ToolOp, TxOp, TxResult, invalid};
+use super::{Failure, Refused, Reply, ToolOp, TxOp, TxResult, invalid};
 use crate::storage::{
     Database,
     cancel::Cancel,
@@ -51,6 +52,12 @@ pub(in crate::storage::worker) enum Work {
     },
     /// An `Enroll` or `Auth` record of the control socket.
     Catalog(worker::Request),
+    /// Gives a held write the answer of its service.
+    Settle {
+        sequence: NonZeroU64,
+        key: NonZeroU64,
+        refused: Option<Refused>,
+    },
     /// Ends the write transaction of `key`, which was silent while a job waited for the lock.
     Expire { key: NonZeroU64 },
     /// A read of the watch of `actor`.
@@ -82,6 +89,30 @@ pub(in crate::storage::worker) enum ToStorage {
     Report(Run, Report),
 }
 
+/// The state of the transaction of a job after it.
+#[derive(Debug)]
+pub(in crate::storage::worker) enum Ended {
+    Closed,
+    Open,
+    /// The job asks the service of a source table.
+    Held {
+        sequence: NonZeroU64,
+        key: NonZeroU64,
+        /// `Reply::Write`. The link thread knows the held write before it sends it.
+        write: Output,
+    },
+}
+
+/// A write which waits for the service of a source table.
+struct Held {
+    sequence: NonZeroU64,
+    key: NonZeroU64,
+    /// The reply of the job which made the SQL.
+    output: Output,
+    /// The `Reply::Write` of the job which runs, for its end.
+    write: Option<Output>,
+}
+
 /// To the link thread.
 #[derive(Debug)]
 pub(in crate::storage::worker) enum FromStorage {
@@ -90,10 +121,7 @@ pub(in crate::storage::worker) enum FromStorage {
     /// The end of a parked `Watch` or `Next`.
     Answered(NonZeroU64, Output),
     Catalog(worker::Reply),
-    Done {
-        /// Whether the transaction of the job is still open.
-        open: bool,
-    },
+    Done(Ended),
     /// Only wakes the link thread, which reads the gauge.
     Large,
     /// Start no new read for a time, so that a checkpoint can restart the WAL.
@@ -114,6 +142,7 @@ pub(super) const READ_PANIC: &str = "SELECT 'koapp test panic'";
 /// The part of the storage process that runs SQL.
 pub(in crate::storage::worker) struct Child<'pool> {
     slots: Slots<'pool>,
+    held: Option<Held>,
     pub(super) registry: Registry,
     pub(super) watches: Watches,
     link: Sender<FromStorage>,
@@ -139,6 +168,7 @@ impl<'pool> Child<'pool> {
         let allowance = sql::Allowance::new(memory::watch_bytes(memory));
         Self {
             slots,
+            held: None,
             registry: Registry::with_allowance(database, allowance),
             watches: Watches::default(),
             link,
@@ -228,8 +258,10 @@ impl<'pool> Child<'pool> {
             ToStorage::Queued(work, cancel) => {
                 // The SQL of a `Watch` or `Next` does not get the job's flag: an interrupted
                 // refresh invalidates the watches of all apps.
-                database.store.cancel = if matches!(work, Work::Tool { .. } | Work::Tx { .. })
-                    || matches!(&work, Work::Job { op, .. }
+                database.store.cancel = if matches!(
+                    work,
+                    Work::Tool { .. } | Work::Tx { .. } | Work::Settle { .. }
+                ) || matches!(&work, Work::Job { op, .. }
                         if !matches!(op, Operation::Watch { .. } | Operation::Next { .. }))
                 {
                     cancel.clone()
@@ -237,14 +269,29 @@ impl<'pool> Child<'pool> {
                     self.stop.clone()
                 };
                 let key = match &work {
-                    Work::Tx { key, .. } | Work::Expire { key } => Some(Key::new(*key)),
+                    Work::Tx { key, .. } | Work::Settle { key, .. } | Work::Expire { key } => {
+                        Some(Key::new(*key))
+                    }
                     _ => None,
                 };
                 let result = self.run(database, work, &cancel);
                 database.store.cancel = self.stop.clone();
                 result?;
                 let open = key.is_some_and(|key| self.slots.holds(key));
-                self.post(FromStorage::Done { open })
+                let asked = self.held.as_mut().and_then(|held| {
+                    let write = held.write.take()?;
+                    Some(Ended::Held {
+                        sequence: held.sequence,
+                        key: held.key,
+                        write,
+                    })
+                });
+                let ended = match asked {
+                    Some(ended) => ended,
+                    None if open => Ended::Open,
+                    None => Ended::Closed,
+                };
+                self.post(FromStorage::Done(ended))
             }
             ToStorage::ReadEnded => {
                 self.checkpoint.retry();
@@ -294,10 +341,32 @@ impl<'pool> Child<'pool> {
                 let output = job::tool(database, &mut self.registry, sequence, actor.as_ref(), op)?;
                 self.queue(output)
             }
-            Work::Tx { sequence, key, op } => {
-                self.transaction(database, sequence, Key::new(key), op)
+            Work::Tx { sequence, key, op } => self.transaction(database, sequence, key, op),
+            Work::Settle {
+                sequence,
+                key,
+                refused,
+            } => {
+                let held = self.held.take().filter(|held| held.sequence == sequence);
+                let held = held.ok_or_else(invalid)?;
+                let registry = &mut self.registry;
+                let change = self
+                    .slots
+                    .settle(database, registry, Key::new(key), refused)?;
+                self.step(held, change)
             }
-            Work::Expire { key } => self.slots.expire(database, Key::new(key)),
+            Work::Expire { key } => match self.held.take_if(|held| held.key == key) {
+                Some(held) => {
+                    self.slots
+                        .rollback(database, Key::new(key))?
+                        .map_err(|_| invalid())?;
+                    let text = "the write took more than 10 seconds while other work waited; \
+                                nothing is saved in the table";
+                    let text = Message::try_from(text.to_owned()).ok();
+                    self.queue(job::refusal(held.sequence, (Failure::Expired, text))?)
+                }
+                None => self.slots.expire(database, Key::new(key)),
+            },
             Work::Run { .. } => Err(invalid()),
             Work::Job {
                 sequence,
@@ -338,8 +407,76 @@ impl<'pool> Child<'pool> {
                 if matches!(op, Operation::Migrate { .. }) {
                     self.slots.release_capture(database)?;
                 }
-                let output = job::execute(database, &mut self.registry, sequence, &actor, op)?;
-                self.queue(output)
+                match job::execute(database, &mut self.registry, sequence, &actor, op)? {
+                    job::Executed::Output(output) => self.queue(output),
+                    job::Executed::Held(statements) => {
+                        self.hold(database, sequence, &actor, &statements)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs the statements of one job in a transaction of its own, which stays open.
+    fn hold(
+        &mut self,
+        database: &mut Database,
+        sequence: NonZeroU64,
+        actor: &Service,
+        statements: &job::Statements,
+    ) -> io::Result<()> {
+        let raw = NonZeroU64::new(sequence.get() | HELD).ok_or_else(invalid)?;
+        let key = Key::new(raw);
+        if let Err(kind) = self.slots.begin(database, key)? {
+            return self.queue(job::refusal(sequence, (kind, None))?);
+        }
+        let write = statements.write().ok_or_else(invalid)?;
+        let registry = &self.registry;
+        let done = |results| job::encode(sequence, statements.outcome(results)?);
+        match self
+            .slots
+            .run(database, registry, key, actor, write, done)?
+        {
+            Ok(output) => {
+                let change = self.slots.commit(database, &mut self.registry, key)?;
+                let held = Held {
+                    sequence,
+                    key: raw,
+                    output,
+                    write: None,
+                };
+                self.step(held, change)
+            }
+            Err(kind) => {
+                let message = self.slots.take_message();
+                self.queue(job::refusal(sequence, (kind, message))?)
+            }
+        }
+    }
+
+    /// Asks for the next change, or answers the job of a write which ended.
+    fn step(&mut self, held: Held, result: Result<Option<sql::Change>, Failure>) -> io::Result<()> {
+        match result {
+            Ok(Some(sql::Change { owner, change })) => {
+                let write = Output::record(&Reply::Write {
+                    sequence: held.sequence,
+                    owner,
+                    change,
+                })?;
+                self.count(&write);
+                self.held = Some(Held {
+                    write: Some(write),
+                    ..held
+                });
+                Ok(())
+            }
+            Ok(None) => self.queue(held.output),
+            Err(Failure::UnknownOutcome) => {
+                Err(io::Error::other("transaction commit outcome is unknown"))
+            }
+            Err(kind) => {
+                let message = self.slots.take_message();
+                self.queue(job::refusal(held.sequence, (kind, message))?)
             }
         }
     }
@@ -348,9 +485,10 @@ impl<'pool> Child<'pool> {
         &mut self,
         database: &mut Database,
         sequence: NonZeroU64,
-        key: Key,
+        raw: NonZeroU64,
         op: TxOp,
     ) -> io::Result<()> {
+        let key = Key::new(raw);
         let execute = matches!(&op, TxOp::Execute { .. });
         let result = match op {
             // A read transaction runs on the read threads.
@@ -362,24 +500,28 @@ impl<'pool> Child<'pool> {
                 .slots
                 .command(database, &self.registry, key, &actor, command)?
                 .map(|outcome| TxResult::Executed { outcome }),
-            TxOp::Commit => match self.slots.end(database, &mut self.registry, key, true)? {
-                Err(Failure::UnknownOutcome) => {
-                    return Err(io::Error::other("transaction commit outcome is unknown"));
-                }
-                outcome => outcome.map(|_| TxResult::Committed),
-            },
+            TxOp::Commit => {
+                let outcome = TxResult::Committed;
+                let output = Output::record(&Reply::TxResult { sequence, outcome })?;
+                let change = self.slots.commit(database, &mut self.registry, key)?;
+                let held = Held {
+                    sequence,
+                    key: raw,
+                    output,
+                    write: None,
+                };
+                return self.step(held, change);
+            }
             TxOp::Rollback => self
                 .slots
-                .end(database, &mut self.registry, key, false)?
-                .map(|_| TxResult::RolledBack),
+                .rollback(database, key)?
+                .map(|()| TxResult::RolledBack),
         };
         match result {
             Ok(outcome) => match Output::record(&Reply::TxResult { sequence, outcome }) {
                 Ok(output) => self.queue(output),
                 Err(_) if execute => {
-                    self.slots
-                        .end(database, &mut self.registry, key, false)?
-                        .map_err(|_| invalid())?;
+                    self.slots.rollback(database, key)?.map_err(|_| invalid())?;
                     self.queue(error(sequence, Failure::Refused)?)
                 }
                 Err(error) => Err(error),
@@ -995,7 +1137,8 @@ mod tests {
         db.store.cancel = cancel.clone();
         let mut registry = Registry::new(db.id());
         let op = operation(r#"{"type":"execute","statement":{"sql":"SELECT 1","params":[]}}"#);
-        let result = job::execute(&mut db, &mut registry, NonZeroU64::MIN, &actor, op);
+        let result = job::execute(&mut db, &mut registry, NonZeroU64::MIN, &actor, op)
+            .map(job::Executed::output);
         assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
     }
 
@@ -1028,11 +1171,11 @@ mod tests {
         assert!(matches!(receiver.try_recv(), Ok(FromStorage::Data(_))));
         assert!(matches!(
             receiver.try_recv(),
-            Ok(FromStorage::Done { open: true })
+            Ok(FromStorage::Done(Ended::Open))
         ));
         assert!(matches!(
             receiver.try_recv(),
-            Ok(FromStorage::Done { open: false })
+            Ok(FromStorage::Done(Ended::Closed))
         ));
         let commit = |child: &mut Child<'_>, database: &mut Database| {
             child

@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::{function_error, read_id};
 
 mod capture;
+mod changes;
 mod check;
 mod codec;
 mod explain;
@@ -28,6 +29,7 @@ pub(super) use capture::{CapturePhase, CaptureStrategy};
 pub use capture::{Changes, Image, Recorded, RowChange, TableChanges};
 #[cfg(test)]
 pub(in crate::storage) use capture::{begin_capture, finish_capture};
+pub(super) use changes::{Change, collect, touched};
 pub(super) use check::register;
 #[cfg(test)]
 pub(in crate::storage) use migrate::planted;
@@ -36,7 +38,7 @@ pub(in crate::storage) use query::MAX_ROWS;
 #[cfg(test)]
 pub(in crate::storage) use query::MIGRATE_GUARD_OFF;
 pub use query::{Column, Mode, QueryResult, Scalar, Statement};
-pub(super) use query::{Projection, QueryContext, QueryError, RowSink};
+pub(super) use query::{MIXED, Projection, QueryContext, QueryError, RowSink, Sources};
 #[cfg(test)]
 pub(super) use query::{execute_batch_checked, execute_checked};
 pub(super) use row_id::{register as register_new_id, table as row_id_table};

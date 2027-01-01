@@ -27,7 +27,8 @@ function invocation(n: number, name: string, args: object = {}): Extract<InvokeE
 }
 
 function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined,
-  hook?: Parameters<typeof invocationClient>[3], statement?: () => Promise<never>) {
+  hook?: Parameters<typeof invocationClient>[3], statement?: () => Promise<never>,
+  write?: Parameters<typeof invocationClient>[4]) {
   const controller = new AbortController();
   const requests: InvokeOperation[] = [];
   const port: InvokePort = { signal: controller.signal, async request(op, signal) {
@@ -48,7 +49,7 @@ function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promi
     operations(signal, current) {
       return { ...invokeCalls(port, signal, current), execute: statement ?? (async () => { throw new Error("Unexpected data request."); }) };
     },
-  }), async () => { throw new Error("Unexpected data request."); }, hook);
+  }), async () => { throw new Error("Unexpected data request."); }, hook, write);
   return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
 }
 
@@ -512,7 +513,7 @@ test("the hook logs no error for invalid arguments or an abort, and it logs an i
   await started.promise;
   f.receive({ type: "interrupt", invocation: invocation(3, "waits").invocation });
   await setImmediate();
-  assert.deepEqual(hooked.sort(), [["saves", false], ["saves", true], ["waits", false]]);
+  assert.deepEqual(hooked.sort(), [['Tool "saves"', false], ['Tool "saves"', true], ['Tool "waits"', false]]);
   // An invalid result comes after the handler saved.
   assert.equal(saved, 1);
   await f.close();
@@ -615,7 +616,7 @@ test("a failed statement in the transaction of the caller gives one log entry, i
         queueMicrotask(() => f.receive(interrupt(1)));
       }
       await setImmediate();
-      assert.deepEqual(f.entries, ["bad: no such column: nope"], `${run} ${interruptFirst}`);
+      assert.deepEqual(f.entries, ['Tool "bad": no such column: nope'], `${run} ${interruptFirst}`);
       assert.match(f.stacks[0]!, /invoke-client\.test\.ts/);
     }
   }
@@ -643,4 +644,35 @@ test("a statement which the tool catches in its own transaction gives no log ent
   await setImmediate();
   assert.deepEqual(f.returns().map(op => op.outcome.type), ["success"]);
   assert.deepEqual(f.entries, []);
+});
+
+test("write() has a place beside 32 handlers, returns its throw, and one runs at a time", async () => {
+  const gate = Promise.withResolvers<void>();
+  const labels: string[] = [];
+  let calls = 0;
+  const f = fixture(undefined, (label, text) => { labels.push(label); return text; }, undefined, async change => {
+    calls++;
+    if (change.table === "Bad") throw new Error("disk full");
+    if (change.table === "Slow") await gate.promise;
+  });
+  const wait = tool({ description: "Wait.", input: obj({}), output: str(), async run() { await gate.promise; return ""; } });
+  await f.service.register({ wait });
+  await f.ready(async () => {});
+  for (let n = 1; n <= 32; n++) f.receive(invocation(n, "wait"));
+  const write = (n: number, table: string): InvokeEvent =>
+    ({ type: "write", invocation: n.toString(16).padStart(32, "0"), change: { table, columns: ["id"], rows: [] } });
+  f.receive(write(100, "Good"));
+  await setImmediate();
+  f.receive(write(101, "Bad"));
+  await setImmediate();
+  assert.deepEqual(f.returns().map(op => op.outcome), [
+    { type: "success", result: "null" }, { type: "failure", kind: "failed", message: "disk full" },
+  ]);
+  assert.deepEqual(labels, ['Table "Bad" write']);
+  f.receive(write(102, "Slow"));
+  assert.throws(() => f.receive(write(103, "Good")), /Invalid tool invocation event/);
+  assert.equal(f.signal.aborted, true);
+  gate.resolve();
+  await f.close();
+  assert.equal(calls, 3);
 });

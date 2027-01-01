@@ -287,7 +287,8 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             // The jobs of the holder wait for nothing: a job before them can wait for the lock.
             Lane::Storage => {
                 let locked = match self.holder {
-                    Some(key) => self.keys.get(&key)?.queued.first(),
+                    // A held write has a key without queued jobs.
+                    Some(key) => self.keys.get(&key).and_then(|key| key.queued.first()),
                     None => self.storage.first(),
                 };
                 locked.into_iter().chain(self.local.first()).min().copied()
@@ -498,6 +499,11 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         if let Some(job) = self.jobs.get(&sequence) {
             job.cancel.cancel();
         }
+    }
+
+    /// Gives the write lock to a job which ran in a transaction of `key` and left it open.
+    pub(super) fn hold(&mut self, key: NonZeroU64) {
+        self.holder = Some(key);
     }
 
     /// The transaction that holds the write lock.
@@ -1441,7 +1447,15 @@ mod tests {
                         if let Some(job) = pick(&mut random, &model, true) {
                             finish(&mut table, job);
                             model.leave(job);
-                            model.jobs.remove(position(&model, job));
+                            let entry = model.jobs.remove(position(&model, job));
+                            // A write which waits for its source keeps the lock.
+                            if entry.kind == Kind::Write
+                                && model.holder.is_none()
+                                && random.below(2) == 0
+                            {
+                                table.hold(id(1000 + job));
+                                model.holder = Some(id(1000 + job));
+                            }
                         }
                     }
                     6 => {
@@ -1509,8 +1523,17 @@ mod tests {
                     }
                     _ => {
                         let peer = 1 + random.below(5);
-                        let key = id(peer * 10 + random.below(2) + 100 * random.below(2));
-                        end(&mut table, &mut model, key);
+                        let mut key = id(peer * 10 + random.below(2) + 100 * random.below(2));
+                        if let Some(held) = model.holder.filter(|held| held.get() > 1000)
+                            && random.below(2) == 0
+                        {
+                            key = held;
+                        }
+                        // The relay ends no key whose job runs.
+                        let busy = |job: &Entry| job.running && job.kind.key() == Some(key);
+                        if !model.jobs.iter().any(busy) {
+                            end(&mut table, &mut model, key);
+                        }
                     }
                 }
                 assert_eq!(table.lock_waiting(), model.lock_waiting());

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, int, nullable, num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { DataOperation, DataResult } from "./data-wire.ts";
+import { refuseInside } from "./guard.ts";
 import { nodeGuard } from "./node-guard.ts";
 import { sourceRows } from "./rows.ts";
 
@@ -32,7 +33,8 @@ function fixture({ ids = [] as string[], conflicts = 0, unique = false } = {}) {
     log.push("commit");
   };
   const schema = obj({ id: str(), text: opt(str()) }) as never;
-  const rows = sourceRows(port, held, nodeGuard, "s")({ name: "T", schema, unique }, controller.signal) as import("./rows.ts").Rows<Row>;
+  const { open } = sourceRows(port, held, nodeGuard, "s");
+  const rows = open({ name: "T", schema, unique, track: work => work() }, controller.signal).rows as import("./rows.ts").Rows<Row>;
   return { rows, log, controller };
 }
 
@@ -115,4 +117,48 @@ test("a call after the source signal ended needs no await", async () => {
   // An unhandled rejection fails the test here.
   await new Promise(setImmediate);
   assert.deepEqual(log, []);
+});
+
+test("write() gets the rows in the form of put(), only for a filled table, without the database", async () => {
+  const schema = obj({ id: str(), text: opt(str()), size: nullable(int()), tags: opt(arr(str())), done: bool(), at: num() });
+  const port = { signal: new AbortController().signal, request: async (): Promise<DataResult> => ({ type: "rows" }) };
+  const held = async () => {};
+  const source = sourceRows(port, held, nodeGuard, "s");
+  const got: unknown[] = [];
+  const signal = new AbortController().signal;
+  const change = { table: "T", columns: ["at", "done", "id", "size", "tags", "text"], rows: [{
+    before: [{ type: "real" as const, value: "3ff8000000000000" }, { type: "bool" as const, value: true },
+      { type: "text" as const, value: "a" }, { type: "null" as const }, { type: "text" as const, value: '["x"]' },
+      { type: "null" as const }],
+  }] };
+  await assert.rejects(source.write(change, signal), { message: '"s.T" gets its rows from its service, so SQL cannot write it' });
+  const { rows, started } = source.open({
+    name: "T", schema: schema as never, unique: false, track: work => work(),
+    write(changes, given) {
+      assert.equal(given, signal);
+      got.push(changes);
+      assert.throws(() => refuseInside(nodeGuard, "outer"), { message: "A source cannot use the database in write()." });
+      return (rows as import("./rows.ts").Rows<Row>).put({ id: "b" });
+    },
+  }, signal);
+  await assert.rejects(source.write(change, signal), { message: '"s.T" still reads its rows. Try again.' });
+  await started();
+  await assert.rejects(source.write(change, signal), { message: "A source cannot use the database in write()." });
+  assert.deepEqual(got, [[{ before: { at: 1.5, done: true, id: "a", size: null, tags: ["x"] } }]]);
+});
+
+test("replace() fills the table for write()", async () => {
+  const schema = obj({ id: str() }) as never;
+  const port = {
+    signal: new AbortController().signal,
+    request: async (op: DataOperation): Promise<DataResult> => op.type === "rows" ? { type: "rows" }
+      : { type: "executed", result: { columns: ["id"], rows: [], row_count: "0" } },
+  };
+  const source = sourceRows(port, async (_, work) => work("tx" as never), nodeGuard, "s");
+  let calls = 0;
+  const signal = new AbortController().signal;
+  const { rows } = source.open({ name: "T", schema, unique: false, track: work => work(), write: () => { calls++; } }, signal);
+  await rows.replace([]);
+  await source.write({ table: "T", columns: ["id"], rows: [] }, signal);
+  assert.equal(calls, 1);
 });

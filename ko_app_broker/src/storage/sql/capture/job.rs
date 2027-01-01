@@ -227,7 +227,8 @@ impl PinnedCapture {
         let mut capture = state.resume(self.pending.take());
         let result = (|| {
             if self.recording.is_none() {
-                if registry.has_watches() && !self.wrote {
+                // A source table needs the ids of its changes, also without a watch.
+                if (registry.has_watches() || compiled.schema.sources) && !self.wrote {
                     // The registry can name tables which are newer than this snapshot.
                     let mut specs = registry.capture_projection();
                     specs.retain(|recorded| tables.contains_key(&recorded.spec.name));
@@ -315,6 +316,27 @@ impl Write<'_> {
                 .write_rows(actor, rows, &Cancel::new())
                 .map(|()| Vec::new()),
         }
+    }
+
+    /// Runs it as a command of a transaction. `written` says whether one before it wrote.
+    pub(in crate::storage) fn run_in_transaction(
+        self,
+        query: &QueryContext<'_, '_>,
+        written: &mut bool,
+        cancel: &Cancel,
+    ) -> Result<Vec<QueryResult>, QueryError> {
+        let mut bytes = match self {
+            Self::One(statement) => {
+                let result = query.run_in_transaction(statement, written)?;
+                return Ok(vec![result]);
+            }
+            Self::Batch(statements) => batch_budget(statements)?,
+            Self::Rows(..) => {
+                *written = true;
+                0
+            }
+        };
+        self.checked(query, &mut bytes, cancel)
     }
 
     fn checked(

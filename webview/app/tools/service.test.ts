@@ -225,7 +225,7 @@ test("runDefinition sends the bytes of obj() with define(), in the order of the 
   const steps: string[] = [];
   const sent = await defined(async define => {
     await runDefinition(definition, { define, register: async () => {}, ready: async () => {} } as never, new AbortController().signal,
-      { step: (label, work) => { steps.push(label); return work(); }, source() {}, start: async () => {} });
+      { step: (label, work) => { steps.push(label); return work(); }, source() {}, write: (_, work) => work(), start: async () => {} });
   });
   assert.equal(sent[0], (await defined(define => define("X", old, lists)))[0]);
   assert.equal(sent[1], (await defined(define => define("Y", obj({ id: id("Y") }))))[0]);
@@ -239,7 +239,7 @@ test("an error of define() has one label", async () => {
   for (const fields of [{ a: undefined as never }, { a: deep }, { a: str({ description: "x".repeat(1 << 20) }) }]) {
     const definition = serviceDefinition(service("s", { tables: [table("A", fields)] }))!;
     await assert.rejects(runDefinition(definition, { define: client.define } as never, new AbortController().signal,
-      { step: (_, work) => work(), source() {}, start: async () => {} }), (error: Error) => /^Table "A": (?!Table)/.test(error.message));
+      { step: (_, work) => work(), source() {}, write: (_, work) => work(), start: async () => {} }), (error: Error) => /^Table "A": (?!Table)/.test(error.message));
   }
 });
 
@@ -260,7 +260,7 @@ test("runDefinition registers the whole list, also an empty one, and labels its 
         registered.push(Object.keys(tools));
       },
       async ready() {},
-    } as unknown as Service, new AbortController().signal, { step: (_, work) => work(), source() {}, start: async () => {} });
+    } as unknown as Service, new AbortController().signal, { step: (_, work) => work(), source() {}, write: (_, work) => work(), start: async () => {} });
     return registered;
   };
   const one = (text = "") => tool({ description: "", input: obj({}, { description: text }), output: str(), async run() { return ""; } });
@@ -286,6 +286,13 @@ export function sourceTableTypes() {
         await rows.put({ id: "/a" });
         // @ts-expect-error wrong type
         await rows.replace([{ id: 1, text: "x" }]);
+      },
+      write(changes, signal) {
+        signal.throwIfAborted();
+        const text: string | undefined = changes[0]?.before?.text ?? changes[0]?.after?.id;
+        // @ts-expect-error before can be absent
+        changes[0]?.before.text;
+        return void text;
       },
     },
   });

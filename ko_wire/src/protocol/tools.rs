@@ -685,7 +685,7 @@ impl Reply {
     fn validate_tx(&self) -> Result<(), FrameError> {
         match self {
             Self::Event {
-                event: invoke::Event::Interrupt { .. },
+                event: invoke::Event::Interrupt { .. } | invoke::Event::Write { .. },
                 tx: Some(_),
             }
             | Self::Event {

@@ -1187,6 +1187,8 @@ fn query(
     context.watch(statement).map_err(|error| match error {
         QueryError::Storage(error) => WatchError::Storage(error),
         QueryError::Statement(error) => statement_error(error),
+        // A watch cannot write.
+        QueryError::Held | QueryError::Refused(_) => WatchError::Rejected,
     })
 }
 

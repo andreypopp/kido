@@ -1,8 +1,8 @@
 import { compile } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
 import { dataExecute, type DataPort } from "./data-access.ts";
-import { encodeValue, type SqlValue } from "./data-values.ts";
-import { DATA_BYTES, type Cell, type DataOperation, type Definition } from "./data-wire.ts";
+import { decodeRow, encodeValue, type SqlValue } from "./data-values.ts";
+import { DATA_BYTES, type Cell, type DataOperation, type Definition, type TableChange } from "./data-wire.ts";
 import { dropNulls } from "./definitions.ts";
 import { refuseInside, type Guard } from "./guard.ts";
 import { interruptible } from "./interruptible.ts";
@@ -16,13 +16,30 @@ export type Rows<T> = {
   put(rows: T | readonly T[]): Promise<void>;
   delete(ids: string | readonly string[]): Promise<void>;
 };
-export type Source<T> = { start(rows: Rows<T>, signal: AbortSignal): void | Promise<void> };
+export type Change<T> = { before?: T; after?: T };
+export type Source<T> = {
+  start(rows: Rows<T>, signal: AbortSignal): void | Promise<void>;
+  /** SQL changed these rows. A throw refuses the whole change. */
+  write?(changes: Change<T>[], signal: AbortSignal): void | Promise<void>;
+};
 
-export type SourceTable = { name: string; schema: Definition["schema"]; unique: boolean };
-type Factory = (table: SourceTable, signal: AbortSignal) => Rows<unknown>;
+export type SourceTable = {
+  name: string;
+  schema: Definition["schema"];
+  unique: boolean;
+  write?: Source<unknown>["write"];
+  /** Runs a call of `write`, so that a stop waits for it. */
+  track(work: () => Promise<void>): Promise<void>;
+};
+type Opened = {
+  rows: Rows<unknown>;
+  /** start() returned: the table is filled when the calls of `rows` so far end. */
+  started(): Promise<void>;
+};
+type Factory = (table: SourceTable, signal: AbortSignal) => Opened;
 /** The schemas of the tables with a source. */
 export const sourceSchemas = new WeakSet<object>();
-/** The rows of each connected service. */
+/** The sources of each connected service. */
 export const tableRows = new WeakMap<object, Factory>();
 
 type Held = (signal: AbortSignal, work: (tx: TxHandle) => Promise<void>) => Promise<void>;
@@ -36,8 +53,43 @@ const ID_BYTES = 128 * 1024;
 const PAGE_ROWS = 10_000;
 const PAGE_BYTES = 7_000_000;
 
-export function sourceRows(port: DataPort, held: Held, guard: Guard, service: string): Factory {
-  return ({ name, schema, unique }, signal) => {
+/** A row of a change in the form which `put` takes. */
+function decoder(schema: Definition["schema"], columns: string[]) {
+  const json = columns.map(column => {
+    const field = schema.properties[column] as { type?: string; anyOf?: { type?: string }[] };
+    const type = (field.anyOf?.find(entry => entry.type !== "null") ?? field).type;
+    return type === "array" || type === "object";
+  });
+  return (cells: Cell[]) => dropNulls(schema, decodeRow(columns,
+    cells.map((cell, i): Cell => json[i] && cell.type === "text" ? { type: "json", value: cell.value } : cell)));
+}
+
+export function sourceRows(port: DataPort, held: Held, guard: Guard, service: string): {
+  open: Factory;
+  write(change: TableChange, signal: AbortSignal): Promise<void>;
+} {
+  const tables = new Map<string, SourceTable & { filled: boolean }>();
+
+  async function write({ table, columns, rows }: TableChange, signal: AbortSignal) {
+    const label = `"${service}.${table}"`;
+    const entry = tables.get(table);
+    const handler = entry?.write;
+    if (!handler) throw new Error(`${label} gets its rows from its service, so SQL cannot write it`);
+    if (!entry.filled) throw new Error(`${label} still reads its rows. Try again.`);
+    const decode = decoder(entry.schema, columns);
+    const changes = rows.map(({ before, after }) => ({
+      ...(before && { before: decode(before) }), ...(after && { after: decode(after) }),
+    }));
+    await entry.track(() => guard.enter(async close => {
+      try { await handler(changes, signal); }
+      finally { close(); }
+    }, "A source cannot use the database in write()."));
+  }
+
+  const open: Factory = (source, signal) => {
+    const { name, schema, unique } = source;
+    const entry = { ...source, filled: false };
+    tables.set(name, entry);
     const label = `Table "${name}"`;
     const columns = Object.keys(schema.properties);
     const compiled = compile(schema, { formats });
@@ -147,7 +199,7 @@ export function sourceRows(port: DataPort, held: Held, guard: Guard, service: st
       return result;
     }
 
-    return {
+    const api: Rows<unknown> = {
       put(given) {
         return queued(() => {
           const rows = encode(Array.isArray(given) ? given : [given]);
@@ -171,12 +223,23 @@ export function sourceRows(port: DataPort, held: Held, guard: Guard, service: st
             if (wanted.has(id)) throw new TypeError(`${label}: two rows have the id ${JSON.stringify(id)}.`);
             wanted.add(id);
           }
-          return () => ordered(clear => held(signal, async tx => {
-            const ids = await existing(tx);
-            for (const part of parts(clear ? ids : ids.filter(id => !wanted.has(id)), rows)) await send(part, tx);
-          }));
+          return async () => {
+            await ordered(clear => held(signal, async tx => {
+              const ids = await existing(tx);
+              for (const part of parts(clear ? ids : ids.filter(id => !wanted.has(id)), rows)) await send(part, tx);
+            }));
+            entry.filled = true;
+          };
         });
       },
     };
+    return {
+      rows: api,
+      async started() {
+        await last;
+        entry.filled = true;
+      },
+    };
   };
+  return { open, write };
 }

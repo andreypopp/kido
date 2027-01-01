@@ -366,6 +366,11 @@ pub enum Event {
     Interrupt {
         invocation: InvocationId,
     },
+    /// SQL changed rows of a source table of the service. A `return` answers it.
+    Write {
+        invocation: InvocationId,
+        change: super::data::TableChange,
+    },
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use ko_sys::fd::Queue;
 
 use ko_wire::protocol::tools::data::{Operation, Watch};
 
-use super::child::{FromStorage, ToStorage, UNSENT, Work, error};
+use super::child::{Ended, FromStorage, ToStorage, UNSENT, Work, error};
 use super::frame::{Input, Output};
 use super::read::{self, Read, Readers};
 use super::watches::Report;
@@ -32,6 +32,8 @@ use schedule::{Cancelled, Kind, Lane, Owner, Schedule, Start};
 const RECORDS: usize = 64;
 /// A data peer counts up from 1, so it never has this bit.
 const KEY_PEER: u64 = 1 << 63;
+/// With the sequence of a job, the key of the transaction of its held write.
+pub(super) const HELD: u64 = 1 << 61;
 const CONTROL_PEER: NonZeroU64 = NonZeroU64::MAX;
 /// With the order of the job, the peer of a run. A data peer and a key peer never have it.
 const RUN_PEER: u64 = 1 << 62;
@@ -135,6 +137,9 @@ pub(in crate::storage::worker) struct Relay<'a> {
     silence: Duration,
     /// The end of the last job of the holder of the write lock.
     holder_end: Instant,
+    /// The sequence of the write which waits for `Request::Settle`. Who takes it owns
+    /// what happens next: the answer or the expiry.
+    held: Option<NonZeroU64>,
     /// Since when a job waits for the write lock.
     waiting: Option<Instant>,
     /// The peer of each queued rollback, by its order.
@@ -190,6 +195,7 @@ impl<'a> Relay<'a> {
             silence: limits.silence,
             holder_end: Instant::now(),
             waiting: None,
+            held: None,
             rollbacks: BTreeMap::new(),
             parked: BTreeSet::new(),
             stop,
@@ -359,6 +365,19 @@ impl<'a> Relay<'a> {
             }
             Request::Cancel { target } => self.cancel(target),
             Request::Retire { peer } => self.retire(peer),
+            Request::Settle { sequence, refused } => {
+                // Without it the expiry was first, and its reply is on the way.
+                if self.held.take_if(|held| *held == sequence).is_none() {
+                    return Ok(());
+                }
+                let key = self.schedule.holder().ok_or_else(invalid)?;
+                let work = Work::Settle {
+                    sequence,
+                    key,
+                    refused,
+                };
+                self.submit(key_peer(key)?, work)
+            }
             Request::Ping { sequence } => {
                 let pong = Output::record(&Reply::Pong { sequence })?;
                 self.unsent.fetch_add(pong.len(), Ordering::SeqCst);
@@ -417,7 +436,9 @@ impl<'a> Relay<'a> {
                 let peer = *peer;
                 self.submit(peer, work)
             }
-            Work::Catalog(_) | Work::Expire { .. } | Work::Run { .. } => Err(invalid()),
+            Work::Catalog(_) | Work::Settle { .. } | Work::Expire { .. } | Work::Run { .. } => {
+                Err(invalid())
+            }
         }
     }
 
@@ -477,7 +498,7 @@ impl<'a> Relay<'a> {
                 _ if self.snapshots.contains_key(key) => Kind::ReadTransaction { key: *key },
                 _ => Kind::Transaction { key: *key },
             },
-            Work::Expire { key } => Kind::Transaction { key: *key },
+            Work::Settle { key, .. } | Work::Expire { key } => Kind::Transaction { key: *key },
             Work::Run { read, .. } => Kind::Run {
                 long: !read.scans.is_empty(),
             },
@@ -528,7 +549,9 @@ impl<'a> Relay<'a> {
                 .as_ref()
                 .map_or_else(String::new, |actor| actor.name.as_ref().to_owned()),
             // The storage thread has no turns, and a read transaction shares one.
-            Work::Tx { .. } | Work::Expire { .. } | Work::Catalog(_) => String::new(),
+            Work::Tx { .. } | Work::Settle { .. } | Work::Expire { .. } | Work::Catalog(_) => {
+                String::new()
+            }
         };
         let owner = Owner { peer, service };
         if let Some(sequence) = identity(&work) {
@@ -558,7 +581,7 @@ impl<'a> Relay<'a> {
             };
             self.queued.insert(sequence, job);
         }
-        if let Work::Tx { key, .. } | Work::Expire { key } = &work {
+        if let Work::Tx { key, .. } | Work::Settle { key, .. } | Work::Expire { key } = &work {
             let jobs = self.keys.entry(*key).or_default();
             *jobs = jobs.saturating_add(1);
         }
@@ -685,6 +708,7 @@ impl<'a> Relay<'a> {
                 && let Some(end) = waiting.max(self.holder_end).checked_add(self.silence)
             {
                 if end <= now {
+                    self.held = None;
                     self.submit(key_peer(key)?, Work::Expire { key })?;
                     self.dispatch()?;
                 } else {
@@ -751,7 +775,9 @@ impl<'a> Relay<'a> {
                 order: start.sequence,
                 sequence: identity(&start.payload),
                 key: match &start.payload {
-                    Work::Tx { key, .. } | Work::Expire { key } => Some(*key),
+                    Work::Tx { key, .. } | Work::Settle { key, .. } | Work::Expire { key } => {
+                        Some(*key)
+                    }
                     _ => None,
                 },
                 cancel: start.cancel.clone(),
@@ -1012,7 +1038,7 @@ impl<'a> Relay<'a> {
                     self.schedule.cancel(order);
                 }
             }
-            FromStorage::Done { open } => {
+            FromStorage::Done(ended) => {
                 let job = self.running.take().ok_or_else(invalid)?;
                 self.schedule.finish(job.order);
                 if let Some(sequence) = job.sequence {
@@ -1020,10 +1046,32 @@ impl<'a> Relay<'a> {
                 }
                 if let Some(key) = job.key {
                     self.job_ended(key);
-                    if !open {
-                        self.end(key)?;
-                    } else if self.schedule.holder() == Some(key) {
+                }
+                match ended {
+                    Ended::Closed => {
+                        if let Some(key) = job.key {
+                            self.end(key)?;
+                        }
+                    }
+                    Ended::Open => {
+                        if job.key.is_some() && self.schedule.holder() == job.key {
+                            self.holder_end = Instant::now();
+                        }
+                    }
+                    Ended::Held {
+                        sequence,
+                        key,
+                        write,
+                    } => {
+                        // A single job took no lock of a transaction before.
+                        if job.key.is_none() {
+                            self.writes.insert(key);
+                            self.schedule.hold(key);
+                        }
                         self.holder_end = Instant::now();
+                        self.held = Some(sequence);
+                        // After `held`: no `Settle` can come before it.
+                        self.output.push_back(write);
                     }
                 }
             }
@@ -1089,7 +1137,7 @@ fn identity(work: &Work) -> Option<NonZeroU64> {
         Work::Job { sequence, .. } | Work::Tool { sequence, .. } | Work::Tx { sequence, .. } => {
             Some(*sequence)
         }
-        Work::Catalog(_) | Work::Expire { .. } | Work::Run { .. } => None,
+        Work::Catalog(_) | Work::Settle { .. } | Work::Expire { .. } | Work::Run { .. } => None,
     }
 }
 
@@ -1808,7 +1856,13 @@ mod tests {
                         }
                     };
                     started.push(sequence);
-                    relay.reply(FromStorage::Done { open }).unwrap();
+                    relay
+                        .reply(FromStorage::Done(if open {
+                            Ended::Open
+                        } else {
+                            Ended::Closed
+                        }))
+                        .unwrap();
                 }
             };
             // The lock of the `Begin` holds the later writers back.
@@ -1834,7 +1888,7 @@ mod tests {
             tx(relay, 1, BEGIN);
             relay.dispatch().unwrap();
             assert!(matches!(inbox.try_recv(), Ok(ToStorage::Queued(..))));
-            relay.reply(FromStorage::Done { open: true }).unwrap();
+            relay.reply(FromStorage::Done(Ended::Open)).unwrap();
             relay
                 .go(Work::Job {
                     sequence: number(2),
@@ -1849,11 +1903,52 @@ mod tests {
                 Ok(ToStorage::Queued(Work::Expire { .. }, _))
             ));
             tx(relay, 3, TxOp::Commit);
-            relay.reply(FromStorage::Done { open: false }).unwrap();
+            relay.reply(FromStorage::Done(Ended::Closed)).unwrap();
             assert!(
                 std::iter::from_fn(|| inbox.try_recv().ok())
                     .any(|message| matches!(message, ToStorage::Direct(Work::Tx { .. })))
             );
+        });
+    }
+
+    #[test]
+    fn a_settle_which_follows_its_write_at_once_is_not_dropped() {
+        link_alone(|relay, inbox| {
+            relay
+                .go(Work::Job {
+                    sequence: number(1),
+                    peer: number(1),
+                    actor: protocol::decode(SALES).unwrap(),
+                    op: define(),
+                })
+                .unwrap();
+            relay.dispatch().unwrap();
+            assert!(matches!(inbox.try_recv(), Ok(ToStorage::Queued(..))));
+            assert!(relay.output.is_empty());
+            let write = Output::record(&Reply::Pong {
+                sequence: number(1),
+            })
+            .unwrap();
+            relay
+                .reply(FromStorage::Done(Ended::Held {
+                    sequence: number(1),
+                    key: number(HELD | 1),
+                    write,
+                }))
+                .unwrap();
+            // The `Write` leaves only now, and its answer finds the held write.
+            assert_eq!(relay.output.len(), 1);
+            relay
+                .request(Request::Settle {
+                    sequence: number(1),
+                    refused: None,
+                })
+                .unwrap();
+            relay.dispatch().unwrap();
+            assert!(matches!(
+                inbox.try_recv(),
+                Ok(ToStorage::Queued(Work::Settle { .. }, _))
+            ));
         });
     }
 
@@ -2172,6 +2267,7 @@ mod tests {
         let mut registry = crate::storage::watch::Registry::new(db.id());
         let mut execute = |db: &mut crate::storage::Database, op| {
             crate::storage::worker::data::job::execute(db, &mut registry, number(1), &actor, op)
+                .map(crate::storage::worker::data::job::Executed::output)
                 .unwrap();
         };
         execute(&mut db, Operation::Define { definition });
@@ -2274,7 +2370,7 @@ mod tests {
             let output = error(number(1), Failure::Cancelled).unwrap();
             unsent.fetch_add(output.len(), Ordering::SeqCst);
             to_link.send(FromStorage::Data(output)).unwrap();
-            to_link.send(FromStorage::Done { open: false }).unwrap();
+            to_link.send(FromStorage::Done(Ended::Closed)).unwrap();
             wake.wake();
             let started = std::iter::from_fn(|| inbox.recv_timeout(GUARD).ok())
                 .any(|message| matches!(message, ToStorage::Queued(..)));
@@ -3612,7 +3708,13 @@ mod tests {
                     let sequence = identity(&work).unwrap().get();
                     started.push(sequence);
                     let open = sequence < 4;
-                    relay.reply(FromStorage::Done { open }).unwrap();
+                    relay
+                        .reply(FromStorage::Done(if open {
+                            Ended::Open
+                        } else {
+                            Ended::Closed
+                        }))
+                        .unwrap();
                 }
             }
             assert_eq!(started, [2, 3, 4]);
@@ -4677,5 +4779,172 @@ mod tests {
         assert_eq!(worker.prepare(1, insert(2)), sequence);
         let error = worker.thread.take().unwrap().join().unwrap().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    mod held {
+        use ko_wire::protocol::tools::data::TableChange;
+
+        use super::*;
+        use crate::storage::injected::{self, Commit};
+        use crate::storage::worker::data::Refused;
+
+        const NOTE: &str = r#"INSERT INTO "example.note" VALUES ('a')"#;
+        const NOTES: &str = r#"SELECT id FROM "example.note""#;
+
+        fn with_source(mut worker: Worker) -> Worker {
+            let definition = protocol::decode(br#"{"name":"Note","source":true,"schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}}"#).unwrap();
+            let define = worker.run(1, Operation::Define { definition });
+            assert!(worker.result(define).is_ok());
+            worker
+        }
+
+        /// Reads the `Write` of the job, which then holds the lock.
+        fn asked(worker: &mut Worker, job: NonZeroU64) -> TableChange {
+            match read::<Reply>(&mut worker.data) {
+                Reply::Write {
+                    sequence, change, ..
+                } if sequence == job => change,
+                reply => panic!("{reply:?}"),
+            }
+        }
+
+        fn held(worker: &mut Worker, peer: u64) -> NonZeroU64 {
+            let job = worker.run(peer, statement(NOTE));
+            assert_eq!(asked(worker, job).table, "Note");
+            job
+        }
+
+        fn settle(worker: &Worker, sequence: NonZeroU64, refused: bool) {
+            let refused = refused.then(|| Refused {
+                kind: Failure::Refused,
+                message: "no".to_owned().try_into().ok(),
+            });
+            worker.send(&Request::Settle { sequence, refused });
+        }
+
+        fn count(worker: &mut Worker, peer: u64) -> usize {
+            let job = worker.run(peer, statement(NOTES));
+            let Ok(Outcome::Executed { result }) = worker.result(job) else {
+                panic!("expected rows")
+            };
+            result.rows.len()
+        }
+
+        #[test]
+        fn reads_run_while_a_write_is_held_and_a_refusal_saves_nothing() {
+            let mut worker = with_source(Worker::open());
+            let watched = Statement {
+                sql: NOTES.to_owned(),
+                params: Vec::new(),
+            };
+            worker.run(3, Operation::Watch { statement: watched });
+            let watch = worker.opened();
+            let parked = worker.park(3, watch);
+            let job = held(&mut worker, 1);
+            assert_eq!(count(&mut worker, 1), 0);
+            assert_eq!(count(&mut worker, 1), 0);
+            let second = worker.run(2, insert(1));
+            worker.ping();
+            settle(&worker, job, true);
+            let replies = worker.replies(2);
+            assert_eq!(replies[&job], Err(Failure::Refused));
+            assert!(replies[&second].is_ok(), "{replies:?}");
+            // No watch event: the next reply is the pong.
+            worker.ping();
+            assert_eq!(count(&mut worker, 1), 0);
+            let job = held(&mut worker, 1);
+            settle(&worker, job, false);
+            let replies = worker.replies(2);
+            assert!(replies[&job].is_ok(), "{replies:?}");
+            assert!(replies[&parked].is_ok(), "{replies:?}");
+            worker.close();
+        }
+
+        #[test]
+        fn a_cancel_and_a_retire_do_nothing_to_a_held_write() {
+            let mut worker = with_source(Worker::open());
+            let job = held(&mut worker, 1);
+            worker.send(&Request::Cancel { target: job });
+            worker.send(&Request::Retire { peer: number(1) });
+            worker.ping();
+            settle(&worker, job, false);
+            assert!(worker.result(job).is_ok());
+            assert_eq!(count(&mut worker, 2), 1);
+            worker.close();
+        }
+
+        #[test]
+        fn a_held_write_expires_only_when_another_job_waits() {
+            let mut worker = with_source(Worker::impatient());
+            let job = held(&mut worker, 1);
+            worker.ping();
+            settle(&worker, job, false);
+            assert!(worker.result(job).is_ok());
+            worker.run(1, statement(r#"DELETE FROM "example.note""#));
+            let job = number(worker.sequence);
+            asked(&mut worker, job);
+            let waiter = worker.run(2, insert(1));
+            let mut expired = false;
+            for _ in 0..2 {
+                match read::<Reply>(&mut worker.data) {
+                    Reply::Error {
+                        sequence,
+                        kind,
+                        message: Some(message),
+                    } => {
+                        assert_eq!((sequence, kind), (job, Failure::Expired));
+                        assert_eq!(
+                            message.as_ref(),
+                            "the write took more than 10 seconds while other work waited; \
+                             nothing is saved in the table"
+                        );
+                        expired = true;
+                    }
+                    Reply::Result { sequence, .. } => assert_eq!(sequence, waiter),
+                    reply => panic!("{reply:?}"),
+                }
+            }
+            assert!(expired);
+            // The late answer is dropped.
+            settle(&worker, job, false);
+            worker.ping();
+            assert_eq!(count(&mut worker, 2), 1);
+            worker.close();
+        }
+
+        #[test]
+        fn a_commit_which_is_busy_after_the_write_saves_nothing() {
+            let mut worker = with_source(Worker::open());
+            let job = held(&mut worker, 1);
+            injected::set(&worker.project.state(), Commit::FullOpen);
+            settle(&worker, job, false);
+            assert_eq!(worker.result(job), Err(Failure::Busy));
+            assert_eq!(count(&mut worker, 2), 0);
+            worker.close();
+        }
+
+        #[test]
+        fn a_commit_of_a_transaction_waits_for_the_source() {
+            for refused in [false, true] {
+                let mut worker = with_source(Worker::open());
+                worker.tx(1, BEGIN).unwrap();
+                worker.tx(1, worker.sql(NOTE)).unwrap();
+                let commit = worker.send_tx(1, TxOp::Commit);
+                asked(&mut worker, commit);
+                assert_eq!(count(&mut worker, 2), 0);
+                // The caller goes away: the write settles all the same.
+                worker.send(&Request::Cancel { target: commit });
+                worker.send(&Request::Retire { peer: number(1) });
+                settle(&worker, commit, refused);
+                let expected = if refused {
+                    Err(Failure::Refused)
+                } else {
+                    Ok(None)
+                };
+                assert_eq!(worker.expect(commit), expected);
+                assert_eq!(count(&mut worker, 2), usize::from(!refused));
+                worker.close();
+            }
+        }
     }
 }

@@ -933,6 +933,61 @@ impl Rows {
     }
 }
 
+/// The net change of one source table in one transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, remote = "Self")]
+pub struct TableChange {
+    /// The name without the service.
+    pub table: String,
+    /// The columns of each row.
+    #[serde(deserialize_with = "bounded::<_, _, MAX_COLUMNS>")]
+    pub columns: Vec<String>,
+    pub rows: Vec<RowChange>,
+}
+
+impl Serialize for TableChange {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TableChange {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let change = Self::deserialize(deserializer)?;
+        let fits = |row: &Option<Row>| {
+            row.as_ref()
+                .is_none_or(|row| row.0.len() == change.columns.len())
+        };
+        let valid = change.rows.iter().all(|row| {
+            (row.before.is_some() || row.after.is_some()) && fits(&row.before) && fits(&row.after)
+        });
+        if !valid {
+            return Err(serde::de::Error::custom("invalid row change"));
+        }
+        Ok(change)
+    }
+}
+
+/// An insert has no `before`, and a delete has no `after`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RowChange {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Row")]
+    pub before: Option<Row>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Row")]
+    pub after: Option<Row>,
+}
+
 /// The table definitions of one service file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

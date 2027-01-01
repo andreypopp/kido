@@ -7,6 +7,9 @@ export type Cell = { type: "null" } | { type: "bool"; value: boolean }
   | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string }
   | { type: "json"; value: string };
 export type Definition = { name: string; schema: TableSchema; indexes?: Index[]; source?: boolean };
+export type RowChange = { before?: Cell[]; after?: Cell[] };
+/** The net change of one source table in one transaction. */
+export type TableChange = { table: string; columns: string[]; rows: RowChange[] };
 /** The change of one source table. */
 export type Rows = { table: string; columns: string[]; put: Cell[][]; delete: string[] };
 export type Statement = { sql: string; params: Cell[] };
@@ -227,6 +230,14 @@ function rows(value: unknown): value is Rows {
   const width = (value.columns as string[]).length;
   return array(value.put, Infinity, row)
     && value.put.every(cells => cells.length === width && !cells.some(cell => cell.type === "json"));
+}
+
+export function isTableChange(value: unknown): value is TableChange {
+  if (!record(value) || !shape(value, ["table", "columns", "rows"]) || !id(value.table) || !columnCharge(value.columns)) return false;
+  const width = (value.columns as string[]).length;
+  const side = (cells: unknown) => row(cells) && cells.length === width;
+  return array(value.rows, Infinity, (change): change is RowChange => record(change) && shape(change, [], ["before", "after"])
+    && Object.values(change).length > 0 && Object.values(change).every(side));
 }
 
 function operationShape(value: unknown): value is DataOperation {

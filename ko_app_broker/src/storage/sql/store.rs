@@ -28,6 +28,8 @@ pub(super) struct Schema {
     /// The table of each b-tree of `main`, by root page. The program check trusts it,
     /// so a wrong entry is a security fault.
     pub(super) roots: BTreeMap<i64, TableName>,
+    /// Whether a table has a source.
+    pub(super) sources: bool,
     /// What the program check found, which dies with this schema.
     pub(super) verdicts: Verdicts,
 }

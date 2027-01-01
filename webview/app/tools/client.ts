@@ -70,7 +70,8 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
       return { execute: dataExecute({ signal, request: data }, current), ...invokeCalls(invoke, signal, current) };
     },
   });
-  const invokes = invocationClient(invoke, transactions, data, onToolFailure);
+  const sources = sourceRows({ signal: link.signal, request: data }, transactions.held, guard, service.name);
+  const invokes = invocationClient(invoke, transactions, data, onToolFailure, sources.write);
   const retire = () => { if (!link.signal.aborted) void link.close(); };
   if (invokes.signal.aborted) retire();
   else {
@@ -115,7 +116,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
     close: () => link.close(),
   };
   ports.set(authenticated, link);
-  tableRows.set(authenticated, sourceRows({ signal: link.signal, request: data }, transactions.held, guard, service.name));
+  tableRows.set(authenticated, sources.open);
   return authenticated;
 }
 

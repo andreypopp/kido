@@ -12,7 +12,8 @@ use ko_wire::protocol::tools::{
 
 use crate::admission::Grant;
 use crate::storage::data::{
-    DataLink, Dispatch, Failure, PeerHandle, Receipt, ToolOp, ToolResult, TxOp, TxResult,
+    DataLink, Dispatch, Failure, PeerHandle, Receipt, SourceWrite, ToolOp, ToolResult, TxOp,
+    TxResult,
 };
 use crate::tools::{DataOp, PeerKey, Ticket, Tools, TransactionCall, TransactionResult};
 use crate::transactions::{Job as TxJob, Operation as TxOperation};
@@ -36,6 +37,15 @@ enum Loss {
     Data(io::Error),
 }
 
+/// The services of one job which wrote source tables.
+#[derive(Debug)]
+struct Writing {
+    receipt: Receipt,
+    /// The services which were asked to write, without those which refused. The last one
+    /// can be without an answer.
+    services: Vec<PeerKey>,
+}
+
 #[derive(Debug)]
 pub(super) struct Data {
     link: DataLink,
@@ -45,6 +55,9 @@ pub(super) struct Data {
     reclaim: VecDeque<(PeerKey, Watch)>,
     transactions: BTreeMap<Receipt, TxJob>,
     rollback: Option<TxJob>,
+    writing: Option<Writing>,
+    /// A `Write` of the link which waits for the lease.
+    write: Option<SourceWrite>,
     prefer_transaction: bool,
     loss: Option<Loss>,
     /// The supervisor's peer and its reads of the tables, which no client sees.
@@ -64,6 +77,8 @@ impl Data {
             reclaim: VecDeque::new(),
             transactions: BTreeMap::new(),
             rollback: None,
+            writing: None,
+            write: None,
             prefer_transaction: true,
             loss: None,
             own: None,
@@ -93,6 +108,8 @@ impl Data {
             grant.poll().unwatch(watch);
         }
         self.jobs.clear();
+        self.writing = None;
+        self.write = None;
         self.reclaim.clear();
         for (_, peer) in std::mem::take(&mut self.peers) {
             self.link.retire_peer(peer)?;
@@ -145,6 +162,15 @@ impl Data {
         let mut changed = false;
         while let Some(peer) = tools.take_retired() {
             self.retire(peer)?;
+            changed = true;
+        }
+        if let Some(answer) = tools.take_written()
+            && let Some(writing) = &mut self.writing
+        {
+            if answer.is_err() {
+                writing.services.pop();
+            }
+            self.link.settle(writing.receipt, answer.err());
             changed = true;
         }
         while let Some(job) = tools.take_transaction_cancel() {
@@ -225,6 +251,8 @@ impl Data {
         let mut changed = false;
         loop {
             if let Some(completion) = self.link.take_tx_completion() {
+                let failed = completion.result.is_err();
+                let receipt = completion.receipt;
                 let job = self
                     .transactions
                     .remove(&completion.receipt)
@@ -235,6 +263,7 @@ impl Data {
                 {
                     self.loss = Some(Loss::Control(error));
                 }
+                self.wrote(tools, receipt, failed);
                 changed = true;
                 continue;
             }
@@ -286,6 +315,8 @@ impl Data {
                 break;
             };
             changed = true;
+            let failed = completion.result.is_err();
+            let receipt = completion.receipt;
             let job = self
                 .jobs
                 .remove(&completion.receipt)
@@ -327,8 +358,69 @@ impl Data {
                 Work::Reclaim => {}
                 Work::Tool { .. } => return Err(io::ErrorKind::InvalidData.into()),
             }
+            self.wrote(tools, receipt, failed);
         }
+        // After the completions: a job which ended takes no write, and a service which has to
+        // start again runs no more.
+        changed |= self.ask(grant, tools);
         Ok(changed)
+    }
+
+    /// Gives the next change of a source table to its service.
+    fn ask(&mut self, grant: &mut Grant, tools: &mut Tools) -> bool {
+        if self.write.is_none() {
+            self.write = self.link.take_write();
+        }
+        let Some(receipt) = self.write.as_ref().map(|write| write.receipt) else {
+            return false;
+        };
+        // Its job can have ended while it waited for the lease.
+        if !self.jobs.contains_key(&receipt) && !self.transactions.contains_key(&receipt) {
+            self.write = None;
+            return false;
+        }
+        let lease = match grant.refresh() {
+            Ok(Some(lease)) => lease,
+            Ok(None) => return false,
+            Err(error) => {
+                self.loss = Some(Loss::Control(error));
+                return false;
+            }
+        };
+        let Some(write) = self.write.take() else {
+            return false;
+        };
+        let writing = match &mut self.writing {
+            Some(writing) if writing.receipt == receipt => writing,
+            writing => writing.insert(Writing {
+                receipt,
+                services: Vec::new(),
+            }),
+        };
+        match tools.write(&write.owner, write.change, lease) {
+            Ok(service) => writing.services.push(service),
+            Err(refused) => self.link.settle(receipt, Some(refused)),
+        }
+        true
+    }
+
+    /// The job of `receipt` got its reply. If it failed after a service wrote outside, that
+    /// service is ahead of its table: it starts again and reads all.
+    fn wrote(&mut self, tools: &mut Tools, receipt: Receipt, failed: bool) {
+        if self
+            .writing
+            .as_ref()
+            .is_none_or(|writing| writing.receipt != receipt)
+        {
+            return;
+        }
+        if let Some(writing) = self.writing.take()
+            && failed
+        {
+            for service in writing.services {
+                tools.restart(service);
+            }
+        }
     }
 
     fn complete_transaction(
@@ -720,6 +812,10 @@ mod tests {
             key: u64,
             op: TxOp,
         },
+        Settle {
+            sequence: u64,
+            refused: Option<crate::storage::data::Refused>,
+        },
     }
 
     fn send(stream: &UnixStream, frame: &str) {
@@ -824,6 +920,10 @@ mod tests {
         }
 
         fn connect(&mut self) -> BufReader<UnixStream> {
+            self.connect_as(SERVICE)
+        }
+
+        fn connect_as(&mut self, service: &str) -> BufReader<UnixStream> {
             let stream = UnixStream::connect(self.lock.with_extension("sock")).unwrap();
             stream.set_read_timeout(Some(GUARD)).unwrap();
             stream.set_write_timeout(Some(GUARD)).unwrap();
@@ -845,7 +945,7 @@ mod tests {
             send(
                 peer.get_ref(),
                 &format!(
-                    r#"{{"type":"auth","id":1,"credential":{{"service":{SERVICE},"secret":"{}"}}}}"#,
+                    r#"{{"type":"auth","id":1,"credential":{{"service":{service},"secret":"{}"}}}}"#,
                     "2".repeat(64)
                 ),
             );
@@ -863,7 +963,7 @@ mod tests {
                 .complete_catalog(
                     call.ticket,
                     Ok(Metadata {
-                        service: protocol::decode(SERVICE.as_bytes()).unwrap(),
+                        service: protocol::decode(service.as_bytes()).unwrap(),
                         title: "Notes".to_owned().try_into().unwrap(),
                         description: String::new().try_into().unwrap(),
                     }),
@@ -1633,6 +1733,285 @@ mod tests {
                 }
             );
             assert!(h.data.jobs.is_empty());
+            h.stop();
+        }
+    }
+
+    /// How the job of a write ends.
+    #[derive(Debug, Clone, Copy)]
+    enum End {
+        /// `write` throws.
+        Throw,
+        /// It expires before the answer.
+        Expiry,
+        /// `write` of the second table throws.
+        SecondThrows,
+        /// The `COMMIT` after `write` fails.
+        BusyCommit,
+    }
+
+    #[test]
+    fn a_service_which_wrote_restarts_when_its_job_fails() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        for end in [End::Throw, End::Expiry, End::SecondThrows, End::BusyCommit] {
+            let mut h = Harness::new();
+            let mut peer = h.connect();
+            send(peer.get_ref(), r#"{"type":"ready","id":2}"#);
+            h.turn().unwrap();
+            assert!(matches!(read::<Reply>(&mut peer), Reply::Ready { .. }));
+            send(peer.get_ref(), &request(3, "execute"));
+            h.turn().unwrap();
+            let (sequence, ..) = prepare(&mut h.worker);
+            h.go();
+            let ask = |h: &mut Harness, peer: &mut BufReader<UnixStream>| {
+                send(
+                    h.worker.get_ref(),
+                    &format!(
+                        r#"{{"type":"write","sequence":{sequence},"owner":{SERVICE},"change":{{"table":"Note","columns":["id"],"rows":[]}}}}"#
+                    ),
+                );
+                h.turn().unwrap();
+                let Reply::Event {
+                    event: ko_wire::protocol::tools::invoke::Event::Write { invocation, .. },
+                    ..
+                } = read(peer)
+                else {
+                    panic!("expected a write")
+                };
+                protocol::json(&invocation)
+            };
+            let answer = |h: &mut Harness,
+                          peer: &mut BufReader<UnixStream>,
+                          id: u32,
+                          invocation: &str,
+                          outcome: &str| {
+                send(
+                    peer.get_ref(),
+                    &format!(
+                        r#"{{"type":"invoke","id":{id},"op":{{"type":"return","invocation":{invocation},"outcome":{outcome}}}}}"#
+                    ),
+                );
+                h.turn().unwrap();
+                assert!(matches!(read::<Reply>(peer), Reply::Invoke { .. }));
+                assert!(matches!(
+                    read::<WorkerRequest>(&mut h.worker),
+                    WorkerRequest::Settle { .. }
+                ));
+            };
+            const DONE: &str = r#"{"type":"success","result":"null"}"#;
+            const FAILED: &str = r#"{"type":"failure","kind":"failed","message":"no"}"#;
+            let first = ask(&mut h, &mut peer);
+            let kind = match end {
+                End::Throw => {
+                    answer(&mut h, &mut peer, 4, &first, FAILED);
+                    "refused"
+                }
+                End::Expiry => "expired",
+                End::BusyCommit => {
+                    answer(&mut h, &mut peer, 4, &first, DONE);
+                    "busy"
+                }
+                End::SecondThrows => {
+                    answer(&mut h, &mut peer, 4, &first, DONE);
+                    let second = ask(&mut h, &mut peer);
+                    answer(&mut h, &mut peer, 5, &second, FAILED);
+                    "refused"
+                }
+            };
+            send(
+                h.worker.get_ref(),
+                &format!(r#"{{"type":"error","sequence":{sequence},"kind":"{kind}"}}"#),
+            );
+            h.turn().unwrap();
+            assert!(matches!(
+                read::<Reply>(&mut peer),
+                Reply::Error { id: got, .. } if got == id(3)
+            ));
+            h.turn().unwrap();
+            if let End::Throw = end {
+                send(peer.get_ref(), &request(6, "execute"));
+                h.turn().unwrap();
+                prepare(&mut h.worker);
+            } else {
+                let mut line = String::new();
+                assert_eq!(peer.read_line(&mut line).unwrap(), 0, "{end:?}: {line}");
+            }
+            h.stop();
+        }
+    }
+
+    const OTHER: &str = "{\"id\":\"66666666-6666-4666-8666-666666666666\",\"name\":\"other\"}";
+
+    impl Harness {
+        fn ready_service(&mut self, service: &str) -> BufReader<UnixStream> {
+            let mut peer = self.connect_as(service);
+            send(peer.get_ref(), r#"{"type":"ready","id":2}"#);
+            self.turn().unwrap();
+            assert!(matches!(read::<Reply>(&mut peer), Reply::Ready { .. }));
+            peer
+        }
+
+        /// Gives the sequence of the job of an `execute` of `peer`.
+        fn job(&mut self, peer: &BufReader<UnixStream>) -> u64 {
+            send(peer.get_ref(), &request(3, "execute"));
+            self.turn().unwrap();
+            let (sequence, ..) = prepare(&mut self.worker);
+            self.go();
+            sequence
+        }
+
+        /// A record of the worker, which the next turn reads.
+        fn write_record(&self, sequence: u64, owner: &str) {
+            send(
+                self.worker.get_ref(),
+                &format!(
+                    r#"{{"type":"write","sequence":{sequence},"owner":{owner},"change":{{"table":"Note","columns":["id"],"rows":[]}}}}"#
+                ),
+            );
+        }
+
+        fn error_record(&self, sequence: u64) {
+            send(
+                self.worker.get_ref(),
+                &format!(r#"{{"type":"error","sequence":{sequence},"kind":"expired"}}"#),
+            );
+        }
+    }
+
+    /// Nothing more arrives, or the connection ended.
+    fn silent(peer: &mut BufReader<UnixStream>) -> Option<String> {
+        peer.get_ref().set_nonblocking(true).unwrap();
+        let mut line = String::new();
+        match peer.read_line(&mut line) {
+            Ok(0) => None,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+            Ok(_) => Some(line),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn a_write_whose_job_expired_before_the_lease_is_not_given_to_its_service() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.ready_service(SERVICE);
+        let a = h.job(&peer);
+        h.pending();
+        h.write_record(a, SERVICE);
+        h.turn().unwrap();
+        h.error_record(a);
+        h.turn().unwrap();
+        h.live();
+        h.turn().unwrap();
+        h.turn().unwrap();
+        assert!(matches!(read::<Reply>(&mut peer), Reply::Error { .. }));
+        assert_eq!(silent(&mut peer), None);
+        h.stop();
+    }
+
+    #[test]
+    fn an_error_and_the_next_write_of_one_batch_restart_before_they_ask() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        for same in [true, false] {
+            let mut h = Harness::new();
+            let mut notes = h.ready_service(SERVICE);
+            let mut other = h.ready_service(OTHER);
+            let a = h.job(&notes);
+            let b = h.job(&other);
+            h.write_record(a, SERVICE);
+            h.turn().unwrap();
+            assert!(matches!(read::<Reply>(&mut notes), Reply::Event { .. }));
+            h.error_record(a);
+            h.write_record(b, if same { SERVICE } else { OTHER });
+            h.turn().unwrap();
+            h.turn().unwrap();
+            assert!(
+                matches!(read::<Reply>(&mut notes), Reply::Error { .. }),
+                "{same}"
+            );
+            assert_eq!(silent(&mut notes), None, "{same}");
+            if same {
+                let WorkerRequest::Settle { sequence, refused } = read(&mut h.worker) else {
+                    panic!("expected a refusal")
+                };
+                assert_eq!((sequence, refused.unwrap().kind), (b, Failure::Unavailable));
+            } else {
+                assert!(matches!(read::<Reply>(&mut other), Reply::Event { .. }));
+            }
+            h.stop();
+        }
+    }
+
+    #[test]
+    fn a_restarted_caller_reads_its_error_beside_the_result_of_another() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut notes = h.ready_service(SERVICE);
+        let mut other = h.ready_service(OTHER);
+        let a = h.job(&notes);
+        let b = h.job(&other);
+        h.write_record(a, SERVICE);
+        h.turn().unwrap();
+        assert!(matches!(read::<Reply>(&mut notes), Reply::Event { .. }));
+        h.error_record(a);
+        send(h.worker.get_ref(), &result(b, &executed()));
+        h.turn().unwrap();
+        h.turn().unwrap();
+        assert!(matches!(read::<Reply>(&mut other), Reply::Data { .. }));
+        let Reply::Error { kind, .. } = read(&mut notes) else {
+            panic!("expected the error")
+        };
+        assert_eq!(kind, ko_wire::protocol::tools::ErrorKind::Expired);
+        assert_eq!(silent(&mut notes), None);
+        h.stop();
+    }
+
+    #[test]
+    fn a_write_settles_when_its_caller_disconnects() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        for commit in [false, true] {
+            let mut h = Harness::new();
+            let mut notes = h.ready_service(SERVICE);
+            // A caller needs no readiness, and `begin` has the request id of `ready`.
+            let mut caller = h.connect_as(OTHER);
+            let sequence = if commit {
+                let (_, tx) = h.begin(&mut caller);
+                send(caller.get_ref(), &end(3, "commit", &tx));
+                h.turn().unwrap();
+                let (sequence, ..) = h.prepare_tx();
+                h.go();
+                sequence
+            } else {
+                h.job(&caller)
+            };
+            h.write_record(sequence, SERVICE);
+            h.turn().unwrap();
+            let Reply::Event {
+                event: ko_wire::protocol::tools::invoke::Event::Write { invocation, .. },
+                ..
+            } = read(&mut notes)
+            else {
+                panic!("expected a write")
+            };
+            drop(caller);
+            h.turn().unwrap();
+            h.turn().unwrap();
+            send(
+                notes.get_ref(),
+                &format!(
+                    r#"{{"type":"invoke","id":4,"op":{{"type":"return","invocation":{},"outcome":{{"type":"success","result":"null"}}}}}}"#,
+                    protocol::json(&invocation)
+                ),
+            );
+            h.turn().unwrap();
+            let refused = loop {
+                match read::<WorkerRequest>(&mut h.worker) {
+                    WorkerRequest::Settle { refused, .. } => break refused,
+                    WorkerRequest::Retire { .. } | WorkerRequest::Cancel { .. } => (),
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert!(refused.is_none(), "{commit}");
             h.stop();
         }
     }

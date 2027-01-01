@@ -3,6 +3,7 @@ import { toolHandler, type CallContext, type CheckedTools, type Operations, type
 import { invokeCalls, invokeDiscovery, requestInvoke, type InvokePort } from "./invoke-calls.ts";
 import { interruptible } from "./interruptible.ts";
 import type { Service } from "./service-types.ts";
+import type { TableChange } from "./data-wire.ts";
 import type { TxHandle } from "./transaction-wire.ts";
 import { cut } from "../dashboard-services/errors.ts";
 import { decodeJson, failureBytes, isInvokeEvent, isInvokeOutcome, type InvocationId, type InvokeEvent, type InvokeOperation } from "./invoke-wire.ts";
@@ -11,10 +12,11 @@ import type { transactionClient } from "./transactions.ts";
 export { invokeCalls, type InvokePort } from "./invoke-calls.ts";
 
 /**
- * The host of the service gets each failure of a tool. It gives the text back without its secrets.
+ * The host of the service gets each failure of a tool or of the write() of a source, which `label`
+ * names. It gives the text back without its secrets.
  * `failure` is there for an error which goes to the log of the host.
  */
-export type ToolFailure = (tool: string, text: string, failure?: { error: unknown }) => string;
+export type ToolFailure = (label: string, text: string, failure?: { error: unknown }) => string;
 
 const busy = "The service has too many calls. Try again.";
 
@@ -37,7 +39,8 @@ function thrown(error: unknown): { message: string; logged: unknown } {
 }
 
 export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation" | "outside">,
-  data: DataPort["request"], hook: ToolFailure = (_, text) => text) {
+  data: DataPort["request"], hook: ToolFailure = (_, text) => text,
+  write: (change: TableChange, signal: AbortSignal) => Promise<void> = async () => { throw new Error("No source."); }) {
   const lifetime = new AbortController();
   const signal: AbortSignal = AbortSignal.any([port.signal, lifetime.signal]);
   const handlers = new Map<string, NonNullable<ReturnType<typeof toolHandler>>>();
@@ -49,6 +52,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
   let resultBytes = 0;
   let returnsInFlight = 0;
   const returnWaiters = new Set<() => void>();
+  let writing: Promise<void> | undefined;
   let phase: "open" | "registering" | "announcing" | "ready" = "open";
   let closing: Promise<void> | undefined;
 
@@ -110,6 +114,58 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
     return { type: "success", result: text };
   }
 
+  const short = (text: string) => Buffer.byteLength(text) > failureBytes
+    ? `${cut(text, failureBytes - Buffer.byteLength("…"))}…` : text;
+
+  /** Waits for a place and sends the result. `scoped` ends the wait for an outcome which nobody wants. */
+  async function send(invocation: InvocationId, outcome: Return, scoped: AbortSignal, sent: () => void) {
+    while (returnsInFlight >= (port.returnSlots ?? Infinity)) {
+      const available = Promise.withResolvers<void>();
+      returnWaiters.add(available.resolve);
+      try { await interruptible(scoped, () => available.promise); }
+      finally { returnWaiters.delete(available.resolve); }
+    }
+    scoped.throwIfAborted();
+    returnsInFlight++;
+    try {
+      const reply = await interruptible(signal, () => {
+        scoped.throwIfAborted();
+        sent();
+        // Drain a dispatched Return even if its invocation is interrupted.
+        return port.request({ type: "return", invocation, outcome }, signal);
+      });
+      if (!isInvokeOutcome(reply) || reply.type !== "returned") throw new Error("Invalid tool return reply.");
+    } finally {
+      returnsInFlight--;
+      for (const wake of returnWaiters) wake();
+      returnWaiters.clear();
+    }
+  }
+
+  function returnFailed() {
+    lifetime.abort(new Error("Cannot return the tool result."));
+  }
+
+  /** It has a place of its own, so that calls which wait for the database cannot stop the writer. */
+  function startWrite({ invocation, change }: Extract<InvokeEvent, { type: "write" }>) {
+    if ((phase !== "announcing" && phase !== "ready") || writing) fault();
+    writing = Promise.resolve().then(async () => {
+      let outcome: Return = { type: "success", result: "null" };
+      try { await write(change, signal); }
+      catch (error) {
+        const { message, logged } = thrown(error);
+        let text = "Unknown error.";
+        try { text = hook(`Table "${change.table}" write`, message, signal.aborted ? undefined : { error: logged }); }
+        catch {}
+        outcome = { type: "failure", kind: "failed", message: short(text) };
+      }
+      // The broker sends the next write only after this one has its answer.
+      await send(invocation, outcome, signal, () => { writing = undefined; });
+    }).catch(() => {
+      if (!signal.aborted) returnFailed();
+    });
+  }
+
   function fault(): never {
     const error = new Error("Invalid tool invocation event.");
     lifetime.abort(error);
@@ -123,6 +179,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
 
   function start(event: InvokeEvent, inherited?: TxHandle) {
     if (signal.aborted) return;
+    if (event.type === "write") return startWrite(event);
     if (!isInvokeEvent(event)) fault();
     const current = active.get(event.invocation);
     if (event.type === "interrupt") {
@@ -162,7 +219,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
         if (reported || !kind || kind === "cancelled" || kind === "expired" || kind === "unknown_outcome") return;
         reported = true;
         const { message } = thrown(error);
-        try { hook(event.name, message, { error: { message, stack: `Error: ${message}\n${stack?.slice(stack.indexOf("\n") + 1)}` } }); }
+        try { hook(`Tool "${event.name}"`, message, { error: { message, stack: `Error: ${message}\n${stack?.slice(stack.indexOf("\n") + 1)}` } }); }
         catch {}
       };
       const releaseWork = () => {
@@ -192,10 +249,9 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
         // The log has no error of the caller, and none which an abort causes.
         const { message, logged } = thrown(error);
         let text = "Unknown error.";
-        try { text = hook(event.name, message, !reported && kind !== "invalid_arguments" && !scoped.aborted ? { error: logged } : undefined); }
+        try { text = hook(`Tool "${event.name}"`, message, !reported && kind !== "invalid_arguments" && !scoped.aborted ? { error: logged } : undefined); }
         catch {}
-        return { type: "failure", kind, message: Buffer.byteLength(text) > failureBytes
-          ? `${cut(text, failureBytes - Buffer.byteLength("…"))}…` : text };
+        return { type: "failure", kind, message: short(text) };
       } finally {
         if (!started) releaseWork();
         finishing = false;
@@ -205,30 +261,10 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
     let returnSent = false;
     const task = Promise.resolve().then(async () => {
       const outcome = await interruptible(scoped, () => pending);
-      while (returnsInFlight >= (port.returnSlots ?? Infinity)) {
-        const available = Promise.withResolvers<void>();
-        returnWaiters.add(available.resolve);
-        try { await interruptible(scoped, () => available.promise); }
-        finally { returnWaiters.delete(available.resolve); }
-      }
-      scoped.throwIfAborted();
-      returnsInFlight++;
-      try {
-        const reply = await interruptible(signal, () => {
-          scoped.throwIfAborted();
-          returnSent = true;
-          // Drain a dispatched Return even if its invocation is interrupted.
-          return port.request({ type: "return", invocation, outcome }, signal);
-        });
-        if (!isInvokeOutcome(reply) || reply.type !== "returned") throw new Error("Invalid tool return reply.");
-      } finally {
-        returnsInFlight--;
-        for (const wake of returnWaiters) wake();
-        returnWaiters.clear();
-      }
+      await send(invocation, outcome, scoped, () => { returnSent = true; });
     }).catch(() => {
       if (!signal.aborted && (returnSent || !scoped.aborted)) {
-        lifetime.abort(new Error("Cannot return the tool result."));
+        returnFailed();
       }
     }).finally(() => {
       scope.abort();
@@ -240,7 +276,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
 
   function close() {
     if (closing) return closing;
-    closing = Promise.all([...active.values()].map(({ task }) => task)).then(() => {});
+    closing = Promise.all([...[...active.values()].map(({ task }) => task), writing]).then(() => {});
     lifetime.abort(new DOMException("Tool invocation client closed.", "AbortError"));
     handlers.clear();
     return closing;

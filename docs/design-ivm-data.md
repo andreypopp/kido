@@ -311,14 +311,17 @@ Such a table can declare its own `id`, a required string such as a file
 path. A reference to it is a `str()`. Without an own `id` it has the usual
 row id.
 
-Only the operation `rows` of the service that owns the table writes it. The
-broker refuses all SQL writes, also those of the owner. SQLite asks the
-authorizer when it compiles a statement, so the broker compiles the
-statements of `rows` for each operation and keeps them in no statement
-cache. SQL of an app with the same text stays refused. `rows` first deletes
-by `id` and then inserts or updates by `id`, in one write. The update has a
-condition that leaves an equal row alone, so such a row causes no change for
-a watch. The change capture is the one of each other write.
+The operation `rows` of the service that owns the table writes what comes
+from outside. SQL writes take another path ("SQL writes to such a table").
+SQLite asks the authorizer when it compiles a statement, so the broker
+compiles the statements of `rows` for each operation and keeps them in no
+statement cache. SQL of an app with the same text is still a SQL write, and
+goes to the source first.
+
+`rows` first deletes by `id` and then inserts or updates by `id`, in one
+write. The update has a condition that leaves an equal row alone, so such a
+row causes no change for a watch. The change capture is the one of each
+other write.
 
 `put` and `delete` send one operation if it fits into one frame, and a
 transaction of parts if not. `replace` is always one transaction. In it, the
@@ -348,6 +351,69 @@ the first `replace` deletes each row that is not outside. `koapp migrate`
 makes this change. It needs `--empty` if the SQL keeps no row of the old
 table. A table that had a source and keeps it does not need `--empty`,
 because the source fills it again.
+
+### SQL writes to such a table
+
+A source with a `write(changes, signal)` function accepts SQL writes. The
+outside gets the change first, and the table only after that:
+
+1. The statements run in a write transaction of the storage process. Their
+   results, also those of `RETURNING`, wait there.
+2. Before the commit, the broker computes the net change of each source
+   table: one entry for each id, with the row before and after. Rows that are
+   equal in both are left out. If nothing changed, no `write` runs.
+3. The service that owns the table gets the change. The transaction stays
+   open and keeps the write lock, but the storage thread is free and reads
+   go on.
+4. If `write` returns, the transaction commits and the caller gets its
+   result. If it throws, the transaction rolls back and the caller gets the
+   message as `refused`.
+
+The authorizer finds such a write when SQLite compiles the statement, and
+the statement stops before its first step. Thus no cached fact about a text
+can let it pass on the usual path. The change does not come from the images
+of the change capture, because that drops them under memory pressure. The
+capture gives only the ids. The rows come from the open transaction and from
+a connection that sees the last commit. If the ids are dropped too, the
+broker compares all ids.
+
+Each transaction has one `write` for each table, in name order, also when a
+tool joined it. `write` does not get the caller, because the same row must
+give the same file. The change of one table must fit into one frame. SQL
+writes to a source table and `rows` cannot be in one transaction.
+
+Until the commit, all reads see the old rows. A read that the caller starts
+without waiting for its write can thus also see them, as with `transact()`.
+
+`write` cannot use the database, and each call in it fails at once: it would
+wait for the lock that its own caller holds. One such wait stays possible in
+the code of an app: `write` waits for a lock of the service, and the holder
+of this lock waits for `rows`. The rule for a silent transaction ends it:
+when another job waits for the write lock, a `write` has 10 seconds. There
+is no other time limit.
+
+The event for `write` has a place of its own in the broker and in the
+client. All calls of a service can wait for the write lock, and the writer
+which holds it must still get through.
+
+A table takes SQL writes after its first `replace`, or after `start()`
+returned and its calls ended. Before that the copy can be old. When the
+service does not run, its tables are read-only. The definition does not say
+if a source has `write`; the service itself refuses when it has none. So a
+change of this needs no migration.
+
+After the service has the change, a cancel or a lost connection of the
+caller has no effect, because a stop would leave the outside changed. The
+outside can still be ahead of the table: the commit fails, the 10 seconds
+end, or the `write` of a second table throws. The broker then ends the
+connection of each service that wrote or was still writing, after the reply
+to the caller. The host starts it again, and `start` reads all. A service
+whose `write` only threw does not start again. A `write` that throws must
+thus leave the outside as it was.
+
+The stop of a service waits for a `write` that runs, so that the next
+`start` does not read while the old service still writes. A `write` that
+comes after the stop began is refused.
 
 ## Transaction callbacks
 

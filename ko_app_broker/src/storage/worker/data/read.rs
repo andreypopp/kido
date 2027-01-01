@@ -799,6 +799,7 @@ fn writes<T>(error: sql::QueryError) -> Result<Option<T>, Rejection> {
         sql::QueryError::Statement(error) | sql::QueryError::Storage(error) => {
             error.sqlite_error_code()
         }
+        sql::QueryError::Held | sql::QueryError::Refused(_) => None,
     };
     if code == Some(ErrorCode::ReadOnly) {
         Ok(None)

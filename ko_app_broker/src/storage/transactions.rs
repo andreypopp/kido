@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU64;
@@ -13,13 +13,14 @@ use uuid::Uuid;
 use super::cancel::Cancel;
 use super::hooks::{Connection, Transaction};
 use super::watch::Registry;
-use super::worker::data::Command;
 pub(super) use super::worker::data::Failure;
 use super::worker::data::job::{self, Rejection, Work};
+use super::worker::data::{Command, Refused};
 use super::{
     Database, DirectoryLock, commit as commit_statement, finish_transaction, invalid, read_id, sql,
     sql_error, with_cancel, with_deadline,
 };
+use crate::TableName;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key(NonZeroU64);
@@ -119,6 +120,27 @@ struct Active<'pool> {
     compiled: Option<Arc<sql::Compiled>>,
     capture: Option<sql::PinnedCapture>,
     committed: bool,
+    /// What wrote source tables.
+    writes: Option<Writes>,
+    /// The SQL part is over: the source tables go to their services.
+    ending: Option<Ending>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Writes {
+    /// A `rows` command ran.
+    Rows,
+    /// A statement wrote a source table.
+    Sources,
+}
+
+#[derive(Debug)]
+struct Ending {
+    /// The transaction changed a table.
+    wrote: bool,
+    changes: Option<(sql::Changes, sql::Charge)>,
+    /// The source tables which their services have yet to write.
+    tables: VecDeque<TableName>,
 }
 
 impl<'pool> Slots<'pool> {
@@ -173,6 +195,8 @@ impl<'pool> Slots<'pool> {
                         compiled: None,
                         capture: None,
                         committed: false,
+                        writes: None,
+                        ending: None,
                     });
                 }),
         );
@@ -205,6 +229,39 @@ impl<'pool> Slots<'pool> {
         actor: &Service,
         command: Command,
     ) -> Job<data::Outcome> {
+        let statement;
+        let (write, rows) = match &command {
+            Command::Statement(command) => {
+                let Ok(command) = sql::Statement::try_from(command.clone()) else {
+                    return Ok(Err(Failure::Invalid));
+                };
+                statement = command;
+                (sql::Write::One(&statement), false)
+            }
+            Command::Rows(rows) => (sql::Write::Rows(actor, rows), true),
+        };
+        self.run(database, registry, key, actor, write, |results| {
+            let outcome = if rows {
+                data::Outcome::Rows {}
+            } else {
+                job::executed(results)?
+            };
+            outcome
+                .validate()
+                .map_err(|_| Rejection::Job(Failure::Refused))?;
+            Ok(outcome)
+        })
+    }
+
+    pub(super) fn run<T>(
+        &mut self,
+        database: &mut Database,
+        registry: &Registry,
+        key: Key,
+        actor: &Service,
+        write: sql::Write<'_>,
+        done: impl FnOnce(Vec<sql::QueryResult>) -> Work<T>,
+    ) -> Job<T> {
         self.message = None;
         self.prepare(database)?;
         if self.expired.remove(&key) {
@@ -222,7 +279,8 @@ impl<'pool> Slots<'pool> {
             let schema = (self.schema, self.database_id);
             let message = &mut self.message;
             let result = with_cancel(connection, &cancel, || {
-                let result = execute(active, capture, schema, registry, actor, command, &cancel);
+                let result = execute(active, capture, schema, registry, actor, write, &cancel)
+                    .and_then(done);
                 if let Err(Rejection::Statement(_, text)) = &result {
                     *message = Some(text.clone());
                 }
@@ -231,6 +289,139 @@ impl<'pool> Slots<'pool> {
             result.map(|result| cancelled_if(cancel.interrupted(), result, &mut self.message))
         };
         self.complete(database, result, false)
+    }
+
+    /// Commits, unless a source table changed: then it gives the first change, and the
+    /// transaction stays open until [`Self::settle`].
+    pub(super) fn commit(
+        &mut self,
+        database: &mut Database,
+        registry: &mut Registry,
+        key: Key,
+    ) -> Job<Option<sql::Change>> {
+        self.message = None;
+        self.prepare(database)?;
+        if self.expired.remove(&key) {
+            return Ok(Err(Failure::Expired));
+        }
+        let Some(active) = self.active.as_mut().filter(|active| active.key == key) else {
+            return Ok(Err(Failure::Refused));
+        };
+        if active.ending.is_some() {
+            return Ok(Err(Failure::Refused));
+        }
+        let mut wrote = false;
+        let mut changes = None;
+        if let Some(capture) = &mut active.capture {
+            wrote = capture.wrote();
+            changes = capture
+                .finish(self.capture, &active.tx)
+                .inspect_err(|_| registry.invalidate())
+                .map_err(sql_error)?;
+        }
+        let tables = match (&active.compiled, active.writes) {
+            (Some(compiled), Some(Writes::Sources)) => {
+                sql::touched(compiled, changes.as_ref().map(|(changes, _)| changes))
+            }
+            _ => VecDeque::new(),
+        };
+        active.ending = Some(Ending {
+            wrote,
+            changes,
+            tables,
+        });
+        self.next(database, registry, key)
+    }
+
+    /// The service answered for the last change.
+    pub(super) fn settle(
+        &mut self,
+        database: &mut Database,
+        registry: &mut Registry,
+        key: Key,
+        refused: Option<Refused>,
+    ) -> Job<Option<sql::Change>> {
+        self.message = None;
+        self.prepare(database)?;
+        if self.expired.remove(&key) {
+            return Ok(Err(Failure::Expired));
+        }
+        if !self.holds(key) {
+            return Ok(Err(Failure::Refused));
+        }
+        match refused {
+            Some(Refused { kind, message }) => {
+                self.message = message;
+                self.complete(database, Ok(Err(kind)), true)
+            }
+            None => self.next(database, registry, key),
+        }
+    }
+
+    /// Gives the next change for a service, or commits when none is left.
+    fn next(
+        &mut self,
+        database: &mut Database,
+        registry: &mut Registry,
+        key: Key,
+    ) -> Job<Option<sql::Change>> {
+        let cancel = database.store.cancel.clone();
+        let Some(active) = self.active.as_mut().filter(|active| active.key == key) else {
+            return Ok(Err(Failure::Refused));
+        };
+        let Some(ending) = &mut active.ending else {
+            return Ok(Err(Failure::Refused));
+        };
+        let connection = self.connection;
+        let message = &mut self.message;
+        let result = with_cancel(connection, &cancel, || {
+            let result = (|| {
+                while let Some(name) = ending.tables.pop_front() {
+                    let Some(compiled) = &active.compiled else {
+                        return Err(Rejection::Job(Failure::Refused));
+                    };
+                    let before = &database.store.connection;
+                    let changes = ending.changes.as_ref().map(|(changes, _)| changes);
+                    let change =
+                        sql::collect(before, &active.tx, compiled, &name, changes, &cancel)
+                            .map_err(job::query_error)?;
+                    if change.is_some() {
+                        return Ok(change);
+                    }
+                }
+                Ok(None)
+            })();
+            if let Err(Rejection::Statement(_, text)) = &result {
+                *message = Some(text.clone());
+            }
+            convert(result)
+        });
+        let result = result.map(|result| cancelled_if(cancel.interrupted(), result, message));
+        if !matches!(result, Ok(Ok(None))) {
+            return self.complete(database, result, false);
+        }
+        let wrote = ending.wrote;
+        let changes = ending.changes.take();
+        let result = database.store.files.verify().map(|()| {
+            match commit_statement(self.connection, &database.store.files.state) {
+                Ok(()) => {
+                    active.committed = true;
+                    Ok(None)
+                }
+                Err(None) => Err(Failure::Busy),
+                Err(Some(_)) => Err(Failure::UnknownOutcome),
+            }
+        });
+        let result = self.complete(database, result, true);
+        match &result {
+            Ok(Ok(_)) if wrote => match changes {
+                Some((changes, _charge)) => registry.commit(changes),
+                None => registry.commit(sql::Changes::Reset),
+            },
+            Ok(Err(Failure::UnknownOutcome)) | Err(_) => registry.invalidate(),
+            Ok(_) => (),
+        }
+        result
     }
 
     /// Ends the transaction of `key` for silence: nothing of it is saved.
@@ -243,6 +434,18 @@ impl<'pool> Slots<'pool> {
         Ok(())
     }
 
+    /// Nothing of the transaction of `key` is saved. A transaction which ended needs no rollback.
+    pub(super) fn rollback(&mut self, database: &mut Database, key: Key) -> Job<()> {
+        self.prepare(database)?;
+        if self.expired.remove(&key) || !self.holds(key) {
+            return Ok(Ok(()));
+        }
+        self.complete(database, Ok(Ok(())), true)
+    }
+
+    /// Commits or rolls back a transaction which asks no service. A commit gives whether it
+    /// changed a table.
+    #[cfg(test)]
     pub(super) fn end(
         &mut self,
         database: &mut Database,
@@ -250,17 +453,19 @@ impl<'pool> Slots<'pool> {
         key: Key,
         commit: bool,
     ) -> Job<bool> {
-        let mut changes = None;
-        let result = self.finish(database, key, commit, &mut changes);
-        match &result {
-            Ok(Ok(true)) => match changes {
-                Some((changes, _charge)) => registry.commit(changes),
-                None => registry.commit(sql::Changes::Reset),
-            },
-            Ok(Err(Failure::UnknownOutcome)) | Err(_) => registry.invalidate(),
-            Ok(_) => (),
+        if !commit {
+            return Ok(self.rollback(database, key)?.map(|()| false));
         }
-        result
+        let wrote = self
+            .active
+            .as_ref()
+            .filter(|active| active.key == key)
+            .and_then(|active| active.capture.as_ref())
+            .is_some_and(sql::PinnedCapture::wrote);
+        Ok(self.commit(database, registry, key)?.map(|change| {
+            assert!(change.is_none(), "a service has to write");
+            wrote
+        }))
     }
 
     /// Removes the capture triggers. Call it before a table goes away: SQLite cannot drop a
@@ -281,53 +486,6 @@ impl<'pool> Slots<'pool> {
         })();
         *self.poisoned |= result.is_err();
         result
-    }
-
-    fn finish(
-        &mut self,
-        database: &mut Database,
-        key: Key,
-        commit: bool,
-        changes: &mut Option<(sql::Changes, sql::Charge)>,
-    ) -> Job<bool> {
-        self.prepare(database)?;
-        if self.expired.remove(&key) {
-            return Ok(if commit {
-                Err(Failure::Expired)
-            } else {
-                Ok(false)
-            });
-        }
-        let Some(active) = self.active.as_mut().filter(|active| active.key == key) else {
-            return Ok(if commit {
-                Err(Failure::Refused)
-            } else {
-                Ok(false)
-            });
-        };
-        let result = if commit {
-            let wrote = active
-                .capture
-                .as_ref()
-                .is_some_and(sql::PinnedCapture::wrote);
-            if let Some(capture) = &mut active.capture {
-                *changes = capture
-                    .finish(self.capture, &active.tx)
-                    .map_err(sql_error)?;
-            }
-            database.store.files.verify()?;
-            match commit_statement(self.connection, &database.store.files.state) {
-                Ok(()) => {
-                    active.committed = true;
-                    Ok(Ok(wrote))
-                }
-                Err(None) => Ok(Err(Failure::Busy)),
-                Err(Some(_)) => Ok(Err(Failure::UnknownOutcome)),
-            }
-        } else {
-            Ok(Ok(false))
-        };
-        self.complete(database, result, true)
     }
 
     fn complete<T>(&mut self, database: &mut Database, result: Job<T>, ended: bool) -> Job<T> {
@@ -405,9 +563,12 @@ fn execute(
     (schema, id): (&sql::SchemaStore, Uuid),
     registry: &Registry,
     actor: &Service,
-    command: Command,
+    write: sql::Write<'_>,
     cancel: &Cancel,
-) -> Work<data::Outcome> {
+) -> Work<Vec<sql::QueryResult>> {
+    if active.ending.is_some() {
+        return Err(Rejection::Job(Failure::Refused));
+    }
     let tx = &active.tx;
     let compiled = match &active.compiled {
         Some(compiled) => {
@@ -419,45 +580,34 @@ fn execute(
             active.compiled.insert(compiled)
         }
     };
-    let command = match command {
-        Command::Statement(statement) => Ok(
-            sql::Statement::try_from(statement).map_err(|_| Rejection::Job(Failure::Invalid))?
-        ),
-        Command::Rows(rows) => Err(rows),
-    };
+    let rows = matches!(write, sql::Write::Rows(..));
+    if rows && active.writes == Some(Writes::Sources) {
+        return Err(job::query_error(sql::QueryError::Held));
+    }
     let capture = match &mut active.capture {
         Some(capture) => capture,
         None => active
             .capture
             .insert(sql::PinnedCapture::open(state, tx).map_err(job::verified)?),
     };
-    let result = capture
-        .run(
-            state,
-            tx,
-            compiled,
-            registry,
-            |query, written| match &command {
-                Ok(statement) => query.run_in_transaction(statement, written).map(Some),
-                Err(rows) => {
-                    *written = true;
-                    query.write_rows(actor, rows, cancel).map(|()| None)
-                }
-            },
-        )
-        .map_err(job::query_error)?;
-    let outcome = match result {
-        Some(result) => data::Outcome::Executed {
-            result: result
-                .try_into()
-                .map_err(|_| Rejection::Job(Failure::Refused))?,
-        },
-        None => data::Outcome::Rows {},
+    let take = if active.writes == Some(Writes::Rows) {
+        sql::Sources::Stop
+    } else {
+        sql::Sources::Take
     };
-    outcome
-        .validate()
-        .map_err(|_| Rejection::Job(Failure::Refused))?;
-    Ok(outcome)
+    let (results, sources) = capture
+        .run(state, tx, compiled, registry, |query, written| {
+            query.source_writes.set(take);
+            let results = write.run_in_transaction(query, written, cancel)?;
+            Ok((results, query.source_writes.get() == sql::Sources::Taken))
+        })
+        .map_err(job::query_error)?;
+    if rows {
+        active.writes = Some(Writes::Rows);
+    } else if sources {
+        active.writes = Some(Writes::Sources);
+    }
+    Ok(results)
 }
 
 #[cfg(test)]

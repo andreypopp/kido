@@ -495,3 +495,64 @@ fn unfinished_requests_use_the_capacity_until_they_end_or_park() {
     link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
     assert!(link.capacity());
 }
+
+fn write_of(receipt: Receipt) -> Reply {
+    Reply::Write {
+        sequence: receipt.1,
+        owner: ko_wire::protocol::decode(
+            br#"{"id":"00000000-0000-4000-8000-000000000001","name":"notes"}"#,
+        )
+        .unwrap(),
+        change: ko_wire::protocol::tools::data::TableChange {
+            table: "Note".to_owned(),
+            columns: vec!["id".to_owned()],
+            rows: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn a_write_for_a_job_which_cannot_write_fails_the_link() {
+    let (mut link, peer, mut child) = fixture();
+    let receipt = submit(&mut link, peer);
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    reply(&mut child, write_of(receipt));
+    assert_eq!(
+        link.turn(Instant::now(), |_| unreachable!())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(link.take_write().is_none());
+}
+
+#[test]
+fn a_settle_after_the_end_sends_nothing() {
+    let (mut link, _, mut child) = fixture();
+    let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit).unwrap();
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    assert_eq!(link.take_dispatched(), Some(receipt));
+    read_request(&mut child);
+    read_request(&mut child);
+    reply(&mut child, write_of(receipt));
+    link.turn(Instant::now(), |_| unreachable!()).unwrap();
+    assert_eq!(link.take_write().unwrap().receipt, receipt);
+    link.settle(receipt, None);
+    assert!(link.interest().writes());
+    link.turn(Instant::now(), |_| unreachable!()).unwrap();
+    assert!(matches!(
+        read_request(&mut child),
+        Request::Settle { refused: None, .. }
+    ));
+    reply(
+        &mut child,
+        Reply::TxResult {
+            sequence: receipt.1,
+            outcome: TxResult::Committed,
+        },
+    );
+    link.turn(Instant::now(), |_| unreachable!()).unwrap();
+    assert!(link.take_tx_completion().is_some());
+    link.settle(receipt, None);
+    assert!(!link.interest().writes());
+}
