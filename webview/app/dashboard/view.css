@@ -39,11 +39,11 @@ body:has(.dashboard) { margin: 0; }
 .home > :not(.tiles) { box-sizing: border-box; max-width: var(--measure); }
 .home > :is(.filter, .under, .empty) { max-width: calc(var(--measure) - 2 * var(--side)); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(14em, 1fr)); gap: var(--s-4); margin: 0 var(--side); }
-.dashboard .launch { align-items: flex-start; min-width: 0; min-height: calc(var(--h-title) * 2); padding: var(--s-5); border: 0; border-radius: var(--r-control); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); text-align: start; }
+.dashboard .launch { align-items: flex-start; min-width: 0; min-height: calc(var(--h-title) * 2); padding: var(--s-5); border: 0; background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); text-align: start; }
 .launch > span { min-width: 0; }
 .tile { position: relative; display: grid; min-width: 0; }
 /* The symbol stands on the line of the name, as far from the edge as the name. */
-.tile .undock { position: absolute; top: calc(var(--s-5) + var(--lh-title) / 2 - var(--px) * 11); right: calc(var(--s-5) - var(--px) * 7); width: calc(var(--px) * 22); height: calc(var(--px) * 22); padding: 0; border: 0; border-radius: var(--r-chip); background: transparent; color: var(--secondary); opacity: 0; }
+.tile .undock { position: absolute; top: calc(var(--s-5) + var(--lh-title) / 2 - var(--px) * 11); right: calc(var(--s-5) - var(--px) * 7); width: calc(var(--px) * 22); height: calc(var(--px) * 22); padding: 0; border: 0; background: transparent; color: var(--secondary); opacity: 0; }
 .tile .undock svg { display: block; width: calc(var(--px) * 8); height: calc(var(--px) * 8); margin: auto; }
 .tile:hover .undock, .launch:focus-visible + .undock, .tile .undock:focus-visible { opacity: 1; }
 .tile .undock:hover { color: var(--ko-fg); }
