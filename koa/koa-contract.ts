@@ -6,6 +6,7 @@ import type { ConversationId, EntryRecord, Extension, Harness, RunFailureReason,
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { StoredEntry } from './extension/entries.ts';
+import type { Person } from './koa-records.ts';
 import type { DataSource } from './extension/host.ts';
 import type { Command, KoaExtension } from './extension/index.ts';
 import type { Bridge } from './koa-bridge.ts';
@@ -24,7 +25,7 @@ export type { StoredEntry };
 export type ToSessionEntry = (record: EntryRecord) => StoredEntry;   // sessionEntry()
 export type ItemRow = {
   entry: number; part: number; kind: 'user' | 'assistant' | 'post' | 'agent' | 'job' | 'notice' | 'bash' | 'summary' | 'annotations'; role: 'input' | 'post' | 'joins' | 'work' | 'terminal' | 'inert';
-  topic?: string; at: number; index?: number; call?: string; unfiled?: true; shown: boolean; starts: boolean; movable: boolean;
+  topic?: string; at: number; index?: number; call?: string; unfiled?: true; person?: Person; shown: boolean; starts: boolean; movable: boolean;
   start?: number; end?: number; failed: boolean; aborted: boolean; error?: string; sendId?: string;
   input?: true;                                         // agent: a message or a steer, also with a topic; not a report or a notice
   cut?: true;                                           // assistant: a part of an answer that a restart cut; its task stored a later answer; not shown
@@ -73,7 +74,7 @@ export type AttachRun = (dir: string) => Promise<Run | undefined>;
 
 // One agent: koa/koa-session.ts
 export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?: string; line?: string; unfiled?: true; sendId?: string }   // with a sendId, id is the same
-  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true; spoken?: true } | { type: 'custom'; wakes?: true } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. wakes: ends the wait after interrupt(), as a user's input does. literal: no template, no skill. spoken: the text is a transcript of speech
+  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true; spoken?: true; person?: Person } | { type: 'custom'; wakes?: true } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. wakes: ends the wait after interrupt(), as a user's input does. literal: no template, no skill. spoken: the text is a transcript of speech
 export type Edit = { type: string; data: JsonValue };
 export type SessionEvent = { type: 'entry'; entry: StoredEntry; live?: AgentMessage }   // live: the object that its message_end had
   | { type: 'queue'; inputs: readonly Input[] } | { type: 'failed'; message: string }

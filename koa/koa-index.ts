@@ -5,7 +5,7 @@ import { scheduler } from 'node:timers/promises';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlite';
 import type { EntryRecord } from '@earendil-works/pi-durable';
-import { ABORTED, BASH, CUSTOM, decodeBash, envelope, isKoaType, isTime, messageTime, object, SESSION, USER } from './extension/entries.ts';
+import { ABORTED, BASH, CUSTOM, decodeBash, envelope, isKoaType, isTime, messageTime, object, writtenBy, SESSION, USER } from './extension/entries.ts';
 import type { IndexChange, ItemRow, SessionFacts, SessionRow, TopicRow } from './koa-contract.ts';
 import { agentDetails, noticeDetails, outbound, streamDetails } from './koa-delivery.ts';
 import { decodeSeenTimes, SEEN, type SeenEdit } from './koa-seen.ts';
@@ -198,7 +198,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         }
         const topic = parseTopicId(data?.topic), text = contentText(message.content);
         await insert({ ...plain({ entry: entry.id, kind: 'user', at, role: 'input' }), shown: visible(text) || typeof message.content !== 'string' && message.content.some(block => block.type === 'image'),
-          index: await counted('user', at), ...(!topic && data?.unfiled === true && { unfiled: true as const }), ...(topic && { topic }), ...(typeof data?.sendId === 'string' && { sendId: data.sendId }) });
+          index: await counted('user', at), ...(!topic && data?.unfiled === true && { unfiled: true as const }), ...(topic && { topic }), ...(typeof data?.sendId === 'string' && { sendId: data.sendId }), ...writtenBy(data?.person) });
         await touchSession(at, 1, firstLine(text));
         return;
       }

@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { imageInfo, imageExtensions } from "./koa-image.ts";
-import { pathArg, through, type Assistant, type Block, type CommandResult, type FullItem, type ImageRef, type Item, type MovedTurn, type NotifyLevel, type PageRecord, type PostTarget, type Ref, type RowCursor, type RowFeedRecord, type RowScope, type RowWorkScope, type State, type Text, type WireItem, type Work } from "./koa-records.ts";
+import { type Person, pathArg, through, type Assistant, type Block, type CommandResult, type FullItem, type ImageRef, type Item, type MovedTurn, type NotifyLevel, type PageRecord, type PostTarget, type Ref, type RowCursor, type RowFeedRecord, type RowScope, type RowWorkScope, type State, type Text, type WireItem, type Work } from "./koa-records.ts";
 import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber, whenWritten } from "./koa-feed.ts";
 import { cleanLine } from "./line.ts";
 import { mintId, errorText, isRecord, type Content } from "./text.ts";
@@ -1092,17 +1092,18 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       return [...hints].map(([topic, text]) => ({ topic, text }));
     }),
     get epoch() { return epoch; },
-    messageAt(seq: number): (MessageKey & { at: number; topic?: TopicId }) | undefined {
+    messageAt(seq: number): (MessageKey & { at: number; topic?: TopicId; person?: Person }) | undefined {
       const slot = slots[seq], topic = topicOf(seq);
       if (!slot) return;
       const { fact: { kind, at, call }, row } = slot;
       if (call !== undefined) return { type: 'post', call, at, topic };
-      if (row && !isUnfiled(slot.fact.role) && (kind === 'user' || topic && row.movable)) return { type: 'entry', entry: row.entry, at, topic };
+      if (row && !isUnfiled(slot.fact.role) && (kind === 'user' || topic && row.movable)) return { type: 'entry', entry: row.entry, at, topic, ...(row.person && { person: row.person }) };
     },
     inputSeq,
-    unfiledInput(entry: number): { entry: number; at: number } | undefined {
+    unfiledInput(entry: number): { entry: number; at: number; person?: Person } | undefined {
       const seq = inputSeq({ type: 'entry', entry }), fact = seq === undefined ? undefined : slots[seq].fact;
-      return fact && isUnfiled(fact.role) ? { entry, at: fact.at } : undefined;
+      const person = seq === undefined ? undefined : slots[seq].row?.person;
+      return fact && isUnfiled(fact.role) ? { entry, at: fact.at, ...(person && { person }) } : undefined;
     },
     recentTopicMessages: (topic: TopicId, count: number) => whole(() => {
       const messages: { role: 'user' | 'agent'; text: string }[] = [];

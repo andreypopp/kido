@@ -850,17 +850,19 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
     const user = (seq: number, topic: string, at: number, text: string, spoken = true) =>
       ({ kind: 'user', seq, at, topic, revision: 0, final: true, text, images: [], attachments: [], ...(spoken && { spoken }) });
     const day = 86400000, topics = [['aaaaaaaa', 'Release checks', now], ['bbbbbbbb', 'Installer', now - 60000], ['c1c1c1c1', 'Soak test', now - day]] as const;
+    const olga = { login: 'olga', name: 'Olga Berg', owner: true }, ana = { login: 'ana', name: 'Ana Lind', owner: false };
+    const long = { login: 'bart', name: 'Bartholomew-Maximilian Featherstonehaugh', owner: false };
     const items = [
       user(0, 'aaaaaaaa', now - 5 * day, 'Can you look at the release script again and tell me why it stops before the tag is pushed, because I think that the check for a clean tree is wrong on Linux?'),
       user(1, 'c1c1c1c1', now - day, 'Start the soak test for the night.'),
       user(2, 'bbbbbbbb', now - 60000, 'Build the installer.', false),
       user(3, 'aaaaaaaa', now - 30000, 'Show the release checks.', false),
       user(4, 'aaaaaaaa', now, 'Run all of them now.'),
-    ];
-    const prompt = (id: string, text: string) => ({ id, text, attachments: [], topic: 'aaaaaaaa', spoken: true });
+    ].map((item, index) => ({ ...item, ...(index === 0 ? { person: ana } : index === 1 ? { person: long } : index === 4 ? { person: ana } : {}) }));
+    const prompt = (id: string, text: string, person: typeof olga) => ({ id, text, attachments: [], topic: 'aaaaaaaa', spoken: true, person });
     await context.until(web, "!!window.topicsState&&document.querySelector('#dock').dataset.selection==='all'");
     await push(`push({...topicsState,sessionId:'spoken',children:[],topics:${JSON.stringify(topics.map(([id, name, at], colour) => ({ id, name, at, colour, archived: false })))},
-      turn:{since:${now},from:4,topics:['aaaaaaaa']},queue:${JSON.stringify({ steering: [prompt('steer', 'Skip the slow ones.')], followUp: [prompt('follow', 'Then write the notes.')] })}});
+      turn:{since:${now},from:4,topics:['aaaaaaaa']},people:${JSON.stringify([olga, ana, long])},queue:${JSON.stringify({ steering: [prompt('steer', 'Skip the slow ones.', ana)], followUp: [prompt('follow', 'Then write the notes.', long)] })}});
       push({type:'reset',epoch:'spoken',items:${JSON.stringify(items)},more:false})`);
     for (const [form, width] of [['', 1080], ['narrow-', 400]] as const) {
       await web.setViewportSize({ width, height: 700 });
@@ -871,7 +873,7 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
           if (width < 960) await web.locator(topicPopupButton).click();
           await web.locator(width < 960 ? '#topics .ko-popup .ko-topic-name' : '#topics>.ko-topics .ko-topic-name').filter({ hasText: new RegExp('^' + name + '$') }).click();
         }
-        await context.until(web, `document.querySelector('#dock').dataset.selection==='${selection}'&&!document.querySelector('#presentation')&&document.querySelectorAll('#items .waiting .spoken').length===2`);
+        await context.until(web, `document.querySelector('#dock').dataset.selection==='${selection}'&&!document.querySelector('#presentation')&&document.querySelectorAll('#items .waiting .spoken').length===2&&document.querySelectorAll('#items .waiting .writer').length===2`);
         await web.locator('#items .waiting').first().hover();
         await captureThemes(context, form + view);
       }

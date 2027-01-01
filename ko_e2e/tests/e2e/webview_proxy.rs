@@ -217,6 +217,49 @@ fn webview_proxy_http_auth_streaming_and_failures() {
 }
 
 #[test]
+fn webview_proxy_gives_the_program_the_person_of_the_request() {
+    let uid = ko_sys::sock::uid().to_string();
+    let s = start(&["--allow-uid", &uid]);
+    let (pane, mut stream, _client, headers) = serving(&s);
+    let path = format!("/panes/{pane}/webview/who");
+    let mut ask = |extra: &[(&str, &str)]| {
+        let mut sent = headers.clone();
+        sent.extend(
+            extra
+                .iter()
+                .map(|(name, value)| ((*name).into(), (*value).into())),
+        );
+        let response = s.send_request("GET", &path, &sent, b"");
+        let request = stream.event("request");
+        assert_serve(&mut stream, 4, &request["req"], b"");
+        stream.send(&json!({"type":"response","req":request["req"],"status":200,"headers":[]}));
+        send_serve(&mut stream, 5, &request["req"], b"ok");
+        assert_eq!(s.read_reply(response), (200, b"ok".to_vec()));
+        let people: Vec<serde_json::Value> = request["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|pair| pair[0].as_str().unwrap().eq_ignore_ascii_case("ko-person"))
+            .map(|pair| serde_json::from_str(pair[1].as_str().unwrap()).unwrap())
+            .collect();
+        people
+    };
+    let forged = r#"{"login":"forged","owner":false}"#;
+    let owner = ask(&[("Ko-Person", forged)]);
+    assert_eq!(owner.len(), 1, "{owner:?}");
+    assert_eq!(owner[0]["owner"], true);
+    assert_ne!(owner[0]["login"], "forged");
+    assert_eq!(
+        ask(&[
+            ("Remote-User", "ana"),
+            ("Remote-Name", "Ana Lind"),
+            ("Ko-Person", forged)
+        ]),
+        [json!({"login":"ana","name":"Ana Lind","owner":false})]
+    );
+}
+
+#[test]
 fn webview_proxy_framing_errors_have_security_headers() {
     let s = start(&[]);
     let (pane, _stream, _client, headers) = serving(&s);

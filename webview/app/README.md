@@ -797,6 +797,27 @@ const stop = new AbortController();
 await add(file, stop.signal);
 ```
 
+### Who calls
+
+Several people can use one ko server. `person(signal)`, with the
+server function's own signal, gives the one who made the call:
+
+```ts
+"use server";
+import { person } from "ko:app";
+
+export async function comment(text: string, signal?: AbortSignal): Promise<void> {
+  const who = signal && person(signal);
+  await save(text, who?.name ?? who?.login ?? "unknown");
+}
+```
+
+- `login` is the account's name, `name` the display name if there is
+  one, and `owner` tells if this is the owner of the ko server.
+- ko gives the person, so a page cannot send another one.
+- It is `undefined` in a browser target.
+- A name is not a permission: each person can do what the owner can do.
+
 ### Streams
 
 A stream is the only way for the server to push to the page.

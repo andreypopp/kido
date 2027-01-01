@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 
 import { basename, join, resolve } from "node:path";
 import { unknownMentions } from "./token.ts";
-import { homedir, tmpdir } from "node:os";
+import { homedir, userInfo, tmpdir } from "node:os";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { bashResult } from "./koa-item.ts";
 import { later } from "./koa-timer.ts";
@@ -18,7 +18,7 @@ import { send } from "./koa-feed.ts";
 
 import { bind, refuse, type Access, type Api, type PickerRpc, type PickerScope, type Program, type Rpc, type Scope } from "./koa-program.ts";
 import { packageCommands } from "./koa-packages.ts";
-import { onInit, onVoice, UsageError, type ArgSpec, type StopReason, type Voice } from "../webview/app/app.ts";
+import { onInit, onVoice, person, UsageError, type ArgSpec, type StopReason, type Voice } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { cleanLine, replaceControlCharacters, utf8Prefix } from "./line.ts";
 import { errorText, isRecord } from "./text.ts";
@@ -68,7 +68,7 @@ import { parseDraftSave, parseDraftText } from './drafts.ts';
 import { dropDraft, readDrafts, saveDrafts, sentFiles } from './koa-drafts.ts';
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
-import { ATTACHMENT_LIMITS, type DraftSave, type PageRecord, type PromptMode, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type Session, type Bash, type View, type Ref } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type DraftSave, type PageRecord, type PromptMode, type Person, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type Session, type Bash, type View, type Ref } from "./koa-records.ts";
 
 const CLOSE_REASONS: Record<StopReason, CloseReason> = { restart: 'reload', user: 'quit', shutdown: 'quit', failed: 'lost' };
 
@@ -101,6 +101,11 @@ const MAX_PENDING_BASH = 16;
 const QUIT_REPLY_MS = 1000;
 const EDITOR_CLOSE_MS = 10_000;
 const uploadsOf = (sessionFile: string) => `${sessionFile}.files`;
+
+// As ko names a uid with no account.
+function account(): string {
+  try { return userInfo().username; } catch { return `uid-${process.getuid?.()}`; }
+}
 
 function signalOf(args: readonly unknown[]): AbortSignal {
   const signal = args.at(-1);
@@ -436,6 +441,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       return createView({
         root: first ? () => loaded?.tree.topicModels : undefined,
         dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name: first ? undefined : place.name, cwd: first ? cwd : place.cwd, home: homedir(),
+        ...(first && { owner: () => ({ login: account(), owner: true }) }),
         compose: (own) => {
           const agent = agentRef();
           if (!agent) return { ...own, jobs: [], agents: [], pathEditor, topics: [], merged: [], children: [], view: { type: 'root', id: '', path: [] } };
@@ -671,14 +677,15 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       });
     };
     type Req = ResolvedView & { valid(): boolean };
-    const sendPrompt = async (req: Req, { text, mode, attachments, topic, sendId, draft, spoken }: { text: string; mode: PromptMode | 'steer'; attachments: string[]; topic?: TopicId; sendId?: string; draft?: DraftSave & { key: string }; spoken?: true }) => {
+    const sendPrompt = async (req: Req, { text, mode, attachments, topic, sendId, draft, spoken }: { text: string; mode: PromptMode | 'steer'; attachments: string[]; topic?: TopicId; sendId?: string; draft?: DraftSave & { key: string }; spoken?: true }, writer: Person | undefined) => {
       const { agent } = req, v = agent.view, owner = live(agent), files = await v.attached.prepare(attachments), warning = await unknownAgents(agent, text);
       const id = sendId ?? randomUUID(), message = [text, ...files.paths].filter(Boolean).join('\n');
       return v.serial(async () => {
         owned(req, owner);
+        const stamped = v.stamp(writer);
         const disposition = await submitPrompt({ session: owner, view: v, topic, draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.answer(textResult(warning, 'warning'), topic); }, input: {
           type: 'user', id, sendId: id, mode: mode === 'follow_up' ? 'followUp' : 'steer', text, ...inputFiles(files), ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
-          ...(spoken && { spoken, literal: true as const }),
+          ...(spoken && { spoken, literal: true as const }), ...(stamped && { person: stamped }),
         } });
         v.attached.consume(attachments, disposition === 'queued' ? 'queued' : 'used');
         return disposition;
@@ -937,7 +944,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
           background(extension.run(typed?.[2] ?? '', ui).catch(error => answered(`/${extension.name}: ${errorText(error)}`, 'error')).finally(() => { ran = true; }));
           return { disposition: 'handled', action: { type: 'none' }, row: false };
         }
-        return { disposition: await sendPrompt(req, { ...prompt, topic }) };
+        return { disposition: await sendPrompt(req, { ...prompt, topic }, person(signal)) };
       },
       async abort(req, value) {
         owned(req, live(req.agent));
@@ -1089,8 +1096,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     const voice = createVoice({
       root: rootView, tree: () => active().tree, changes, noteMs: envMs(env, 'KOA_VOICE_NOTE_MS', 15_000), stopping, unavailable: () => ageError(rootView),
       skill: text => active().kit.library.pi.parseSkillBlock(text),
-      send: async (agent, text, topic, sendId) => sendPrompt(enter({ sessionId: agent.view.state.sessionId, view: agent.id }, { scope: 'agent', access: 'session' }),
-        { text, mode: 'steer', attachments: [], topic, sendId, spoken: true }),
+      send: async (agent, text, topic, sendId, signal) => sendPrompt(enter({ sessionId: agent.view.state.sessionId, view: agent.id }, { scope: 'agent', access: 'session' }),
+        { text, mode: 'steer', attachments: [], topic, sendId, spoken: true }, person(signal)),
     });
     const instance = bind<Req, PickerReq>({
       enter,

@@ -1,3 +1,4 @@
+use crate::person::Caller;
 use ko_sys::event::Token;
 use ko_wire::http::Head;
 use ko_wire::ids::{ClientId, PaneId};
@@ -59,7 +60,7 @@ impl PaneWebview {
 
 #[derive(Debug)]
 pub(crate) struct ProxyRequest {
-    pub(crate) caller: Option<PaneId>,
+    pub(crate) who: Caller,
     pub(crate) client: Option<ClientId>,
     pub(crate) pane: PaneId,
     pub(crate) method: Method,

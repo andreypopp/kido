@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
+import { once } from "node:events";
 import { webview } from "./index.ts";
 
 test("browser surface is absent and stdin stays unread", { timeout: 5000 }, async () => {
@@ -16,6 +17,20 @@ test("browser surface is absent and stdin stays unread", { timeout: 5000 }, asyn
     assert.equal(process.stdin.readableFlowing, flowing);
     view.on("close", () => assert.fail("browser close event"));
     await view.status({ state: "idle", title: "Browser", closeable: true });
+  } finally { await view.close(); }
+});
+
+test("the browser transport drops a client's person header, for a request and an upgrade", { timeout: 5000 }, async () => {
+  const seen: unknown[] = [];
+  const server = createServer((req, res) => { seen.push(req.headers["ko-person"]); res.end(); });
+  server.on("upgrade", (req, socket) => { seen.push(req.headers["ko-person"]); socket.end("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n"); });
+  const view = await webview(server, { target: "browser" });
+  try {
+    const plain = request(view.url!, { headers: { "Ko-Person": "forged" } }).end();
+    (await once(plain, "response"))[0].resume();
+    const upgraded = request(view.url!, { headers: { "kO-pErSoN": "forged", Connection: "Upgrade", Upgrade: "x" } }).end();
+    (await once(upgraded, "upgrade"))[1].destroy();
+    assert.deepEqual(seen, [undefined, undefined]);
   } finally { await view.close(); }
 });
 

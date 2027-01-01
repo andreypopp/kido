@@ -42,7 +42,7 @@ type Options = {
   stopping(): boolean;
   unavailable(): string;
   skill(text: string): { name: string; userMessage?: string } | null;
-  send(agent: Agent, text: string, topic: TopicId | undefined, sendId: string): Promise<'started' | 'queued'>;
+  send(agent: Agent, text: string, topic: TopicId | undefined, sendId: string, signal: AbortSignal): Promise<'started' | 'queued'>;
 };
 type Place = { session?: string; scope: { type: 'root'; topic?: TopicId } | { type: 'view'; id: string } };
 type Target = { type: 'root'; topic?: TopicId } | ResolvedView;
@@ -251,7 +251,7 @@ export function createVoice(options: Options): Voice {
     const agent = target.type === 'root' ? options.tree().root : target.agent;
     const topic = target.type === 'root' ? target.topic ?? newTopicId() : undefined, sendId = randomUUID();
     const observe = listen(agent, sendId);
-    const disposition = await options.send(agent, text, topic, sendId).catch(error => { throw Error(firstLine(errorText(error))); });
+    const disposition = await options.send(agent, text, topic, sendId, signal).catch(error => { throw Error(firstLine(errorText(error))); });
     if (topic && target.type === 'root' && !target.topic) yield { type: 'location', location: topicLocation(location, topic) };
     if (disposition === 'queued') yield { type: 'note', text: 'Queued behind the running step.' };
     while (!signal.aborted) {

@@ -9,13 +9,13 @@ import { transcript } from "./koa-transcript.ts";
 import { appendBashOutput, attachmentsOf, textResult } from "./koa-item.ts";
 import { attachments } from "./koa-attach.ts";
 import { openNotices } from './koa-notices.ts';
-import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
+import type { Dialogs, Edit, IndexChange, Input, ItemRow, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
 import type { LoginDialogs } from './koa-login.ts';
 import { later } from "./koa-timer.ts";
 import { cleanLine, replaceControlCharacters } from "./line.ts";
 import { errorText, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
-import { isThinkingLevel, newestActivityFirst, THINKING_LEVELS, type Topic, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type Item, type QueuedPrompt, type SessionStats } from "./koa-records.ts";
+import { isThinkingLevel, newestActivityFirst, THINKING_LEVELS, type Topic, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type Item, type Person, type QueuedPrompt, type SessionStats } from "./koa-records.ts";
 import { agentDetails } from './koa-delivery.ts';
 import { refuse } from './koa-program.ts';
 
@@ -49,6 +49,7 @@ export type ViewOptions = {
   cancelEditor(): void;
   shutdown(): void;
   changed(): void;
+  owner?(): Person;                                     // the owner when no message has one; only the root view
 };
 
 export type AgentView = ReturnType<typeof createView>;
@@ -89,12 +90,29 @@ export function createView(options: ViewOptions) {
     const since = new Map(queue.map(({ input, at }) => [input.id, at]));
     queue = inputs.flatMap(input => input.type === 'user' && input.sendId !== undefined && !owner.loaded.has(input.sendId) ? [{ input, at: since.get(input.id) ?? Date.now() }] : []);
   };
+  // The writers of the stored user messages, by login.
+  const persons = new Map<string, Person>();
+  const remember = (rows: readonly ItemRow[]) => {
+    for (const { kind, person } of rows) if (kind === 'user' && person) persons.set(person.login, person);
+  };
+  const shared = (): boolean => [...persons.values()].some(person => !person.owner);
+  // For the page, a queued prompt counts too.
+  const people = (): Person[] | undefined => {
+    const found = new Map(persons);
+    for (const { input } of queue) if (input.person) found.set(input.person.login, input.person);
+    const all = [...found.values()];
+    if (all.every(person => person.owner)) return;
+    const owner = all.some(person => person.owner) ? undefined : options.owner?.();
+    return owner ? [owner, ...all] : all;
+  };
+  // The writer that koa stores: none while only the owner wrote.
+  const stamp = (person: Person | undefined): Person | undefined => person && (!person.owner || shared()) ? person : undefined;
   const inputTopic = (value: string | undefined): TopicId | undefined => { const topic = parseTopicId(value); return topic && resolveTopic(topics, topic); };
   const queueView = (): Own['queue'] => {
     const steering: QueuedPrompt[] = [], followUp: QueuedPrompt[] = [];
     for (const { input } of queue) {
       const topic = inputTopic(input.topic);
-      (input.mode === 'steer' ? steering : followUp).push({ id: input.id, text: input.text, attachments: attachmentsOf(input.attachments), ...(topic && { topic }), ...(input.spoken && { spoken: input.spoken }) });
+      (input.mode === 'steer' ? steering : followUp).push({ id: input.id, text: input.text, attachments: attachmentsOf(input.attachments), ...(topic && { topic }), ...(input.spoken && { spoken: input.spoken }), ...(input.person && { person: input.person }) });
     }
     return { steering, followUp };
   };
@@ -134,7 +152,10 @@ export function createView(options: ViewOptions) {
   const stopping = () => closed || options.closed();
   const current = (owner: Shown) => bound === owner && !stopping();
   const state: Omit<Own, "life" | "queue"> = { bash: [], get compaction() { return compaction ? "running" : "idle"; }, get turn() { return agentTurn ?? compaction?.turn; }, aborted: false, name: options.name ?? "", levels: [], cwd: options.cwd, home: options.home, dialogs: [], statuses: {} };
-  const own = (): Own => ({ ...state, queue: queueView(), life });
+  const own = (): Own => {
+    const known = people();
+    return { ...state, queue: queueView(), life, ...(known && { people: known }) };
+  };
   let root: Root = { value: "idle", message: "" };
   let lastText = "", failure: string | undefined;
   let bashTimer: NodeJS.Timeout | undefined;
@@ -271,6 +292,7 @@ export function createView(options: ViewOptions) {
   };
   const say = (line: string) => { if (line) { lastText = line; status(root.value, line); } };
   const applyChange = (owner: Shown, change: RowsChange, items = change.items) => {
+    remember(items);
     feed.change(items, () => {
       if (!options.root) return;
       applyTopics(topics, change); nameSession(topics, owner.store.facts());
@@ -282,7 +304,7 @@ export function createView(options: ViewOptions) {
       if (!change) return;
       owner.applied = change.entry;
       applyChange(owner, change);
-      owner.placed ||= change.topics.length > 0 || change.items.some(item => item.topic);
+      owner.placed ||= change.topics.length > 0 || change.items.some(item => item.topic || item.person);
     }
   };
   const place = (owner: Shown, entry: StoredEntry, live?: Extract<SessionEvent, { type: 'entry' }>['live']) => {
@@ -390,6 +412,7 @@ export function createView(options: ViewOptions) {
     const [items, rows] = await Promise.all([store.items(), store.topics()]);
     if (superseded()) return;
     if (options.root) topics = loadTopics(items, rows, store.facts());
+    persons.clear(); remember(items);
     owner.loaded = new Set(items.map(({ kind, sendId }) => kind === 'user' ? sendId : undefined));
     setQueue(owner, queue.map(({ input }) => input));
     const loading = feed.load(store, items, store.facts().id);
@@ -457,7 +480,7 @@ export function createView(options: ViewOptions) {
     // The rows of a store that did not open stay, for fail().
     if (opening) { agentTurn = compaction = undefined; queue = []; status("idle", ""); return; }
     if (life.type !== 'switching') { kept = undefined; clearUnread(); feed.clear(); }
-    topics = noTopics(); queue = [];
+    topics = noTopics(); queue = []; persons.clear();
     state.aborted = false; failure = undefined; delete state.editor; delete state.context; delete state.model; delete state.thinking; state.levels = [];
     dropBash();
     agentTurn = compaction = undefined; lastText = ""; state.statuses = {};
@@ -658,7 +681,7 @@ export function createView(options: ViewOptions) {
         const name = ref.type === 'new' ? ref.name : lookupTopic(topic)?.name ?? NEW_TOPIC;
         const at = feed.postAt(call) ?? Date.now();
         const floor = seenAt(topics, topic) === undefined ? [seenEdit({ type: 'floor', at: newestPostAt(topics, call) })] : [];
-        const line = storedLine(topics, topic, { name }), placements = inputs.map(({ entry, at }): Edit => ({ type: MESSAGE, data: { type: 'entry', entry, at, topic, line } }));
+        const placements = inputs.map(({ entry, at, person }): Edit => ({ type: MESSAGE, data: { type: 'entry', entry, at, topic, line: storedLine(topics, topic, { name, person }) } }));
         await commit(owner, edits, [...floor, ...placements, { type: MESSAGE, data: { type: 'post', call, topic, at, message } }]);
         return { type: 'new', text: `Posted to ${ref.type === 'new' ? 'new topic' : 'topic'} ${topic}: ${name}${ref.type === 'known' && edits.length ? ' (restored from the archive)' : ''}.` };
       });
@@ -711,8 +734,9 @@ export function createView(options: ViewOptions) {
     moveMessage: (epoch: string, seq: number, target: TopicId): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
       if (epoch !== feed.epoch) return { type: 'refused', reason: 'stale' };
       const row = lookupTopic(target); if (!row) return { type: 'unknown' };
-      const message = feed.messageAt(seq);
-      if (!message) return { type: 'refused', reason: 'row' };
+      const found = feed.messageAt(seq);
+      if (!found) return { type: 'refused', reason: 'row' };
+      const { person, ...message } = found;
       const source = message.type === 'post' ? postMessage(topics, message.call)?.topic : messageTopic(topics, message.entry);
       if (source === row.id) return { type: 'unchanged' };
       const release = await feed.prepareMove(seq);
@@ -725,12 +749,15 @@ export function createView(options: ViewOptions) {
         }
         const [entry] = message.type === 'entry' && source ? await owner.session.store.entries([message.entry]) : [];
         const from = source && topicRow(topics, source)?.name;
-        await commit(owner, [], [...edits, { type: MESSAGE, data: { ...message, topic: row.id, ...(message.type === 'entry' && !source && { line: storedLine(topics, row.id) }) } }]);
+        await commit(owner, [], [...edits, { type: MESSAGE, data: { ...message, topic: row.id, ...(message.type === 'entry' && !source && { line: storedLine(topics, row.id, { person }) }) } }]);
         if (entry) notice(owner, row.id, row.name ?? NEW_TOPIC, `The user moved the message "${firstWords(entry)}" from topic "${from ?? NEW_TOPIC}" (${source}) into this topic; answer it here.`);
         return { type: 'changed' };
       } finally { release(); }
     }),
     get topics(): Topics { return topics; },
+    get people() { return people(); },
+    get shared() { return shared(); },
+    stamp,
     topicsState: listedTopics,
     recentTopics,
     get failure() { return failure; },

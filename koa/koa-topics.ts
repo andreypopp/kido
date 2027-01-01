@@ -1,4 +1,6 @@
 import type { Context } from '@earendil-works/pi-ai';
+import { fullName } from './person.ts';
+import type { Person } from './koa-records.ts';
 import type { IndexChange, ItemRow, SessionRow, Store, TopicRow } from './koa-contract.ts';
 import { newestActivityFirst, type Topic } from './koa-records.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
@@ -257,19 +259,22 @@ export function fallbackTopic(topics: Topics, name: string): TopicRef {
 }
 // The model sees this line before a message. It stays as it is, so it does not say that the topic is archived.
 export const SPOKEN = ' (spoken)';
-export const topicLine = ({ id, name = NEW_TOPIC, spoken }: { id: TopicId; name?: string; spoken?: true }): string => `[topic ${id}: ${name}${spoken ? SPOKEN : ''}]`;
-// A name can end as the mark does, so both readings count.
-export function parseLine(line: string): { topic: TopicId; names: string[] } | undefined {
+export const fromMark = (person: Person | undefined): string => person ? `, from ${fullName(person)}` : '';
+export const topicLine = ({ id, name = NEW_TOPIC, spoken, person }: { id: TopicId; name?: string; spoken?: true; person?: Person | undefined }): string => `[topic ${id}: ${name}${fromMark(person)}${spoken ? SPOKEN : ''}]`;
+// A name can end as the spoken mark does, so both readings count. The mark of a writer counts only for the person of the entry.
+export function parseLine(line: string, person?: Person): { topic: TopicId; names: string[] } | undefined {
   const [, id, name] = /^\[topic (\S+): (.*)\]$/.exec(line) ?? [], topic = parseTopicId(id);
-  return topic && name !== undefined ? { topic, names: name.endsWith(SPOKEN) ? [name.slice(0, -SPOKEN.length), name] : [name] } : undefined;
+  if (!topic || name === undefined) return;
+  const marked = name.endsWith(SPOKEN) ? [name.slice(0, -SPOKEN.length), name] : [name], mark = fromMark(person);
+  return { topic, names: marked.flatMap(one => mark && one.endsWith(mark) ? [one.slice(0, -mark.length), one] : [one]) };
 }
 export function topicLabel(topics: Topics, id: TopicId): string {
   const topic = resolveTopic(topics, id), row = topicRow(topics, topic);
   return `topic ${topic}: ${row?.name ?? NEW_TOPIC}${row?.archived ? ' (archived)' : ''}`;
 }
-export function storedLine(topics: Topics, id: TopicId, { name, spoken }: { name?: string; spoken?: true } = {}): string {
+export function storedLine(topics: Topics, id: TopicId, { name, spoken, person }: { name?: string; spoken?: true; person?: Person | undefined } = {}): string {
   const topic = resolveTopic(topics, id);
-  return topicLine({ id: topic, name: name ?? topicRow(topics, topic)?.name, spoken });
+  return topicLine({ id: topic, name: name ?? topicRow(topics, topic)?.name, spoken, person });
 }
 
 export type Small = { complete(context: Context, signal: AbortSignal): Promise<string> };

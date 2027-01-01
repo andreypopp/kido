@@ -221,7 +221,9 @@ impl State {
         response: Vec<u8>,
     ) -> Result<(), Error> {
         let foreign = "an ask is answered by its client";
-        let client = own_client(who, foreign)?;
+        let (None, Some(client)) = who else {
+            return Err(refused(foreign));
+        };
         let answer = self.conns[index].token;
         let inspect = self
             .inspects

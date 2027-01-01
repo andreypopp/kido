@@ -924,6 +924,7 @@ function applyState(record: State, requestedRoot?: RootSelection) {
   if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); }
   const priorRoot = 'topics' in record ? widgetRoot : undefined;
   const pathEditorChanged = state.pathEditor !== record.pathEditor;
+  const peopleChanged = JSON.stringify(state.people) !== JSON.stringify(record.people);
   const agentsChanged = JSON.stringify(priorRoot?.agents ?? state.agents) !== JSON.stringify(record.agents);
   const listingChanged = 'topics' in record && listings(priorRoot) !== listings(record);
   const topicLabelsChanged = 'topics' in record && labels(priorRoot) !== labels(record);
@@ -1018,7 +1019,7 @@ function applyState(record: State, requestedRoot?: RootSelection) {
   for (const link of document.querySelectorAll<HTMLElement>('[data-job]')) link.hidden = !state.jobs.includes(link.dataset.job ?? '');
   if (topicLabelsChanged) finder.reset();
   writeLocation();
-  if (agentsChanged || topicLabelsChanged || pathEditorChanged) transcript.refresh(); else schedule();
+  if (agentsChanged || topicLabelsChanged || pathEditorChanged || peopleChanged) transcript.refresh(); else schedule();
   document.body.dataset.sessionId = state.sessionId ?? ''; document.body.dataset.boundView = sessionOf(state).view ?? ''; element('items').hidden = state.life.type === 'switching';
   showJobView();
   if (scopeChanged) rescopeImages(element('items'));

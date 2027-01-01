@@ -51,6 +51,18 @@ test("a user text is plain, only a user can close a record, and a stop with a ta
   assert.equal(r.stops(), 1);
 });
 
+test("a message of a person brings the person, and one of a pane none", async () => {
+  const person = { login: "ana", name: "Ana Lind", owner: false };
+  const seen: unknown[] = [];
+  const dispatch = { ...recorder().dispatch, user: async (...args: unknown[]) => { seen.push(args[5]); return "ack" as const; }, message: async (_to: string | undefined, message: InProcessMessage) => { seen.push("person" in message ? message.person : undefined); return "ack" as const; } };
+  const from = { type: "user", person } as const;
+  await handleMessage(api({ seq: 1, id: "user-id-0001", kind: "user", text: "typed", record: "", from }), dispatch);
+  await handleMessage(message({ from, relation: undefined }), dispatch);
+  await handleMessage(message({}), dispatch);
+  await handleMessage(api({ seq: 2, id: "user-id-0002", kind: "user", text: "bad", record: "", from: { type: "user", person: { login: "ana" } } }), dispatch);
+  assert.deepEqual(seen, [person, person, undefined, undefined]);
+});
+
 test("the stream acks what it delivered, gives a repeat again with its id, and survives a dropped stream", async () => {
   const fx = makeFixture();
   try {

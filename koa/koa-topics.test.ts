@@ -6,8 +6,9 @@ import { customDraft, messageDraft } from './extension/entries.ts';
 import { parseTopicId, parseTopicName, type TopicId } from './records.ts';
 import { bashDraft } from './koa-store.ts';
 import { piDraft, storeFixture } from './koa-transcript-fixture.ts';
-import { setWorkTopics, topicListing, watchTopics, type TopicChange, MESSAGE, TOPIC, JOB, AGENT, applyTopics, loadTopics, nameSession, allTopics, messageTopic, postMessage, seenAt, resolveTopicRef, fallbackTopic, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, nameable, type Topics } from './koa-topics.ts';
+import { setWorkTopics, topicListing, watchTopics, type TopicChange, MESSAGE, TOPIC, JOB, AGENT, applyTopics, loadTopics, nameSession, allTopics, messageTopic, postMessage, seenAt, resolveTopicRef, fallbackTopic, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, nameable, type Topics, parseLine, topicLine } from './koa-topics.ts';
 import { SEEN } from './koa-seen.ts';
+import { fullName, shortName } from './person.ts';
 
 const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc');
 assert.ok(A && B && C);
@@ -225,4 +226,18 @@ test('each change of a listing, an archive and a merge is told once', async t =>
   await step(moved(message, B)); await step(archived(B)); await step(merged(B, C)); await step(moved(message, C));
   assert.deepEqual(changes, [{ type: 'listing', topic: A }, { type: 'listing', topic: B },
     { type: 'archive', topic: B }, { type: 'merge', source: B, target: C }, { type: 'listing', topic: B }, { type: 'listing', topic: C }]);
+});
+
+test('the mark of a writer counts only for the person of the entry', () => {
+  const bo = { login: 'bo', owner: false }, names = (line: string, person?: typeof bo) => parseLine(line, person)?.names;
+  assert.deepEqual(names('[topic aaaaaaaa: Email, from Bo]'), ['Email, from Bo']);
+  assert.deepEqual(names('[topic aaaaaaaa: Email, from Bo]', bo), ['Email, from Bo']);
+  assert.deepEqual(names('[topic aaaaaaaa: Move, from Ana, from bo (spoken)]', bo), ['Move, from Ana', 'Move, from Ana, from bo', 'Move, from Ana, from bo (spoken)']);
+  assert.equal(topicLine({ id: A, name: 'Move', person: { login: 'ana', name: 'Ana Lind', owner: false }, spoken: true }), '[topic aaaaaaaa: Move, from Ana Lind (ana) (spoken)]');
+});
+
+test('a name is the short or the long form as far as two people share it', () => {
+  const ana = { login: 'ana', name: 'Ana Lind', owner: false }, other = { login: 'al', name: 'Ana Berg', owner: false }, twin = { login: 'ana2', name: 'Ana Lind', owner: false }, plain = { login: 'bo', owner: true };
+  assert.deepEqual([shortName(ana, [ana, plain]), shortName(plain, [plain]), shortName(ana, [ana, other]), shortName(ana, [ana, twin]), fullName(twin), fullName(plain)],
+    ['Ana', 'bo', 'Ana Lind', 'Ana Lind (ana)', 'Ana Lind (ana2)', 'bo']);
 });

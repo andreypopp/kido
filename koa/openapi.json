@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "ce942e4a87b1bda75b7e5e7788e4121fe9a9b1a16842e1c5afdf0551c98dd924"
+    "version": "062c57eb0ab02237c5dec54173ebf07b162ffe7fd3eb275b8c35b674232c81b7"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -5151,6 +5151,27 @@
                   "life": {
                     "$ref": "#/components/schemas/Life"
                   },
+                  "people": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "login": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "owner": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "login",
+                        "owner"
+                      ]
+                    }
+                  },
                   "view": {
                     "type": "object",
                     "properties": {
@@ -5469,6 +5490,27 @@
                   "life": {
                     "$ref": "#/components/schemas/Life"
                   },
+                  "people": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "login": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "owner": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "login",
+                        "owner"
+                      ]
+                    }
+                  },
                   "view": {
                     "oneOf": [
                       {
@@ -5637,6 +5679,24 @@
           }
         ]
       },
+      "Person": {
+        "type": "object",
+        "properties": {
+          "login": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "login",
+          "owner"
+        ]
+      },
       "PostTarget": {
         "oneOf": [
           {
@@ -5794,6 +5854,9 @@
           },
           "spoken": {
             "const": true
+          },
+          "person": {
+            "$ref": "#/components/schemas/Person"
           }
         },
         "required": [
@@ -7677,6 +7740,9 @@
               },
               "spoken": {
                 "const": true
+              },
+              "person": {
+                "$ref": "#/components/schemas/Person"
               },
               "counted": {
                 "type": "boolean"

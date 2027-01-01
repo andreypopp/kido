@@ -268,7 +268,9 @@ pub fn forwarded(
                 .iter()
                 .any(|reserved| name.eq_ignore_ascii_case(reserved))
                 && (identity == ForwardIdentity::Pane
-                    || !name.eq_ignore_ascii_case(crate::protocol::PANE_HEADER))
+                    || ![crate::protocol::PANE_HEADER, crate::protocol::PERSON_HEADER]
+                        .iter()
+                        .any(|program| name.eq_ignore_ascii_case(program)))
                 && (length == ForwardLength::Keep
                     || !name.eq_ignore_ascii_case(CONTENT_LENGTH_HEADER))
         })
@@ -622,6 +624,7 @@ mod tests {
             ("KO-pAnE".into(), "pane_9".into()),
             ("Ko-Pane-Token".into(), "secret".into()),
             ("Ko-Client".into(), "client_9".into()),
+            ("kO-PeRsOn".into(), "{}".into()),
             ("rEmOtE-UsEr".into(), "ana".into()),
             ("Remote-Name".into(), "Ana".into()),
             ("Content-Length".into(), "3".into()),
@@ -644,6 +647,7 @@ mod tests {
             forwarded(&headers, ForwardLength::Keep, ForwardIdentity::Pane).collect::<Vec<_>>(),
             [
                 ("KO-pAnE", "pane_9"),
+                ("kO-PeRsOn", "{}"),
                 ("Content-Length", "3"),
                 ("X-Keep", "yes"),
                 ("Accept-Encoding", "identity")

@@ -1905,8 +1905,10 @@ piece without `more` ends its side. The program sees the method, the path with i
 decodes, so no client or proxy writes another target into a request
 line) and the headers as the page sent them, with the hop-by-hop headers,
 `Host` and the identity headers (`Ko-Pane`, `Ko-Pane-Token`,
-`Ko-Client`, `Remote-User`, `Remote-Name`) removed, and the server's
-own `Ko-Pane` added. So a page cannot give its program a person.
+`Ko-Client`, `Remote-User`, `Remote-Name`, `Ko-Person`) removed, and
+the server's own `Ko-Pane` and `Ko-Person` added. `Ko-Person` is the
+person of the request (section 1) as the JSON of `Person`, in UTF-8.
+Its program can believe it, because a page cannot send one.
 `ko_wire::http::forwarded` owns the rule, which `ko webview serve` and
 the client core also apply; it also replaces `Accept-Encoding` with
 `identity`. The program answers requests in any order.

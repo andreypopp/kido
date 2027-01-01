@@ -471,7 +471,7 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             if let Err(refusal) = state.proxy_webview(
                 index,
                 crate::webview::ProxyRequest {
-                    caller,
+                    who: who.clone(),
                     client,
                     pane: id,
                     method,

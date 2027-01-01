@@ -44,6 +44,7 @@ function connect(generation) {
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.flushHeaders();
       streams.push(response);
+      if (request.headers["ko-person"]) response.write("data: " + request.headers["ko-person"] + "\\n\\n");
       feeds.set(request.url, { response, closed: new Promise(resolve => response.once("close", resolve)) });
     } else if (request.url.startsWith("/feed")) {
       const parts = [];
@@ -65,7 +66,7 @@ function connect(generation) {
     } else {
       let body = "";
       for await (const chunk of request) body += chunk;
-      response.end(JSON.stringify({ generation, method: request.method, url: request.url, pane: request.headers["ko-pane"], hop: request.headers.upgrade, body }));
+      response.end(JSON.stringify({ generation, method: request.method, url: request.url, pane: request.headers["ko-pane"], person: request.headers["ko-person"], hop: request.headers.upgrade, body }));
     }
   });
   server.listen(socket, () => {
@@ -99,7 +100,8 @@ async function fixture(t: TestContext) {
   function open(url: string, method = "GET", headers: Record<string, string> = {}, body?: string | Buffer) {
     const sent = request({ socketPath: path, path: url, method, headers, agent: false });
     sent.on("error", () => {});
-    sent.end(body);
+    // With a string body, Node writes the latin1 bytes of the headers as UTF-8.
+    sent.end(typeof body === "string" ? Buffer.from(body) : body);
     return once(sent, "response").then(([response]) => response as IncomingMessage);
   }
   async function text(response: Promise<IncomingMessage>) {
@@ -119,8 +121,8 @@ async function fixture(t: TestContext) {
       return found.shift();
     };
   }
-  const control = async (page: string, ops: object[], build = "b") => (await open(`/@app/@streams?page=${page}`, "POST",
-    { "x-app-build": build, "content-type": "application/json" }, JSON.stringify(ops))).statusCode;
+  const control = async (page: string, ops: object[], build = "b", headers: Record<string, string> = {}) => (await open(`/@app/@streams?page=${page}`, "POST",
+    { "x-app-build": build, "content-type": "application/json", ...headers }, JSON.stringify(ops))).statusCode;
   return { app, gate, open, text, listen, control };
 }
 
@@ -200,6 +202,18 @@ test("one stream carries the streams of the frames in order, and closes and ends
   await writeFile(gate, "");
   assert.deepEqual(await next(), { id: 4, text: "event: reload\ndata:\n\n" });
   assert.deepEqual(await next(), { id: 4, end: true });
+});
+
+test("the app of a frame gets the person of the dashboard's page", async t => {
+  const { app, open, text, listen, control } = await fixture(t);
+  const base = `/@app/${await app.show("todo")}`;
+  const person = Buffer.from('{"login":"ana","name":"Ana Lindström","owner":false}').toString("latin1");
+  const echo = JSON.parse(await text(open(`${base}/@rpc/a`, "POST", { "ko-person": person })));
+  assert.equal(echo.person, person);
+  const next = await listen("p");
+  assert.equal(await control("p", [{ open: 1, path: `${base}/sse1` }], "b", { "ko-person": person }), 204);
+  assert.deepEqual(await next(), { id: 1, status: 200 });
+  assert.deepEqual(await next(), { id: 1, text: `data: ${person}\n\n` });
 });
 
 test("a page which reads slowly holds its upstreams", async t => {

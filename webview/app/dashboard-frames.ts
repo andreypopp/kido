@@ -275,7 +275,7 @@ export function frames({ command, env, build, limits = { start: 60_000, proxy: 3
     if (!page) return refuse(404);
     // The identity of the dashboard's page, as its request has it.
     const headers: Record<string, string> = { accept: "text/event-stream" };
-    for (const name of ["host", "origin", "ko-pane", "sec-fetch-site", "referer"]) {
+    for (const name of ["host", "origin", "ko-pane", "ko-person", "sec-fetch-site", "referer"]) {
       const value = incoming.headers[name];
       if (typeof value === "string") headers[name] = value;
     }

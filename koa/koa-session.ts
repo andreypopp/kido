@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import { agentDetails, agentInput } from './koa-delivery.ts';
 import { isInputForm } from './runs.ts';
-import { customDraft, markInput, messageDraft, readInput, sessionEntry, ABORTED, CUSTOM, SESSION, USER } from './extension/entries.ts';
+import { customDraft, markInput, messageDraft, writtenBy, readInput, sessionEntry, ABORTED, CUSTOM, SESSION, USER } from './extension/entries.ts';
 import { clearIn } from './koa-drafts.ts';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -146,12 +146,12 @@ function holdBehindSteer(items: InboxItem[], pause: Waiting): void {
 
 function inputOf(item: InboxItem): Input | undefined {
   if (item.mode === 'write' || !isRecord(item.entry?.data)) return undefined;
-  const { id, topic, sendId, text, attachments, spoken, customType, display, details } = item.entry.data, { content } = readInput(item.content);
+  const { id, topic, sendId, text, attachments, spoken, person, customType, display, details } = item.entry.data, { content } = readInput(item.content);
   if (!isString(id)) return undefined;
   const base = { id, mode: modeOf(item), ...(item.entry.data.unfiled === true && { unfiled: true as const }), ...(isString(topic) ? { topic } : {}), ...(isString(sendId) ? { sendId } : {}) };
   if (isString(customType)) return { ...base, type: 'custom', customType, content: isString(content) ? content : content.map(block => ({ ...block })), display: display === true, ...(details === undefined ? {} : { details: json(details) }) };
   const modelText = contentText(content, '');
-  return { ...base, type: 'user', ...(isString(text) ? { text, modelText } : { text: modelText }), images: isString(content) ? [] : content.flatMap(block => block.type === 'image' ? [{ type: 'image', data: block.data, mimeType: block.mimeType }] : []), ...(attachments === undefined ? {} : { attachments: json(attachments) }), ...(spoken === true ? { spoken } : {}) };
+  return { ...base, type: 'user', ...(isString(text) ? { text, modelText } : { text: modelText }), images: isString(content) ? [] : content.flatMap(block => block.type === 'image' ? [{ type: 'image', data: block.data, mimeType: block.mimeType }] : []), ...(attachments === undefined ? {} : { attachments: json(attachments) }), ...(spoken === true ? { spoken } : {}), ...writtenBy(person) };
 }
 
 // Holds the agent before its next model request or tool while a drain is open, and all work until start().

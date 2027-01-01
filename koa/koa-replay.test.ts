@@ -80,6 +80,10 @@ test('item fixtures produce the published row protocol vectors', async () => {
   pending.send(state); pending.send(snapshot([other], true), inbox);
   pending.send({ type: 'unread', epoch, topics: [{ topic: A, at: 0, count: 2, first: 2, newest: latest.at }] }, inbox);
   add('waiting prompt', snapshot([user]), { ...state, queue: { steering: [{ id: 'later', text: 'Later', topic: A, attachments: [] }], followUp: [] } });
+  const people = [{ login: 'olga', name: 'Olga Öst', owner: true }, { login: 'ana', name: 'Ana Lind', owner: false }];
+  assert.equal(user.kind, 'user');
+  add('two people write', snapshot([{ ...user, person: people[1] }]),
+    { ...state, people, queue: { steering: [{ id: 'later', text: 'Later', topic: A, attachments: [], person: people[1] }], followUp: [] } });
   const leading = vector('top extends the run in a scope with no cut');
   leading.send({ ...state, first: B }, undefined, 'reset'); leading.send(snapshot([current], true));
   leading.page(3, 0, old); leading.send(item(appended), undefined, 'rows'); leading.top([...old, appended]);

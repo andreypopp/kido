@@ -3464,6 +3464,12 @@ img.src = url(image, id);
   stream's loop also cancels. The page passes its signal; the server
   function gets the server's own signal, aborted when the request
   closes, and a stream's `finally` runs.
+- **The person.** `person(signal)` gives the person of a call, with
+  the server function's own signal: `{ login, name?, owner }` from ko's
+  `Ko-Person` header (protocol.md, "Webview panes"). It works in every
+  form, in an upload, for `onVoice` and in a dashboard's frame. It is
+  `undefined` in a browser target, which removes the header because no
+  proxy has checked it. It says who asks. It gives no right.
 - **Errors.** A thrown error crosses as `{ message, data? }` without
   a stack; `data` is the JSON that the server gave to `new
   RpcError(message, data)`, and `undefined` for any other error. The

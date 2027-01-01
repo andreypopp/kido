@@ -1,5 +1,6 @@
 use ko_wire::protocol::{binary, webview::FrameKind};
 
+use crate::person::Caller;
 use crate::webview::{Phase, ProxyRequest, Refusal, Serving, Wait};
 use std::collections::VecDeque;
 
@@ -139,7 +140,7 @@ impl State {
         request: ProxyRequest,
     ) -> Result<(), Refusal> {
         let ProxyRequest {
-            caller,
+            who,
             client,
             pane,
             method,
@@ -147,10 +148,10 @@ impl State {
             body,
             head,
         } = request;
-        own_client(
-            (caller, client),
-            "webview resources require a live client and no pane identity",
-        )?;
+        let refusal = "webview resources require a live client and no pane identity";
+        let (Caller::User(person), Some(_)) = (who, client) else {
+            return Err(Error::new(ErrorKind::Refused, refusal).into());
+        };
         let found = self.live(pane)?;
         if !found.has_page() {
             return Err(Error::new(ErrorKind::Missing, "pane has no webview page").into());
@@ -174,6 +175,7 @@ impl State {
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
         fields.push((protocol::PANE_HEADER.into(), pane.to_string()));
+        fields.push((protocol::PERSON_HEADER.into(), protocol::json(&person)));
         let headers =
             Headers::try_from(fields).map_err(|message| Error::new(ErrorKind::Invalid, message))?;
         let path = path.into_target();
@@ -654,6 +656,84 @@ mod tests {
     use crate::server::{Verified, tests::scratch};
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_program_gets_only_the_person_of_the_request_for_http_and_an_upgrade() {
+        let exe = PathBuf::from(
+            std::env::var_os("KO_PANE_EXE").expect("KO_PANE_EXE names the built ko-pane"),
+        );
+        let mut rig = Rig::new(scratch("webview-person"), exe, "exec cat");
+        let pane = rig.pane;
+        rig.state.panes.find_mut(pane).unwrap().set_page(Some(Page {
+            path: "/".to_owned().try_into().unwrap(),
+        }));
+        let (ours, _program) = UnixStream::pair().unwrap();
+        let unqueued = Conn::new(Verified::admit(ours).unwrap(), &mut rig.poll, 1024);
+        let found = rig.state.panes.find_mut(pane).unwrap();
+        found.webview_mut().serving = Some(Serving {
+            token: unqueued.token,
+            sent_supported: None,
+            waits: BTreeMap::new(),
+            pending: VecDeque::new(),
+        });
+        let person = protocol::Person {
+            login: "ana".to_owned().try_into().unwrap(),
+            name: Some("Ana Lindström".to_owned().try_into().unwrap()),
+            owner: false,
+        };
+        let forged = "Ko-Person: {}\r\nkO-PeRsOn: {}\r\nConnection: Upgrade, Ko-Person\r\n";
+        let upgrade = "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                       Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        for extra in ["", upgrade] {
+            let (ours, _peer) = UnixStream::pair().unwrap();
+            rig.state.conns.push(Conn::new(
+                Verified::admit(ours).unwrap(),
+                &mut rig.poll,
+                1024,
+            ));
+            let text = format!("GET / HTTP/1.1\r\n{forged}{extra}\r\n");
+            let http::Parsed::Complete { head, .. } = http::parse_head(text.as_bytes(), &mut 0)
+            else {
+                panic!("{text:?}");
+            };
+            let index = rig.state.conns.len() - 1;
+            rig.state
+                .proxy_webview(
+                    index,
+                    ProxyRequest {
+                        who: Caller::User(person.clone()),
+                        client: Some("client_1".parse().unwrap()),
+                        pane,
+                        method: Method::Get,
+                        path: String::new().try_into().unwrap(),
+                        body: Vec::new(),
+                        head,
+                    },
+                )
+                .unwrap();
+        }
+        let serving = rig.state.panes.find(pane).unwrap().webview();
+        let people: Vec<Vec<&str>> = serving
+            .serving
+            .as_ref()
+            .unwrap()
+            .pending
+            .iter()
+            .filter_map(|message| match message {
+                ServeOut::Request { headers, .. } | ServeOut::Upgrade { headers, .. } => Some(
+                    headers
+                        .pairs()
+                        .iter()
+                        .filter(|(name, _)| name.eq_ignore_ascii_case(protocol::PERSON_HEADER))
+                        .map(|(_, value)| value.as_str())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect();
+        let sent = r#"{"login":"ana","name":"Ana Lindström","owner":false}"#;
+        assert_eq!(people, [vec![sent], vec![sent]]);
+    }
 
     #[test]
     fn a_full_serve_queue_retains_cancel_and_supported_without_closing() {

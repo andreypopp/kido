@@ -286,15 +286,6 @@ fn missing() -> protocol::Error {
     protocol::Error::new(protocol::ErrorKind::Missing, "pane not found")
 }
 
-fn own_client(
-    (caller, client): (Option<PaneId>, Option<ClientId>),
-    refusal: &str,
-) -> Result<ClientId, protocol::Error> {
-    client
-        .filter(|_| caller.is_none())
-        .ok_or_else(|| protocol::Error::new(protocol::ErrorKind::Refused, refusal))
-}
-
 fn dead(pane: PaneId) -> protocol::Error {
     protocol::Error::new(protocol::ErrorKind::Gone, format!("{pane} is dead"))
 }

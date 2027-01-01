@@ -453,7 +453,7 @@ export function createTree(options: TreeOptions): Tree {
         view.hooks.notify(message, 'error');
       }
       tools = agent.routing.type === 'host' ? brokerTools(own.id) : noDashboard(RUNTIME);
-      agent.part = agentExtension(agent.host, tools);
+      const part = agent.part = agentExtension(agent.host, tools);
       void readContext?.();
       agent.jobs = makeJobs(agent, async command => { if (agent.routing.type === 'refused') throw Error(agent.routing.message); return kit.shellRun(place, command); }, () => settings.getShellCommandPrefix(), activeTools(settings).includes('bash'));
       const here = placeOf(cwd, facts.runtime, plan.runtime);
@@ -461,7 +461,7 @@ export function createTree(options: TreeOptions): Tree {
         opened: async session => { cut = await settle(agent, session, here, plan.reason); },
         store, models: loaded.models, plugins: { native, get bridge() { return loaded.bridge; } }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent, ...(agent.parent ? { parent: agent.parent.id } : {}), rootUi,
         dirs, trusted, ui: view.hooks.ui, stopped: view.stopped, reason: plan.reason, skillPaths: agent.routing.type !== 'host' ? [] : [...facts.insideKo ? [options.skills.ko, options.skills.app] : [], options.skills.extension], sandbox: kit.sandbox,
-        env: place, data: tools.data, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
+        env: place, data: tools.data, routed, prompt: { ...prompt, get guidelines() { return part.guidelines; } },
       });
       if (plan.model) {
         const { model, error } = library.pi.resolveCliModel({ cliModel: plan.model, modelRuntime: session.models });
@@ -961,9 +961,9 @@ export function createTree(options: TreeOptions): Tree {
         return 'ack';
       };
       inbox = openInbox(facts.ko, facts.pane, facts.env, {
-        async user(record, text, topic, id, images) {
+        async user(record, text, topic, id, images, person) {
           const agent = record === '' ? root : byRecord(record);
-          return agent ? agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}), ...(images?.length ? { images } : {}) }, id)) : 'refuse';
+          return agent ? agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}), ...(images?.length ? { images } : {}), ...(person && { person }) }, id)) : 'refuse';
         },
         async message(target, message, id) {
           if (target !== undefined) await reach(target);

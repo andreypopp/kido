@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { bytes, call, onProgress, RpcError as ClientError, TransportError, stream, upload, url } from "./client.ts";
-import { dispatcher, encoded, refresh, register, rpcAdmission, serve, type Module, type RpcTree } from "./server.ts";
+import { dispatcher, encoded, person, refresh, register, rpcAdmission, serve, type Module, type RpcTree } from "./server.ts";
 import { RpcError, type Upload } from "./types.ts";
 import { onVoice, type Voice } from "./voice.ts";
 
@@ -689,6 +689,36 @@ test('RPC arguments preserve undefined and refuse excess values', { timeout: 500
   });
 });
 
+const ana = { login: 'ana', name: 'Ana Lindström', owner: false };
+const personHeader = { 'Ko-Person': Buffer.from(JSON.stringify(ana)).toString('latin1') };
+
+test('a call, a stream, bytes and an upload get the person of the request', { timeout: 5000 }, async t => {
+  let seen: unknown;
+  const modules: Record<string, Module> = { fixture: {
+    calls: {
+      who: { values: 0, async run(signal: AbortSignal) { return person(signal) ?? null; } },
+      put: { values: 1, async run(source: Upload, signal: AbortSignal) { void source; return person(signal); } },
+    },
+    streams: { watch: { values: 0, async *run(signal: AbortSignal) { yield person(signal); } } },
+    bytes: { file: { values: 0, async run(signal: AbortSignal) { seen = person(signal); return new Blob([]); } } },
+  } };
+  const { send } = await rpcFixture(t, modules, await mkdtemp('/tmp/app-person-'));
+  const post = (path: string, body: unknown, headers: Record<string, string> = personHeader) => send(path, {
+    method: 'POST', headers: { 'X-App-Build': build, 'Content-Type': 'application/json', ...headers }, body: Buffer.from(JSON.stringify(body)),
+  });
+  assert.deepEqual(await (await post('/@rpc/fixture/who', [])).json(), ana);
+  for (const headers of [{}, { 'Ko-Person': 'not JSON' }] as Record<string, string>[])
+    assert.equal(await (await post('/@rpc/fixture/who', [], headers)).json(), null);
+  assert.equal(await (await send(`/@rpc/fixture/watch?a=%5B%5D&b=${build}`, { headers: personHeader })).text(),
+    `data: ${JSON.stringify(ana)}\n\nevent: end\ndata:\n\n`);
+  assert.equal((await send(`/@rpc/fixture/file?a=%5B%5D&b=${build}`, { headers: personHeader })).status, 200);
+  assert.deepEqual(seen, ana);
+  const opened = await post('/@rpc/fixture/put', { call: '39d64382-e6e2-44e1-9a4f-377291313b77', uploads: [0], args: [{ size: 0, type: '' }] });
+  assert.deepEqual(await opened.json(), { done: true });
+  const result = await send('/@rpc/@upload/39d64382-e6e2-44e1-9a4f-377291313b77/result', { method: 'POST', headers: { 'X-App-Build': build } });
+  assert.deepEqual(await result.json(), ana);
+});
+
 test('voice requests stream updates, refuse bad input and abort with their connection', { timeout: 5000 }, async t => {
   const admission = rpcAdmission();
   admission.ready();
@@ -700,6 +730,7 @@ test('voice requests stream updates, refuse bad input and abort with their conne
   assert.equal((await send(`${context}/`)).status, 404);
   assert.equal((await post({ location: '/', text: 'hello' })).status, 404);
   let aborted = Promise.withResolvers<void>();
+  let speaker: unknown;
   async function hold(signal: AbortSignal) {
     assert.ok(bound.has(signal));
     await once(signal, 'abort');
@@ -711,6 +742,7 @@ test('voice requests stream updates, refuse bad input and abort with their conne
       return (async function* () { yield `at ${location}`; await hold(signal); })();
     },
     async *request(location, text, signal) {
+      speaker = person(signal);
       yield { type: 'say', text };
       if (text === 'wait') await hold(signal);
       if (text === 'fail') throw new RpcError('no request', 6);
@@ -726,6 +758,8 @@ test('voice requests stream updates, refuse bad input and abort with their conne
     'data: {"type":"say","text":"fail"}\n\nevent: fail\ndata: {"message":"no request","data":6}\n\n');
   assert.equal(await (await send(`${context}/fail`)).text(), 'event: fail\ndata: {"message":"no context","data":5}\n\n');
   const valid = { location: '/', text: 'hello' };
+  await (await send(ask, { method: 'POST', headers: { 'Content-Type': 'application/json', ...personHeader }, body: Buffer.from(JSON.stringify(valid)) })).text();
+  assert.deepEqual(speaker, ana);
   for (const [status, reply] of [
     [404, send('/@rpc/@voice/other')], [405, send(ask)], [405, send(`${context}/`, { method: 'POST' })],
     [400, send('/@rpc/@voice/context')], [400, send(context)], [400, send(`${context}/&location=/`)],

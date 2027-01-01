@@ -134,7 +134,8 @@ export function timeNode(at: number, text: string, className = 'ko-time'): HTMLT
   return Object.assign(node('time', text, className), dateAttributes(at));
 }
 
-export function messageTime(message: HTMLElement, at: number | HTMLElement, today: Date, column = false, spoken = false) {
+export function messageTime(message: HTMLElement, at: number | HTMLElement, today: Date, column = false, spoken = false,
+  writer?: { name: string; title: string }) {
   let time = message.querySelector<HTMLElement>(column ? ':scope>.message-time' : '.message-time');
   if (!time) {
     if (at instanceof HTMLElement) { time = node('span', undefined, 'message-time'); time.append(at); }
@@ -147,6 +148,11 @@ export function messageTime(message: HTMLElement, at: number | HTMLElement, toda
       const mark = node('span', 'spoken', 'spoken');
       mark.title = 'Spoken: this text is a transcript and can have wrong words.';
       time.prepend(mark);
+    }
+    if (writer) {
+      const name = node('span', writer.name, 'writer');
+      name.title = writer.title;
+      time.prepend(name);
     }
   }
   const clock = time.querySelector<HTMLElement>('.ko-time');

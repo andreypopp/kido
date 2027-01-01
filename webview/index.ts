@@ -233,7 +233,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
       if (hosts.length !== 1 || ![`127.0.0.1:${port}`, `localhost:${port}`].includes(hosts[0]!)) return 421;
       return origins.length && (origins.length !== 1 || origins[0] !== `http://${hosts[0]}`) ? 403 : undefined;
     };
-    const pageHeaders = (pairs: string[]) => pairs.filter((_value, index) => !pairs[index - index % 2]!.toLowerCase().startsWith("kido-"));
+    const pageHeaders = (pairs: string[]) => pairs.filter((_value, index) => !/^(kido-|ko-person$)/i.test(pairs[index - index % 2]!));
     const headers = (message: IncomingMessage) => {
       const skip = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', ...(message.headers.connection ?? '').split(',').map(value => value.trim().toLowerCase())]);
       return pageHeaders(message.rawHeaders).filter((_value, index, values) => !skip.has(values[index - index % 2]!.toLowerCase()));

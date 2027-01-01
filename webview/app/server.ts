@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { webview, type Remote, type Webview } from "../index.ts";
+import type { components } from "../ko-api.d.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
 import { findOnPath } from "./path.ts";
 import { entryName } from "./title.ts";
@@ -89,6 +90,19 @@ function json(response: ServerResponse, status: number, data: unknown) {
 function args(body: string): unknown {
   try { return JSON.parse(body); }
   catch { return undefined; }
+}
+
+export type Person = components["schemas"]["Person"];
+
+const people = new WeakMap<AbortSignal, Person>();
+export const person = (signal: AbortSignal): Person | undefined => people.get(signal);
+
+/** Node gives the bytes of a header value as latin1. Only ko sends this one. */
+function identify(signal: AbortSignal, request: IncomingMessage) {
+  const value = request.headers["ko-person"];
+  if (typeof value !== "string") return;
+  const input = args(Buffer.from(value, "latin1").toString("utf8"));
+  if (input && typeof input === "object") people.set(signal, input as Person);
 }
 
 function parameters(list: unknown, url: URL, values: number, signal: AbortSignal): unknown[] | undefined {
@@ -195,7 +209,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   const stream = exports && Object.hasOwn(exports.streams, name) ? exports.streams[name] : undefined;
   const bytes = exports && Object.hasOwn(exports.bytes, name) ? exports.bytes[name] : undefined;
   if (!call && !stream && !bytes) { response.writeHead(404).end(); return; }
-  const signal = requestSignal(response, tree);
+  const signal = requestSignal(request, response, tree);
   if (request.method === "POST" && call) return runCall(request, response, url, call, build, signal, uploads, idleMs, lifetime, tree);
   if (request.method !== "GET" || (!stream && !bytes)) { response.writeHead(405).end(); return; }
   if (Buffer.byteLength(target) > MAX_TARGET) { response.writeHead(414).end(); return; }
@@ -203,8 +217,9 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   return runStream(response, url, stream!, build, signal);
 }
 
-function requestSignal(response: ServerResponse, tree?: RpcTree): AbortSignal {
+function requestSignal(request: IncomingMessage, response: ServerResponse, tree?: RpcTree): AbortSignal {
   const abort = new AbortController();
+  identify(abort.signal, request);
   tree?.bindCall(abort.signal);
   response.once("close", () => abort.abort());
   return abort.signal;
@@ -242,7 +257,7 @@ async function runVoice(request: IncomingMessage, response: ServerResponse, targ
   if (!voice) { response.writeHead(404).end(); return; }
   if (request.method !== (reads ? "GET" : "POST")) { response.writeHead(405).end(); return; }
   const registered = voice;
-  const signal = requestSignal(response, tree);
+  const signal = requestSignal(request, response, tree);
   let open: () => AsyncGenerator<unknown>;
   if (reads) {
     if (Buffer.byteLength(target) > MAX_TARGET) { response.writeHead(414).end(); return; }
@@ -278,7 +293,7 @@ async function runCall(request: IncomingMessage, response: ServerResponse, url: 
   if (!Array.isArray(input)) {
     if (call.uploads === false) { response.writeHead(400).end(); return; }
     if (lifetime.aborted) { json(response, 409, { reload: true }); return; }
-    return runUploadOpen(response, input, url, call, uploads, idleMs, tree);
+    return runUploadOpen(request, response, input, url, call, uploads, idleMs, tree);
   }
   const list = parameters(input, url, call.values, signal);
   if (!list) { response.writeHead(400).end(); return; }
@@ -311,7 +326,7 @@ type UploadCall = {
   result(response: ServerResponse): Promise<void>;
 };
 
-function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run, values }: Module["calls"][string], uploads: Map<string, UploadCall>, idleMs: number, tree?: RpcTree) {
+function runUploadOpen(request: IncomingMessage, response: ServerResponse, body: unknown, url: URL, { run, values }: Module["calls"][string], uploads: Map<string, UploadCall>, idleMs: number, tree?: RpcTree) {
   if (!body || typeof body !== "object" || !("call" in body) || !("args" in body) || !("uploads" in body)
     || typeof body.call !== "string" || !/^[\da-f-]{36}$/i.test(body.call) || uploads.has(body.call)
     || !Array.isArray(body.args) || !Array.isArray(body.uploads) || !body.uploads.length) {
@@ -320,6 +335,7 @@ function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run,
   const id = body.call;
   const count = body.args.length;
   const controller = new AbortController();
+  identify(controller.signal, request);
   tree?.bindCall(controller.signal);
   const list = parameters(body.args, url, values, controller.signal);
   if (!list) { response.writeHead(400).end(); return; }

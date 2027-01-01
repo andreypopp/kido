@@ -247,6 +247,7 @@ pub const PANE_TOKEN_HEADER: &str = "Ko-Pane-Token";
 pub const CLIENT_HEADER: &str = "Ko-Client";
 pub const PERSON_LOGIN_HEADER: &str = "Remote-User";
 pub const PERSON_NAME_HEADER: &str = "Remote-Name";
+pub const PERSON_HEADER: &str = "Ko-Person";
 
 pub const PROTOCOL_HEADER: &str = "ko-protocol";
 pub const VT_HEADER: &str = "ko-vt";

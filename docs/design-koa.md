@@ -4180,6 +4180,8 @@ it. After filing, the next request puts the stored topic line in
 place of the unfiled line. A later rename, move, archive or merge does
 not change the stored line. The line has no mark for an archived topic.
 A spoken message has the suffix " (spoken)" ("The spoken request").
+A message with a stored person has ", from NAME" before that suffix
+("Who wrote a message").
 An import writes the lines with the names at its time. A fork has the
 stored lines because it has the entries.
 
@@ -4198,6 +4200,40 @@ gives an error with their ids. An id always wins.
 
 One guideline tells the root what the lines mean, how to post and
 how to edit a topic and clean up its work.
+
+### Who wrote a message
+
+Several people can use one ko server, and ko names the person of each
+request: a page's in `Ko-Person` (`person(signal)`,
+design-node-app.md, "The API"), a `ko prompt`'s in the sender of the
+message. A prompt from a pane has no person.
+
+- koa stores the person (login, display name, owner) in the entry's
+  data, as at the time of the send. It does so only when the writer is
+  not the owner, or when someone other than the owner wrote in the
+  session before. So a session of one person has no new byte in its
+  entries, rows, lines and prompt, and a message without a person is
+  the owner's.
+- The line for the model has `from` exactly when the entry has a
+  person: `[topic ID: NAME, from Ana Lind (ana) (spoken)]`,
+  `[unfiled input ID, from Ana Lind (ana)]`. The login is always there,
+  so a line depends only on its entry, not on who else has the name. A
+  stored line never changes.
+- From the first message of a second person, one more guideline tells
+  the root what `from` means, to answer the one who asked, and that a
+  name is not a permission. The provider's cache misses once then.
+- The state's `people` has each login that wrote in the session or waits
+  in its queue, and it is absent until one of them is not the owner. An
+  owner without a stored person is there with the account's login. With
+  `people`, the page shows the short name in the time's cell of each
+  user message and waiting message, also at the viewer's own (user
+  decision). In the root view a row without a person is the owner's. In
+  a subagent's view it can be the parent agent's task, so it has no
+  name.
+
+Limits: a subagent's model gets no names, because it gets no topic
+lines. A terminal agent gets keys, so it gets no name either. A prompt
+that the page has just sent shows no name until its row comes.
 
 ### The small model
 

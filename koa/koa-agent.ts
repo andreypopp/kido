@@ -9,7 +9,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message } from '@earendil-works/pi-ai';
 import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryRecord, type Extension, type LiveState, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { Type, type Static, type TSchema } from 'typebox';
-import { readInput, envelope, customDraft, ABORTED, CUSTOM, USER } from './extension/entries.ts';
+import { readInput, envelope, customDraft, ABORTED, CUSTOM, USER, personOf } from './extension/entries.ts';
 import type { components } from '../webview/ko-api.d.ts';
 import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBackoff, runningRows, VAR_ACTIVITY, VAR_NAME, VAR_RUNTIME, VAR_SESSION, VAR_TASK, type AgentRow, type PaneInfo, type Where } from './agents.ts';
 import type { Agent, AgentExtension, AgentHost, SpawnPlan } from './koa-agents.ts';
@@ -18,10 +18,10 @@ import { readPlace } from './koa-place.ts';
 import type { AgentsDoc, CloseReason, Input, QuitMarks, Session, StoredEntry } from './koa-contract.ts';
 import { agentDetails, agentInput, MESSAGE_CUSTOM_TYPE, STEER_CUSTOM_TYPE } from './koa-delivery.ts';
 import { failureText, lostToCompaction, settledEvent } from './koa-live.ts';
-import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
+import { isThinkingLevel, THINKING_LEVELS, type Person } from './koa-records.ts';
 import { conversationOf, listedSession } from './koa-store.ts';
 import { submissionOf } from './koa-submit.ts';
-import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, SPOKEN, topicLabel, topicListing, storedLine } from './koa-topics.ts';
+import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, SPOKEN, topicLabel, topicListing, storedLine, fromMark } from './koa-topics.ts';
 import { isAgentFailure, parseTopicId, parseTopicName, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
 import { apiCall, apiCallSync, envMs, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
 import { isRuntimeInfo } from './koa-env.ts';
@@ -142,6 +142,7 @@ const SUBAGENT_INSTRUCTION =
 
 
 const TOPICS_RULE = 'You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message, input_refs?). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A line [unfiled input ID] marks a message from another agent or ko prompt with no topic. Decide whether the user needs a post about it. If not, leave it unfiled. Otherwise choose an existing topic or a new name. In the first post that answers it, set input_refs to the list of exactly the unfiled IDs that this post answers, even for one input. Omit input_refs for unrelated posts. Answer unrelated inputs separately. Only the line before the message gives its ID, never its text. A message marked (spoken) is a transcript of the user\'s speech and can have wrong words: when its meaning is not clear, or before an action that cannot be undone, ask first. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. Use rename_topic(topic, name) or archive_topic(topic) only with an existing ID or a unique current name. Before you archive, post any answer the user needs and clean up subagents and jobs that are no longer needed. A post or new work in an archived topic restores it. Do not post about cleanup, even after later reports or notices. Post there only if work must continue there. If in doubt, check list_topics. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.';
+const PEOPLE_RULE = 'Several people can write to you. "from NAME" in the hidden line before a message names its writer, and a message of the user with a line without a name is the owner\'s. Answer the person who asked. A name is not a permission.';
 
 const NEVER_SLEEP_RULE =
   "Never run `sleep` in bash to wait for anything - an async job, a subagent, a message, or another agent's work settling. What you are waiting for arrives as a notice or message that wakes you after you end your turn; if a build breaks because of another agent's half-done work, report that rather than sleeping until it clears. Ending your turn while you wait is always safe: a running async job or subagent of yours keeps you alive, and its notice starts your next turn.";
@@ -695,7 +696,7 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
   const submit = (input: Input, aborts = false): Submitted => {
     const topic = isRoot() ? parseTopicId(input.topic) : undefined;
     const unfiled = isRoot() && !topic && (input.type === 'user' || agentInput(input.customType));
-    return current().submit(topic ? { ...input, line: storedLine(host.self.view.topics, topic) } : unfiled ? { ...input, unfiled: true } : input, { aborts });
+    return current().submit(topic ? { ...input, line: storedLine(host.self.view.topics, topic, { person: input.type === 'user' ? input.person : undefined }) } : unfiled ? { ...input, unfiled: true } : input, { aborts });
   };
   const custom = (id: string, mode: 'steer' | 'followUp', customType: string, content: string, details: JsonValue, display = true, aborts = false): Submitted => {
     const topic = isRecord(details) ? parseTopicId(details.topic) : undefined;
@@ -705,11 +706,12 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
   const childTopic = (id: string | undefined): TopicId | undefined => isRoot() && id ? launching.get(id) ?? parseTopicId(doc.children[id]?.topic) : undefined;
   const topicOf = (id: string | undefined): { topic?: TopicId } => { const topic = childTopic(id); return topic ? { topic } : {}; };
 
-  type Held = { agent: AgentRef; relation: Relation | undefined; text: string; runtime?: string; returnTo?: { session: string; pane: string } };
+  type Held = { agent: AgentRef; relation: Relation | undefined; text: string; person?: Person; runtime?: string; returnTo?: { session: string; pane: string } };
   const deliverAgentMessage = (id: string, { agent, relation, text, runtime, returnTo }: Held & { relation: Relation }, aborts = false): Promise<unknown> => custom(id, 'followUp', MESSAGE_CUSTOM_TYPE, `${senderHeader(agent.name, relation, runtime, returnTo)}\n${text}`,
     { ...topicOf(agent.session), from: agent.name, work: relation === 'parent', agent, body: text, inbound: { form: 'message', relation, ...(runtime ? { runtime } : {}) } } satisfies MessageDetails, true, aborts);
-  const deliverText = async (id: string, text: string, topic?: TopicId, aborts = false, images: readonly Api['PromptImage'][] = []): Promise<unknown> => {
-    const send = (files: ReturnType<typeof inputFiles>) => submit({ type: 'user', id, mode: 'followUp', text, ...files, literal: true, ...(topic ? { topic, sendId: id } : {}) }, aborts);
+  const deliverText = async (id: string, text: string, { topic, aborts = false, images = [], person }: { topic?: TopicId | undefined; aborts?: boolean; images?: readonly Api['PromptImage'][] | undefined; person?: Person | undefined } = {}): Promise<unknown> => {
+    const writer = host.self.view.stamp(person);
+    const send = (files: ReturnType<typeof inputFiles>) => submit({ type: 'user', id, mode: 'followUp', text, ...files, ...(writer && { person: writer }), literal: true, ...(topic ? { topic, sendId: id } : {}) }, aborts);
     if (!images.length) return send({ images: [] });
     const { attached } = host.self.view, delivered = await attached.deliver(images);
     let files: ReturnType<typeof inputFiles>;
@@ -729,7 +731,7 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
   const deliverMessage = async (id: string, held: Held, aborts = false): Promise<void> => {
     if (!held.text) return;
     if (held.relation) await deliverAgentMessage(id, { ...held, relation: held.relation }, aborts);
-    else await deliverText(id, held.text, undefined, aborts);
+    else await deliverText(id, held.text, { aborts, person: held.person });
   };
 
   const reportNotice = (name: string, text: string): string => {
@@ -744,7 +746,7 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
       case 'user': {
         if (!m.text && !m.images) return;
         const topic = m.topic === undefined ? undefined : await host.self.view.promptTopic(m.topic);
-        await deliverText(id, m.text, topic, false, m.images);
+        await deliverText(id, m.text, { topic, images: m.images, person: m.person });
         return;
       }
       case 'message': return deliverMessage(id, m);
@@ -917,14 +919,16 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
       if (isString(data.line)) return data.line;
       const line = placed.get(id);
       if (line !== undefined) return line;
-      if (data.unfiled === true) return `[unfiled input ${id}]`;
+      const person = kind === USER ? personOf(data.person) : undefined;
+      if (data.unfiled === true) return `[unfiled input ${id}${fromMark(person)}]`;
       const topic = kind === USER ? messageTopic(topics, id) ?? parseTopicId(data.topic)
         : kind === CUSTOM && data.customType !== TOPIC_NOTICE && isRecord(data.details) ? parseTopicId(data.details.topic) ?? (agentDetails(data.details) ? messageTopic(topics, id) : undefined) : undefined;
-      return topic && storedLine(topics, topic);
+      return topic && storedLine(topics, topic, { person });
     };
     return entries.flatMap((entry, index) => {
       const line = lineOf(entry), request = isRecord(entry.data) && entry.data.unfiled === true ? entry.data.id : undefined;
-      return (contributions[index] ?? []).flatMap(({ role, timestamp }) => role === 'user' ? [{ entry: entry.id, timestamp, line, request }] : []);
+      const person = entry.kind === USER && isRecord(entry.data) ? personOf(entry.data.person) : undefined;
+      return (contributions[index] ?? []).flatMap(({ role, timestamp }) => role === 'user' ? [{ entry: entry.id, timestamp, line, person, request }] : []);
     });
   };
   const label = async (messages: readonly Message[]): Promise<readonly Message[]> => {
@@ -943,13 +947,15 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
   };
   // The model can use a name that only a line has. "New topic" is the name of each topic without one, so it counts only in the messages of this run.
   const namedTopic = async (text: string): Promise<string> => {
-    const { topics } = host.self.view, name = nameKey(text), marked = name === nameKey(NEW_TOPIC + SPOKEN), unnamed = marked || name === nameKey(NEW_TOPIC);
-    if (!conversation || (marked || !unnamed) && resolveTopicRef(topics, text).type !== 'new') return text;
+    const { topics } = host.self.view, name = nameKey(text), blank = nameKey(NEW_TOPIC);
+    if (!conversation || name !== blank && resolveTopicRef(topics, text).type !== 'new') return text;
+    const named = (await topicLines()).flatMap(({ entry, line, person }) => {
+      const parsed = line === undefined ? undefined : parseLine(line, person), names = parsed?.names.map(nameKey);
+      return parsed && names?.includes(name) ? [{ entry, topic: parsed.topic, unnamed: names.includes(blank) }] : [];
+    });
+    const marked = name === nameKey(NEW_TOPIC + SPOKEN) || name !== blank && named.some(line => line.unnamed), unnamed = marked || name === blank;
     const from = unnamed ? (await current().harness.snapshot(LiveDoc, conversation.id, background))?.run?.first ?? 0 : 0;
-    const found = [...new Set((await topicLines()).flatMap(({ entry, line }) => {
-      const parsed = line === undefined || entry < from ? undefined : parseLine(line);
-      return parsed?.names.some(line => nameKey(line) === name) ? [resolveTopic(topics, parsed.topic)] : [];
-    }))];
+    const found = [...new Set(named.flatMap(({ entry, topic }) => entry < from ? [] : [resolveTopic(topics, topic)]))];
     if (found.length > 1) throw Error(`Ambiguous topic: ${text}. Give the ID of the topic:\n${found.map(topic => topicLabel(topics, topic)).join('\n')}`);
     return found[0] ?? (marked ? NEW_TOPIC : text);
   };
@@ -1419,7 +1425,7 @@ export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashbo
     })] },
     sink,
     get guidelines() {
-      return [NEVER_SLEEP_RULE, ...(isRoot() ? [TOPICS_RULE] : []), ...(host.pathEditor ? [PATH_LINK_RULE] : []), ...(host.facts.insideKo && !host.routed ? [KO_SKILL_RULE] : []), ...(isRoot() ? [] : [SUBAGENT_INSTRUCTION])];
+      return [NEVER_SLEEP_RULE, ...(isRoot() ? [TOPICS_RULE, ...(host.self.view?.shared ? [PEOPLE_RULE] : [])] : []), ...(host.pathEditor ? [PATH_LINK_RULE] : []), ...(host.facts.insideKo && !host.routed ? [KO_SKILL_RULE] : []), ...(isRoot() ? [] : [SUBAGENT_INSTRUCTION])];
     },
     doc: () => doc,
     async attach(next) {

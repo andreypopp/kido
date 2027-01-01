@@ -6,7 +6,8 @@ import type { EntryDraft, EntryRecord } from '@earendil-works/pi-durable';
 
 export const BASH = 'koa.bash', USER = 'koa.user', CUSTOM = 'koa.custom', ABORTED = 'koa.aborted', SESSION = 'koa.session';
 export type BashExecution = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'bashExecution' }>;
-export type InputData = { topic?: string; sendId?: string; text?: string; attachments?: JsonValue; spoken?: true };   // what koa stores in the entry of an input
+export type StoredPerson = { login: string; name?: string; owner: boolean };
+export type InputData = { topic?: string; sendId?: string; text?: string; attachments?: JsonValue; spoken?: true; person?: StoredPerson };   // what koa stores in the entry of an input
 export type StoredEntry = SessionEntry & { input?: InputData };
 
 export const isKoaType = (customType: string): boolean => /^(?:ko-|kido-|koa\.|branch_summary$)/.test(customType);
@@ -36,12 +37,23 @@ export const messageDraft = ({ content, ...data }: { customType: string; content
   kind: CUSTOM, data: copyJson({ at, ...data }, { omitUndefinedProperties: true }), model: [{ role: 'user', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, timestamp: at }],
 });
 
+export function personOf(value: unknown): StoredPerson | undefined {
+  if (typeof value !== 'object' || value === null || !('login' in value) || !('owner' in value)) return;
+  const { login, owner } = value, name = 'name' in value ? value.name : undefined;
+  if (typeof login !== 'string' || !login || typeof owner !== 'boolean' || name !== undefined && (typeof name !== 'string' || !name)) return;
+  return { login, owner, ...(name !== undefined && { name }) };
+}
+export const writtenBy = (value: unknown): { person?: StoredPerson } => {
+  const person = personOf(value);
+  return person ? { person } : {};
+};
+
 export const COMPACTION_WRAPPER = ['The conversation history before this point was compacted into the following summary:\n\n<summary>\n', '\n</summary>'] as const;
 export const BRANCH_WRAPPER = ['The following is a summary of a branch that this conversation came back from:\n\n<summary>\n', '</summary>'] as const;
 const unwrapped = (text: string, [start, end]: typeof COMPACTION_WRAPPER | typeof BRANCH_WRAPPER) => text.startsWith(start) && text.endsWith(end) ? text.slice(start.length, -end.length) : text;
 const inputOf = (facts: { [key: string]: JsonValue } | undefined): Pick<StoredEntry, 'input'> => facts ? { input: {
   ...(typeof facts.topic === 'string' && { topic: facts.topic }), ...(typeof facts.sendId === 'string' && { sendId: facts.sendId }),
-  ...(typeof facts.text === 'string' && { text: facts.text }), ...(facts.attachments !== undefined && { attachments: facts.attachments }), ...(facts.spoken === true && { spoken: true as const }) } } : {};
+  ...(typeof facts.text === 'string' && { text: facts.text }), ...(facts.attachments !== undefined && { attachments: facts.attachments }), ...(facts.spoken === true && { spoken: true as const }), ...writtenBy(facts.person) } } : {};
 type InputContent = string | (TextContent | ImageContent)[];
 // Durable can stamp several inputs with the same time. Keep their request ids through context edits.
 export function markInput(content: InputContent, request: string): InputContent {

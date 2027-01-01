@@ -3,7 +3,9 @@ import type { components } from "../webview/ko-api.d.ts";
 import { isRelation, type AgentRef, type InProcessMessage } from "./records.ts";
 import { reconnectBackoff } from "./agents.ts";
 import { lineReader, openStream } from "./runtime-exec.ts";
+import { personOf } from "./extension/entries.ts";
 import { isRecord, isString } from "./text.ts";
+import type { Person } from "./koa-records.ts";
 import { later } from "./koa-timer.ts";
 
 type Api = components["schemas"];
@@ -11,7 +13,7 @@ type Api = components["schemas"];
 export type Inbox = { close(): void };
 
 type Dispatch = {
-  user(record: string, text: string, topic: string | undefined, id: string, images: Api["PromptImage"][] | undefined): Promise<"ack" | "refuse">;
+  user(record: string, text: string, topic: string | undefined, id: string, images: Api["PromptImage"][] | undefined, person: Person | undefined): Promise<"ack" | "refuse">;
   message(target: string | undefined, message: InProcessMessage, id: string): Promise<"ack" | "refuse">;
   close(record: string): Promise<"ack" | "refuse">;
   stop(): void;
@@ -46,6 +48,8 @@ function decodeData(data: unknown): Data | undefined {
   return out;
 }
 
+const writer = (from: Api["Sender"]): Person | undefined => from.type === "user" ? personOf(from.person) : undefined;
+
 const label = (from: Api["Sender"]): string => (from.type === "pane" ? from.name || from.session || from.pane : "the user");
 
 function senderOf(m: Api["Message"], data: Data): { agent: AgentRef; returnTo?: { session: string; pane: string } } {
@@ -55,14 +59,14 @@ function senderOf(m: Api["Message"], data: Data): { agent: AgentRef; returnTo?: 
 }
 
 export async function handleMessage(m: Api["Message"], dispatch: Dispatch): Promise<"ack" | "refuse"> {
-  if (m.kind === "user") return typeof m.record === "string" ? dispatch.user(m.record, m.text, m.topic, m.id, m.images) : "refuse";
+  if (m.kind === "user") return typeof m.record === "string" ? dispatch.user(m.record, m.text, m.topic, m.id, m.images, writer(m.from)) : "refuse";
   const data = decodeData(m.data);
   if (!data) return "refuse";
   switch (m.kind) {
     case "message": case "steer": case "interrupt": {
       const sender = senderOf(m, data);
-      const runtime = data.runtime;
-      return dispatch.message(data.to, { kind: m.kind, text: m.text, agent: sender.agent, relation: m.relation, ...(runtime ? { runtime } : {}), ...(sender.returnTo && m.from.type === "pane" ? { returnTo: sender.returnTo } : {}) }, m.id);
+      const runtime = data.runtime, person = writer(m.from);
+      return dispatch.message(data.to, { kind: m.kind, text: m.text, agent: sender.agent, relation: m.relation, ...(person && { person }), ...(runtime ? { runtime } : {}), ...(sender.returnTo && m.from.type === "pane" ? { returnTo: sender.returnTo } : {}) }, m.id);
     }
     case "notice": return m.text ? dispatch.message(data.to, m.from.type === "pane" ? { kind: "notice", text: m.text, agent: senderOf(m, data).agent } : { kind: "system", text: m.text }, m.id) : "ack";
     case "stop":

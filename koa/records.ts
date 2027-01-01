@@ -61,9 +61,10 @@ export function jobEndText(end: JobEnd): string {
   }
 }
 
+type Person = components["schemas"]["Person"];
 export type InProcessMessage =
-  | { kind: "user"; text: string; topic?: string; images?: components["schemas"]["PromptImage"][] }
-  | { kind: "message" | "steer" | "interrupt"; text: string; agent: AgentRef; relation: Relation | undefined; runtime?: string; returnTo?: { session: string; pane: string } }
+  | { kind: "user"; text: string; topic?: string; images?: components["schemas"]["PromptImage"][]; person?: Person }
+  | { kind: "message" | "steer" | "interrupt"; text: string; agent: AgentRef; relation: Relation | undefined; runtime?: string; returnTo?: { session: string; pane: string }; person?: Person }
   | { kind: "notice"; text: string; agent: AgentRef }
   | { kind: "system"; text: string; child?: string };
 

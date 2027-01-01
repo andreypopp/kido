@@ -108,6 +108,9 @@ test('row protocol vectors', () => {
   pending.step({ type: 'unread', epoch: 'rows-vectors', topics: [{ topic: A, at: 0, count: 2, first: 2, newest: latest.at }] }, [user, post, latest, annotation, other]);
   vectors.push(pending.vector);
   add('waiting prompt', [snapshot([user]), { ...state, queue: { steering: [{ id: 'later', text: 'Later', topic: A, attachments: [] }], followUp: [] } }]);
+  const people = [{ login: 'olga', name: 'Olga Öst', owner: true }, { login: 'ana', name: 'Ana Lind', owner: false }];
+  add('two people write', [snapshot([{ ...user, ...(user.kind === 'user' && { person: people[1] }) }]),
+    { ...state, people, queue: { steering: [{ id: 'later', text: 'Later', topic: A, attachments: [], person: people[1] }], followUp: [] } }]);
   const stage = createStage({ verify: true }), model = createRowModel(), scope: RowScope = { type: 'topic', topic: A };
   const leading: Vector = { name: 'top extends the run in a scope with no cut', steps: [], lists: [] };
   const record = (value: RowRecord) => {

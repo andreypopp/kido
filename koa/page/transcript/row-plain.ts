@@ -4,7 +4,8 @@ import { stepFile } from '../../koa-files.ts';
 import { sessionOf } from '../../koa-records.ts';
 import { noticeText, sessionFields } from '../../steps.ts';
 import type { NoticeData } from '../../koa-records.ts';
-import type { QueuedPrompt, WireRow } from '../../koa-records.ts';
+import type { Person, QueuedPrompt, State, WireRow } from '../../koa-records.ts';
+import { fullName, shortName } from '../../person.ts';
 import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, messageTime, decoratePaths, timeNode, timestamp } from './row-text.ts';
 import { fold, thumbnails } from './row-run.ts';
@@ -81,8 +82,18 @@ function commandRun(ctx: Ctx, value: BashValue, key: string) {
   return { view, update };
 }
 
+const NAME_LIMIT = 16;
+
+// A row without a person is the owner's in the root view.
+function writerOf({ people, view }: State, person: Person | undefined) {
+  const one = people && (person ?? (view.type === 'root' ? people.find(other => other.owner) : undefined));
+  if (!one) return;
+  const short = [...shortName(one, people)];
+  return { name: short.length > NAME_LIMIT ? `${short.slice(0, NAME_LIMIT - 1).join('')}…` : short.join(''), title: fullName(one) };
+}
+
 function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireRow, { kind: 'user' }> | QueuedPrompt,
-  slots: Map<string, HTMLButtonElement>, time: number | HTMLElement, preview: boolean) {
+  slots: Map<string, HTMLButtonElement>, time: number | HTMLElement, preview: boolean, writer?: ReturnType<typeof writerOf>) {
   const sent = 'item' in item ? item : undefined;
   band.className = 'row msg user ko-band ko-band-width-measure ' + (typeof time === 'number' ? 'ko-band-tint-accent ko-band-bar-accent' : 'waiting');
   if (!preview) band.dataset.topicColour = ctx.host.topicColour(item.topic);
@@ -109,9 +120,9 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireRow, { kind: 'us
   if (!first) { first = message; text.append(message); }
   const spoken = !!item.topic && item.spoken;
   if (preview) message.querySelector('.message-time')?.remove();
-  else messageTime(first, time, ctx.host.today(), false, spoken);
+  else messageTime(first, time, ctx.host.today(), false, spoken, writer);
   band.replaceChildren(text);
-  if (preview) messageTime(band, time, ctx.host.today(), true, spoken);
+  if (preview) messageTime(band, time, ctx.host.today(), true, spoken, writer);
 }
 
 export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>): RowView {
@@ -124,8 +135,9 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
     const state = ctx.host.state(), day = ctx.host.today().getTime();
     switch (row.kind) {
       case 'user': {
-        if (!fresh(row, [ctx.host.topicColour(row.topic), state.pathEditor, ctx.host.epoch(), state.sessionId, row.preview, day].join())) return false;
-        userRow(ctx, el, row, slots, row.at, !!row.preview);
+        const colour = ctx.host.topicColour(row.topic), writer = writerOf(state, row.person);
+        if (!fresh(row, [colour, state.pathEditor, ctx.host.epoch(), state.sessionId, row.preview, day, writer?.name, writer?.title].join())) return false;
+        userRow(ctx, el, row, slots, row.at, !!row.preview, writer);
         return true;
       }
       case 'local-user': {
@@ -134,7 +146,8 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         return true;
       }
       case 'waiting': {
-        if (!fresh(row.prompt, row.mode + !!row.preview)) return false;
+        const writer = writerOf(state, row.prompt.person);
+        if (!fresh(row.prompt, [row.mode, !!row.preview, writer?.name, writer?.title].join())) return false;
         const { prompt, mode } = row, stamp = node('span', mode, 'waiting-mode'), remove = node('button', '×', 'waiting-remove');
         remove.type = 'button'; remove.tabIndex = 0;
         remove.setAttribute('aria-label', 'Remove from the queue');
@@ -153,7 +166,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
           wait(request);
         };
         stamp.append(remove);
-        userRow(ctx, el, prompt, slots, stamp, !!row.preview);
+        userRow(ctx, el, prompt, slots, stamp, !!row.preview, writer);
         return true;
       }
       case 'notice': case 'warning': {

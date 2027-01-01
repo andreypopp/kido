@@ -5821,6 +5821,445 @@
     ]
   },
   {
+    "name": "two people write",
+    "steps": [
+      {
+        "record": {
+          "type": "rows",
+          "version": 1,
+          "through": -1,
+          "changes": [
+            {
+              "scope": {
+                "type": "topic",
+                "topic": "aaaaaaaa"
+              },
+              "from": 0,
+              "rows": []
+            },
+            {
+              "scope": {
+                "type": "topic",
+                "topic": "bbbbbbbb"
+              },
+              "from": 0,
+              "rows": []
+            }
+          ],
+          "scopes": [
+            {
+              "scope": {
+                "type": "topic",
+                "topic": "aaaaaaaa"
+              },
+              "history": {
+                "type": "own",
+                "from": 0,
+                "more": false
+              }
+            },
+            {
+              "scope": {
+                "type": "topic",
+                "topic": "bbbbbbbb"
+              },
+              "history": {
+                "type": "own",
+                "from": 0,
+                "more": false
+              }
+            }
+          ]
+        }
+      },
+      {
+        "record": {
+          "type": "threads",
+          "version": 2,
+          "threads": [
+            {
+              "topic": "aaaaaaaa",
+              "rows": []
+            },
+            {
+              "topic": "bbbbbbbb",
+              "rows": []
+            }
+          ]
+        }
+      },
+      {
+        "record": {
+          "type": "reset",
+          "epoch": "rows-vectors",
+          "version": 2,
+          "through": 0,
+          "lists": [
+            {
+              "scope": {
+                "type": "topic",
+                "topic": "aaaaaaaa"
+              },
+              "from": 0,
+              "more": false,
+              "rows": [
+                {
+                  "kind": "user",
+                  "key": "u0",
+                  "seq": 0,
+                  "item": 0,
+                  "at": 1000,
+                  "text": "Check the release",
+                  "images": [],
+                  "attachments": [],
+                  "topic": "aaaaaaaa",
+                  "person": {
+                    "login": "ana",
+                    "name": "Ana Lind",
+                    "owner": false
+                  },
+                  "counted": true
+                }
+              ]
+            },
+            {
+              "scope": {
+                "type": "topic",
+                "topic": "bbbbbbbb"
+              },
+              "from": 0,
+              "more": false,
+              "rows": []
+            }
+          ],
+          "threads": [
+            {
+              "topic": "aaaaaaaa",
+              "rows": [
+                {
+                  "kind": "user",
+                  "key": "u0",
+                  "seq": 0,
+                  "item": 0,
+                  "at": 1000,
+                  "text": "Check the release",
+                  "images": [],
+                  "attachments": [],
+                  "topic": "aaaaaaaa",
+                  "person": {
+                    "login": "ana",
+                    "name": "Ana Lind",
+                    "owner": false
+                  },
+                  "counted": true
+                }
+              ]
+            },
+            {
+              "topic": "bbbbbbbb",
+              "rows": []
+            }
+          ],
+          "work": []
+        }
+      },
+      {
+        "record": {
+          "type": "rows",
+          "version": 3,
+          "through": 0,
+          "changes": [
+            {
+              "scope": {
+                "type": "topic",
+                "topic": "aaaaaaaa"
+              },
+              "from": 0,
+              "rows": [
+                {
+                  "kind": "user",
+                  "key": "u0",
+                  "seq": 0,
+                  "item": 0,
+                  "at": 1000,
+                  "text": "Check the release",
+                  "images": [],
+                  "attachments": [],
+                  "topic": "aaaaaaaa",
+                  "person": {
+                    "login": "ana",
+                    "name": "Ana Lind",
+                    "owner": false
+                  },
+                  "counted": true
+                },
+                {
+                  "kind": "waiting",
+                  "key": "slater",
+                  "seq": 0,
+                  "prompt": {
+                    "id": "later",
+                    "text": "Later",
+                    "topic": "aaaaaaaa",
+                    "attachments": [],
+                    "person": {
+                      "login": "ana",
+                      "name": "Ana Lind",
+                      "owner": false
+                    }
+                  },
+                  "mode": "steer"
+                }
+              ]
+            }
+          ],
+          "scopes": []
+        }
+      },
+      {
+        "record": {
+          "type": "threads",
+          "version": 4,
+          "threads": [
+            {
+              "topic": "aaaaaaaa",
+              "rows": [
+                {
+                  "kind": "user",
+                  "key": "u0",
+                  "seq": 0,
+                  "item": 0,
+                  "at": 1000,
+                  "text": "Check the release",
+                  "images": [],
+                  "attachments": [],
+                  "topic": "aaaaaaaa",
+                  "person": {
+                    "login": "ana",
+                    "name": "Ana Lind",
+                    "owner": false
+                  },
+                  "counted": true
+                },
+                {
+                  "kind": "waiting",
+                  "key": "slater",
+                  "seq": 0,
+                  "prompt": {
+                    "id": "later",
+                    "text": "Later",
+                    "topic": "aaaaaaaa",
+                    "attachments": [],
+                    "person": {
+                      "login": "ana",
+                      "name": "Ana Lind",
+                      "owner": false
+                    }
+                  },
+                  "mode": "steer"
+                }
+              ]
+            },
+            {
+              "topic": "bbbbbbbb",
+              "rows": []
+            }
+          ]
+        }
+      }
+    ],
+    "lists": [
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "person": {
+                "login": "ana",
+                "name": "Ana Lind",
+                "owner": false
+              },
+              "counted": true
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "person": {
+                "login": "ana",
+                "name": "Ana Lind",
+                "owner": false
+              },
+              "counted": true
+            },
+            {
+              "kind": "waiting",
+              "key": "slater",
+              "seq": 0,
+              "prompt": {
+                "id": "later",
+                "text": "Later",
+                "topic": "aaaaaaaa",
+                "attachments": [],
+                "person": {
+                  "login": "ana",
+                  "name": "Ana Lind",
+                  "owner": false
+                }
+              },
+              "mode": "steer"
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "person": {
+                "login": "ana",
+                "name": "Ana Lind",
+                "owner": false
+              },
+              "counted": true
+            },
+            {
+              "kind": "waiting",
+              "key": "slater",
+              "seq": 0,
+              "prompt": {
+                "id": "later",
+                "text": "Later",
+                "topic": "aaaaaaaa",
+                "attachments": [],
+                "person": {
+                  "login": "ana",
+                  "name": "Ana Lind",
+                  "owner": false
+                }
+              },
+              "mode": "steer"
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ]
+    ]
+  },
+  {
     "name": "top extends the run in a scope with no cut",
     "steps": [
       {
