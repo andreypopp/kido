@@ -1590,3 +1590,24 @@ fn a_source_is_added_only_by_a_migration_and_a_source_table_can_stay_empty() {
     let changed = definition("Todo", PRIORITY, r#""title""#, "");
     app.migrate(&Ask::new("", vec![sourced(changed)])).unwrap();
 }
+
+#[test]
+fn counts_the_table_functions_to_the_limit_of_tables() {
+    let mut fix = Fixture::new();
+    let functions = (1..256)
+        .map(|n| {
+            let text = format!(
+                r#"{{"name":"f{n}","schema":{{"type":"object","additionalProperties":false,"properties":{{"a":{{"type":"string"}}}},"required":["a"]}},"args":[]}}"#
+            );
+            protocol::decode(text.as_bytes()).unwrap()
+        })
+        .collect();
+    let reply = fix.send(Operation::Functions { functions });
+    assert!(matches!(reply, Reply::Result { .. }), "{reply:?}");
+    let other = definition("Other", TITLE, "", "");
+    let (_, text) = fix.migrate(&Ask::new("", vec![todo(), other])).unwrap_err();
+    assert_eq!(
+        text,
+        "too many tables and table functions, the limit is 256"
+    );
+}

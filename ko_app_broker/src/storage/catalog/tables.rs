@@ -114,6 +114,12 @@ fn matches(table: &TableDescription, query: &str) -> bool {
             .properties
             .iter()
             .any(|(name, field)| found(name) || within(field.kind(), &found))
+        || table
+            .definition
+            .args
+            .iter()
+            .flatten()
+            .any(|argument| found(&argument.name) || within(argument.schema.kind(), &found))
 }
 
 fn summary(table: TableDescription) -> TableSummary {
@@ -126,12 +132,25 @@ fn summary(table: TableDescription) -> TableSummary {
             kind: field_type(name, field, schema.required.contains(name)),
         })
         .collect();
+    let args = table.definition.args.map(|args| {
+        args.into_iter()
+            .map(|argument| TableField {
+                kind: field_type(&argument.name, &argument.schema, true),
+                name: if argument.optional {
+                    format!("{}?", argument.name)
+                } else {
+                    argument.name
+                },
+            })
+            .collect()
+    });
     TableSummary {
         name: table.name,
         owner: table.owner,
         title: schema.title,
         description: schema.description,
         fields,
+        args,
     }
 }
 

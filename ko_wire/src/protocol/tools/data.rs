@@ -68,7 +68,8 @@ pub fn read_json<'de, S: DeserializeSeed<'de>>(
     Ok(value)
 }
 
-fn compact_fits(value: &impl Serialize, limit: usize) -> bool {
+/// Whether the compact JSON of `value` has at most `limit` bytes. It makes no text.
+pub fn compact_fits(value: &impl Serialize, limit: usize) -> bool {
     struct Budget(usize);
 
     impl io::Write for Budget {
@@ -720,6 +721,22 @@ pub struct Definition {
     /// The table gets its rows from its service.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source: bool,
+    /// A table function: `schema` is its output, and it stores no row.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Vec<Argument>")]
+    pub args: Option<Vec<Argument>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Argument {
+    pub name: String,
+    pub schema: Field,
+    pub optional: bool,
 }
 
 /// The order of the fields is the canonical order of a list of indexes.
@@ -747,9 +764,22 @@ pub struct IndexColumn {
 }
 
 impl Definition {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         let schema = &self.schema;
-        identifier(&self.name)
+        let function = self.args.as_ref().is_none_or(|args| {
+            !self.source
+                && self.indexes.is_empty()
+                && args.len() <= MAX_COLUMNS
+                && unique(args.iter().map(|argument| &argument.name))
+                && args.iter().all(|argument| {
+                    let kind = argument.schema.kind();
+                    identifier(&argument.name)
+                        && kind.valid()
+                        && !matches!(kind, FieldType::Array { .. } | FieldType::Object { .. })
+                })
+        });
+        function
+            && identifier(&self.name)
             && !schema.additional_properties
             && !schema.properties.is_empty()
             && schema.properties.len() <= MAX_COLUMNS
@@ -988,6 +1018,33 @@ pub struct RowChange {
     pub after: Option<Row>,
 }
 
+/// The rows of one call of a table function.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, remote = "Self")]
+pub struct FunctionRows {
+    /// The columns of each row.
+    #[serde(deserialize_with = "bounded::<_, _, MAX_COLUMNS>")]
+    pub columns: Vec<String>,
+    pub rows: Vec<Row>,
+}
+
+impl Serialize for FunctionRows {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FunctionRows {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let rows = Self::deserialize(deserializer)?;
+        let width = rows.columns.len();
+        if !rows.rows.iter().all(|row| row.0.len() == width) {
+            return Err(serde::de::Error::custom("invalid rows of a function"));
+        }
+        Ok(rows)
+    }
+}
+
 /// The table definitions of one service file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1046,6 +1103,7 @@ macro_rules! data_enum {
 
 data_enum!(Operation, "Operation" {
     Define { definition: Definition },
+    Functions { functions: Vec<Definition> },
     Rows { rows: Rows },
     Execute { statement: Statement },
     ExecuteBatch {
@@ -1075,15 +1133,21 @@ data_enum!(Operation, "Operation" {
 impl Operation {
     fn valid(&self) -> bool {
         match self {
-            Self::Define { definition } => definition.valid(),
+            Self::Define { definition } => definition.valid() && definition.args.is_none(),
+            Self::Functions { functions } => functions
+                .iter()
+                .all(|function| function.valid() && function.args.is_some()),
             Self::Rows { rows } => rows.valid(),
             Self::Execute { statement } | Self::Watch { statement } => statement.charge().is_some(),
             Self::ExecuteBatch { statements } => {
                 batch_fits(statements, BATCH_INPUT_BYTES, Statement::charge)
             }
-            Self::Migrate { services, .. } => services
-                .iter()
-                .all(|service| service.tables.iter().all(Definition::valid)),
+            Self::Migrate { services, .. } => services.iter().all(|service| {
+                service
+                    .tables
+                    .iter()
+                    .all(|table| table.valid() && table.args.is_none())
+            }),
             Self::Next { .. }
             | Self::Unwatch { .. }
             | Self::Tables { .. }
@@ -1093,7 +1157,9 @@ impl Operation {
 
     pub fn matches(&self, outcome: &Outcome) -> bool {
         match self {
-            Self::Define { .. } => matches!(outcome, Outcome::Defined {}),
+            Self::Define { .. } | Self::Functions { .. } => {
+                matches!(outcome, Outcome::Defined {})
+            }
             Self::Rows { .. } => matches!(outcome, Outcome::Rows {}),
             Self::Execute { .. } => matches!(outcome, Outcome::Executed { .. }),
             Self::ExecuteBatch { .. } => matches!(outcome, Outcome::Batch { .. }),

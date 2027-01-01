@@ -837,6 +837,8 @@ impl Supervisor<'_> {
                     tables
                         .as_ref()
                         .iter()
+                        // The page shows stored tables, not table functions.
+                        .filter(|table| table.args.is_none())
                         .filter_map(|table| {
                             let service = table.owner.name.as_ref();
                             let name =

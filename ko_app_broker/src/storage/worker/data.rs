@@ -5,7 +5,7 @@ use ko_wire::protocol::{
     json,
     tools::{
         Message, Service, ToolName,
-        data::{Operation, Outcome, Rows, Statement, TableChange},
+        data::{Cell, FunctionRows, Operation, Outcome, Rows, Statement, TableChange},
         invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
         tables::{TableDescription, TableName, TableSummaries},
     },
@@ -40,8 +40,8 @@ mod relay;
 mod watches;
 
 pub(super) use child::Child;
-pub(crate) use link::SourceWrite;
 pub use link::{Completion, DataLink, Dispatch, PeerHandle, Receipt};
+pub(crate) use link::{FunctionCall, SourceWrite};
 pub(super) use read::Readers;
 pub(super) use relay::Relay;
 
@@ -91,6 +91,11 @@ enum Request {
     Retire {
         peer: NonZeroU64,
     },
+    /// The answer to `Reply::Call`: the rows, or why the function gave none.
+    Called {
+        sequence: NonZeroU64,
+        answer: Result<FunctionRows, Refused>,
+    },
     /// The answer to `Reply::Write`.
     Settle {
         sequence: NonZeroU64,
@@ -112,6 +117,14 @@ enum Reply {
         sequence: NonZeroU64,
         owner: Service,
         change: TableChange,
+    },
+    /// The job needs the rows of a table function. Nothing of it is saved, and it runs again
+    /// with them after `Request::Called`.
+    Call {
+        sequence: NonZeroU64,
+        owner: Service,
+        function: String,
+        args: Vec<Cell>,
     },
     Pong {
         sequence: NonZeroU64,

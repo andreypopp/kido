@@ -556,3 +556,70 @@ fn a_settle_after_the_end_sends_nothing() {
     link.settle(receipt, None);
     assert!(!link.interest().writes());
 }
+
+fn call_of(receipt: Receipt) -> Reply {
+    Reply::Call {
+        sequence: receipt.1,
+        owner: ko_wire::protocol::decode(
+            br#"{"id":"00000000-0000-4000-8000-000000000001","name":"notes"}"#,
+        )
+        .unwrap(),
+        function: "ids".to_owned(),
+        args: Vec::new(),
+    }
+}
+
+fn select(link: &mut DataLink, peer: PeerHandle) -> Receipt {
+    let statement = ko_wire::protocol::decode(br#"{"sql":"SELECT 1","params":[]}"#).unwrap();
+    link.submit(peer, Operation::Execute { statement }).unwrap()
+}
+
+#[test]
+fn a_call_for_a_job_which_cannot_call_fails_the_link() {
+    for sent in [false, true] {
+        let (mut link, peer, mut child) = fixture();
+        // A sent job which runs no statement, and an execute which is not sent.
+        let receipt = if sent {
+            submit(&mut link, peer)
+        } else {
+            select(&mut link, peer)
+        };
+        let dispatch = if sent {
+            Dispatch::Live
+        } else {
+            Dispatch::Pending
+        };
+        link.turn(Instant::now(), |_| Ok(dispatch)).unwrap();
+        reply(&mut child, call_of(receipt));
+        assert_eq!(
+            link.turn(Instant::now(), |_| Ok(dispatch))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData,
+            "{sent}"
+        );
+        assert!(link.take_call().is_none());
+    }
+}
+
+#[test]
+fn the_end_of_a_job_removes_its_call() {
+    let (mut link, peer, mut child) = fixture();
+    let receipt = select(&mut link, peer);
+    link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
+    reply(&mut child, call_of(receipt));
+    reply(
+        &mut child,
+        Reply::Error {
+            sequence: receipt.1,
+            kind: Failure::Cancelled,
+            message: None,
+        },
+    );
+    link.turn(Instant::now(), |_| unreachable!()).unwrap();
+    assert!(link.take_completion().is_some());
+    assert!(link.take_call().is_none());
+    let rows = ko_wire::protocol::decode(br#"{"columns":[],"rows":[]}"#).unwrap();
+    link.called(receipt, Ok(rows));
+    assert!(!link.interest().writes());
+}

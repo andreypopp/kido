@@ -6,6 +6,7 @@ import { dataClient, dataExecute } from "./data-client.ts";
 import { refuseInside } from "./guard.ts";
 import { nodeGuard as guard } from "./node-guard.ts";
 import { arr, bool, id, int, lit, map, newId, nullable, union, oneOf, num, obj, opt, str, tool } from "./definitions.ts";
+import { functionRows, tableFunction } from "./functions.ts";
 import { invocationClient, invokeCalls, type ToolFailure } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
 import { sourceRows, tableRows } from "./rows.ts";
@@ -71,7 +72,8 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
     },
   });
   const sources = sourceRows({ signal: link.signal, request: data }, transactions.held, guard, service.name);
-  const invokes = invocationClient(invoke, transactions, data, onToolFailure, sources.write);
+  const tables = functionRows({ signal: link.signal, request: data }, guard, service.name);
+  const invokes = invocationClient(invoke, transactions, data, onToolFailure, sources.write, tables.fetch);
   const retire = () => { if (!link.signal.aborted) void link.close(); };
   if (invokes.signal.aborted) retire();
   else {
@@ -96,6 +98,10 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
       return define(...args);
     },
     ...outerData(guard, { executeBatch, watch }),
+    async defineFunctions(functions) {
+      before();
+      return tables.define(functions);
+    },
     async register(tools) {
       before();
       return invokes.service.register(tools);
@@ -121,10 +127,10 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
 }
 
 type ServiceModule = Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "map" | "nullable" | "union" | "oneOf" | "id" | "newId">
-  & { service: typeof defineService; table: typeof table };
+  & { service: typeof defineService; table: typeof table; tableFunction: typeof tableFunction };
 
 /** What a service module gets as ko:app/data. */
-export const serviceModule: ServiceModule = { tool, obj, str, int, num, bool, arr, opt, lit, map, nullable, union, oneOf, id, newId, service: defineService, table };
+export const serviceModule: ServiceModule = { tool, obj, str, int, num, bool, arr, opt, lit, map, nullable, union, oneOf, id, newId, service: defineService, table, tableFunction };
 
 export function hostTools(binding: Readonly<Binding>, scope: Scope): {
   /** What a service module gets as ko:app/data. */

@@ -3,7 +3,7 @@ use std::io;
 
 use ko_wire::protocol::tools::{
     ErrorKind, Reply, RequestId, Service, ToolName,
-    data::TableChange,
+    data::{Cell, FunctionRows, TableChange},
     invoke::{Args, Completion, Event, FailureKind, FailureText, InvocationId, Operation, Outcome},
     transaction::Handle,
 };
@@ -42,17 +42,19 @@ enum Action {
 pub(super) struct Invocations {
     pub(super) router: Router<PeerKey, Ticket>,
     calls: BTreeMap<Ticket, Call>,
-    write: Option<Write>,
+    write: Option<Asked<()>>,
+    fetches: Vec<Asked<FunctionRows>>,
 }
 
-/// The `Write` event which a service has now.
+/// A `Write` or `Fetch` event which a service has now.
 #[derive(Debug)]
-struct Write {
+struct Asked<T> {
     provider: PeerKey,
     invocation: InvocationId,
     service: String,
-    table: String,
-    answer: Option<Result<(), Refused>>,
+    /// The table or function in SQL.
+    name: String,
+    answer: Option<Result<T, Refused>>,
 }
 
 /// Cut to the limit of [`Message`], at a character boundary.
@@ -76,6 +78,7 @@ impl Invocations {
             router: Router::new(),
             calls: BTreeMap::new(),
             write: None,
+            fetches: Vec::new(),
         }
     }
 
@@ -314,6 +317,101 @@ impl Tools {
             .ok_or(Error::Unavailable)
     }
 
+    /// The newest connection of the ready service `owner`, and an id for an event to it. An
+    /// old connection which ends can still be here.
+    fn provider(&self, owner: &Service, lease: &Lease) -> Option<(PeerKey, InvocationId)> {
+        let provider = self
+            .peers
+            .iter()
+            .filter(|peer| {
+                matches!(&peer.phase, Phase::Live(row)
+                    if row.ready && row.id == owner.id && row.name == owner.name)
+                    && peer.current(lease)
+            })
+            .filter_map(|peer| peer.key)
+            .max()?;
+        let invocation = ko_sys::entropy::hex(16).ok()?.try_into().ok()?;
+        Some((provider, invocation))
+    }
+
+    /// Asks the service of `owner` for the rows of its function. `None`: it reads as many as
+    /// it can now.
+    pub(crate) fn fetch(
+        &mut self,
+        owner: &Service,
+        function: &str,
+        args: &[Cell],
+        caller: &Service,
+        lease: &Lease,
+    ) -> Result<Option<InvocationId>, Refused> {
+        let service = owner.name.as_ref().to_owned();
+        let name = format!("{service}.{function}");
+        let unavailable = || {
+            let text =
+                format!("\"{name}\" is not available: the service \"{service}\" is not ready");
+            refused(Failure::Unavailable, &text)
+        };
+        let (provider, invocation) = self.provider(owner, lease).ok_or_else(unavailable)?;
+        let running = self
+            .invocations
+            .fetches
+            .iter()
+            .filter(|fetch| fetch.provider == provider && fetch.answer.is_none())
+            .count();
+        if running >= DIRECTION_LIMIT {
+            return Ok(None);
+        }
+        let event = Reply::Event {
+            event: Event::Fetch {
+                invocation: invocation.clone(),
+                caller: caller.clone(),
+                function: function.to_owned(),
+                args: args.to_vec(),
+            },
+            tx: None,
+        };
+        if !self.deliver_invocation(None, provider, &event, FRAME_BYTES, Credit::Broker) {
+            return Err(unavailable());
+        }
+        self.invocations.fetches.push(Asked {
+            provider,
+            invocation: invocation.clone(),
+            service,
+            name,
+            answer: None,
+        });
+        Ok(Some(invocation))
+    }
+
+    /// The next answer to a [`Self::fetch`].
+    pub(crate) fn take_fetched(&mut self) -> Option<(InvocationId, Result<FunctionRows, Refused>)> {
+        let fetches = &mut self.invocations.fetches;
+        let at = fetches.iter().position(|fetch| fetch.answer.is_some())?;
+        let fetch = fetches.remove(at);
+        Some((fetch.invocation, fetch.answer?))
+    }
+
+    /// The job which waited for the rows ended.
+    pub(crate) fn stop_fetch(&mut self, invocation: &InvocationId) {
+        let fetches = &mut self.invocations.fetches;
+        let Some(at) = fetches
+            .iter()
+            .position(|fetch| fetch.invocation == *invocation)
+        else {
+            return;
+        };
+        let fetch = fetches.remove(at);
+        if fetch.answer.is_none() {
+            let event = Reply::Event {
+                event: Event::Interrupt {
+                    invocation: fetch.invocation,
+                },
+                tx: None,
+            };
+            self.deliver_invocation(None, fetch.provider, &event, CONTROL_BYTES, Credit::Broker);
+        }
+    }
+
     /// Asks the service of `owner` to write `change` outside.
     pub(crate) fn write(
         &mut self,
@@ -328,22 +426,7 @@ impl Tools {
                 format!("\"{table}\" is read-only now: the service \"{service}\" does not run");
             refused(Failure::Unavailable, &text)
         };
-        // An old connection which ends can still be here.
-        let provider = self
-            .peers
-            .iter()
-            .filter(|peer| {
-                matches!(&peer.phase, Phase::Live(row)
-                    if row.ready && row.id == owner.id && row.name == owner.name)
-                    && peer.current(lease)
-            })
-            .filter_map(|peer| peer.key)
-            .max()
-            .ok_or_else(unavailable)?;
-        let invocation = ko_sys::entropy::hex(16)
-            .ok()
-            .and_then(|id| InvocationId::try_from(id).ok())
-            .ok_or_else(unavailable)?;
+        let (provider, invocation) = self.provider(owner, lease).ok_or_else(unavailable)?;
         let event = Reply::Event {
             event: Event::Write {
                 invocation: invocation.clone(),
@@ -351,14 +434,14 @@ impl Tools {
             },
             tx: None,
         };
-        if !self.deliver_invocation(None, provider, &event, FRAME_BYTES, Credit::Write) {
+        if !self.deliver_invocation(None, provider, &event, FRAME_BYTES, Credit::Broker) {
             return Err(unavailable());
         }
-        self.invocations.write = Some(Write {
+        self.invocations.write = Some(Asked {
             provider,
             invocation,
             service,
-            table,
+            name: table,
             answer: None,
         });
         Ok(provider)
@@ -402,9 +485,36 @@ impl Tools {
                 Completion::Failure { message, .. } => {
                     Err(refused(Failure::Refused, message.as_ref()))
                 }
+                Completion::Rows { .. } => Err(refused(
+                    Failure::Refused,
+                    "the write() of a source returns no rows",
+                )),
             });
             let reply = invocation_reply(id, Ok(Outcome::Returned {}))?;
-            return peer.invocation_reply(&reply, CONTROL_BYTES, Credit::Write);
+            return peer.invocation_reply(&reply, CONTROL_BYTES, Credit::Broker);
+        }
+        if let Some(fetch) = self.invocations.fetches.iter_mut().find(|fetch| {
+            fetch.provider == key && fetch.invocation == *invocation && fetch.answer.is_none()
+        }) {
+            fetch.answer = Some(match completion {
+                Completion::Rows { rows } => Ok(rows),
+                Completion::Failure { kind, message } => {
+                    let kind = match kind {
+                        FailureKind::InvalidArguments => Failure::Invalid,
+                        _ => Failure::Refused,
+                    };
+                    Err(refused(kind, message.as_ref()))
+                }
+                Completion::Success { .. } => {
+                    let text = format!(
+                        "\"{}\" gave rows of another form than its output",
+                        fetch.name
+                    );
+                    Err(refused(Failure::Refused, &text))
+                }
+            });
+            let reply = invocation_reply(id, Ok(Outcome::Returned {}))?;
+            return peer.invocation_reply(&reply, CONTROL_BYTES, Credit::Broker);
         }
         let (outcome, credit) = match self
             .invocations
@@ -446,9 +556,18 @@ impl Tools {
         {
             let text = format!(
                 "the service \"{}\" stopped while it wrote \"{}\"; nothing is saved in the table",
-                write.service, write.table
+                write.service, write.name
             );
             write.answer = Some(Err(refused(Failure::Unavailable, &text)));
+        }
+        for fetch in &mut self.invocations.fetches {
+            if fetch.provider == key && fetch.answer.is_none() {
+                let text = format!(
+                    "the service \"{}\" stopped while it read \"{}\"",
+                    fetch.service, fetch.name
+                );
+                fetch.answer = Some(Err(refused(Failure::Unavailable, &text)));
+            }
         }
         let effects = self.invocations.router.retire(key);
         self.apply_invocation_effects(None, effects);

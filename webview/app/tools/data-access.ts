@@ -30,6 +30,8 @@ export type TableContract = {
   readonly owner: Readonly<Identity>;
   readonly schema: Definition["schema"];
   readonly indexes: readonly Index[];
+  /** There for a table function, whose output is `schema`. */
+  readonly args?: Definition["args"];
 };
 export type TableOperations = {
   tables(query?: string, options?: Options): Promise<readonly TableSummary[]>;
@@ -84,8 +86,8 @@ export function dataExecute(port: DataPort, current?: () => TxHandle | undefined
   };
 }
 
-function tableContract({ name, owner, definition: { schema, indexes = [] } }: TableDescription): TableContract {
-  return { name, owner, schema, indexes };
+function tableContract({ name, owner, definition: { schema, indexes = [], args } }: TableDescription): TableContract {
+  return { name, owner, schema, indexes, ...(args && { args }) };
 }
 
 export function tableAccess(port: DataPort): TableOperations {

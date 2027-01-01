@@ -159,9 +159,9 @@ pub(super) enum Credit {
     Interrupt,
     Return,
     RefusedReturn,
-    /// The one `Write` event of the broker and the reply to its `return`: a place of its own,
-    /// so that calls which wait for the write lock cannot stop the writer.
-    Write,
+    /// The `Write` and `Fetch` events of the broker and the replies to their `return`: places of
+    /// their own, as calls which wait for the database or for rows hold places of their callers.
+    Broker,
 }
 
 impl LiveOp {

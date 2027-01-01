@@ -11,6 +11,7 @@ mod changes;
 mod check;
 mod codec;
 mod explain;
+mod functions;
 mod migrate;
 mod query;
 mod row_id;
@@ -29,8 +30,10 @@ pub(super) use capture::{CapturePhase, CaptureStrategy};
 pub use capture::{Changes, Image, Recorded, RowChange, TableChanges};
 #[cfg(test)]
 pub(in crate::storage) use capture::{begin_capture, finish_capture};
-pub(super) use changes::{Change, collect, touched};
+pub(super) use changes::{Change, MAX_CHANGE_BYTES, collect, touched};
 pub(super) use check::register;
+pub use functions::{Call, Rows};
+pub(super) use functions::{Memory, Modules};
 #[cfg(test)]
 pub(in crate::storage) use migrate::planted;
 pub(super) use migrate::{Step, plan as migration_plan};
@@ -47,7 +50,7 @@ pub(super) use schema::{DEFINITIONS_DDL, column_spec, verify_owner};
 pub use schema::{Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType};
 #[cfg(test)]
 pub(in crate::storage) use schema::{active_definitions, define};
-pub(super) use schema::{define_in, defined};
+pub(super) use schema::{define_functions, define_in, defined, functions_defined};
 #[cfg(test)]
 pub(in crate::storage) use store::COMPILES;
 pub(super) use store::{Compiled, SchemaStore, SchemaTx, SchemaVersion};

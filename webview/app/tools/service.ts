@@ -2,6 +2,7 @@ import { obj, str, type Properties, type Schema, type StaticObject } from "@eare
 import { id } from "../row-id.ts";
 import { toolHandler, type CheckedTools, type JsonObject, type ServiceDefinition, type Tools } from "./definitions.ts";
 import { isInvokeOperation, MAX_DEFINITIONS } from "./invoke-wire.ts";
+import { isTableFunction, type TableFunction } from "./functions.ts";
 import { sourceSchemas, tableRows, type Source } from "./rows.ts";
 import type { RunningService, Service } from "./service-types.ts";
 import { tableIndexes, tableSchema, type TableSchema } from "./table-schema.ts";
@@ -37,6 +38,7 @@ type Definition = {
   readonly title?: string;
   readonly description?: string;
   readonly tables: readonly TableDefinition[];
+  readonly functions: Readonly<Record<string, TableFunction>>;
   readonly tools: readonly (readonly [string, Tools[string]])[];
   readonly start?: Start;
 };
@@ -48,7 +50,7 @@ export function serviceDefinition(value: unknown): Definition | undefined {
   return definitions.get(value as object);
 }
 
-const optionNames = ["title", "description", "tables", "tools", "start"];
+const optionNames = ["title", "description", "tables", "functions", "tools", "start"];
 const tableOptionNames = ["title", "description", "indexes", "unique", "source"];
 const isRecord = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -105,6 +107,7 @@ export function service<const N extends string, T extends Tools = {}>(name: N, o
   readonly title?: string;
   readonly description?: string;
   readonly tables?: readonly Table[];
+  readonly functions?: Readonly<Record<string, TableFunction>>;
   readonly tools?: T & CheckedTools<NoInfer<T>>;
   readonly start?: Start;
 } = {}): ServiceDefinition<N, T> {
@@ -113,7 +116,7 @@ export function service<const N extends string, T extends Tools = {}>(name: N, o
   if (!isRecord(options)) fail("Expected the options to be an object.");
   const unknown = Object.keys(options).find(key => !optionNames.includes(key));
   if (unknown !== undefined) fail(`Unknown option "${unknown}".`);
-  const { title, description, tables, tools, start } = options;
+  const { title, description, tables, functions = {}, tools, start } = options;
   if (title !== undefined && typeof title !== "string") fail("Expected title to be a string.");
   if (description !== undefined && typeof description !== "string") fail("Expected description to be a string.");
   if (tables !== undefined && !Array.isArray(tables)) fail("Expected tables to be a list of table(name, fields, options).");
@@ -131,10 +134,20 @@ export function service<const N extends string, T extends Tools = {}>(name: N, o
     names.set(lower, entry.name);
     return entry;
   });
+  if (!isRecord(functions)) fail("Expected functions to be an object.");
+  const called = new Set<string>();
+  for (const [name, value] of Object.entries(functions)) {
+    if (!isTableFunction(value)) fail(`functions.${name} is not a table function. Make it with tableFunction().`);
+    const lower = name.toLowerCase();
+    if (names.has(lower)) fail(`The table function "${name}" has the name of a table.`);
+    if (called.has(lower)) fail(`Two table functions have the name "${name}". Upper and lower case are the same.`);
+    called.add(lower);
+  }
   const definition = Object.freeze({}) as ServiceDefinition<N, T>;
   definitions.set(definition, {
     name, title, description, start,
     tables: entries,
+    functions: { ...functions },
     tools: Object.entries<Tools[string]>(tools ?? {}),
   });
   return definition;
@@ -170,6 +183,8 @@ export type Steps = {
 };
 
 export async function runDefinition(definition: Definition, service: Service, signal: AbortSignal, steps: Steps): Promise<void> {
+  // Also with none, which removes the old ones.
+  await steps.step("Define table functions", () => service.defineFunctions(definition.functions));
   for (const { name, schema, indexes, unique } of definition.tables) {
     const label = `Table "${name}"`;
     const options = { ...(indexes !== undefined && { indexes }), ...(unique !== undefined && { unique }) };

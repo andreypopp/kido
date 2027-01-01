@@ -1,4 +1,4 @@
-import { isTableChange } from "./data-wire.ts";
+import { isFunctionRows, isTableChange, row } from "./data-wire.ts";
 const TEXT_BYTES = 4096;
 const SCHEMA_BYTES = 64 * 1024;
 const JSON_BYTES = 1024 * 1024;
@@ -258,7 +258,9 @@ const failureText: Check<string> = (value): value is string => text(value, failu
 const failureKind = literal("invalid_arguments", "invalid_result", "failed");
 const success = record({ type: literal("success"), result });
 const failure = record({ type: literal("failure"), kind: failureKind, message: failureText });
-const completion = (value: unknown): value is Checked<typeof success | typeof failure> => success(value) || failure(value);
+const answered = record({ type: literal("rows"), rows: isFunctionRows });
+const completion = (value: unknown): value is Checked<typeof success | typeof failure | typeof answered> =>
+  success(value) || failure(value) || answered(value);
 
 export const isInvokeOperation = choice(
   record({ type: literal("register"), tools: definitions }),
@@ -281,6 +283,7 @@ export const isInvokeEvent = choice(
     read_only: (value: unknown): value is true => value === true }),
   record({ type: literal("interrupt"), invocation: invokeId }),
   record({ type: literal("write"), invocation: invokeId, change: isTableChange }),
+  record({ type: literal("fetch"), invocation: invokeId, caller, function: isLocalName, args: row }),
 );
 export type InvokeOperation = Checked<typeof isInvokeOperation>;
 export type InvokeOutcome = Checked<typeof isInvokeOutcome>;

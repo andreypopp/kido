@@ -290,7 +290,7 @@ fn verify_access(
 #[cfg(test)]
 pub(in crate::storage) fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     check_transaction(tx)?;
-    let tables = tables(tx)?;
+    let (tables, _) = tables(tx)?;
     if verified(tx, &tables)?.is_some() {
         return Err(function_error("capture already active"));
     }
@@ -328,7 +328,7 @@ fn create_baseline(
 #[cfg(test)]
 pub(in crate::storage) fn finish_capture(tx: &Transaction<'_>) -> rusqlite::Result<Changes> {
     check_transaction(tx)?;
-    let tables = tables(tx)?;
+    let (tables, _) = tables(tx)?;
     let triggers = verified(tx, &tables)?.ok_or_else(|| function_error("capture not active"))?;
     finish_baseline(tx, &tables, &triggers)
 }

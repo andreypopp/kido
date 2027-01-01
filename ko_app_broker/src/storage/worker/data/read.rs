@@ -23,7 +23,7 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{DropBehavior, ErrorCode, TransactionBehavior};
 use uuid::Uuid;
 
-use super::child::{ToStorage, Work};
+use super::child::{Missing, ToStorage, Work};
 use super::frame::Output;
 use super::job::{self, Rejection};
 use super::watches::Report;
@@ -49,6 +49,8 @@ pub(in crate::storage::worker) enum Read {
     Ended(Output),
     /// The statement writes: the job goes to the storage thread.
     Writes(Work),
+    /// The job calls a table function.
+    Call(Box<Missing>),
     /// The thread that only classifies found no write, or a statement with an error, so
     /// the job waits for a reader.
     Classified(Work),
@@ -277,9 +279,18 @@ pub(in crate::storage::worker) fn run(
         peer,
         actor,
         op,
+        rows,
     } = work
     else {
         return Read::Fatal(invalid());
+    };
+    let loaded = db.functions().load(rows.clone());
+    let work = |op| Work::Job {
+        sequence,
+        peer,
+        actor: actor.clone(),
+        op,
+        rows,
     };
     match query(
         db,
@@ -291,13 +302,15 @@ pub(in crate::storage::worker) fn run(
         &op,
     ) {
         Ok(Some(output)) => Read::Rows(output),
-        Ok(None) => Read::Writes(Work::Job {
-            sequence,
-            peer,
-            actor,
-            op,
-        }),
-        Err(rejection) => failed(sequence, rejection),
+        Ok(None) => Read::Writes(work(op)),
+        Err(Rejection::Fatal(error)) => Read::Fatal(error),
+        Err(rejection) => match loaded.take_missing() {
+            Some(call) => Read::Call(Box::new(Missing {
+                work: work(op),
+                call,
+            })),
+            None => failed(sequence, rejection),
+        },
     }
 }
 
@@ -312,6 +325,7 @@ fn classify(
         peer,
         actor,
         op,
+        rows,
     } = work
     else {
         return Read::Fatal(invalid());
@@ -332,6 +346,7 @@ fn classify(
         peer,
         actor,
         op,
+        rows,
     };
     match found {
         Ok(Some(false)) => Read::Writes(work),

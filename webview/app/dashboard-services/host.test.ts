@@ -19,7 +19,7 @@ type Options = Partial<Omit<Edge, "tools" | "report">> & {
 
 function fakeService(over: object = {}) {
   return {
-    signal: new AbortController().signal, define: async () => {}, register: async () => {}, ready: async () => {}, ...over,
+    signal: new AbortController().signal, define: async () => {}, defineFunctions: async () => {}, register: async () => {}, ready: async () => {}, ...over,
   };
 }
 

@@ -1,4 +1,5 @@
 use crate::TableName;
+use crate::ivm_plan::ColumnSpec;
 use crate::storage::hooks::Transaction;
 use crate::table_name::row_prefix;
 use std::{
@@ -22,7 +23,7 @@ use super::super::{Incompatible, catalog::bounded_text, function_error};
 use super::check_transaction;
 #[cfg(test)]
 use super::store::SchemaStore;
-use super::store::{Compiled, SchemaTx};
+use super::store::{Compiled, Schema, SchemaTx};
 use super::{
     Rejection, capture, check,
     query::{Class, class},
@@ -59,6 +60,100 @@ pub(super) struct Entry {
     pub(super) name: String,
     table: String,
     pub(super) ddl: Option<String>,
+}
+
+/// A table function, which stores no row.
+#[derive(Debug, PartialEq)]
+pub(super) struct Function {
+    pub(super) owner: Service,
+    /// Without annotations.
+    pub(super) definition: Definition,
+    /// The columns of the output, and whether each holds a list or an object as JSON text.
+    pub(super) columns: Vec<(ColumnSpec, bool)>,
+}
+
+impl Function {
+    /// The name in SQL.
+    pub(super) fn name(&self) -> String {
+        format!("{}.{}", self.owner.name.as_ref(), self.definition.name)
+    }
+
+    pub(super) fn compile(
+        owner: Service,
+        mut definition: Definition,
+    ) -> Result<(String, Self), String> {
+        let source = checked(&owner, &mut definition)?;
+        let schema = &definition.schema;
+        let columns = schema
+            .properties
+            .iter()
+            .map(|(name, field)| {
+                let required = schema.required.binary_search(name).is_ok();
+                (column_spec(name, field, required), is_json(field))
+            })
+            .collect();
+        let definition = without_annotations(&definition);
+        Ok((
+            source,
+            Self {
+                owner,
+                definition,
+                columns,
+            },
+        ))
+    }
+}
+
+/// The checks of the names and fields of each definition. It returns the name in SQL, and sorts
+/// `required`.
+fn checked(owner: &Service, definition: &mut Definition) -> Result<String, String> {
+    const NAME: &str = "must be a letter or _, then letters, digits and _, at most 63";
+    if !identifier(&definition.name) {
+        return Err(format!("table name \"{}\" {NAME}", definition.name));
+    }
+    if owner.name.as_ref().contains(':') {
+        return Err("a service with \":\" in its name cannot define a table".into());
+    }
+    let schema = &mut definition.schema;
+    schema.required.sort_unstable();
+    if schema.additional_properties {
+        return Err("a table takes no additional properties".into());
+    }
+    if schema.properties.len() > MAX_FIELDS {
+        return Err(format!("too many fields, a table has at most {MAX_FIELDS}"));
+    }
+    if let Some(name) = schema.required.iter().enumerate().find_map(|(at, name)| {
+        let twice = schema.required.get(at.saturating_add(1)) == Some(name);
+        (twice || !schema.properties.contains_key(name)).then_some(name)
+    }) {
+        return Err(format!(
+            "\"required\" names \"{name}\", which is no field or is twice there"
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for (name, field) in &schema.properties {
+        if !identifier(name) {
+            return Err(format!("field name \"{name}\" {NAME}"));
+        }
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(format!(
+                "field \"{name}\": another field differs from it only in case"
+            ));
+        }
+        let ty = field.kind();
+        if !ty.valid() {
+            return Err(format!(
+                "field \"{name}\": keyword \"enum\", \"required\" or a length is not valid"
+            ));
+        }
+        if !patterns(ty) {
+            return Err(format!(
+                "field \"{name}\": keyword \"pattern\" is not supported, only \"\\S\" and \
+                 the row id pattern of a table"
+            ));
+        }
+    }
+    Ok(format!("{}.{}", owner.name.as_ref(), definition.name))
 }
 
 pub(super) fn identifier(name: &str) -> bool {
@@ -103,6 +198,14 @@ pub(in crate::storage) fn column_spec(
     }
 }
 
+/// Whether the field holds a list or an object as JSON text.
+fn is_json(field: &Field) -> bool {
+    matches!(
+        field.kind(),
+        FieldType::Array { .. } | FieldType::Object { .. }
+    )
+}
+
 impl Table {
     /// Whether the column holds a list or an object as JSON text.
     pub(super) fn is_json(&self, name: &str) -> bool {
@@ -110,12 +213,7 @@ impl Table {
             .schema
             .properties
             .get(name)
-            .is_some_and(|field| {
-                matches!(
-                    field.kind(),
-                    FieldType::Array { .. } | FieldType::Object { .. }
-                )
-            })
+            .is_some_and(is_json)
     }
 
     pub(super) fn column_spec(&self, name: &str) -> Option<crate::ivm_plan::ColumnSpec> {
@@ -133,16 +231,8 @@ impl Table {
         owner: Service,
         mut definition: Definition,
     ) -> Result<(String, Self), String> {
-        const NAME: &str = "must be a letter or _, then letters, digits and _, at most 63";
-        if !identifier(&definition.name) {
-            return Err(format!("table name \"{}\" {NAME}", definition.name));
-        }
-        if owner.name.as_ref().contains(':') {
-            return Err("a service with \":\" in its name cannot define a table".into());
-        }
-        let source = format!("{}.{}", owner.name.as_ref(), definition.name);
-        let schema = &mut definition.schema;
-        schema.required.sort_unstable();
+        let source = checked(&owner, &mut definition)?;
+        let schema = &definition.schema;
         let table = row_prefix(&definition.name);
         let source_table = definition.source;
         let id = if source_table {
@@ -153,47 +243,13 @@ impl Table {
                 definition.name
             )
         };
-        if schema.additional_properties {
-            return Err("a table takes no additional properties".into());
-        }
-        if schema.properties.len() > MAX_FIELDS {
-            return Err(format!("too many fields, a table has at most {MAX_FIELDS}"));
-        }
         if !schema.properties.contains_key("id") {
             return Err(id);
         }
-        if let Some(name) = schema.required.iter().enumerate().find_map(|(at, name)| {
-            let twice = schema.required.get(at.saturating_add(1)) == Some(name);
-            (twice || !schema.properties.contains_key(name)).then_some(name)
-        }) {
-            return Err(format!(
-                "\"required\" names \"{name}\", which is no field or is twice there"
-            ));
-        }
         let mut columns = Vec::new();
-        let mut names = BTreeSet::new();
-        for (name, field) in &mut schema.properties {
-            if !identifier(name) {
-                return Err(format!("field name \"{name}\" {NAME}"));
-            }
-            if !names.insert(name.to_ascii_lowercase()) {
-                return Err(format!(
-                    "field \"{name}\": another field differs from it only in case"
-                ));
-            }
+        for (name, field) in &schema.properties {
             let nullable = matches!(field, Field::Nullable { .. });
             let ty = field.kind();
-            if !ty.valid() {
-                return Err(format!(
-                    "field \"{name}\": keyword \"enum\", \"required\" or a length is not valid"
-                ));
-            }
-            if !patterns(ty) {
-                return Err(format!(
-                    "field \"{name}\": keyword \"pattern\" is not supported, only \"\\S\" and \
-                     the row id pattern of a table"
-                ));
-            }
             let required = schema.required.binary_search(name).is_ok() && !nullable;
             let row = match ty {
                 FieldType::String {
@@ -360,7 +416,11 @@ fn label(index: &Index) -> String {
     format!("{unique}index on {}", fields.join(", "))
 }
 
-pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<TableName, Table>> {
+pub(super) type Functions = BTreeMap<TableName, Arc<Function>>;
+
+pub(super) fn tables(
+    tx: &Transaction<'_>,
+) -> rusqlite::Result<(BTreeMap<TableName, Table>, Functions)> {
     let invalid = || function_error("invalid SQL schema");
     let incompatible = || rusqlite::Error::UserFunctionError(Box::new(Incompatible));
     let mut statement = tx.prepare(
@@ -369,8 +429,9 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<TableNam
     )?;
     let mut rows = statement.query([])?;
     let mut tables = BTreeMap::new();
+    let mut functions = Functions::new();
     while let Some(row) = rows.next()? {
-        if tables.len() >= MAX_DEFINITIONS {
+        if tables.len().saturating_add(functions.len()) >= MAX_DEFINITIONS {
             return Err(invalid());
         }
         let source = bounded_text(row, 0, 320)?;
@@ -384,9 +445,20 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<TableNam
         if !row.get::<_, bool>(4)? {
             return Err(invalid());
         }
-        let definition = decode(json.as_bytes()).map_err(|_| incompatible())?;
-        let (expected, table) = Table::compile(owner, definition).map_err(|_| incompatible())?;
-        if source != expected || tables.insert(source.into(), table).is_some() {
+        let definition: Definition = decode(json.as_bytes()).map_err(|_| incompatible())?;
+        let fresh = if definition.args.is_some() {
+            let (expected, function) =
+                Function::compile(owner, definition).map_err(|_| incompatible())?;
+            source == expected
+                && functions
+                    .insert(source.into(), Arc::new(function))
+                    .is_none()
+        } else {
+            let (expected, table) =
+                Table::compile(owner, definition).map_err(|_| incompatible())?;
+            source == expected && tables.insert(source.into(), table).is_none()
+        };
+        if !fresh {
             return Err(incompatible());
         }
     }
@@ -424,7 +496,7 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<TableNam
         )",
         [], |_| Ok(()),
     )?;
-    Ok(tables)
+    Ok((tables, functions))
 }
 
 #[cfg(test)]
@@ -433,6 +505,7 @@ pub(in crate::storage) fn active_definitions(
 ) -> rusqlite::Result<BTreeMap<TableName, Definition>> {
     check_transaction(tx)?;
     Ok(tables(tx)?
+        .0
         .into_iter()
         .map(|(source, table)| (source, table.definition))
         .collect())
@@ -496,6 +569,14 @@ fn difference(
         let text = "the definition is too large, the limit is 1 MiB";
         return Err(refused(Rejection::Invalid, text));
     }
+    if compiled
+        .schema
+        .functions
+        .contains_key(&source.as_str().into())
+    {
+        let text = format!("table \"{source}\": a table function has this name");
+        return Err(refused(Rejection::Conflict, &text));
+    }
     if let Some((declared, existing)) = tables.get_key_value(&source.as_str().into()) {
         let bare = without_annotations(&table.definition);
         if declared.as_str() != source {
@@ -534,7 +615,7 @@ fn difference(
             Difference::Annotations { source, json }
         });
     }
-    if tables.len() >= MAX_DEFINITIONS {
+    if tables.len().saturating_add(compiled.schema.functions.len()) >= MAX_DEFINITIONS {
         let text = format!("too many tables, the limit is {MAX_DEFINITIONS}");
         return Err(refused(Rejection::Invalid, &text));
     }
@@ -543,6 +624,121 @@ fn difference(
         table,
         json,
     })
+}
+
+/// The stored definitions and the wanted ones of the functions of one service, each as the JSON
+/// by the name.
+type FunctionSets = (BTreeMap<String, String>, BTreeMap<String, String>);
+
+/// `None` if the stored functions of `owner` are the complete set already.
+fn function_changes(
+    schema: &SchemaTx,
+    tx: &Transaction<'_>,
+    owner: &Service,
+    definitions: &[Definition],
+) -> rusqlite::Result<Option<FunctionSets>> {
+    let compiled = schema.load(tx)?;
+    verify_owner(tx, owner)?;
+    let Schema {
+        tables, functions, ..
+    } = &*compiled.schema;
+    let invalid = |text: &str| refused(Rejection::Invalid, text);
+    let conflict = |text: String| refused(Rejection::Conflict, &text);
+    let mut wanted = BTreeMap::new();
+    for definition in definitions {
+        let mut definition = definition.clone();
+        let source = checked(owner, &mut definition)
+            .map_err(|reason| refused(Rejection::Invalid, &reason))?;
+        let name = TableName::from(source.as_str());
+        if tables.contains_key(&name) {
+            return Err(conflict(format!(
+                "table function \"{source}\": a table has this name. Remove it with koapp \
+                 migrate --drop {source}."
+            )));
+        }
+        if functions.get(&name).is_some_and(|old| old.owner != *owner) {
+            return Err(conflict(format!(
+                "table function \"{source}\": it belongs to another service"
+            )));
+        }
+        let json = json(&definition);
+        if json.is_empty() || json.len() > MAX_DEFINITION_BYTES {
+            return Err(invalid("the definition is too large, the limit is 1 MiB"));
+        }
+        if wanted.insert(name, (source, json)).is_some() {
+            return Err(invalid(
+                "two table functions differ in their name only in case",
+            ));
+        }
+    }
+    let others = functions
+        .values()
+        .filter(|function| function.owner != *owner)
+        .count();
+    if tables
+        .len()
+        .saturating_add(others)
+        .saturating_add(wanted.len())
+        > MAX_DEFINITIONS
+    {
+        return Err(invalid(&format!(
+            "too many tables and table functions, the limit is {MAX_DEFINITIONS}"
+        )));
+    }
+    let mut stored = BTreeMap::new();
+    let mut statement = tx.prepare_cached(
+        "SELECT source, definition FROM main.koapp_definitions WHERE service_id = ?1",
+    )?;
+    let mut rows = statement.query([owner.id.as_ref()])?;
+    while let Some(row) = rows.next()? {
+        let source = bounded_text(row, 0, 320)?;
+        if functions.contains_key(&TableName::from(source.as_str())) {
+            stored.insert(source, bounded_text(row, 1, MAX_DEFINITION_BYTES)?);
+        }
+    }
+    let wanted = wanted.into_values().collect();
+    Ok((stored != wanted).then_some((stored, wanted)))
+}
+
+/// Whether the service has exactly this set of functions. It writes nothing.
+pub(in crate::storage) fn functions_defined(
+    schema: &SchemaTx,
+    tx: &Transaction<'_>,
+    owner: &Service,
+    definitions: &[Definition],
+) -> rusqlite::Result<bool> {
+    Ok(function_changes(schema, tx, owner, definitions)?.is_none())
+}
+
+pub(in crate::storage) fn define_functions(
+    schema: &SchemaTx,
+    tx: &Transaction<'_>,
+    owner: &Service,
+    definitions: &[Definition],
+) -> rusqlite::Result<()> {
+    let Some((stored, wanted)) = function_changes(schema, tx, owner, definitions)? else {
+        return Ok(());
+    };
+    schema.mark_ddl();
+    for source in stored.keys() {
+        tx.execute(
+            "DELETE FROM main.koapp_definitions WHERE source = ?1",
+            [source],
+        )?;
+    }
+    for (source, json) in &wanted {
+        tx.execute(
+            "INSERT INTO main.koapp_definitions VALUES (?1, ?2, ?3, ?4)",
+            params![source, owner.name.as_ref(), owner.id.as_ref(), json],
+        )?;
+    }
+    // A change of the definitions alone has no DDL, and each connection must see it.
+    let version: i64 = tx.query_one("PRAGMA main.schema_version", [], |row| row.get(0))?;
+    tx.execute_batch(&format!(
+        "PRAGMA main.schema_version = {}",
+        version.wrapping_add(1)
+    ))?;
+    Ok(())
 }
 
 /// The first field by name in which two schemas differ.

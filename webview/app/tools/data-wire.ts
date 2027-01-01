@@ -6,7 +6,11 @@ import type { Service } from "./wire.ts";
 export type Cell = { type: "null" } | { type: "bool"; value: boolean }
   | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string }
   | { type: "json"; value: string };
-export type Definition = { name: string; schema: TableSchema; indexes?: Index[]; source?: boolean };
+export type Argument = { name: string; schema: Field; optional: boolean };
+/** With `args`, a table function: `schema` is its output. */
+export type Definition = { name: string; schema: TableSchema; indexes?: Index[]; source?: boolean; args?: Argument[] };
+/** The rows of one call of a table function. */
+export type FunctionRows = { columns: string[]; rows: Cell[][] };
 export type RowChange = { before?: Cell[]; after?: Cell[] };
 /** The net change of one source table in one transaction. */
 export type TableChange = { table: string; columns: string[]; rows: RowChange[] };
@@ -18,7 +22,7 @@ export type TableDescription = { name: string; owner: Service; definition: Defin
 type Item = { key: string; row: Cell[] };
 type Put = Item & { after?: string };
 export type DataOperation = { type: "define"; definition: Definition }
-  | { type: "rows"; rows: Rows }
+  | { type: "functions"; functions: Definition[] } | { type: "rows"; rows: Rows }
   | { type: "execute"; statement: Statement } | { type: "watch"; statement: Statement }
   | { type: "execute_batch"; statements: Statement[] }
   | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string }
@@ -137,9 +141,18 @@ function index(value: unknown, fields: object): value is Index {
   return new Set(on.map(column => column.field)).size === on.length
     && (!Object.hasOwn(value, "where") || text(where) && where !== "" && !where.includes("\0"));
 }
+function argument(value: unknown): value is Argument {
+  if (!record(value) || !shape(value, ["name", "schema", "optional"]) || !id(value.name) || !field(value.schema)) return false;
+  const kind = "anyOf" in value.schema ? value.schema.anyOf[0] : value.schema;
+  return kind.type !== "array" && kind.type !== "object" && typeof value.optional === "boolean";
+}
+const table = (value: unknown): value is Definition => definition(value) && value.args === undefined;
+const tableFunction = (value: unknown): value is Definition => definition(value) && value.args !== undefined;
 function definition(value: unknown): value is Definition {
-  if (!record(value) || !shape(value, ["name", "schema"], ["indexes", "source"]) || !id(value.name)
-    || Object.hasOwn(value, "source") && typeof value.source !== "boolean") return false;
+  if (!record(value) || !shape(value, ["name", "schema"], ["indexes", "source", "args"]) || !id(value.name)
+    || Object.hasOwn(value, "source") && typeof value.source !== "boolean"
+    || Object.hasOwn(value, "args") && (value.source === true || Object.hasOwn(value, "indexes")
+      || !array(value.args, MAX_COLUMNS, argument) || !unique(value.args.map(({ name }) => name)))) return false;
   const schema = value.schema;
   if (!record(schema) || !shape(schema, ["type", "properties", "required", "additionalProperties"], ["title", "description"])
     || !annotated(schema) || schema.type !== "object" || schema.additionalProperties !== false
@@ -204,7 +217,7 @@ function rowsCharge<T>(entries: T[], width: number, rowOf: (entry: T) => Cell[],
   }
   return charge;
 }
-const row = (value: unknown): value is Cell[] => array(value, MAX_COLUMNS, cell);
+export function row(value: unknown): value is Cell[] { return array(value, MAX_COLUMNS, cell); }
 function queryCharge(value: unknown): number | undefined {
   if (!record(value) || !shape(value, ["columns", "rows", "row_count"])
     || !array(value.rows, MAX_ROWS, row) || !count(value.row_count)) return;
@@ -218,7 +231,7 @@ const put = (value: unknown): value is Put => record(value) && shape(value, ["ke
   && isDataToken(value.key) && row(value.row) && (!Object.hasOwn(value, "after") || isDataToken(value.after));
 
 const serviceTables = (value: unknown): value is { name: string; tables: Definition[] } => record(value)
-  && shape(value, ["name", "tables"]) && serviceName(value.name) && array(value.tables, Infinity, definition);
+  && shape(value, ["name", "tables"]) && serviceName(value.name) && array(value.tables, Infinity, table);
 const migratedTable = (value: unknown): value is MigratedTable => record(value)
   && shape(value, ["name", "old", "new", "kept", "kind"]) && isTableName(value.name) && count(value.old) && count(value.new)
   && count(value.kept)
@@ -232,6 +245,12 @@ function rows(value: unknown): value is Rows {
     && value.put.every(cells => cells.length === width && !cells.some(cell => cell.type === "json"));
 }
 
+export function isFunctionRows(value: unknown): value is FunctionRows {
+  if (!record(value) || !shape(value, ["columns", "rows"]) || !columnCharge(value.columns)) return false;
+  const width = (value.columns as string[]).length;
+  return array(value.rows, Infinity, row) && value.rows.every(cells => cells.length === width);
+}
+
 export function isTableChange(value: unknown): value is TableChange {
   if (!record(value) || !shape(value, ["table", "columns", "rows"]) || !id(value.table) || !columnCharge(value.columns)) return false;
   const width = (value.columns as string[]).length;
@@ -243,7 +262,8 @@ export function isTableChange(value: unknown): value is TableChange {
 function operationShape(value: unknown): value is DataOperation {
   if (!record(value)) return false;
   switch (value.type) {
-    case "define": return shape(value, ["type", "definition"]) && definition(value.definition);
+    case "define": return shape(value, ["type", "definition"]) && table(value.definition);
+    case "functions": return shape(value, ["type", "functions"]) && array(value.functions, Infinity, tableFunction);
     case "rows": return shape(value, ["type", "rows"]) && rows(value.rows);
     case "execute": case "watch": return shape(value, ["type", "statement"]) && statementCharge(value.statement) !== undefined;
     case "execute_batch": return shape(value, ["type", "statements"]) && batchFits(value.statements, BATCH_INPUT_BYTES, statementCharge);
@@ -318,7 +338,7 @@ export function takesTx<T extends { type: string }>(op: T): op is Extract<T, { t
 }
 export function matchesData(operation: Sent, result: DataResult): boolean {
   switch (operation.type) {
-    case "define": return result.type === "defined";
+    case "define": case "functions": return result.type === "defined";
     case "rows": return result.type === "rows";
     case "execute": return result.type === "executed";
     case "execute_batch": return result.type === "batch";

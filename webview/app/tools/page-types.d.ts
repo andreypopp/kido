@@ -19,3 +19,5 @@ export declare const transact: TransactionContext["transact"];
 
 export { arr, bool, id, int, lit, map, nullable, num, obj, oneOf, opt, str, tool, union } from "./definitions.ts";
 export { service, table } from "./service.ts";
+export { tableFunction } from "./functions.ts";
+export type { TableFunction } from "./functions.ts";

@@ -4080,3 +4080,70 @@ fn dashboard_example_notes_keeps_files_and_table_equal() {
     assert!(!project.join("out.md").exists());
     dashboard.stop();
 }
+
+#[test]
+fn dashboard_table_functions_give_their_rows_to_queries() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    let file = services.join("github.ts");
+    fs::write(&file, include_str!("dashboard_fixtures/issues.ts")).unwrap();
+
+    let dashboard = HostedDashboard::start(&s, &project);
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let query = |sql: &str| koapp(&format!(r#"query "{}""#, sql.replace('"', r#"\""#)));
+    poll("the service is ready", || dashboard.services().len() == 1);
+    let mut rows = String::new();
+    poll("the function answers", || {
+        let (ok, out) =
+            query(r#"SELECT number, title FROM "github.issues"('open', 2) ORDER BY number"#);
+        rows = out;
+        ok
+    });
+    assert!(rows.contains("open 1") && rows.contains("open 2"), "{rows}");
+    assert!(!rows.contains("open 3"), "{rows}");
+
+    let (ok, out) = koapp("call github.many '{}'");
+    assert!(ok, "{out}");
+    assert!(out.contains("29,30,31]"), "{out}");
+    let (ok, out) = koapp("call github.held '{}'");
+    assert!(ok, "{out}");
+    assert!(out.contains("cannot run in a transaction"), "{out}");
+
+    let insert = r#"INSERT INTO "github.Saved" SELECT CAST(number AS TEXT), title FROM "github.issues"('new', 2)"#;
+    let mut inserted = String::new();
+    poll("the table takes writes", || {
+        let (ok, out) = query(insert);
+        inserted = out;
+        ok || !inserted.contains("still reads its rows")
+    });
+    let saved = fs::read_to_string(project.join("saved")).unwrap_or_default();
+    assert_eq!(saved, "new 1\nnew 2\n", "{inserted}");
+
+    let (ok, out) = koapp(r#"watch "SELECT number FROM \"github.issues\"('open')""#);
+    assert!(!ok);
+    assert!(
+        out.contains(r#"a live query cannot read "github.issues" yet; use execute"#),
+        "{out}"
+    );
+    for command in ["search issues", "describe github.issues"] {
+        let (ok, out) = koapp(command);
+        assert!(ok, "{out}");
+        // `describe` prints indented JSON.
+        assert!(
+            out.replace(' ', "").contains(r#""kind":"function""#),
+            "{out}"
+        );
+    }
+
+    fs::remove_file(&file).unwrap();
+    poll("the service stops", || dashboard.services().is_empty());
+    let (ok, out) = query(r#"SELECT * FROM "github.issues"('open')"#);
+    assert!(!ok);
+    assert!(
+        out.contains(r#""github.issues" is not available: the service "github" is not ready"#),
+        "{out}"
+    );
+    dashboard.stop();
+}

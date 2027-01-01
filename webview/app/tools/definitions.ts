@@ -135,7 +135,7 @@ export function dropNulls(schema: unknown, value: unknown): unknown {
 }
 
 /** Returns the value which passes the schema. It does not change the given one. */
-function validator(schema: JsonSchema, label: string) {
+export function validator(schema: JsonSchema, label: string) {
   const compiled = compile(schema, { formats });
   return (given: unknown) => {
     const value = dropNulls(schema, given);

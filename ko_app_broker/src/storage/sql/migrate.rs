@@ -212,9 +212,10 @@ pub(in crate::storage) fn plan(
         .len()
         .saturating_sub(dropped.len())
         .saturating_add(created)
+        .saturating_add(compiled.schema.functions.len())
         > MAX_DEFINITIONS
     {
-        let text = format!("too many tables, the limit is {MAX_DEFINITIONS}");
+        let text = format!("too many tables and table functions, the limit is {MAX_DEFINITIONS}");
         return Err(refused(Rejection::Invalid, &text));
     }
     Ok(Migration {

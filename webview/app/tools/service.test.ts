@@ -68,7 +68,7 @@ function hosted() {
 // The type check keeps this list equal to the values which page-types.d.ts declares.
 const declared: Record<keyof typeof import("./page-types.d.ts"), "host" | "page"> = {
   tool: "host", obj: "host", str: "host", int: "host", num: "host", bool: "host", arr: "host", opt: "host", lit: "host", map: "host",
-  nullable: "host", union: "host", oneOf: "host", id: "host", newId: "host", service: "host", table: "host",
+  nullable: "host", union: "host", oneOf: "host", id: "host", newId: "host", service: "host", table: "host", tableFunction: "host",
   execute: "page", executeBatch: "page", watch: "page", call: "page", client: "page", search: "page", describe: "page",
   transact: "page", DataWatchError: "page", tables: "page", describeTable: "page",
 };
@@ -184,6 +184,8 @@ test("service() takes only the values of table(), each name once", () => {
   assert.throws(() => service("billing", { tables: new Array(1) }), { message: message.replace("tables[1]", "tables[0]") });
   assert.throws(() => service("billing", { tables: { Invoice: plain } as never }),
     { name: "TypeError", message: 'Service "billing": Expected tables to be a list of table(name, fields, options).' });
+  assert.throws(() => service("billing", { functions: { issues: {} as never } }),
+    { name: "TypeError", message: 'Service "billing": functions.issues is not a table function. Make it with tableFunction().' });
   assert.throws(() => service("billing", { tables: [invoice, table("Invoice", {})] }),
     { name: "TypeError", message: 'Service "billing": Two tables have the name "Invoice".' });
   assert.throws(() => service("billing", { tables: [invoice, table("INVOICE", {})] }),
@@ -224,12 +226,12 @@ test("runDefinition sends the bytes of obj() with define(), in the order of the 
   const definition = serviceDefinition(service("s", { tables: [item, table("Y", {})] }))!;
   const steps: string[] = [];
   const sent = await defined(async define => {
-    await runDefinition(definition, { define, register: async () => {}, ready: async () => {} } as never, new AbortController().signal,
+    await runDefinition(definition, { define, defineFunctions: async () => {}, register: async () => {}, ready: async () => {} } as never, new AbortController().signal,
       { step: (label, work) => { steps.push(label); return work(); }, source() {}, write: (_, work) => work(), start: async () => {} });
   });
   assert.equal(sent[0], (await defined(define => define("X", old, lists)))[0]);
   assert.equal(sent[1], (await defined(define => define("Y", obj({ id: id("Y") }))))[0]);
-  assert.deepEqual(steps, ['Define table "X" and its indexes', 'Define table "Y"', "Register tools", "Report readiness"]);
+  assert.deepEqual(steps, ["Define table functions", 'Define table "X" and its indexes', 'Define table "Y"', "Register tools", "Report readiness"]);
 });
 
 test("an error of define() has one label", async () => {
@@ -238,7 +240,7 @@ test("an error of define() has one label", async () => {
   const client = dataClient({ signal: new AbortController().signal, async request() { return { type: "defined" }; } });
   for (const fields of [{ a: undefined as never }, { a: deep }, { a: str({ description: "x".repeat(1 << 20) }) }]) {
     const definition = serviceDefinition(service("s", { tables: [table("A", fields)] }))!;
-    await assert.rejects(runDefinition(definition, { define: client.define } as never, new AbortController().signal,
+    await assert.rejects(runDefinition(definition, { define: client.define, defineFunctions: async () => {} } as never, new AbortController().signal,
       { step: (_, work) => work(), source() {}, write: (_, work) => work(), start: async () => {} }), (error: Error) => /^Table "A": (?!Table)/.test(error.message));
   }
 });
@@ -255,6 +257,7 @@ test("runDefinition registers the whole list, also an empty one, and labels its 
   const run = async (definition: object, refuse?: Error) => {
     const registered: string[][] = [];
     await runDefinition(serviceDefinition(definition)!, {
+      async defineFunctions() {},
       async register(tools: object) {
         if (refuse) throw refuse;
         registered.push(Object.keys(tools));

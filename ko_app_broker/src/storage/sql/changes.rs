@@ -13,8 +13,8 @@ use super::capture::{Changes, TableChanges, scalar};
 use super::query::{QueryError, running};
 use super::store::Compiled;
 
-/// The largest change of one table, which fits one frame.
-const MAX_CHANGE_BYTES: usize = 16 * 1024 * 1024 - 64 * 1024;
+/// The largest change of one table, and the largest arguments of a call: each fits one frame.
+pub(in crate::storage) const MAX_CHANGE_BYTES: usize = 16 * 1024 * 1024 - 64 * 1024;
 
 /// The change of a source table, and the service which writes it outside.
 #[derive(Debug)]

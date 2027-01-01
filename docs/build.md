@@ -72,8 +72,9 @@ directory, with the underscore.
 
 **Unsafe.** `unsafe` is permitted in `ko_sys`, `ko_vt_sys`, `ko_vt`,
 `ko_pane_wire::ring::mapping` and `ring::model`, `ko_client::ffi`
-with its submodules except `ffi::engine`, which denies it, and
-`ko_bench/src/alloc.rs`. Every other crate and module denies it
+with its submodules except `ffi::engine`, which denies it,
+`ko_bench/src/alloc.rs`, and the SQLite module of the table functions,
+`ko_app_broker/src/storage/sql/functions.rs`. Every other crate and module denies it
 ([code-rules.md](code-rules.md), "Unsafe", holds the rules of a block
 and of its safe wrapper).
 

@@ -416,6 +416,72 @@ The stop of a service waits for a `write` that runs, so that the next
 `start` does not read while the old service still writes. A `write` that
 comes after the stop began is refused.
 
+## Table functions
+
+A table function gives a query the rows that a service returns for some
+arguments, such as `"github.issues"('open', $1)`. It is for data that is too
+large to copy. Nothing of it is stored but its definition: a `Definition`
+with `args`, whose schema is the output. Functions and tables have one name
+space and one limit for their number.
+
+SQLite reads a virtual table synchronously, and no thread, lock or snapshot
+can wait for a service. So a query with a function runs more than once:
+
+1. Each function is an eponymous virtual table on each connection that runs
+   SQL of an app. The query starts as each other one.
+2. SQLite gives the arguments to the module. If the job has the rows of this
+   call, the query reads them.
+3. If not, the statement stops and its transaction rolls back. The job
+   leaves its thread and waits in the relay, without a lock or a snapshot.
+4. The service gets the event `fetch` and calls `run`. The job gets the rows
+   and runs again from its start.
+
+Each run finds one call, so the different calls of one query go one after
+the other. Equal calls are one call. Each call gives one result to a query,
+and a call that SQLite does not reach is not made. A write works in the same
+way, because it stops before the commit.
+
+The arguments must be values or parameters. With a column as an argument,
+SQLite could call the function once for each row of another table. The
+broker looks for this in the text, but it takes the values of a call only
+from SQLite. So an error in this check cannot give wrong rows. The arguments
+of one call must fit into one frame. Two calls are
+equal if their values are equal without a conversion: `1` and `1.0` are two
+calls. A missing argument and NULL are the same.
+
+The columns of the arguments are hidden, have numbers as names, and the
+authorizer refuses them in the SQL. It does not see a join with `USING`, so
+the check of the text refuses a number as a name there. The module tells SQLite not to compare
+the arguments again. SQLite obeys this only for the first 16 conditions.
+After that, NULL would not be equal to NULL and the result would be empty,
+so the module refuses such a call.
+
+The SDK checks the arguments against `input` and the rows against `output`.
+The broker checks only that the rows fit the columns. The rows of a job
+belong to its definition: after a change of the function they do not match,
+and the job makes the call again. They go away with the job. The rows of one
+call must fit into one frame, and those of all jobs into 64 MiB. Above this
+a query gets `busy`.
+
+`run` cannot use the database or call a tool, and a fetch has no part in the
+limits of the tool calls. So a tool can read a function of its own service,
+also when all places of the service are in use. One service gets at most 8
+fetches at a time, and more wait. `run` has no time limit, because nothing
+waits for it but its query. Its signal aborts when the query ends.
+
+A transaction that is open keeps its lock or snapshot, so a function is
+refused in `transact()` and in a tool that joined a transaction. A batch is
+permitted, because its transaction starts again with the rows. Live queries
+refuse a function.
+
+A service sends its complete set of functions at each start, also an empty
+one. An equal set writes nothing. A change writes only the definitions,
+which is no DDL, so the broker adds one to the schema version and each
+connection reads the schema again. SQLite has no safe call that removes a
+module, so a module that refuses takes the place of a removed function. The
+functions of a service that does not run stay defined, and a query gets
+`unavailable`, as there is no last copy.
+
 ## Transaction callbacks
 
 `webview/app/tools/transactions.ts` manages callback lifetimes. The

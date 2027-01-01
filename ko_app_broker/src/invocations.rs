@@ -224,6 +224,11 @@ impl<P: Copy + Ord, T: Copy + Ord> Router<P, T> {
         let outcome = match completion {
             Completion::Success { result } => Ok(Outcome::Called { result }),
             Completion::Failure { kind, message } => Err(Error::Provider(kind, message)),
+            Completion::Rows { .. } => {
+                let text = "A tool returns no rows.".to_owned();
+                let text = text.try_into().map_err(|_| Error::Refused)?;
+                Err(Error::Provider(FailureKind::InvalidResult, text))
+            }
         };
         Ok((Outcome::Returned {}, Effect::Caller { ticket, outcome }))
     }

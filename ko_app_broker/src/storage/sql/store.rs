@@ -19,6 +19,7 @@ pub(in crate::storage) struct SchemaVersion(i64);
 pub(super) struct Schema {
     /// The definitions have no title and no description.
     pub(super) tables: BTreeMap<TableName, schema::Table>,
+    pub(super) functions: Arc<schema::Functions>,
     /// Each table and view of `main` and `temp` and each virtual table module, except the
     /// JSON table functions and the `pragma_` modules. A security check depends on this set
     /// being complete: the authorizer takes an empty read of another name for a read of a CTE.
@@ -35,6 +36,18 @@ pub(super) struct Schema {
 }
 
 impl Schema {
+    /// Whether the column of the table or table function holds a list or an object as JSON text.
+    pub(super) fn is_json(&self, table: &TableName, column: &str) -> bool {
+        let of_function = |function: &Arc<schema::Function>| {
+            let mut columns = function.columns.iter();
+            columns.any(|(spec, json)| *json && spec.name == column)
+        };
+        self.tables
+            .get(table)
+            .is_some_and(|table| table.is_json(column))
+            || self.functions.get(table).is_some_and(of_function)
+    }
+
     /// The declared spelling of the defined table `name`, which can come from outside.
     pub(super) fn table(&self, name: &TableName) -> Option<&TableName> {
         let (declared, _) = self.tables.get_key_value(name)?;

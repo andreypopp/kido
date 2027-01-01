@@ -133,6 +133,10 @@ function fixture(t: TestContext) {
             assert.equal(frame.op.type, "register");
             send({ type: "invoke", id: frame.id, outcome: { type: "registered" } });
             break;
+          case "data":
+            assert.equal(frame.op.type, "functions");
+            send({ type: "data", id: frame.id, outcome: { type: "defined" } });
+            break;
           case "ready":
             assert.equal(authenticated, true);
             if (!holdReady) send({ type: "ready", id: frame.id });

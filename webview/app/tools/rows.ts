@@ -53,6 +53,30 @@ const ID_BYTES = 128 * 1024;
 const PAGE_ROWS = 10_000;
 const PAGE_BYTES = 7_000_000;
 
+/** Makes the cells of one row of `schema`. `label` names the table, `row` the row. */
+export function rowEncoder(schema: Definition["schema"]) {
+  const columns = Object.keys(schema.properties);
+  const compiled = compile(schema, { formats });
+  return (value: unknown, label: string, row: string): Cell[] => {
+    const parsed = compiled.validate(value);
+    if (!parsed.ok) {
+      const first = parsed.errors[0];
+      const field = first?.path.split("/")[1];
+      throw new TypeError(`${label}: ${row}${field ? `, field "${field}"` : ""}: ${first?.message ?? "schema mismatch"}`);
+    }
+    const record = value as Record<string, unknown>;
+    return columns.map((column, i) => {
+      const field = Object.hasOwn(record, column) ? record[column] : undefined;
+      try {
+        if (typeof field === "string" && !field.isWellFormed()) throw new Error("a text has a lone surrogate");
+        return encodeValue((field ?? null) as SqlValue, i + 1);
+      } catch (error) {
+        throw new TypeError(`${label}: ${row}, field "${column}": ${(error as Error).message}`);
+      }
+    });
+  };
+}
+
 /** A row of a change in the form which `put` takes. */
 function decoder(schema: Definition["schema"], columns: string[]) {
   const json = columns.map(column => {
@@ -92,7 +116,7 @@ export function sourceRows(port: DataPort, held: Held, guard: Guard, service: st
     tables.set(name, entry);
     const label = `Table "${name}"`;
     const columns = Object.keys(schema.properties);
-    const compiled = compile(schema, { formats });
+    const toCells = rowEncoder(schema);
     const target = `"${`${service}.${name}`.replaceAll('"', '""')}"`;
 
     function encode(rows: readonly unknown[]): Row[] {
@@ -101,24 +125,10 @@ export function sourceRows(port: DataPort, held: Held, guard: Guard, service: st
         const value = dropNulls(schema, given) as Record<string, unknown>;
         const id = (value as { id?: unknown } | null)?.id;
         const row = typeof id === "string" ? `row ${JSON.stringify(id)}` : `row at position ${at}`;
-        const parsed = compiled.validate(value);
-        if (!parsed.ok) {
-          const first = parsed.errors[0];
-          const field = first?.path.split("/")[1];
-          throw new TypeError(`${label}: ${row}${field ? `, field "${field}"` : ""}: ${first?.message ?? "schema mismatch"}`);
-        }
         if (typeof id === "string" && encoder.encode(id).byteLength > ID_BYTES) {
           throw new TypeError(`${label}: row ${JSON.stringify(id.slice(0, 100))}: the id is larger than 128 KiB.`);
         }
-        const cells = columns.map((column, i) => {
-          const field = Object.hasOwn(value, column) ? value[column] : undefined;
-          try {
-            if (typeof field === "string" && !field.isWellFormed()) throw new Error("a text has a lone surrogate");
-            return encodeValue((field ?? null) as SqlValue, i + 1);
-          } catch (error) {
-            throw new TypeError(`${label}: ${row}, field "${column}": ${(error as Error).message}`);
-          }
-        });
+        const cells = toCells(value, label, row);
         return { id: id as string, cells };
       });
     }

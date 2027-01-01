@@ -164,6 +164,10 @@ impl<'pool> Slots<'pool> {
         self.message.take()
     }
 
+    pub(super) fn functions(&self) -> &'pool sql::Modules {
+        self.connection.functions()
+    }
+
     /// Whether the transaction of `key` is open.
     pub(super) fn holds(&self, key: Key) -> bool {
         self.active.as_ref().is_some_and(|active| active.key == key)

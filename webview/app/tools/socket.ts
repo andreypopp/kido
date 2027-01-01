@@ -53,7 +53,7 @@ type TransactionRequest = Framed<TransactionContext>;
 type Operation = { type: SimpleOperation } | DataRequest | InvokeRequest | TransactionRequest;
 type InvokeContext = { type: "invoke"; op: "describe"; name: string }
   | { type: "invoke"; op: Exclude<InvokeOperation["type"], "describe">; tx?: TxHandle };
-type DataContext = { type: "define" | "migrate" | "watch" | "tables" } | { type: "rows"; tx?: TxHandle } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
+type DataContext = { type: "define" | "functions" | "migrate" | "watch" | "tables" } | { type: "rows"; tx?: TxHandle } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
   | { type: "execute_batch"; count: number } | { type: "next" | "unwatch"; watch: string };
 type Context = { type: SimpleOperation } | { type: "data"; op: DataContext } | InvokeContext | TransactionContext;
 type Root = { ending: boolean };
@@ -526,7 +526,7 @@ export class ToolsSocket {
     let reply = decodeFrame("reply", line, "established");
     if (reply.type === "event") {
       if (!eventsAllowed || !this.#acceptsEvents || !this.#event
-          || line.length > INVOKE_CREDIT && reply.event.type !== "write") throw new Error();
+          || line.length > INVOKE_CREDIT && reply.event.type !== "write" && reply.event.type !== "fetch") throw new Error();
       this.#event(reply.event, reply.tx);
       return;
     }
@@ -678,7 +678,7 @@ export class ToolsSocket {
       checkSignal(signal);
       this.#admit(op.type);
       const frame = prepareOperationFrame({ type: "invoke", op, ...(tx === undefined ? {} : { tx }) });
-      if (op.type === "return" && frame.bytes > INVOKE_CREDIT) throw new Error("Tool return exceeds byte limit.");
+      if (op.type === "return" && op.outcome.type !== "rows" && frame.bytes > INVOKE_CREDIT) throw new Error("Tool return exceeds byte limit.");
       const context: InvokeContext = op.type === "describe" ? { type: "invoke", op: op.type, name: op.name }
         : { type: "invoke", op: op.type, tx: op.type === "call" ? tx : undefined };
       return this.#submit({ ...context, frame }, op.type === "return" ? undefined : signal);

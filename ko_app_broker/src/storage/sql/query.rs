@@ -19,8 +19,10 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 
 use super::super::{cancel::Cancel, catalog::bounded_text, function_error};
+use super::functions;
 #[cfg(test)]
 use super::verdicts;
+use crate::ivm_plan::ColumnSpec;
 use ko_wire::protocol::tools::{Service, data::Rows};
 
 use super::{
@@ -178,14 +180,17 @@ fn schema_roots(tx: &Transaction<'_>, schema: &str) -> rusqlite::Result<BTreeMap
 
 pub(super) fn schema(
     tx: &Transaction<'_>,
-    mut tables: BTreeMap<TableName, super::schema::Table>,
+    (mut tables, functions): (
+        BTreeMap<TableName, super::schema::Table>,
+        super::schema::Functions,
+    ),
 ) -> rusqlite::Result<Arc<Schema>> {
     for table in tables.values_mut() {
         table.definition = without_annotations(&table.definition);
     }
     let mut statement = tx.prepare(
         "SELECT name FROM main.sqlite_schema WHERE type IN ('table', 'view')
-         UNION ALL SELECT name FROM pragma_module_list",
+         UNION ALL SELECT name FROM pragma_module_list WHERE instr(name, '.') = 0",
     )?;
     let mut rows = statement.query([])?;
     // The capture tables are the only objects in `temp`.
@@ -204,6 +209,7 @@ pub(super) fn schema(
     Ok(Arc::new(Schema {
         sources: tables.values().any(|table| table.definition.source),
         tables,
+        functions: Arc::new(functions),
         non_ctes,
         roots: roots(tx)?,
         verdicts: Verdicts::default(),
@@ -510,7 +516,23 @@ fn authorize<'db>(
                     let empty_read = database.is_none() && column_name.is_empty();
                     let name = TableName::from(table_name);
                     let defined = policy.schema.table(&name);
-                    if let Some(declared) = defined.filter(|_| main || empty_read) {
+                    let function = policy.schema.functions.get(&name);
+                    if let Some(function) = function.filter(|_| main || empty_read) {
+                        let full = function.name();
+                        let declared = |column: &(ColumnSpec, bool)| column.0.name == column_name;
+                        if mode == Mode::Watch {
+                            let _ = seen.refused.set(format!(
+                                "a live query cannot read \"{full}\" yet; use execute"
+                            ));
+                            false
+                        } else if column_name.is_empty() || function.columns.iter().any(declared) {
+                            true
+                        } else {
+                            // The hidden columns of the arguments, and the rowid.
+                            let _ = seen.refused.set(format!("no such column: {column_name}"));
+                            false
+                        }
+                    } else if let Some(declared) = defined.filter(|_| main || empty_read) {
                         seen.reads.lock().is_ok_and(|mut reads| {
                             let columns = reads.entry(declared.clone()).or_default();
                             if !column_name.is_empty() && !columns.contains(column_name) {
@@ -618,6 +640,8 @@ enum Lexeme<'sql> {
     End(usize),
     /// A `?` with a number.
     Numbered,
+    /// Each other character outside quotes and comments.
+    Mark(char),
     /// A keyword, a name or a number outside quotes and comments.
     Word(&'sql str),
     Quoted {
@@ -853,7 +877,10 @@ fn lex<'sql>(
                 after_operator = false;
                 each(Lexeme::End(start))?;
             }
-            ch => after_operator = matches!(ch, '=' | '<' | '>' | '|'),
+            ch => {
+                after_operator = matches!(ch, '=' | '<' | '>' | '|');
+                each(Lexeme::Mark(ch))?;
+            }
         }
     }
     Ok(())
@@ -904,7 +931,7 @@ fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<Me
     lex(sql, |lexeme| {
         match lexeme {
             // A numbered question mark can alias a named parameter without changing its SQLite name.
-            Lexeme::End(_) => (),
+            Lexeme::End(_) | Lexeme::Mark(_) => (),
             Lexeme::Numbered => return Err(function_error(PARAMETER_FORM)),
             Lexeme::Word(word) => {
                 using |= word.eq_ignore_ascii_case("using");
@@ -935,12 +962,80 @@ fn preflight(sql: &str, capture: &capture::Access) -> rusqlite::Result<Option<Me
     Ok(Some(Merging { names, natural }))
 }
 
+fn unquoted(body: &str, quote: char) -> TableName {
+    let doubled = [quote, quote].iter().collect::<String>();
+    body.replace(&doubled, quote.encode_utf8(&mut [0; 4]))
+        .into()
+}
+
+/// Refuses a call of a table function with an argument that is no value and no parameter.
+/// Without this, SQLite can call the function once for each row of another table, and the job
+/// would not end. The rows of each call that SQLite makes are right without it.
+fn constant_arguments(sql: &str, functions: &super::schema::Functions) -> rusqlite::Result<()> {
+    let mut name = None::<String>;
+    let mut arguments = None::<String>;
+    // Whether the names between parentheses after `USING` come now.
+    let mut using = None;
+    // A function of the statement, which is before each `USING` that joins it.
+    let mut called = None::<String>;
+    lex(sql, |lexeme| {
+        // A join on a hidden column gives it the value of each row, without a READ.
+        match (using, &lexeme) {
+            (_, Lexeme::Word(word)) if word.eq_ignore_ascii_case("using") => using = Some(false),
+            (Some(false), Lexeme::Mark('(')) => using = Some(true),
+            (Some(true), Lexeme::Quoted { body, .. })
+                if !body.is_empty() && body.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                if let Some(function) = &called {
+                    return Err(not_constant(function));
+                }
+            }
+            (Some(true), Lexeme::Quoted { .. } | Lexeme::Word(_) | Lexeme::Mark(',')) => (),
+            _ => using = None,
+        }
+        if let Some(function) = &arguments {
+            let constant = match lexeme {
+                Lexeme::Mark(')') => {
+                    arguments = None;
+                    return Ok(());
+                }
+                Lexeme::Mark(mark) => matches!(mark, '?' | ',' | '.' | '+' | '-'),
+                Lexeme::Word(word) => {
+                    word.starts_with(|ch: char| ch.is_ascii_digit() || ch == '$')
+                        || ["null", "true", "false"]
+                            .iter()
+                            .any(|value| word.eq_ignore_ascii_case(value))
+                }
+                Lexeme::Quoted { quote, .. } => quote == '\'',
+                Lexeme::End(_) | Lexeme::Numbered => false,
+            };
+            return constant.then_some(()).ok_or_else(|| not_constant(function));
+        }
+        match lexeme {
+            Lexeme::Mark('(') => arguments = name.take(),
+            Lexeme::Quoted { body, quote, .. } => {
+                let found = functions.get_key_value(&unquoted(body, quote));
+                name = found.map(|(name, _)| name.as_str().to_owned());
+                called = name.clone().or(called.take());
+            }
+            _ => name = None,
+        }
+        Ok(())
+    })
+}
+
+fn not_constant(function: &str) -> rusqlite::Error {
+    functions::refusal(format!(
+        "the arguments of \"{function}\" must be values or parameters, not columns or expressions"
+    ))
+}
+
 /// Each name in the text.
 fn names(sql: &str) -> rusqlite::Result<BTreeSet<TableName>> {
     let mut names = BTreeSet::new();
     lex(sql, |lexeme| {
         match lexeme {
-            Lexeme::Numbered | Lexeme::End(_) => (),
+            Lexeme::Numbered | Lexeme::End(_) | Lexeme::Mark(_) => (),
             Lexeme::Word(word) => {
                 names.insert(word.into());
             }
@@ -951,9 +1046,7 @@ fn names(sql: &str) -> rusqlite::Result<BTreeSet<TableName>> {
                 ..
             } => (),
             Lexeme::Quoted { body, quote, .. } => {
-                let doubled = [quote, quote].iter().collect::<String>();
-                let name = body.replace(&doubled, quote.encode_utf8(&mut [0; 4]));
-                names.insert(name.into());
+                names.insert(unquoted(body, quote));
             }
         }
         Ok(())
@@ -989,13 +1082,10 @@ fn first_statement(mut sql: &str) -> &str {
 }
 
 fn denied(table: Option<&str>) -> rusqlite::Error {
-    rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_AUTH),
-        Some(table.map_or_else(
-            || "the statement reads data which is not available to apps".to_owned(),
-            explain::unavailable,
-        )),
-    )
+    functions::refusal(table.map_or_else(
+        || "the statement reads data which is not available to apps".to_owned(),
+        explain::unavailable,
+    ))
 }
 
 /// The error with the text for the app, from the refusal of the authorizer if there is one.
@@ -1006,6 +1096,7 @@ fn explained(error: rusqlite::Error, sql: &str, refused: &OnceLock<String>) -> r
 impl Policy {
     fn private(&self, name: &TableName) -> bool {
         !self.schema.tables.contains_key(name)
+            && !self.schema.functions.contains_key(name)
             && !table_function(name)
             && (self.schema.non_ctes.contains(name)
                 || ["sqlite_", "pragma_", "koapp_"]
@@ -1089,7 +1180,7 @@ fn run_statement(
     check: impl FnOnce() -> rusqlite::Result<()>,
     mut sink: Option<RowSink<'_>>,
 ) -> rusqlite::Result<QueryResult> {
-    let (tx, tables) = (context.tx, &context.policy.schema.tables);
+    let tx = context.tx;
     let mut batch = Batch::new(tx, &statement.sql);
     let mut stmt = batch
         .next()?
@@ -1135,9 +1226,10 @@ fn run_statement(
                 .table_name()
                 .zip(origin.origin_name())
                 .is_some_and(|(table, column)| {
-                    tables
-                        .get(&table.into())
-                        .is_some_and(|table| table.is_json(column))
+                    context
+                        .policy
+                        .schema
+                        .is_json(&TableName::from(table), column)
                 });
         columns.push(Column {
             name: name.to_owned(),
@@ -1283,7 +1375,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 "OpenRead" | "ReopenIdx" | "OpenWrite" if p(6)? & 0x10 == 0 => (p(4)?, p(3)?),
                 "Clear" => (p(3)?, p(2)?),
                 "TableLock" => (p(2)?, p(3)?),
-                "VOpen" if self.only_json_tables(sql)? => continue,
+                "VOpen" if self.virtual_tables(sql)? => continue,
                 _ if OPCODES.binary_search(&opcode).is_ok() => continue,
                 _ => return Err(denied(None)),
             };
@@ -1350,12 +1442,18 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     }
 
     /// `VOpen` does not name its module, so the names of the statement must.
-    fn only_json_tables(&self, sql: &str) -> rusqlite::Result<bool> {
+    fn virtual_tables(&self, sql: &str) -> rusqlite::Result<bool> {
         let names = names(sql)?;
-        Ok(TABLE_FUNCTIONS
+        let functions = &self.policy.schema.functions;
+        let known = TABLE_FUNCTIONS
             .iter()
             .any(|name| names.contains(&(*name).into()))
-            && !names.iter().any(|name| self.policy.private(name)))
+            || names.iter().any(|name| functions.contains_key(name));
+        if !known || names.iter().any(|name| self.policy.private(name)) {
+            return Ok(false);
+        }
+        constant_arguments(sql, functions)?;
+        Ok(true)
     }
 
     #[cfg(test)]
@@ -1390,6 +1488,8 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         compiled: &Compiled,
         tables: Arc<BTreeMap<TableName, super::schema::Table>>,
     ) -> rusqlite::Result<Self> {
+        // A migration calls no function.
+        tx.functions().install(tx, &Default::default())?;
         Ok(Self {
             tx,
             source_writes: Cell::new(Sources::Stop),
@@ -1432,6 +1532,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         if tx.is_autocommit() {
             return Err(function_error("invalid SQL transaction"));
         }
+        tx.functions().install(tx, &compiled.schema.functions)?;
         let temp_roots = if capture.has_temp_tables() {
             schema_roots(tx, "temp")?
         } else {

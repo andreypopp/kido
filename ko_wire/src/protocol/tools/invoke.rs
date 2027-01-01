@@ -324,6 +324,10 @@ pub enum Completion {
         kind: FailureKind,
         message: FailureText,
     },
+    /// The answer to a `fetch`.
+    Rows {
+        rows: super::data::FunctionRows,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -370,6 +374,14 @@ pub enum Event {
     Write {
         invocation: InvocationId,
         change: super::data::TableChange,
+    },
+    /// A query reads a table function of the service. A `return` answers it.
+    Fetch {
+        invocation: InvocationId,
+        caller: Service,
+        /// The name without the service.
+        function: String,
+        args: Vec<super::data::Cell>,
     },
 }
 

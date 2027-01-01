@@ -1,6 +1,8 @@
 [
   ["list",true,[]],
   ["list",true,[{"name":"sales.order","owner":{"id":"7fb96693-d270-4b6a-9c70-39d56576c92b","name":"sales"},"title":"Orders","description":"工具","fields":[{"name":"id","type":"string(id:order)"},{"name":"due","type":"string(date-time) | null"}]},{"name":"sales._log","owner":{"id":"7fb96693-d270-4b6a-9c70-39d56576c92b","name":"sales"},"fields":[]}]],
+  ["list",true,[{"name":"github.issues","owner":{"id":"7fb96693-d270-4b6a-9c70-39d56576c92b","name":"github"},"fields":[{"name":"title","type":"string"}],"args":[{"name":"state","type":"string"},{"name":"limit?","type":"integer"}]}]],
+  ["list",false,[{"name":"github.issues","owner":{"id":"7fb96693-d270-4b6a-9c70-39d56576c92b","name":"github"},"fields":[{"name":"title","type":"string"}],"args":null,"x":[{"name":"state","type":"string"},{"name":"limit?","type":"integer"}]}]],
   ["description",true,{"name":"sales.order","owner":{"id":"7fb96693-d270-4b6a-9c70-39d56576c92b","name":"sales"},"definition":{"name":"Order","schema":{"title":"Orders","type":"object","properties":{"id":{"type":"string","pattern":"^order_[0-9a-hjkmnp-tv-z]{20}$","description":"The id"}},"required":["id"],"additionalProperties":false}}}],
   ["list",false,[{"name":"sales.order","owner":{"id":"7fb96693-d270-4b6a-9c70-39d56576c92b","name":"sales"},"title":"Orders","description":"工具","fields":[{"name":"id","type":"string(id:order)"},{"name":"due","type":"string(date-time) | null"}],"extra":1}]],
   ["list",false,[{"name":"sales.order","title":"Orders","description":"工具","fields":[{"name":"id","type":"string(id:order)"},{"name":"due","type":"string(date-time) | null"}]}]],

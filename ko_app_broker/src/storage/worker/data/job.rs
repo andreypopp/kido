@@ -315,7 +315,7 @@ fn finish_write<T>(
 pub(super) enum Executed {
     Output(Output),
     /// Nothing ran: the statements write a source table.
-    Held(Statements),
+    Held(Option<Statements>),
 }
 
 /// The statements of an `Execute` or of a batch.
@@ -348,12 +348,11 @@ impl Executed {
     pub(super) fn output(self) -> Output {
         match self {
             Self::Output(output) => output,
-            held => panic!("{held:?}"),
+            other => panic!("{other:?}"),
         }
     }
 }
 
-/// `None` if the write is held.
 fn sealed_output(
     database: &mut Database,
     registry: &mut Registry,
@@ -370,14 +369,12 @@ fn sealed_output(
         sql::Observer::OFF,
         |rows| encode(sequence, outcome(rows)?),
     );
-    if matches!(
-        result,
-        Err(TxnFailure::Rejected(sql::WriteError::Query(
-            sql::QueryError::Held
-        )))
-    ) {
-        return Ok(None);
-    }
+    let result = match result {
+        Err(TxnFailure::Rejected(sql::WriteError::Query(sql::QueryError::Held))) => {
+            return Ok(None);
+        }
+        result => result,
+    };
     match finish_write(registry, database.store.cancel.interrupted(), result)? {
         Ok(write) => {
             if let Some((changes, _charge)) = write.capture {
@@ -394,29 +391,46 @@ pub(super) fn execute(
     registry: &mut Registry,
     sequence: NonZeroU64,
     actor: &Service,
-    op: Operation,
+    op: &Operation,
 ) -> io::Result<Executed> {
-    let (statements, batched) = match op {
-        Operation::Execute { statement } => (vec![statement], false),
-        Operation::ExecuteBatch { statements } => (statements, true),
+    let (list, batched) = match op {
+        Operation::Execute { statement } => (std::slice::from_ref(statement), false),
+        Operation::ExecuteBatch { statements } => (statements.as_slice(), true),
         Operation::Rows { rows } => {
-            let write = Some(sql::Write::Rows(actor, &rows));
+            let write = Some(sql::Write::Rows(actor, rows));
             let done = |_| Ok(Outcome::Rows {});
             let output = sealed_output(database, registry, actor, sequence, write, done)?;
-            // `rows` is never held.
-            return output.map(Executed::Output).ok_or_else(invalid);
+            return Ok(output.map_or(Executed::Held(None), Executed::Output));
         }
         op @ Operation::Migrate { .. } => {
-            return super::migrate::execute(database, registry, sequence, actor, op)
+            return super::migrate::execute(database, registry, sequence, actor, op.clone())
                 .map(Executed::Output);
         }
         Operation::Define { definition } => {
-            return define(database, registry, sequence, actor, definition).map(Executed::Output);
+            let defined = |schema: &sql::SchemaTx, tx: &Transaction<'_>| {
+                sql::defined(schema, tx, actor, definition)
+            };
+            let write = |schema: &sql::SchemaTx, tx: &Transaction<'_>| {
+                sql::define_in(schema, tx, actor, definition)
+            };
+            return define(database, registry, sequence, actor, defined, write)
+                .map(Executed::Output);
+        }
+        Operation::Functions { functions } => {
+            let defined = |schema: &sql::SchemaTx, tx: &Transaction<'_>| {
+                sql::functions_defined(schema, tx, actor, functions)
+            };
+            let write = |schema: &sql::SchemaTx, tx: &Transaction<'_>| {
+                sql::define_functions(schema, tx, actor, functions)
+            };
+            return define(database, registry, sequence, actor, defined, write)
+                .map(Executed::Output);
         }
         _ => return Err(invalid()),
     };
-    let list = statements
-        .into_iter()
+    let list = list
+        .iter()
+        .cloned()
         .map(sql::Statement::try_from)
         .collect::<Result<Vec<_>, _>>();
     // Statements which do not convert are refused: `sealed_output` gets no write.
@@ -430,10 +444,10 @@ pub(super) fn execute(
         None => Err(Rejection::Job(Failure::Invalid)),
     };
     let output = sealed_output(database, registry, actor, sequence, write, done)?;
-    match output {
-        Some(output) => Ok(Executed::Output(output)),
-        None => statements.map(Executed::Held).ok_or_else(invalid),
-    }
+    Ok(match output {
+        Some(output) => Executed::Output(output),
+        None => Executed::Held(statements),
+    })
 }
 
 fn define(
@@ -441,7 +455,8 @@ fn define(
     registry: &mut Registry,
     sequence: NonZeroU64,
     actor: &Service,
-    definition: ko_wire::protocol::tools::data::Definition,
+    defined: impl Fn(&sql::SchemaTx, &Transaction<'_>) -> rusqlite::Result<bool>,
+    write: impl Fn(&sql::SchemaTx, &Transaction<'_>) -> rusqlite::Result<()>,
 ) -> io::Result<Output> {
     let id = database.id();
     let schema = database.store.schema.transaction();
@@ -450,7 +465,7 @@ fn define(
         UNLIMITED,
         |tx, _| {
             verify(tx, &schema, id, Some(actor))?;
-            sql::defined(&schema, tx, actor, &definition).map_err(definition_error)
+            defined(&schema, tx).map_err(definition_error)
         },
     );
     if schema.failed() {
@@ -473,7 +488,7 @@ fn define(
         |tx, capture| {
             verify(tx, &schema, id, Some(actor))?;
             capture.uninstall(tx).map_err(verified)?;
-            sql::define_in(&schema, tx, actor, &definition).map_err(definition_error)?;
+            write(&schema, tx).map_err(definition_error)?;
             encode(sequence, Outcome::Defined {})
         },
     );
@@ -643,7 +658,7 @@ pub(in crate::storage::worker) mod direct {
         op: Operation,
     ) -> io::Result<Output> {
         let Operation::Watch { statement } = op else {
-            return super::execute(database, registry, sequence, actor, op).map(Executed::output);
+            return super::execute(database, registry, sequence, actor, &op).map(Executed::output);
         };
         let id = database.id();
         let schema = database.store.schema.transaction();
@@ -2029,10 +2044,10 @@ mod tests {
             let single = Operation::Execute { statement };
             // The second time, the text can have a stored verdict.
             for _ in 0..2 {
-                let held = super::execute(&mut db, &mut registry, sequence, &actor, single.clone())
-                    .unwrap();
+                let held =
+                    super::execute(&mut db, &mut registry, sequence, &actor, &single).unwrap();
                 assert!(
-                    matches!(held, Executed::Held(Statements { batch: false, .. })),
+                    matches!(held, Executed::Held(Some(Statements { batch: false, .. }))),
                     "{held:?}"
                 );
             }
@@ -2049,9 +2064,9 @@ mod tests {
         let batch = Operation::ExecuteBatch {
             statements: statements.to_vec(),
         };
-        let held = super::execute(&mut db, &mut registry, sequence, &actor, batch).unwrap();
+        let held = super::execute(&mut db, &mut registry, sequence, &actor, &batch).unwrap();
         assert!(
-            matches!(held, Executed::Held(Statements { batch: true, .. })),
+            matches!(held, Executed::Held(Some(Statements { batch: true, .. }))),
             "{held:?}"
         );
         let plain = statement_of(r#"SELECT id FROM "sales.Plain""#);

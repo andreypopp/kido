@@ -28,7 +28,7 @@ function invocation(n: number, name: string, args: object = {}): Extract<InvokeE
 
 function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined,
   hook?: Parameters<typeof invocationClient>[3], statement?: () => Promise<never>,
-  write?: Parameters<typeof invocationClient>[4]) {
+  write?: Parameters<typeof invocationClient>[4], fetch?: Parameters<typeof invocationClient>[5]) {
   const controller = new AbortController();
   const requests: InvokeOperation[] = [];
   const port: InvokePort = { signal: controller.signal, async request(op, signal) {
@@ -49,7 +49,7 @@ function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promi
     operations(signal, current) {
       return { ...invokeCalls(port, signal, current), execute: statement ?? (async () => { throw new Error("Unexpected data request."); }) };
     },
-  }), async () => { throw new Error("Unexpected data request."); }, hook, write);
+  }), async () => { throw new Error("Unexpected data request."); }, hook, write, fetch);
   return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
 }
 
@@ -675,4 +675,38 @@ test("write() has a place beside 32 handlers, returns its throw, and one runs at
   gate.resolve();
   await f.close();
   assert.equal(calls, 3);
+});
+
+test("a fetch runs beside 32 handlers, sends its rows or its throw, and an interrupt ends it", async () => {
+  const gate = Promise.withResolvers<void>();
+  const labels: string[] = [];
+  const signals: AbortSignal[] = [];
+  // After an interrupt the hook only hides secrets: it gets nothing to log.
+  const f = fixture(undefined, (label, text, failure) => { if (failure) labels.push(label); return text; }, undefined, undefined,
+    async (name, _args, context, stage) => {
+      signals.push(context.signal);
+      if (name === "bad") { stage("invalid_result"); throw new Error("wrong rows"); }
+      if (name === "slow") await gate.promise;
+      return { columns: ["id"], rows: [] };
+    });
+  const wait = tool({ description: "Wait.", input: obj({}), output: str(), async run() { await gate.promise; return ""; } });
+  await f.service.register({ wait });
+  await f.ready(async () => {});
+  for (let n = 1; n <= 32; n++) f.receive(invocation(n, "wait"));
+  const fetch = (n: number, name: string): InvokeEvent =>
+    ({ type: "fetch", invocation: n.toString(16).padStart(32, "0"), caller, function: name, args: [] });
+  f.receive(fetch(100, "good"));
+  f.receive(fetch(101, "bad"));
+  f.receive(fetch(102, "slow"));
+  await setImmediate();
+  f.receive(interrupt(102));
+  await setImmediate();
+  assert.equal(signals[2]!.aborted, true);
+  assert.deepEqual(f.returns().map(op => op.outcome), [
+    { type: "rows", rows: { columns: ["id"], rows: [] } },
+    { type: "failure", kind: "invalid_result", message: "wrong rows" },
+  ]);
+  assert.deepEqual(labels, ['Table function "bad"']);
+  gate.resolve();
+  await f.close();
 });

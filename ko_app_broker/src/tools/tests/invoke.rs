@@ -1095,3 +1095,146 @@ mod source_write {
         assert_eq!(asked(frame).1, change(&text));
     }
 }
+
+mod fetch {
+    use super::*;
+    use crate::storage::data::{Failure, Refused};
+
+    fn fetch(h: &mut Harness, owner: &Service, caller: &Service) -> Option<InvocationId> {
+        let Stream::Live(lease) = &h.observer else {
+            panic!("expected lease")
+        };
+        h.tools.fetch(owner, "ids", &[], caller, lease).unwrap()
+    }
+
+    fn asked(frame: Reply) -> InvocationId {
+        let Reply::Event {
+            tx: None,
+            event:
+                Event::Fetch {
+                    invocation,
+                    function,
+                    ..
+                },
+        } = frame
+        else {
+            panic!("expected a fetch: {frame:?}")
+        };
+        assert_eq!(function, "ids");
+        invocation
+    }
+
+    fn rows(peer: &UnixStream, n: u32, invocation: InvocationId) {
+        let rows = protocol::decode(br#"{"columns":["id"],"rows":[]}"#).unwrap();
+        invoke(
+            peer,
+            n,
+            Operation::Return {
+                invocation,
+                outcome: Completion::Rows { rows },
+            },
+        );
+    }
+
+    fn said(refused: &Refused) -> &str {
+        refused.message.as_ref().unwrap().as_ref()
+    }
+
+    fn service(h: &mut Harness, name: &str, number: u8) -> (UnixStream, Service) {
+        let (peer, meta) = connected(h, name, number);
+        register(h, &peer);
+        ready(h, &peer, 3);
+        (peer, meta.service)
+    }
+
+    #[test]
+    fn the_ninth_fetch_waits_for_one_to_end_and_holds_back_no_other_service() {
+        let mut h = Harness::new();
+        let (a, am) = connected(&mut h, "a", 1);
+        let (b, owner) = service(&mut h, "b", 2);
+        let (c, other) = service(&mut h, "c", 3);
+        for n in 0..8 {
+            call(&a, 10 + n, "b.run");
+            invocation(h.reply(&b), &am.service);
+        }
+        let first = fetch(&mut h, &owner, &am.service).unwrap();
+        assert_eq!(asked(h.reply(&b)), first);
+        for _ in 1..8 {
+            fetch(&mut h, &owner, &am.service).unwrap();
+            asked(h.reply(&b));
+        }
+        assert!(fetch(&mut h, &owner, &am.service).is_none());
+        fetch(&mut h, &other, &am.service).unwrap();
+        asked(h.reply(&c));
+        rows(&b, 30, first.clone());
+        assert_eq!(h.reply(&b), response(30, Outcome::Returned {}));
+        let (ended, answer) = h.tools.take_fetched().unwrap();
+        assert_eq!(ended, first);
+        assert!(answer.is_ok());
+        fetch(&mut h, &owner, &am.service).unwrap();
+        asked(h.reply(&b));
+    }
+
+    #[test]
+    fn a_fetch_ends_with_the_loss_of_its_service_or_with_an_interrupt() {
+        let mut h = Harness::new();
+        let (b, owner) = service(&mut h, "b", 2);
+        let stopped = fetch(&mut h, &owner, &owner).unwrap();
+        asked(h.reply(&b));
+        h.tools.stop_fetch(&stopped);
+        assert_eq!(
+            h.reply(&b),
+            Reply::Event {
+                tx: None,
+                event: Event::Interrupt {
+                    invocation: stopped.clone()
+                }
+            }
+        );
+        rows(&b, 30, stopped);
+        assert_eq!(h.reply(&b), error(30, ErrorKind::Refused));
+        assert!(h.tools.take_fetched().is_none());
+        fetch(&mut h, &owner, &owner).unwrap();
+        asked(h.reply(&b));
+        disconnect(b);
+        h.until(|tools| tools.peers.is_empty());
+        let refused = h.tools.take_fetched().unwrap().1.unwrap_err();
+        assert_eq!(refused.kind, Failure::Unavailable);
+        assert_eq!(
+            said(&refused),
+            r#"the service "b" stopped while it read "b.ids""#
+        );
+    }
+
+    #[test]
+    fn rows_answer_no_tool_call_and_no_write() {
+        let mut h = Harness::new();
+        let (a, am) = connected(&mut h, "a", 1);
+        let (b, owner) = service(&mut h, "b", 2);
+        call(&a, 10, "b.run");
+        let job = invocation(h.reply(&b), &am.service);
+        rows(&b, 30, job);
+        assert_eq!(h.reply(&b), response(30, Outcome::Returned {}));
+        let reply = h.reply(&a);
+        assert!(
+            matches!(&reply, Reply::Invoke { id: got, outcome: Outcome::Failed { kind: FailureKind::InvalidResult, .. } } if *got == id(10)),
+            "{reply:?}"
+        );
+        let Stream::Live(lease) = &h.observer else {
+            panic!("expected lease")
+        };
+        let change = protocol::decode(br#"{"table":"Note","columns":["id"],"rows":[]}"#).unwrap();
+        h.tools.write(&owner, change, lease).unwrap();
+        let Reply::Event {
+            event: Event::Write { invocation, .. },
+            ..
+        } = h.reply(&b)
+        else {
+            panic!("expected a write")
+        };
+        rows(&b, 31, invocation);
+        assert_eq!(h.reply(&b), response(31, Outcome::Returned {}));
+        let refused = h.tools.take_written().unwrap().unwrap_err();
+        assert_eq!(said(&refused), "the write() of a source returns no rows");
+    }
+}

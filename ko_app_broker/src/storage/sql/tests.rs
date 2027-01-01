@@ -3479,7 +3479,7 @@ fn the_names_of_the_largest_number_of_indexes_fit_the_budget() {
         [],
     )
     .unwrap();
-    let schema = super::query::schema(&tx, BTreeMap::new()).unwrap();
+    let schema = super::query::schema(&tx, Default::default()).unwrap();
     assert!(schema.roots.len() > 256 * 650);
 }
 
@@ -4143,4 +4143,82 @@ fn the_place_of_id_does_not_change_a_table() {
     define_text(&mut db, &actor, EVENT_ID_FIRST);
     assert_eq!(stored(&mut db), before);
     db.close().unwrap();
+}
+
+fn function(name: &str, field: &str) -> Definition {
+    let json = format!(
+        r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,
+        "properties":{{"{field}":{{"type":"string"}}}},"required":["{field}"]}},
+        "args":[{{"name":"state","schema":{{"type":"string"}},"optional":false}}]}}"#
+    );
+    decode(json.as_bytes()).unwrap()
+}
+
+#[test]
+fn an_equal_set_of_functions_writes_nothing_and_a_change_is_a_new_schema_version() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    let other = second(&mut db);
+    let store = SchemaStore::default();
+    let define = |functions: &[Definition]| {
+        let tx = write(&db.store.connection);
+        let schema = store.transaction();
+        let before = schema.load(&tx).unwrap().version;
+        let equal = super::functions_defined(&schema, &tx, &actor, functions).unwrap();
+        super::define_functions(&schema, &tx, &actor, functions).unwrap();
+        let after = schema.load(&tx).unwrap().version;
+        tx.commit().unwrap();
+        assert_eq!(equal, before == after);
+        !equal
+    };
+    let (issues, pulls) = (function("issues", "title"), function("pulls", "title"));
+    assert!(!define(&[]));
+    assert!(define(std::slice::from_ref(&issues)));
+    assert!(!define(std::slice::from_ref(&issues)));
+    assert!(define(&[issues.clone(), pulls.clone()]));
+    assert!(define(&[pulls, function("issues", "body")]));
+    assert!(define(&[]));
+
+    // The change of another connection, and a rollback.
+    let seen = || {
+        let compiled = latest(&store, &read(&other));
+        compiled.schema.functions.keys().count()
+    };
+    assert!(define(std::slice::from_ref(&issues)));
+    assert_eq!(seen(), 1);
+    let tx = write(&db.store.connection);
+    super::define_functions(&store.transaction(), &tx, &actor, &[]).unwrap();
+    drop(tx);
+    assert_eq!(seen(), 1);
+    assert!(!define(&[issues]));
+}
+
+#[test]
+fn a_table_and_a_function_cannot_share_a_name() {
+    let project = Project::new();
+    let (db, actor, _) = item(&project);
+    let store = SchemaStore::default();
+    let conflict = |result: rusqlite::Result<()>| match result {
+        Err(rusqlite::Error::UserFunctionError(error)) => {
+            error.downcast_ref::<super::Refused>().unwrap().text.clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    let tx = write(&db.store.connection);
+    let schema = store.transaction();
+    assert_eq!(
+        conflict(super::define_functions(
+            &schema,
+            &tx,
+            &actor,
+            &[function("ITEM", "title")]
+        )),
+        "table function \"sales.ITEM\": a table has this name. Remove it with koapp migrate \
+         --drop sales.ITEM."
+    );
+    super::define_functions(&schema, &tx, &actor, &[function("issues", "title")]).unwrap();
+    assert_eq!(
+        conflict(define_in(&schema, &tx, &actor, &table("Issues"))),
+        "table \"sales.Issues\": a table function has this name"
+    );
 }

@@ -64,6 +64,7 @@ async function fixture(t: TestContext) {
       peers.push(peer);
       const received: (ClientHello | Request)[] = [];
       frames.push(received);
+      let unrecorded = 0;
       createInterface({ input: socket }).on("error", () => {}).on("line", text => {
         const line = Buffer.from(`${text}\n`);
         if (!received.length) {
@@ -77,7 +78,13 @@ async function fixture(t: TestContext) {
           return;
         }
         const frame = decodeFrame("request", line, authenticated ? "established" : "pre_auth");
-        assert.equal(frame.id, received.length);
+        assert.equal(frame.id, received.length + unrecorded);
+        // Each start of a service defines its table functions, so the frames of a test leave it out.
+        if (frame.type === "data" && frame.op.type === "functions") {
+          unrecorded++;
+          peer.send({ type: "data", id: frame.id, outcome: { type: "defined" } });
+          return;
+        }
         received.push(frame);
         if (request?.(frame, peer)) return;
         const { id } = frame;

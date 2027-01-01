@@ -5,6 +5,7 @@
 //! holds. Setting a slot expires no prepared statement: SQL of an app is prepared only under
 //! its authorizer and never comes from the statement cache.
 
+use super::sql::Modules;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -89,6 +90,7 @@ impl Hooks {
 pub(in crate::storage) struct Connection {
     db: rusqlite::Connection,
     hooks: Hooks,
+    functions: Modules,
 }
 
 impl Deref for Connection {
@@ -103,7 +105,11 @@ impl Connection {
     pub(in crate::storage) fn new(mut db: rusqlite::Connection) -> rusqlite::Result<Self> {
         let hooks = Hooks::default();
         hooks.install(&mut db)?;
-        Ok(Self { db, hooks })
+        Ok(Self {
+            db,
+            hooks,
+            functions: Modules::default(),
+        })
     }
 
     #[cfg(test)]
@@ -118,6 +124,10 @@ impl Connection {
 
     pub(in crate::storage) fn hooks(&self) -> &Hooks {
         &self.hooks
+    }
+
+    pub(in crate::storage) fn functions(&self) -> &Modules {
+        &self.functions
     }
 
     pub(in crate::storage) fn transaction(&mut self) -> rusqlite::Result<Transaction<'_>> {
@@ -139,6 +149,7 @@ impl Connection {
 pub(in crate::storage) struct Transaction<'a> {
     tx: rusqlite::Transaction<'a>,
     hooks: &'a Hooks,
+    functions: &'a Modules,
 }
 
 impl<'a> Deref for Transaction<'a> {
@@ -157,7 +168,12 @@ impl<'a> Transaction<'a> {
         Ok(Self {
             tx: rusqlite::Transaction::new_unchecked(&db.db, behavior)?,
             hooks: &db.hooks,
+            functions: &db.functions,
         })
+    }
+
+    pub(in crate::storage) fn functions(&self) -> &'a Modules {
+        self.functions
     }
 
     pub(in crate::storage) fn hooks(&self) -> &'a Hooks {

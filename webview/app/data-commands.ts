@@ -105,7 +105,7 @@ async function search({ service, signal, print }: Run, text: string) {
   const ready = new Set(services.filter(row => row.ready).map(row => row.name));
   const found = [
     ...tools.map(({ name, description }) => ({ kind: "tool", name: name as string, description, ready: ready.has(name.slice(0, name.lastIndexOf("."))) })),
-    ...tables.map(({ name, title, description }) => ({ kind: "table", name, title, description })),
+    ...tables.map(({ name, title, description, args }) => ({ kind: args ? "function" : "table", name, title, description })),
   ].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   await print(found.map(item => `${JSON.stringify(item)}\n`).join(""));
 }
@@ -113,7 +113,7 @@ async function search({ service, signal, print }: Run, text: string) {
 async function describe({ service, signal, print }: Run, target: string) {
   const lookups = await Promise.allSettled([
     isToolName(target) ? service.describe(target, { signal }).then(tool => ({ kind: "tool", ...tool })) : undefined,
-    isTableName(target) ? service.describeTable(target, { signal }).then(table => ({ kind: "table", ...table })) : undefined,
+    isTableName(target) ? service.describeTable(target, { signal }).then(table => ({ kind: table.args ? "function" : "table", ...table })) : undefined,
   ]);
   const unknown = lookups.flatMap(lookup => lookup.status === "rejected" ? [lookup.reason as unknown] : []);
   const other = unknown.find(error => kindOf(error) !== "unavailable");

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ko_sys::event::Interest;
 use ko_wire::protocol::tools::{
     Service,
-    data::{Operation, Outcome, TableChange, Version, Watch},
+    data::{Cell, FunctionRows, Operation, Outcome, TableChange, Version, Watch},
 };
 
 use super::frame::{Input, Output};
@@ -50,6 +50,17 @@ pub struct Completion<T = Outcome> {
     pub result: Result<T, Failure>,
     /// The text of a statement error.
     pub message: Option<Message>,
+}
+
+/// A job which waits for the rows of a table function.
+#[derive(Debug)]
+pub(crate) struct FunctionCall {
+    pub(crate) receipt: Receipt,
+    pub(crate) caller: Service,
+    pub(crate) owner: Service,
+    /// The name without the service.
+    pub(crate) function: String,
+    pub(crate) args: Vec<Cell>,
 }
 
 /// A job which waits for the service of a source table.
@@ -126,6 +137,7 @@ pub struct DataLink {
     control: VecDeque<Request>,
     /// One job at a time holds the write lock, so at most one `Write` is here.
     write: Option<SourceWrite>,
+    calls: VecDeque<FunctionCall>,
     prepares: VecDeque<Receipt>,
     prepared: BTreeSet<Receipt>,
     /// Bytes of the requests of the jobs that did not end or park.
@@ -189,6 +201,7 @@ impl DataLink {
             writing: None,
             control: VecDeque::new(),
             write: None,
+            calls: VecDeque::new(),
             prepares: VecDeque::new(),
             prepared: BTreeSet::new(),
             held: 0,
@@ -392,6 +405,20 @@ impl DataLink {
         }
     }
 
+    pub(crate) fn take_call(&mut self) -> Option<FunctionCall> {
+        self.calls.pop_front()
+    }
+
+    /// Answers a call. A job which ended takes no answer.
+    pub(crate) fn called(&mut self, receipt: Receipt, answer: Result<FunctionRows, Refused>) {
+        if self.jobs.contains_key(&receipt) {
+            self.control.push_back(Request::Called {
+                sequence: receipt.1,
+                answer,
+            });
+        }
+    }
+
     pub fn retire_peer(&mut self, peer: PeerHandle) -> io::Result<()> {
         if self.peers.remove(&peer).is_none() {
             return Ok(());
@@ -468,6 +495,7 @@ impl DataLink {
                     .any(|done| !(self.tools_held && matches!(done, Finished::Tool(_))))
                 || !self.dispatched.is_empty()
                 || self.write.is_some()
+                || !self.calls.is_empty()
                 || outstanding)
                 .then(Instant::now),
         ]
@@ -737,6 +765,22 @@ impl DataLink {
         Ok(false)
     }
 
+    /// The job of a record which asks a service: a sent statement, or also a commit.
+    fn asking(&self, receipt: Receipt, commit: bool) -> io::Result<&Job> {
+        let job = self.jobs.get(&receipt).ok_or_else(invalid)?;
+        let asks = match job.expected {
+            JobKind::Data(_, ref expected) => {
+                matches!(expected, Expected::Execute | Expected::Batch(_))
+            }
+            JobKind::Tx(_, TxExpected::Commit) => commit,
+            _ => false,
+        };
+        if !matches!(job.state, State::Sent) || !asks {
+            return Err(invalid());
+        }
+        Ok(job)
+    }
+
     fn receive(&mut self, reply: Reply) -> io::Result<()> {
         if let Reply::Write {
             sequence,
@@ -745,16 +789,7 @@ impl DataLink {
         } = reply
         {
             let receipt = Receipt(self.epoch, sequence);
-            let job = self.jobs.get(&receipt).ok_or_else(invalid)?;
-            if !matches!(job.state, State::Sent)
-                || !matches!(
-                    job.expected,
-                    JobKind::Data(_, Expected::Execute | Expected::Batch(_))
-                        | JobKind::Tx(_, TxExpected::Commit)
-                )
-            {
-                return Err(invalid());
-            }
+            self.asking(receipt, true)?;
             let write = SourceWrite {
                 receipt,
                 owner,
@@ -765,8 +800,30 @@ impl DataLink {
             }
             return Ok(());
         }
+        if let Reply::Call {
+            sequence,
+            owner,
+            function,
+            args,
+        } = reply
+        {
+            let receipt = Receipt(self.epoch, sequence);
+            let job = self.asking(receipt, false)?;
+            let caller = job.peer().and_then(|peer| self.peers.get(&peer));
+            // The peer can be gone while its job ends.
+            if let Some(caller) = caller.and_then(Clone::clone) {
+                self.calls.push_back(FunctionCall {
+                    receipt,
+                    caller,
+                    owner,
+                    function,
+                    args,
+                });
+            }
+            return Ok(());
+        }
         let sequence = match &reply {
-            Reply::Write { .. } => return Err(invalid()),
+            Reply::Write { .. } | Reply::Call { .. } => return Err(invalid()),
             Reply::Pong { sequence } => {
                 if sequence.get() > self.pings {
                     return Err(invalid());
@@ -848,6 +905,7 @@ impl DataLink {
         }
         // A job which ended takes no answer.
         self.write.take_if(|write| write.receipt == receipt);
+        self.calls.retain(|call| call.receipt != receipt);
         self.completions.push_back(completion);
         Ok(())
     }
@@ -993,7 +1051,7 @@ impl Expected {
     /// `None` for a read of tables: it goes with `submit_tool`.
     fn of(op: &Operation) -> Option<Self> {
         Some(match op {
-            Operation::Define { .. } => Self::Define,
+            Operation::Define { .. } | Operation::Functions { .. } => Self::Define,
             Operation::Rows { .. } => Self::Rows,
             Operation::Migrate { .. } => Self::Migrate,
             Operation::Execute { .. } => Self::Execute,

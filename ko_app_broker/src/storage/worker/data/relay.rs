@@ -14,16 +14,19 @@ use std::time::{Duration, Instant};
 use ko_sys::event::{Events, Interest, Mode, Poll, Wake};
 use ko_sys::fd::Queue;
 
-use ko_wire::protocol::tools::data::{Operation, Watch};
+use ko_wire::protocol::tools::Message;
+use ko_wire::protocol::tools::data::{FunctionRows, Operation, Watch, compact_fits};
 
-use super::child::{Ended, FromStorage, ToStorage, UNSENT, Work, error};
+use super::child::{Ended, FromStorage, Missing, ToStorage, UNSENT, Work, error};
 use super::frame::{Input, Output};
+use super::job;
 use super::read::{self, Read, Readers};
 use super::watches::Report;
-use super::{Failure, Reply, Request, ToolOp, TxOp, TxResult, invalid};
+use super::{Failure, Refused, Reply, Request, ToolOp, TxOp, TxResult, invalid};
 use crate::ipc::record;
 use crate::storage::cancel::Cancel;
 use crate::storage::checkpoint::{Gate, Gauge, Limits};
+use crate::storage::sql::{self, Memory};
 use crate::storage::watch::Run;
 use crate::storage::worker::{self, schedule, threads::Outcome};
 use schedule::{Cancelled, Kind, Lane, Owner, Schedule, Start};
@@ -34,6 +37,8 @@ const RECORDS: usize = 64;
 const KEY_PEER: u64 = 1 << 63;
 /// With the sequence of a job, the key of the transaction of its held write.
 pub(super) const HELD: u64 = 1 << 61;
+const ROWS_FULL: &str = "The rows of table functions use more than 64 MiB. Try again, \
+                         or ask for fewer rows.";
 const CONTROL_PEER: NonZeroU64 = NonZeroU64::MAX;
 /// With the order of the job, the peer of a run. A data peer and a key peer never have it.
 const RUN_PEER: u64 = 1 << 62;
@@ -145,6 +150,11 @@ pub(in crate::storage::worker) struct Relay<'a> {
     /// The peer of each queued rollback, by its order.
     rollbacks: BTreeMap<NonZeroU64, NonZeroU64>,
     parked: BTreeSet<NonZeroU64>,
+    /// The jobs which wait for the rows of a table function, by sequence. They are in no
+    /// queue.
+    waiting_calls: BTreeMap<NonZeroU64, Box<Missing>>,
+    /// The bytes of the rows that jobs have.
+    rows_bytes: Arc<AtomicUsize>,
     /// Stops the SQL that does not have the flag of its job.
     stop: Cancel,
 }
@@ -198,6 +208,8 @@ impl<'a> Relay<'a> {
             held: None,
             rollbacks: BTreeMap::new(),
             parked: BTreeSet::new(),
+            waiting_calls: BTreeMap::new(),
+            rows_bytes: Arc::default(),
             stop,
         }
     }
@@ -340,6 +352,7 @@ impl<'a> Relay<'a> {
                     peer,
                     actor,
                     op,
+                    rows: Vec::new(),
                 },
             ),
             Request::PrepareTool {
@@ -365,6 +378,7 @@ impl<'a> Relay<'a> {
             }
             Request::Cancel { target } => self.cancel(target),
             Request::Retire { peer } => self.retire(peer),
+            Request::Called { sequence, answer } => self.called(sequence, answer),
             Request::Settle { sequence, refused } => {
                 // Without it the expiry was first, and its reply is on the way.
                 if self.held.take_if(|held| *held == sequence).is_none() {
@@ -387,6 +401,72 @@ impl<'a> Relay<'a> {
                 Ok(())
             }
         }
+    }
+
+    /// Runs the job again with the rows of its call. A job which was cancelled waits no more.
+    fn called(
+        &mut self,
+        sequence: NonZeroU64,
+        answer: Result<FunctionRows, Refused>,
+    ) -> io::Result<()> {
+        let Some(missing) = self.waiting_calls.remove(&sequence) else {
+            return Ok(());
+        };
+        let Missing { mut work, call } = *missing;
+        let (kind, text) = match answer {
+            Err(Refused { kind, message }) => (kind, message),
+            Ok(rows) => match Memory::new(&rows, &self.rows_bytes) {
+                None => (Failure::Busy, Message::try_from(ROWS_FULL.to_owned()).ok()),
+                Some(memory) => match sql::Rows::new(call, rows, memory) {
+                    Ok(rows) => {
+                        let Work::Job {
+                            peer, rows: had, ..
+                        } = &mut work
+                        else {
+                            return Err(invalid());
+                        };
+                        had.push(Arc::new(rows));
+                        let peer = *peer;
+                        return self.submit(peer, work);
+                    }
+                    Err(call) => {
+                        let text = format!(
+                            "\"{}.{}\" gave rows of another form than its output",
+                            call.owner().name.as_ref(),
+                            call.function()
+                        );
+                        (Failure::Refused, Message::try_from(text).ok())
+                    }
+                },
+            },
+        };
+        self.send(job::refusal(sequence, (kind, text))?)
+    }
+
+    /// The end of the run of a job which misses the rows of `call`.
+    fn call(&mut self, missing: Box<Missing>, cancel: &Cancel) -> io::Result<()> {
+        let Missing { work, call } = &*missing;
+        let sequence = identity(work).ok_or_else(invalid)?;
+        if cancel.is_cancelled() {
+            return self.refuse(sequence);
+        }
+        if !compact_fits(&call.args(), sql::MAX_CHANGE_BYTES) {
+            let text = format!(
+                "the arguments of \"{}.{}\" are larger than 15.9 MiB",
+                call.owner().name.as_ref(),
+                call.function()
+            );
+            let refused = (Failure::Refused, Message::try_from(text).ok());
+            return self.send(job::refusal(sequence, refused)?);
+        }
+        let output = Output::record(&Reply::Call {
+            sequence,
+            owner: call.owner().clone(),
+            function: call.function().to_owned(),
+            args: call.args().to_vec(),
+        })?;
+        self.waiting_calls.insert(sequence, missing);
+        self.send(output)
     }
 
     fn prepare(&mut self, sequence: NonZeroU64, work: Work) -> io::Result<()> {
@@ -602,7 +682,7 @@ impl<'a> Relay<'a> {
 
     /// A job without `go` ends here. A `Commit` or `Rollback` with `go` runs to its end.
     fn cancel(&mut self, target: NonZeroU64) -> io::Result<()> {
-        if self.prepared.remove(&target).is_some() {
+        if self.prepared.remove(&target).is_some() || self.waiting_calls.remove(&target).is_some() {
             return self.refuse(target);
         }
         // Before `queued`: a `Next` can be parked while its job has no `Done` yet.
@@ -736,17 +816,16 @@ impl<'a> Relay<'a> {
     }
 
     fn retire(&mut self, peer: NonZeroU64) -> io::Result<()> {
-        let gone: Vec<_> = self
-            .prepared
-            .iter()
-            .filter(|(_, work)| {
-                matches!(work, Work::Job { peer: owner, .. } | Work::Tool { peer: owner, .. } if *owner == peer)
-            })
+        let owned = |work: &Work| matches!(work, Work::Job { peer: owner, .. } | Work::Tool { peer: owner, .. } if *owner == peer);
+        let prepared = self.prepared.iter().filter(|(_, work)| owned(work));
+        let waiting = self.waiting_calls.iter();
+        let waiting = waiting.filter(|(_, missing)| owned(&missing.work));
+        let gone: Vec<_> = prepared
             .map(|(sequence, _)| *sequence)
+            .chain(waiting.map(|(sequence, _)| *sequence))
             .collect();
         for sequence in gone {
-            self.prepared.remove(&sequence);
-            self.refuse(sequence)?;
+            self.cancel(sequence)?;
         }
         for (_, work) in self.schedule.retire(peer) {
             if let Some(sequence) = identity(&work) {
@@ -900,6 +979,11 @@ impl<'a> Relay<'a> {
             Outcome::Done(Read::Writes(_) | Read::Classified(_)) => {
                 error(job.sequence, Failure::Cancelled)?
             }
+            Outcome::Done(Read::Call(missing)) => {
+                self.schedule.finish(order);
+                self.queued.remove(&job.sequence);
+                return self.call(missing, &job.cancel);
+            }
             Outcome::Done(Read::Fatal(error)) => return Err(error),
             Outcome::Open(error) if read::can_retry(&error) => read::refused(job.sequence)?,
             Outcome::Open(error) => return Err(error),
@@ -1048,6 +1132,7 @@ impl<'a> Relay<'a> {
                     self.job_ended(key);
                 }
                 match ended {
+                    Ended::Call(missing) => self.call(missing, &job.cancel)?,
                     Ended::Closed => {
                         if let Some(key) = job.key {
                             self.end(key)?;
@@ -1150,12 +1235,10 @@ mod tests {
     use std::sync::mpsc;
     use std::thread::JoinHandle;
 
-    use ko_wire::protocol::{
-        self,
-        tools::{
-            Service,
-            data::{Cell, Outcome, RowCount, Statement, Version},
-        },
+    use ko_wire::protocol;
+    use ko_wire::protocol::tools::{
+        Service,
+        data::{Cell, Outcome, RowCount, Statement, Version},
     };
     use serde::{Serialize, de::DeserializeOwned};
 
@@ -1797,6 +1880,7 @@ mod tests {
                         peer: number(sequence),
                         actor: actor.clone(),
                         op: define(),
+                        rows: Vec::new(),
                     })
                     .unwrap();
             };
@@ -1895,6 +1979,7 @@ mod tests {
                     peer: number(2),
                     actor: protocol::decode(SALES).unwrap(),
                     op: define(),
+                    rows: Vec::new(),
                 })
                 .unwrap();
             relay.expire(Instant::now()).unwrap();
@@ -1920,6 +2005,7 @@ mod tests {
                     peer: number(1),
                     actor: protocol::decode(SALES).unwrap(),
                     op: define(),
+                    rows: Vec::new(),
                 })
                 .unwrap();
             relay.dispatch().unwrap();
@@ -2266,7 +2352,7 @@ mod tests {
         let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         let mut registry = crate::storage::watch::Registry::new(db.id());
         let mut execute = |db: &mut crate::storage::Database, op| {
-            crate::storage::worker::data::job::execute(db, &mut registry, number(1), &actor, op)
+            crate::storage::worker::data::job::execute(db, &mut registry, number(1), &actor, &op)
                 .map(crate::storage::worker::data::job::Executed::output)
                 .unwrap();
         };
@@ -2295,6 +2381,7 @@ mod tests {
             peer: number(1),
             actor: actor.clone(),
             op,
+            rows: Vec::new(),
         };
         let one = |sql| {
             job(Operation::Execute {
@@ -3680,6 +3767,7 @@ mod tests {
                     op: Operation::Watch {
                         statement: command.clone(),
                     },
+                    rows: Vec::new(),
                 })
                 .unwrap();
             let execute = TxOp::Execute {
@@ -4945,6 +5033,418 @@ mod tests {
                 assert_eq!(count(&mut worker, 2), usize::from(!refused));
                 worker.close();
             }
+        }
+    }
+
+    mod calls {
+        use ko_wire::protocol::tools::data::{FunctionRows, Row};
+
+        use super::*;
+        use crate::storage::worker::data::Refused;
+
+        const ITEM: &str = "item_00000000000000000001";
+
+        /// The functions `names`, each with the column `id` and the `more` properties.
+        fn functions(names: &[&str], more: &str) -> Operation {
+            let functions = names
+                .iter()
+                .map(|name| {
+                    let json = format!(
+                        r#"{{"name":"{name}","args":[],"schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string"}}{more}}},"required":["id"]}}}}"#
+                    );
+                    protocol::decode(json.as_bytes()).unwrap()
+                })
+                .collect();
+            Operation::Functions { functions }
+        }
+
+        /// The functions `example.ids()` and `example.more()`, and a source table `example.note`.
+        fn with_function(mut worker: Worker) -> Worker {
+            let note = br#"{"name":"Note","source":true,"schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}}"#;
+            for op in [
+                Operation::Define {
+                    definition: protocol::decode(note).unwrap(),
+                },
+                functions(&["ids", "more"], ""),
+            ] {
+                let job = worker.run(1, op);
+                assert!(worker.result(job).is_ok());
+            }
+            worker
+        }
+
+        fn insert(table: &str) -> Operation {
+            statement(&format!(
+                r#"INSERT INTO "{table}" SELECT id FROM "example.ids"()"#
+            ))
+        }
+
+        fn select() -> Operation {
+            statement(r#"SELECT id FROM "example.ids"()"#)
+        }
+
+        fn missed(worker: &mut Worker, job: NonZeroU64) {
+            missed_of(worker, job, "ids");
+        }
+
+        fn missed_of(worker: &mut Worker, job: NonZeroU64, name: &str) {
+            match read::<Reply>(&mut worker.data) {
+                Reply::Call {
+                    sequence, function, ..
+                } if sequence == job => assert_eq!(function, name),
+                reply => panic!("{reply:?}"),
+            }
+        }
+
+        fn called(worker: &Worker, sequence: NonZeroU64, column: &str) {
+            answer(worker, sequence, column, ITEM.to_owned());
+        }
+
+        fn answer(worker: &Worker, sequence: NonZeroU64, column: &str, value: String) {
+            let rows = FunctionRows {
+                columns: vec![column.to_owned()],
+                rows: vec![Row(vec![Cell::Text { value }])],
+            };
+            worker.send(&Request::Called {
+                sequence,
+                answer: Ok(rows),
+            });
+        }
+
+        fn count(worker: &mut Worker, table: &str) -> usize {
+            let sql = format!(r#"SELECT id FROM "{table}""#);
+            let job = worker.run(9, statement(&sql));
+            let Ok(Outcome::Executed { result }) = worker.result(job) else {
+                panic!("expected rows")
+            };
+            result.rows.len()
+        }
+
+        fn rows(result: Result<Outcome, Failure>) -> usize {
+            let Ok(Outcome::Executed { result }) = result else {
+                panic!("{result:?}")
+            };
+            result.rows.len()
+        }
+
+        #[test]
+        fn a_read_runs_again_with_its_rows_which_no_other_job_gets() {
+            let mut worker = with_function(Worker::open());
+            for _ in 0..2 {
+                let job = worker.run(1, select());
+                missed(&mut worker, job);
+                let other = worker.run(2, select());
+                missed(&mut worker, other);
+                called(&worker, job, "id");
+                assert_eq!(rows(worker.result(job)), 1);
+                // The other job waits for its own answer.
+                worker.ping();
+                called(&worker, other, "id");
+                assert_eq!(rows(worker.result(other)), 1);
+            }
+            worker.close();
+        }
+
+        #[test]
+        fn a_write_runs_again_with_its_rows_and_replies_once() {
+            let mut worker = with_function(Worker::open());
+            let job = worker.run(1, insert("example.item"));
+            missed(&mut worker, job);
+            assert_eq!(count(&mut worker, "example.item"), 0);
+            called(&worker, job, "id");
+            assert!(worker.result(job).is_ok());
+            worker.ping();
+            assert_eq!(count(&mut worker, "example.item"), 1);
+            worker.close();
+        }
+
+        #[test]
+        fn a_source_write_holds_no_lock_while_it_waits_for_rows() {
+            let mut worker = with_function(Worker::open());
+            let job = worker.run(1, insert("example.note"));
+            missed(&mut worker, job);
+            let other = worker.run(2, super::insert(1));
+            assert!(worker.result(other).is_ok());
+            called(&worker, job, "id");
+            assert!(matches!(
+                read::<Reply>(&mut worker.data),
+                Reply::Write { sequence, .. } if sequence == job
+            ));
+            worker.send(&Request::Settle {
+                sequence: job,
+                refused: None,
+            });
+            assert!(worker.result(job).is_ok());
+            worker.ping();
+            assert_eq!(count(&mut worker, "example.note"), 1);
+            worker.close();
+        }
+
+        #[test]
+        fn a_cancel_and_a_retire_end_a_job_which_waits_for_rows() {
+            let mut worker = with_function(Worker::open());
+            for retire in [false, true] {
+                let job = worker.run(1, insert("example.item"));
+                missed(&mut worker, job);
+                worker.send(&if retire {
+                    Request::Retire { peer: number(1) }
+                } else {
+                    Request::Cancel { target: job }
+                });
+                assert_eq!(worker.result(job), Err(Failure::Cancelled));
+                // The late answer is dropped.
+                called(&worker, job, "id");
+                worker.ping();
+                assert_eq!(count(&mut worker, "example.item"), 0);
+            }
+            worker.close();
+        }
+
+        #[test]
+        fn a_refused_answer_and_rows_of_another_form_end_the_job_with_their_text() {
+            let mut worker = with_function(Worker::open());
+            let refused = |worker: &mut Worker, job, expected: &str| {
+                let reply = read::<Reply>(&mut worker.data);
+                let Reply::Error {
+                    sequence,
+                    kind: Failure::Refused,
+                    message: Some(message),
+                } = reply
+                else {
+                    panic!("{reply:?}")
+                };
+                assert_eq!((sequence, message.as_ref().as_str()), (job, expected));
+            };
+            let job = worker.run(1, select());
+            missed(&mut worker, job);
+            called(&worker, job, "other");
+            let text = r#""example.ids" gave rows of another form than its output"#;
+            refused(&mut worker, job, text);
+            let job = worker.run(1, select());
+            missed(&mut worker, job);
+            worker.send(&Request::Called {
+                sequence: job,
+                answer: Err(Refused {
+                    kind: Failure::Refused,
+                    message: "no".to_owned().try_into().ok(),
+                }),
+            });
+            refused(&mut worker, job, "no");
+            worker.tx(1, BEGIN).unwrap();
+            let Operation::Execute { statement } = select() else {
+                panic!("expected a statement")
+            };
+            let op = TxOp::Execute {
+                actor: worker.actor.clone(),
+                command: crate::storage::worker::data::Command::Statement(statement),
+            };
+            let job = worker.send_tx(1, op);
+            let text = r#""example.ids" cannot run in a transaction; read it before transact()"#;
+            refused(&mut worker, job, text);
+            worker.close();
+        }
+
+        const BOTH: &str = r#"SELECT count(*) FROM (SELECT id FROM "example.ids"() UNION ALL SELECT id FROM "example.more"())"#;
+
+        #[test]
+        fn a_job_asks_for_one_call_after_the_other_also_in_a_batch() {
+            let mut worker = with_function(Worker::open());
+            let job = worker.run(1, statement(BOTH));
+            missed(&mut worker, job);
+            called(&worker, job, "id");
+            missed_of(&mut worker, job, "more");
+            called(&worker, job, "id");
+            assert_eq!(rows(worker.result(job)), 1);
+            let batched = batch(&[
+                r#"SELECT id FROM "example.item""#,
+                r#"SELECT id FROM "example.ids"()"#,
+            ]);
+            let job = worker.run(1, batched);
+            missed(&mut worker, job);
+            called(&worker, job, "id");
+            let Ok(Outcome::Batch { results }) = worker.result(job) else {
+                panic!("expected a batch")
+            };
+            assert_eq!(results[1].rows.len(), 1);
+            worker.close();
+        }
+
+        #[test]
+        fn other_work_runs_to_its_end_while_a_job_waits_for_rows() {
+            let mut worker = with_function(Worker::open());
+            let job = worker.run(1, insert("example.item"));
+            missed(&mut worker, job);
+            assert_eq!(count(&mut worker, "example.item"), 0);
+            let other = worker.run(2, super::insert(2));
+            assert!(worker.result(other).is_ok());
+            let later = worker.run(1, super::insert(3));
+            assert!(worker.result(later).is_ok());
+            // No snapshot and no lock of the waiting job holds the checkpoint back.
+            let db = rusqlite::Connection::open(worker.project.state().join("db")).unwrap();
+            let busy: i64 = db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(busy, 0);
+            drop(db);
+            called(&worker, job, "id");
+            assert!(worker.result(job).is_ok());
+            assert_eq!(count(&mut worker, "example.item"), 3);
+            worker.close();
+        }
+
+        #[test]
+        fn rows_of_an_old_definition_cause_a_new_call_and_a_removed_function_is_gone() {
+            let mut worker = with_function(Worker::open());
+            let job = worker.run(1, select());
+            missed(&mut worker, job);
+            let more = r#","n":{"type":"integer"}"#;
+            let define = worker.run(2, functions(&["ids"], more));
+            assert!(worker.result(define).is_ok());
+            called(&worker, job, "id");
+            missed(&mut worker, job);
+            let define = worker.run(2, functions(&[], ""));
+            assert!(worker.result(define).is_ok());
+            worker.send(&Request::Called {
+                sequence: job,
+                answer: Ok(FunctionRows {
+                    columns: vec!["id".to_owned(), "n".to_owned()],
+                    rows: Vec::new(),
+                }),
+            });
+            let reply = read::<Reply>(&mut worker.data);
+            let Reply::Error {
+                sequence,
+                message: Some(message),
+                ..
+            } = reply
+            else {
+                panic!("{reply:?}")
+            };
+            assert_eq!(sequence, job);
+            assert!(
+                message.as_ref().contains("no such table: example.ids"),
+                "{message:?}"
+            );
+            worker.close();
+        }
+
+        /// Four jobs which hold 15 MiB each and wait for their second call.
+        fn fill(worker: &mut Worker) -> Vec<(u64, NonZeroU64)> {
+            (1..=4)
+                .map(|peer| {
+                    let job = worker.run(peer, statement(BOTH));
+                    missed(worker, job);
+                    answer(worker, job, "id", "x".repeat(15 << 20));
+                    missed_of(worker, job, "more");
+                    (peer, job)
+                })
+                .collect()
+        }
+
+        #[test]
+        fn rows_above_64_mib_are_busy_and_each_end_of_a_job_frees_them() {
+            let mut worker = with_function(Worker::open());
+            for _ in 0..2 {
+                // A job which did not free its rows would make the fourth busy.
+                let jobs = fill(&mut worker);
+                let fifth = worker.run(5, select());
+                missed(&mut worker, fifth);
+                answer(&worker, fifth, "id", "x".repeat(15 << 20));
+                assert_eq!(worker.result(fifth), Err(Failure::Busy));
+                let [(_, done), (_, failed), (_, cancelled), (peer, retired)] = jobs[..] else {
+                    panic!("four jobs")
+                };
+                called(&worker, done, "id");
+                assert_eq!(rows(worker.result(done)), 1);
+                worker.send(&Request::Called {
+                    sequence: failed,
+                    answer: Err(Refused {
+                        kind: Failure::Refused,
+                        message: None,
+                    }),
+                });
+                assert_eq!(worker.result(failed), Err(Failure::Refused));
+                worker.send(&Request::Cancel { target: cancelled });
+                assert_eq!(worker.result(cancelled), Err(Failure::Cancelled));
+                worker.send(&Request::Retire { peer: number(peer) });
+                assert_eq!(worker.result(retired), Err(Failure::Cancelled));
+            }
+            worker.close();
+        }
+
+        #[test]
+        fn arguments_above_one_frame_refuse_the_job_and_end_nothing() {
+            let mut worker = with_function(Worker::open());
+            let args = ["a", "b", "c", "d"]
+                .map(|name| {
+                    format!(r#"{{"name":"{name}","schema":{{"type":"string"}},"optional":false}}"#)
+                })
+                .join(",");
+            let big = format!(
+                r#"{{"name":"big","args":[{args}],"schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string"}}}},"required":["id"]}}}}"#
+            );
+            let functions = vec![protocol::decode(big.as_bytes()).unwrap()];
+            let define = worker.run(1, Operation::Functions { functions });
+            assert!(worker.result(define).is_ok());
+            // The JSON of the arguments is 109 bytes and that of the four texts.
+            let limit = 16 * 1024 * 1024 - 64 * 1024;
+            let first = "\u{1}".repeat(900_000);
+            let rest = limit - 109 - 3 * 6 * 900_000;
+            for over in [0, 1] {
+                let second = "\u{1}".repeat(rest / 6) + &"x".repeat(rest % 6 + over);
+                let params = [&first, &second]
+                    .map(|text| Cell::Text {
+                        value: text.clone(),
+                    })
+                    .to_vec();
+                let job = worker.run(
+                    1,
+                    Operation::Execute {
+                        statement: Statement {
+                            sql: r#"SELECT id FROM "example.big"($1, $1, $1, $2)"#.to_owned(),
+                            params,
+                        },
+                    },
+                );
+                let reply = read::<Reply>(&mut worker.data);
+                if over == 0 {
+                    assert!(
+                        matches!(&reply, Reply::Call { sequence, args, .. }
+                            if *sequence == job && protocol::json(args).len() == limit),
+                        "no call"
+                    );
+                    worker.send(&Request::Cancel { target: job });
+                    assert_eq!(worker.result(job), Err(Failure::Cancelled));
+                } else {
+                    let Reply::Error {
+                        sequence,
+                        kind: Failure::Refused,
+                        message: Some(message),
+                    } = reply
+                    else {
+                        panic!("expected a refusal")
+                    };
+                    assert_eq!(sequence, job);
+                    assert_eq!(
+                        message.as_ref(),
+                        r#"the arguments of "example.big" are larger than 15.9 MiB"#
+                    );
+                }
+            }
+            // Above the limit of a record: 18 MiB of arguments from less than 1 MiB.
+            let params = vec![Cell::Text {
+                value: "\u{1}".repeat(1_000_000),
+            }];
+            let sql = r#"SELECT id FROM "example.big"($1, $1, $1, '')"#.to_owned();
+            let job = worker.run(
+                1,
+                Operation::Execute {
+                    statement: Statement { sql, params },
+                },
+            );
+            assert_eq!(worker.result(job), Err(Failure::Refused));
+            assert_eq!(count(&mut worker, "example.item"), 0);
+            worker.close();
         }
     }
 }

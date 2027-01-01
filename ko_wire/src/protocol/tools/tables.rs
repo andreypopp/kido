@@ -5,11 +5,7 @@ use std::borrow::Cow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
-use super::{
-    Service,
-    data::{self, Definition},
-    present,
-};
+use super::{Service, data::Definition, present};
 
 /// A list leaves room for its data outcome inside the budget of a data payload.
 const NESTED_BYTES: usize =
@@ -67,6 +63,14 @@ pub struct TableSummary {
     #[schemars(with = "String")]
     pub description: Option<String>,
     pub fields: Vec<TableField>,
+    /// The arguments of a table function. A table has none.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Vec<TableField>")]
+    pub args: Option<Vec<TableField>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -92,14 +96,11 @@ impl AsRef<[TableSummary]> for TableSummaries {
 }
 
 fn definition<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Definition, D::Error> {
-    let define = data::Operation::Define {
-        definition: Definition::deserialize(deserializer)?,
-    };
-    define.validate().map_err(D::Error::custom)?;
-    match define {
-        data::Operation::Define { definition } => Ok(definition),
-        _ => Err(D::Error::custom("invalid table definition")),
+    let definition = Definition::deserialize(deserializer)?;
+    if !definition.valid() {
+        return Err(D::Error::custom("invalid table definition"));
     }
+    Ok(definition)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -169,6 +170,7 @@ mod tests {
             title: Some("a".repeat(title)),
             description: None,
             fields: Vec::new(),
+            args: None,
         };
         let last = NESTED_BYTES.saturating_sub(crate::protocol::json(&[row(0)]).len());
         assert!(TableSummaries::try_from(vec![row(last)]).is_ok());

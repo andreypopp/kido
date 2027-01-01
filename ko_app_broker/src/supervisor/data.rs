@@ -7,13 +7,14 @@ use ko_sys::event::{Events, Interest, Token};
 use ko_wire::protocol::tools::{
     ErrorKind, Message,
     data::{Operation, Outcome, Watch},
+    invoke::InvocationId,
     tables::TableSummaries,
 };
 
 use crate::admission::Grant;
 use crate::storage::data::{
-    DataLink, Dispatch, Failure, PeerHandle, Receipt, SourceWrite, ToolOp, ToolResult, TxOp,
-    TxResult,
+    DataLink, Dispatch, Failure, FunctionCall, PeerHandle, Receipt, SourceWrite, ToolOp,
+    ToolResult, TxOp, TxResult,
 };
 use crate::tools::{DataOp, PeerKey, Ticket, Tools, TransactionCall, TransactionResult};
 use crate::transactions::{Job as TxJob, Operation as TxOperation};
@@ -58,6 +59,9 @@ pub(super) struct Data {
     writing: Option<Writing>,
     /// A `Write` of the link which waits for the lease.
     write: Option<SourceWrite>,
+    /// Calls of table functions which wait for a place of their service.
+    calls: VecDeque<FunctionCall>,
+    fetching: BTreeMap<Receipt, InvocationId>,
     prefer_transaction: bool,
     loss: Option<Loss>,
     /// The supervisor's peer and its reads of the tables, which no client sees.
@@ -79,6 +83,8 @@ impl Data {
             rollback: None,
             writing: None,
             write: None,
+            calls: VecDeque::new(),
+            fetching: BTreeMap::new(),
             prefer_transaction: true,
             loss: None,
             own: None,
@@ -110,6 +116,8 @@ impl Data {
         self.jobs.clear();
         self.writing = None;
         self.write = None;
+        self.calls.clear();
+        self.fetching.clear();
         self.reclaim.clear();
         for (_, peer) in std::mem::take(&mut self.peers) {
             self.link.retire_peer(peer)?;
@@ -172,6 +180,14 @@ impl Data {
             }
             self.link.settle(writing.receipt, answer.err());
             changed = true;
+        }
+        while let Some((invocation, answer)) = tools.take_fetched() {
+            let receipt = self.fetching.iter().find(|(_, sent)| **sent == invocation);
+            if let Some(receipt) = receipt.map(|(receipt, _)| *receipt) {
+                self.fetching.remove(&receipt);
+                self.link.called(receipt, answer);
+                changed = true;
+            }
         }
         while let Some(job) = tools.take_transaction_cancel() {
             if let Some((receipt, _)) = self.transactions.iter().find(|(_, sent)| **sent == job) {
@@ -321,6 +337,10 @@ impl Data {
                 .jobs
                 .remove(&completion.receipt)
                 .ok_or(io::ErrorKind::InvalidData)?;
+            self.calls.retain(|call| call.receipt != receipt);
+            if let Some(invocation) = self.fetching.remove(&receipt) {
+                tools.stop_fetch(&invocation);
+            }
             match job.work {
                 Work::Client {
                     ticket,
@@ -363,7 +383,45 @@ impl Data {
         // After the completions: a job which ended takes no write, and a service which has to
         // start again runs no more.
         changed |= self.ask(grant, tools);
+        changed |= self.fetch(grant, tools);
         Ok(changed)
+    }
+
+    /// Gives each call of a table function to its service.
+    fn fetch(&mut self, grant: &mut Grant, tools: &mut Tools) -> bool {
+        while let Some(call) = self.link.take_call() {
+            self.calls.push_back(call);
+        }
+        let mut changed = false;
+        for _ in 0..self.calls.len() {
+            let lease = match grant.refresh() {
+                Ok(Some(lease)) => lease,
+                Ok(None) => break,
+                Err(error) => {
+                    self.loss = Some(Loss::Control(error));
+                    break;
+                }
+            };
+            let Some(call) = self.calls.pop_front() else {
+                break;
+            };
+            // Its job can have ended while it waited.
+            if !self.jobs.contains_key(&call.receipt) {
+                continue;
+            }
+            match tools.fetch(&call.owner, &call.function, &call.args, &call.caller, lease) {
+                Ok(Some(invocation)) => {
+                    self.fetching.insert(call.receipt, invocation);
+                }
+                Ok(None) => {
+                    self.calls.push_back(call);
+                    continue;
+                }
+                Err(refused) => self.link.called(call.receipt, Err(refused)),
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// Gives the next change of a source table to its service.
@@ -815,6 +873,11 @@ mod tests {
         Settle {
             sequence: u64,
             refused: Option<crate::storage::data::Refused>,
+        },
+        Called {
+            sequence: u64,
+            answer:
+                Result<ko_wire::protocol::tools::data::FunctionRows, crate::storage::data::Refused>,
         },
     }
 
@@ -1888,6 +1951,100 @@ mod tests {
             Ok(_) => Some(line),
             Err(error) => panic!("{error}"),
         }
+    }
+
+    /// The `Call` record of the worker for the job `sequence`.
+    fn call_record(h: &Harness, sequence: u64) {
+        send(
+            h.worker.get_ref(),
+            &format!(
+                r#"{{"type":"call","sequence":{sequence},"owner":{SERVICE},"function":"ids","args":[]}}"#
+            ),
+        );
+    }
+
+    #[test]
+    fn a_call_whose_job_ended_before_the_lease_is_not_given_to_its_service() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.ready_service(SERVICE);
+        let a = h.job(&peer);
+        h.pending();
+        call_record(&h, a);
+        h.turn().unwrap();
+        h.error_record(a);
+        h.turn().unwrap();
+        h.live();
+        h.turn().unwrap();
+        h.turn().unwrap();
+        assert!(matches!(read::<Reply>(&mut peer), Reply::Error { .. }));
+        assert_eq!(silent(&mut peer), None);
+        h.stop();
+    }
+
+    #[test]
+    fn a_job_which_ends_while_its_service_reads_interrupts_it() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.ready_service(SERVICE);
+        let a = h.job(&peer);
+        call_record(&h, a);
+        h.turn().unwrap();
+        let Reply::Event {
+            event: ko_wire::protocol::tools::invoke::Event::Fetch { invocation, .. },
+            ..
+        } = read(&mut peer)
+        else {
+            panic!("expected a fetch")
+        };
+        h.error_record(a);
+        h.turn().unwrap();
+        h.turn().unwrap();
+        let interrupted = |reply: Reply| {
+            matches!(reply, Reply::Event {
+                event: ko_wire::protocol::tools::invoke::Event::Interrupt { invocation: got },
+                ..
+            } if got == invocation)
+        };
+        let (first, second) = (read::<Reply>(&mut peer), read::<Reply>(&mut peer));
+        assert!(interrupted(first) || interrupted(second));
+        h.stop();
+    }
+
+    #[test]
+    fn the_return_of_a_fetch_passes_a_request_which_waits_for_a_full_link() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.ready_service(SERVICE);
+        let a = h.job(&peer);
+        h.data.link.hold_at_most(1);
+        call_record(&h, a);
+        h.turn().unwrap();
+        let Reply::Event {
+            event: ko_wire::protocol::tools::invoke::Event::Fetch { invocation, .. },
+            ..
+        } = read(&mut peer)
+        else {
+            panic!("expected a fetch")
+        };
+        assert!(!h.data.link.capacity());
+        send(peer.get_ref(), &request(4, "execute"));
+        h.turn().unwrap();
+        send(
+            peer.get_ref(),
+            &format!(
+                r#"{{"type":"invoke","id":5,"op":{{"type":"return","invocation":{},"outcome":{{"type":"rows","rows":{{"columns":[],"rows":[]}}}}}}}}"#,
+                protocol::json(&invocation)
+            ),
+        );
+        h.turn().unwrap();
+        h.turn().unwrap();
+        assert!(matches!(read::<Reply>(&mut peer), Reply::Invoke { .. }));
+        assert!(matches!(
+            read::<WorkerRequest>(&mut h.worker),
+            WorkerRequest::Called { .. }
+        ));
+        h.stop();
     }
 
     #[test]

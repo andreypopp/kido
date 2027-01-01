@@ -38,6 +38,8 @@ pub(in crate::storage::worker) enum Work {
         peer: NonZeroU64,
         actor: Service,
         op: Operation,
+        /// The rows of the table functions that the job has called.
+        rows: Vec<Arc<sql::Rows>>,
     },
     Tool {
         sequence: NonZeroU64,
@@ -89,11 +91,20 @@ pub(in crate::storage::worker) enum ToStorage {
     Report(Run, Report),
 }
 
+/// A job which waits for the rows of its call.
+#[derive(Debug)]
+pub(in crate::storage::worker) struct Missing {
+    pub(super) work: Work,
+    pub(super) call: sql::Call,
+}
+
 /// The state of the transaction of a job after it.
 #[derive(Debug)]
 pub(in crate::storage::worker) enum Ended {
     Closed,
     Open,
+    /// The job calls a table function, and nothing of it is saved.
+    Call(Box<Missing>),
     /// The job asks the service of a source table.
     Held {
         sequence: NonZeroU64,
@@ -143,6 +154,8 @@ pub(super) const READ_PANIC: &str = "SELECT 'koapp test panic'";
 pub(in crate::storage::worker) struct Child<'pool> {
     slots: Slots<'pool>,
     held: Option<Held>,
+    /// The job which ran and misses rows.
+    missing: Option<Box<Missing>>,
     pub(super) registry: Registry,
     pub(super) watches: Watches,
     link: Sender<FromStorage>,
@@ -169,6 +182,7 @@ impl<'pool> Child<'pool> {
         Self {
             slots,
             held: None,
+            missing: None,
             registry: Registry::with_allowance(database, allowance),
             watches: Watches::default(),
             link,
@@ -286,7 +300,8 @@ impl<'pool> Child<'pool> {
                         write,
                     })
                 });
-                let ended = match asked {
+                let called = self.missing.take().map(Ended::Call);
+                let ended = match asked.or(called) {
                     Some(ended) => ended,
                     None if open => Ended::Open,
                     None => Ended::Closed,
@@ -373,7 +388,8 @@ impl<'pool> Child<'pool> {
                 peer,
                 actor,
                 op,
-            } => self.data(database, (sequence, peer), actor, op, cancel),
+                rows,
+            } => self.data(database, (sequence, peer), actor, (op, rows), cancel),
         }
     }
 
@@ -382,7 +398,7 @@ impl<'pool> Child<'pool> {
         database: &mut Database,
         (sequence, peer): (NonZeroU64, NonZeroU64),
         actor: Service,
-        op: Operation,
+        (op, rows): (Operation, Vec<Arc<sql::Rows>>),
         cancel: &Cancel,
     ) -> io::Result<()> {
         if matches!(op, Operation::Watch { .. } | Operation::Next { .. }) && cancel.is_cancelled() {
@@ -407,12 +423,32 @@ impl<'pool> Child<'pool> {
                 if matches!(op, Operation::Migrate { .. }) {
                     self.slots.release_capture(database)?;
                 }
-                match job::execute(database, &mut self.registry, sequence, &actor, op)? {
-                    job::Executed::Output(output) => self.queue(output),
+                let loaded = database.store.connection.functions().load(rows.clone());
+                let executed = job::execute(database, &mut self.registry, sequence, &actor, &op)?;
+                let missing = loaded.take_missing();
+                drop(loaded);
+                let call = match executed {
+                    // A run with a missing call failed: its reply is dropped.
+                    job::Executed::Output(output) => match missing {
+                        None => return self.queue(output),
+                        missing => missing,
+                    },
                     job::Executed::Held(statements) => {
-                        self.hold(database, sequence, &actor, &statements)
+                        let statements = statements.ok_or_else(invalid)?;
+                        self.hold(database, sequence, &actor, &statements, &rows)?
                     }
-                }
+                };
+                self.missing = call.map(|call| {
+                    let work = Work::Job {
+                        sequence,
+                        peer,
+                        actor,
+                        op,
+                        rows,
+                    };
+                    Box::new(Missing { work, call })
+                });
+                Ok(())
             }
         }
     }
@@ -424,12 +460,15 @@ impl<'pool> Child<'pool> {
         sequence: NonZeroU64,
         actor: &Service,
         statements: &job::Statements,
-    ) -> io::Result<()> {
+        rows: &[Arc<sql::Rows>],
+    ) -> io::Result<Option<sql::Call>> {
         let raw = NonZeroU64::new(sequence.get() | HELD).ok_or_else(invalid)?;
         let key = Key::new(raw);
         if let Err(kind) = self.slots.begin(database, key)? {
-            return self.queue(job::refusal(sequence, (kind, None))?);
+            self.queue(job::refusal(sequence, (kind, None))?)?;
+            return Ok(None);
         }
+        let loaded = self.slots.functions().load(rows.to_vec());
         let write = statements.write().ok_or_else(invalid)?;
         let registry = &self.registry;
         let done = |results| job::encode(sequence, statements.outcome(results)?);
@@ -445,11 +484,16 @@ impl<'pool> Child<'pool> {
                     output,
                     write: None,
                 };
-                self.step(held, change)
+                self.step(held, change)?;
+                Ok(None)
             }
             Err(kind) => {
                 let message = self.slots.take_message();
-                self.queue(job::refusal(sequence, (kind, message))?)
+                if let Some(call) = loaded.take_missing() {
+                    return Ok(Some(call));
+                }
+                self.queue(job::refusal(sequence, (kind, message))?)?;
+                Ok(None)
             }
         }
     }
@@ -684,6 +728,7 @@ mod tests {
             peer: NonZeroU64::new(peer).unwrap(),
             actor: actor.clone(),
             op,
+            rows: Vec::new(),
         };
         ToStorage::Queued(work, Cancel::new())
     }
@@ -1137,7 +1182,7 @@ mod tests {
         db.store.cancel = cancel.clone();
         let mut registry = Registry::new(db.id());
         let op = operation(r#"{"type":"execute","statement":{"sql":"SELECT 1","params":[]}}"#);
-        let result = job::execute(&mut db, &mut registry, NonZeroU64::MIN, &actor, op)
+        let result = job::execute(&mut db, &mut registry, NonZeroU64::MIN, &actor, &op)
             .map(job::Executed::output);
         assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
     }
