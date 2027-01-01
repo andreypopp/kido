@@ -5,7 +5,7 @@ import { Band } from '../../ui/band.tsx';
 import { LineField } from '../../ui/line-field.tsx';
 import { Page } from '../../ui/page.tsx';
 import { TextButton } from '../../ui/text-button.tsx';
-import { AppArea } from './app-area.tsx';
+import { Arrow, AppArea } from './app-area.tsx';
 import './view.css';
 
 import type { DashboardService as Entry, DashboardSnapshot, DashboardTable, LaunchPlace, ListedApp as App, LogEntry, LogTarget, Opened } from '../dashboard-types.ts';
@@ -435,7 +435,7 @@ function Dashboard({ snapshot, actions }: { snapshot: DashboardSnapshot; actions
   /** The arrows in the grid, by the columns which the layout has now. */
   function tileKeys(key: string, tile: HTMLElement) {
     const tiles = Array.from(content.current!.querySelectorAll<HTMLElement>('.launch'));
-    const index = tiles.indexOf(tile), columns = tiles.filter(other => other.offsetTop === tiles[0].offsetTop).length;
+    const index = tiles.indexOf(tile), columns = tiles.filter(other => other.getBoundingClientRect().top === tiles[0].getBoundingClientRect().top).length;
     const row = (at: number) => Math.floor(at / columns);
     if (key === 'ArrowLeft') move(index % columns ? tiles[index - 1] : undefined);
     else if (key === 'ArrowRight') move(row(index + 1) === row(index) ? tiles[index + 1] : undefined);
@@ -512,7 +512,7 @@ function Dashboard({ snapshot, actions }: { snapshot: DashboardSnapshot; actions
     {apps.length === 0 && <div className="empty"><strong>No apps yet</strong><div>Ask your agent to make an app for this project. Or add a file to <code>.koapp/apps</code>, for example <code>todo.ts</code>.</div></div>}
     {matches.length > 0 && <div className="tiles">{matches.map(app => {
       const state = pending.has(app.id) ? { state: 'starting' as const } : states[app.id];
-      return <button key={app.id} type="button" className="ko-row launch" data-entry={`app:${app.id}`}
+      return <div key={app.id} className="tile"><button type="button" className="ko-row launch" data-entry={`app:${app.id}`}
         title="Command-click opens a tab." onClick={event => { if (event.metaKey) void launch(app.id, 'tab'); else select(app.id); }}>
         <span>
           <span className="app-name">{app.name}{names.indexOf(app.name.toLowerCase()) !== names.lastIndexOf(app.name.toLowerCase()) && <code>{appIdLabel(app)}</code>}</span>
@@ -521,7 +521,12 @@ function Dashboard({ snapshot, actions }: { snapshot: DashboardSnapshot; actions
           {state?.state === 'starting' && <span className="app-state">Starting…</span>}
           {state?.state === 'failed' && <><span className="app-state"><i aria-hidden="true" className="ko-dot ko-dot-error" />Problem</span><span className="app-info reason">{state.reason}</span></>}
         </span>
-      </button>;
+      </button>
+      {state?.state !== 'undocked' && <button type="button" className="undock" aria-label={`Undock ${app.name}`} title="Undock" onClick={event => {
+        // This button goes with the undocked state, and the focus must not go with it.
+        event.currentTarget.parentElement!.querySelector<HTMLElement>('.launch')!.focus({ preventScroll: true });
+        void launch(app.id, 'float');
+      }}><Arrow /></button>}</div>;
     })}</div>}
     {apps.length > 0 && matches.length === 0 && <div className="under nomatch secondary">No app matches “{query}”. <TextButton kind="main" onClick={() => {
       flushSync(clear);

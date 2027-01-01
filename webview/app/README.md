@@ -417,7 +417,8 @@ project, which goes home.
   There is no limit, and each app is a process, so many open apps use
   much memory.
 - "undock ↗" shows after the app's name while the pointer is on the line
-  above the app. It moves the app to a floating window. The page
+  above the app, and "↗" at the top right of the app's tile on home while
+  the pointer is on the tile. It moves the app to a floating window. The page
   starts again there, so text that you typed is lost. A click on the tile
   then goes to that window. Close the window, and the app opens in the
   dashboard again.

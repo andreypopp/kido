@@ -95,7 +95,7 @@ function Frame({ launch, shown, fail }: { launch: string; shown: Shown; fail(rea
   return <div className="frame" ref={host} />;
 }
 
-const Arrow = () => <svg aria-hidden="true" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+export const Arrow = () => <svg aria-hidden="true" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
   <path d="M1 9 9 1M2.5 1H9v6.5" />
 </svg>;
 

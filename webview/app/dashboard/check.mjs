@@ -229,6 +229,18 @@ try {
   await page.keyboard.press('Enter');
   await verify.poll(() => page.evaluate(() => window.fixture.opened.length)).toBe(1);
   assert.deepEqual(await opened(), [['todo', 'frame']]);
+  const undock = page.locator('.tile', { has: app('todo') }).getByRole('button', { name: /^Undock / });
+  await page.mouse.move(0, 0);
+  await app('todo').evaluate(node => node.blur());
+  await verify(undock).toHaveCSS('opacity', '0');
+  await app('todo').hover();
+  await verify(undock).toHaveCSS('opacity', '1');
+  await undock.click();
+  await verify(app('todo')).toBeFocused();
+  assert.deepEqual(await opened(), [['todo', 'float']]);
+  await undock.evaluate(node => node.scrollIntoView());
+  await page.screenshot({ path: `${directory}/tile-undock.png` });
+  await filter.focus();
   await verify(filter).toBeFocused();
   await page.keyboard.press('Escape');
   await verify(filter).toHaveCount(0);

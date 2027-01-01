@@ -41,8 +41,15 @@ body:has(.dashboard) { margin: 0; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(14em, 1fr)); gap: var(--s-4); margin: 0 var(--side); }
 .dashboard .launch { align-items: flex-start; min-width: 0; min-height: calc(var(--h-title) * 2); padding: var(--s-5); border: 0; border-radius: var(--r-control); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); text-align: start; }
 .launch > span { min-width: 0; }
+.tile { position: relative; display: grid; min-width: 0; }
+/* The symbol stands on the line of the name, as far from the edge as the name. */
+.tile .undock { position: absolute; top: calc(var(--s-5) + var(--lh-title) / 2 - var(--px) * 11); right: calc(var(--s-5) - var(--px) * 7); width: calc(var(--px) * 22); height: calc(var(--px) * 22); padding: 0; border: 0; border-radius: var(--r-chip); background: transparent; color: var(--secondary); opacity: 0; }
+.tile .undock svg { display: block; width: calc(var(--px) * 8); height: calc(var(--px) * 8); margin: auto; }
+.tile:hover .undock, .launch:focus-visible + .undock, .tile .undock:focus-visible { opacity: 1; }
+.tile .undock:hover { color: var(--ko-fg); }
+.tile .undock:focus-visible { outline: 1px solid var(--accent); }
 .launch:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-.app-name { display: block; font: 600 var(--fs-title)/var(--lh-title) var(--prose); }
+.app-name { display: block; padding-inline-end: calc(var(--px) * 16); font: 600 var(--fs-title)/var(--lh-title) var(--prose); }
 .app-name code { margin-inline-start: var(--s-4); color: var(--secondary); font-weight: 400; }
 .app-info { display: block; margin-top: var(--s-1); color: var(--secondary); }
 .app-state { display: flex; align-items: center; gap: var(--s-3); margin-top: var(--s-1); color: var(--secondary); font-size: var(--fs-ui); }

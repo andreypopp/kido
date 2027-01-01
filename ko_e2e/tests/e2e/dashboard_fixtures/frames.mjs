@@ -117,7 +117,7 @@ async function run() {
   const at = async (index, what) => check(await focused(tiles.nth(index)), what);
   for (const width of [700, 500]) {
     await page.setViewportSize({ width, height: 800 });
-    const tops = await tiles.evaluateAll(nodes => nodes.map(node => node.offsetTop));
+    const tops = await tiles.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
     const columns = tops.filter(top => top === tops[0]).length;
     check(columns > 1 && columns < count, `${width}: ${columns} columns`);
     await tiles.nth(0).focus();

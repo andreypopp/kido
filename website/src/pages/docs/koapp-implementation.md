@@ -88,7 +88,7 @@ The dashboard shows its apps inside itself. Its first view, home, has one tile f
 - **Open an app.** Click a tile, or press Return on it. The app shows in the dashboard, in place of home. The name of the project above the app goes back to home.
 - **Apps stay loaded.** An app that you opened runs until the dashboard stops, also while you look at home or at another app. You thus see it again at once, in the state in which you left it.
 - **The sidebar of Kido.app.** Each app is also a row under the row of the dashboard. The rows are folded at the start, and the fold mark of the dashboard's row shows them. A click on the row of an app shows that app, and the row of the dashboard itself goes to home. A dashboard that you use in a browser or in the terminal client has no such rows; home works there too.
-- **Undock.** Move the pointer to the line above the app: `undock ↗` shows after the name. It opens the app in a floating window of its own, and the app starts again there.
+- **Undock.** Move the pointer to the line above the app: `undock ↗` shows after the name. On home, `↗` shows at the top right of a tile under the pointer. It opens the app in a floating window of its own, and the app starts again there.
 - **A tab.** Command-click or Command-Return on a tile opens the app in a new tab.
 - **One run for each app.** An app does not run two times. If it has a window or a tab of its own, home marks it as `Undocked`, and a click on its tile moves the focus there.
 - **Apps reload.** An app that you open from the dashboard loads again when its files change, also an app of one `.ts` file. An edit of the page reloads the page, and an edit of server code starts that part again. An app that you start by hand with `koapp run` does this only with `--ko-watch`.

@@ -1698,7 +1698,9 @@ The top line of an app has the project's name, which goes home, the
 app's name and Undock. Undock, the small text "undock ↗", shows only while
 the pointer is on that line or it has the keyboard focus. Kido.app draws
 its pane toolbar over the right 187 px of the line, so Undock stands after the name or, where the
-toolbar starts, over the name.
+toolbar starts, over the name. A tile on home has Undock too, as the
+symbol alone, on hover or with the keyboard focus. It is not there while
+the app is undocked.
 
 **The side margin is 8px** (`--side`, at 13px type, in every width) in
 home, in this line and in `base.css`, so that the project's name and the
