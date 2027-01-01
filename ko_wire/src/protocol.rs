@@ -672,6 +672,11 @@ pub struct StatusRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// A short text shown in the trailing slot, in place of the elapsed clock.
     pub label: Option<StatusText<MAX_STATUS_LABEL>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// A label for each person, by login, in place of `label`: `null` means that the person has
+    /// no label, and a person without an entry sees `label`. A client gets only its own person's,
+    /// as `label`.
+    pub labels: BTreeMap<PersonName, Option<StatusText<MAX_STATUS_LABEL>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colour: Option<RecordColour>,
     #[serde(flatten)]
@@ -701,6 +706,8 @@ pub struct ProgramRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// A short text shown in the trailing slot, in place of the elapsed clock.
     pub label: Option<String>,
+    #[serde(skip)]
+    pub labels: BTreeMap<PersonName, Option<StatusText<MAX_STATUS_LABEL>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colour: Option<RecordColour>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -733,6 +740,7 @@ impl From<StatusRecord> for ProgramRecord {
             id: record.id,
             colour: record.colour,
             label: record.label.map(String::from),
+            labels: record.labels,
             state: record.state,
             app: record.app.map(String::from),
             title: record.title.map(String::from),
@@ -786,6 +794,13 @@ impl ProgramRecord {
         let mut bytes = StatusBytes(0);
         records.len() <= MAX_STATUS_RECORDS
             && serde_json::to_writer(&mut bytes, records).is_ok()
+            && records
+                .iter()
+                .filter(|record| !record.labels.is_empty())
+                .all(|record| {
+                    bytes.add(b",\"labels\":".len()).is_ok()
+                        && serde_json::to_writer(&mut bytes, &record.labels).is_ok()
+                })
             && records
                 .iter()
                 .all(|record| record.id.is_root() || bytes.reserve_started(record.started).is_ok())
@@ -3320,6 +3335,31 @@ mod tests {
         let body =
             serde_json::json!({"type":"replace_subtrees","roots":["jobs"],"records":records});
         assert!(decode::<StatusReport>(&serde_json::to_vec(&body).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn status_labels_decode_by_login_and_count_in_the_capacity() {
+        let record: StatusRecord =
+            decode(r#"{"id":"j","state":"idle","labels":{"ana":"3","ben":null}}"#.as_bytes())
+                .unwrap();
+        let login = |name: &str| PersonName::try_from(name.to_owned()).unwrap();
+        assert_eq!(
+            record.labels,
+            BTreeMap::from([
+                (login("ana"), Some("3".to_owned().try_into().unwrap())),
+                (login("ben"), None),
+            ])
+        );
+        let bytes = serde_json::to_vec(&[&record]).unwrap().len();
+        let mut stored = ProgramRecord::from(record);
+        let bare = serde_json::to_vec(&[&stored]).unwrap().len();
+        let msg = |length: usize| Some("x".repeat(length));
+        let overhead = r#","msg":"""#.len() + r#","started":18446744073709551615"#.len();
+        stored.msg = msg(MAX_STATUS_BYTES - bytes - overhead);
+        assert!(bytes > bare);
+        assert!(ProgramRecord::fits_capacity(std::slice::from_ref(&stored)));
+        stored.msg = msg(MAX_STATUS_BYTES - bytes - overhead + 1);
+        assert!(!ProgramRecord::fits_capacity(std::slice::from_ref(&stored)));
     }
 
     #[test]

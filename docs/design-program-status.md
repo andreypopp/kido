@@ -109,7 +109,11 @@ route set.
   keeps the stamp; a report after a `clear` of the id, or after any other
   removal, gets a new one. The root record has none. A report cannot
   supply the stamp: it is a fact of the set, not of the program.
-- The serial starts at 0 and increases by one on every change.
+- The serial starts at 0 and increases by one on every change, with one
+  exception: a change of only the labels of records that carry `labels`
+  does not move it. A visit acknowledges the serial (below), so one
+  person's count must not make the finished records new again for
+  another person.
 - The published order is the set's order, which the writers decide.
   A replacement keeps its array's order, as one block in the place of
   the old records of its roots, or at the end when it had none. A `set`
@@ -145,6 +149,9 @@ The records supply:
   `colour`: a label-only record is published, and a change of it alone
   is a change of the record. The reduction and the outcomes do not
   read it.
+- `labels`: only from the route. A label for each person, which
+  replaces `label` in what that person's clients get (protocol.md,
+  section 6).
 - `closeable`: only from the route. The program acts on a `close`
   message that names the record (protocol.md, sections 6 and 7). A
   record that is only closeable is published. The reduction and the

@@ -557,6 +557,7 @@ mod tests {
         ProgramRecord {
             colour: None,
             label: None,
+            labels: BTreeMap::new(),
             id: id.to_owned().try_into().unwrap(),
             started: None,
             state,

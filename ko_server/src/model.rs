@@ -6,7 +6,9 @@ use ko_sys::event::{Poll, Timer};
 use crate::pane::Pane;
 use crate::pane_kind::{self, Kind, LocalKind, RemoteKind};
 use crate::pane_status::{self, DEBOUNCE, Track};
+use crate::program_status;
 use ko_wire::http::lossy;
+use ko_wire::ids::PersonName;
 use ko_wire::protocol::{AgentState, Live, PaneStatus};
 
 const TICK: Duration = Duration::from_millis(16);
@@ -109,7 +111,47 @@ impl Model {
     }
 }
 
-pub(crate) fn observe(pane: &mut Pane, poll: &mut Poll) -> Option<PaneStatus> {
+pub(crate) fn projected(status: &PaneStatus, who: Option<&PersonName>) -> PaneStatus {
+    let mut status = status.clone();
+    let records = &mut status.program_status.records;
+    for record in records.iter_mut() {
+        let mut labels = std::mem::take(&mut record.labels);
+        if let Some(label) = who.and_then(|who| labels.remove(who)) {
+            record.label = label.map(String::from);
+        }
+    }
+    records.retain(|record| !program_status::bare(record));
+    status
+}
+
+pub(crate) fn labelled(status: &PaneStatus) -> bool {
+    status
+        .program_status
+        .records
+        .iter()
+        .any(|record| !record.labels.is_empty())
+}
+
+pub(crate) fn change_for(
+    previous: Option<&PaneStatus>,
+    next: &PaneStatus,
+    who: Option<&PersonName>,
+) -> Option<PaneStatus> {
+    let next = projected(next, who);
+    if let Some(previous) = previous {
+        let mut previous = projected(previous, who);
+        previous.since = next.since;
+        if previous == next {
+            return None;
+        }
+    }
+    Some(next)
+}
+
+pub(crate) fn observe(
+    pane: &mut Pane,
+    poll: &mut Poll,
+) -> Option<(Option<PaneStatus>, PaneStatus)> {
     let now = Mono::now().nanos();
     let published = pane.telemetry().records.published();
     let page = pane.terminal().is_none();
@@ -169,6 +211,5 @@ pub(crate) fn observe(pane: &mut Pane, poll: &mut Poll) -> Option<PaneStatus> {
         }
         next.since = fresh;
     }
-    model.status = Some(next.clone());
-    Some(next)
+    Some((model.status.replace(next.clone()), next))
 }

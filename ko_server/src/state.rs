@@ -36,7 +36,9 @@ use crate::view::View;
 use crate::ws::{Next, Ping};
 use ko_wire::api::routes;
 use ko_wire::http::lossy;
-use ko_wire::ids::{ClientId, IdSpace, Instance, Name, PaneId, SessionId, VarName, WindowId};
+use ko_wire::ids::{
+    ClientId, IdSpace, Instance, Name, PaneId, PersonName, SessionId, VarName, WindowId,
+};
 use ko_wire::protocol::{
     self, CellPixels, ClientEvent, ClientListing, ClientRequest, CreatePane, DeleteVars, Input,
     Layout, LayoutPanes, Limits, Listing, PaneDead, PasteResult, Person, PutLayout, Pwd, Row,
@@ -193,7 +195,7 @@ fn view_of(conn: &Conn) -> Option<&View> {
     }
 }
 
-fn pane_listing(pane: &Pane) -> Listing {
+fn pane_listing(pane: &Pane, viewer: Option<&PersonName>) -> Listing {
     let telemetry = pane.telemetry();
     Listing {
         row: Row {
@@ -206,7 +208,10 @@ fn pane_listing(pane: &Pane) -> Listing {
             title: lossy(pane.title()),
             dead: pane.dead().map(Into::into),
             foreground: telemetry.foreground.clone(),
-            status: pane.model().status().cloned(),
+            status: pane
+                .model()
+                .status()
+                .map(|status| model::projected(status, viewer)),
             progress: telemetry.progress,
             parent: pane.parent(),
             close: pane.close(),
@@ -219,14 +224,42 @@ fn pane_listing(pane: &Pane) -> Listing {
     }
 }
 
-fn layout_panes(document: &Document, panes: &Panes, keep: impl Fn(PaneId) -> bool) -> LayoutPanes {
+fn layout_panes(
+    document: &Document,
+    panes: &Panes,
+    keep: impl Fn(PaneId) -> bool,
+    viewer: Option<&PersonName>,
+) -> LayoutPanes {
     LayoutPanes {
         snapshot: document.snapshot(),
         panes: panes
             .iter()
             .filter(|pane| keep(pane.id()))
-            .map(pane_listing)
+            .map(|pane| pane_listing(pane, viewer))
             .collect(),
+    }
+}
+
+fn login_of(conn: &Conn) -> Option<&PersonName> {
+    Some(&conn.caller.as_ref()?.person()?.login)
+}
+
+fn send_each(
+    conns: &mut [Conn],
+    labelled: bool,
+    text: impl Fn(Option<&PersonName>) -> Option<Utf8Bytes>,
+) {
+    let mut texts = BTreeMap::new();
+    for conn in conns {
+        let login = labelled.then(|| login_of(conn).cloned()).flatten();
+        if let Some((Role::Client(client), wire)) = conn.role_mut()
+            && client.active.is_some()
+            && let Some(text) = texts
+                .entry(login)
+                .or_insert_with_key(|login| text(login.as_ref()))
+        {
+            wire.ws.send(wire.out, text.clone());
+        }
     }
 }
 
@@ -499,17 +532,38 @@ impl State {
         added
     }
 
+    #[cfg(test)]
     pub(crate) fn layout_panes(&self) -> LayoutPanes {
-        layout_panes(&self.document, &self.panes, |_| true)
+        layout_panes(&self.document, &self.panes, |_| true, None)
     }
 
-    pub(crate) fn visible_layout(&self, visible: &BTreeSet<PaneId>) -> LayoutPanes {
-        layout_panes(&self.document, &self.panes, |pane| visible.contains(&pane))
+    pub(crate) fn layout_for(&self, origin: &Origin, who: &Caller) -> LayoutPanes {
+        let visible = match (origin, who.pane()) {
+            (Origin::Runtime(runtime), Some(caller)) => Some(self.visible_to(runtime, caller)),
+            _ => None,
+        };
+        layout_panes(
+            &self.document,
+            &self.panes,
+            |pane| visible.as_ref().is_none_or(|seen| seen.contains(&pane)),
+            who.person().map(|person| &person.login),
+        )
     }
 
-    pub(crate) fn pane_listing(&self, id: PaneId) -> Option<Listing> {
+    pub(crate) fn pane_listing(&self, id: PaneId, viewer: Option<&PersonName>) -> Option<Listing> {
         let pane = self.panes.find(id)?;
-        Some(pane_listing(pane))
+        Some(pane_listing(pane, viewer))
+    }
+
+    fn announce_layout(&mut self, keep: impl Fn(PaneId) -> bool) {
+        let labelled = self
+            .panes
+            .iter()
+            .any(|pane| keep(pane.id()) && pane.model().status().is_some_and(model::labelled));
+        send_each(&mut self.conns, labelled, |viewer| {
+            let announced = layout_panes(&self.document, &self.panes, &keep, viewer);
+            Some(protocol::json(&ClientEvent::Layout(announced)).into())
+        });
     }
 
     fn vars_used(&self) -> usize {
@@ -982,8 +1036,7 @@ impl State {
             .difference(&before.panes())
             .copied()
             .collect();
-        let announced = layout_panes(&self.document, &self.panes, |pane| added.contains(&pane));
-        self.broadcast(&ClientEvent::Layout(announced));
+        self.announce_layout(|pane| added.contains(&pane));
         let sizes = self.document.layout().pane_sizes().into_iter().collect();
         self.resize_panes(poll, &sizes);
         for (index, current) in moved {
@@ -1154,8 +1207,7 @@ impl State {
     fn publish(&mut self, poll: &mut Poll) {
         let changes = self.document.publish(None);
         self.save_changes(poll, changes, crate::saved::Cause::Change);
-        let announced = layout_panes(&self.document, &self.panes, |_| false);
-        self.broadcast(&ClientEvent::Layout(announced));
+        self.announce_layout(|_| false);
     }
 
     fn enter(
@@ -1316,17 +1368,23 @@ impl State {
     }
 
     fn model_tick(&mut self, poll: &mut Poll) {
-        let mut changed = Vec::new();
         for pane in self.panes.iter_mut() {
-            if pane.model().dirty()
-                && let Some(status) = model::observe(pane, poll)
-            {
-                changed.push((pane.id(), status));
+            if !pane.model().dirty() {
+                continue;
             }
-        }
-        let now = ko_sys::clock::Mono::now().nanos();
-        for (pane, status) in changed {
-            self.broadcast(&ClientEvent::Status(StatusChange { pane, status, now }));
+            let Some((previous, status)) = model::observe(pane, poll) else {
+                continue;
+            };
+            let now = ko_sys::clock::Mono::now().nanos();
+            let labelled =
+                model::labelled(&status) || previous.as_ref().is_some_and(model::labelled);
+            let pane = pane.id();
+            send_each(&mut self.conns, labelled, |viewer| {
+                let status = model::change_for(previous.as_ref(), &status, viewer)?;
+                Some(
+                    protocol::json(&ClientEvent::Status(StatusChange { pane, status, now })).into(),
+                )
+            });
         }
         if self.sweep.take_due() {
             self.sweep(poll);
@@ -1643,17 +1701,9 @@ impl State {
     }
 
     fn broadcast(&mut self, event: &ClientEvent) {
-        if !self.watched() {
-            return;
-        }
-        let text: Utf8Bytes = protocol::json(event).into();
-        for conn in &mut self.conns {
-            if let Some((Role::Client(client), wire)) = conn.role_mut()
-                && client.active.is_some()
-            {
-                wire.ws.send(wire.out, text.clone());
-            }
-        }
+        send_each(&mut self.conns, false, |_| {
+            Some(protocol::json(event).into())
+        });
     }
 
     pub(crate) fn registered(&self, id: ClientId) -> bool {
@@ -2248,6 +2298,14 @@ impl State {
         } else {
             None
         };
+        let person = if hello {
+            self.conns
+                .get(index)
+                .and_then(|conn| conn.caller.as_ref()?.person())
+                .cloned()
+        } else {
+            None
+        };
         let welcome = if hello {
             Some(ClientEvent::Welcome(Welcome {
                 id_space: self.saved.id_space().clone(),
@@ -2258,11 +2316,7 @@ impl State {
                 ),
                 instance: self.instance.clone(),
                 now: ko_sys::clock::Mono::now().nanos(),
-                person: self
-                    .conns
-                    .get(index)
-                    .and_then(|conn| conn.caller.as_ref()?.person())
-                    .cloned(),
+                person: person.clone(),
                 runtimes: self.client_runtimes(&read),
                 runtimes_error: self.runtimes.config_error().map(str::to_owned),
             }))
@@ -2312,8 +2366,12 @@ impl State {
                         },
                     )
                 });
-                let announced =
-                    ClientEvent::Layout(layout_panes(&self.document, &self.panes, |_| true));
+                let announced = ClientEvent::Layout(layout_panes(
+                    &self.document,
+                    &self.panes,
+                    |_| true,
+                    person.as_ref().map(|person| &person.login),
+                ));
                 wire.ws.send(wire.out, protocol::json(&announced));
                 self.claim_sizes(poll, index, &protocol::Sizing::Disabled);
                 (if error.is_some() { prior } else { current }, None)
@@ -2791,10 +2849,17 @@ mod tests {
             runtime: None,
         };
         let pane = rig.state.new_session(&mut rig.poll, &request).unwrap();
-        assert_eq!(rig.state.pane_listing(pane).unwrap().row.pid, None);
+        assert_eq!(rig.state.pane_listing(pane, None).unwrap().row.pid, None);
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while rig.state.pane_listing(pane).unwrap().row.pid.is_none() {
+        while rig
+            .state
+            .pane_listing(pane, None)
+            .unwrap()
+            .row
+            .pid
+            .is_none()
+        {
             assert!(Instant::now() < deadline, "the pane never became ready");
             rig.step(Mode::Wait);
         }

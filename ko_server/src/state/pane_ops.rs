@@ -45,8 +45,7 @@ impl State {
             if let Some(pane) = self.panes.find_mut(id) {
                 pane.set_close(close);
             }
-            let announced = layout_panes(&self.document, &self.panes, |pane| pane == id);
-            self.broadcast(&ClientEvent::Layout(announced));
+            self.announce_layout(|pane| pane == id);
         }
         Ok(())
     }

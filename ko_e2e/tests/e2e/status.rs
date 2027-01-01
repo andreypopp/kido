@@ -380,6 +380,74 @@ fn status_route_replaces_subtrees_atomically() {
 }
 
 #[test]
+fn each_person_gets_the_label_of_their_own() {
+    let s = start(&["--allow-uid", &ko_sys::sock::uid().to_string()]);
+    let pane = s.token_pane("stty raw -echo; exec cat");
+    let mut probe = Probe::new(&s, pane.clone());
+    probe.osc("state=idle:app=koa");
+    let named = |login| s.headers_with(&[("Remote-User", login)]);
+    let join = |login| {
+        let mut ws = s.dial_ws("/client", Some(named(login)), 101).unwrap();
+        ws.send(&json!({
+            "type": "hello", "program": "ko", "device": login, "remote": false,
+            "webview": "none", "focused": false, "sizing": {"type": "disabled"},
+        }));
+        let layout = ws.event("layout");
+        (ws, layout)
+    };
+    let mut people = [join("ana").0, join("ana").0, join("ben").0];
+    let path = format!("/panes/{pane}/status");
+    let publish = |ana: &str, msg: &str| {
+        let body = json!({"type":"set","id":"t","state":"idle","msg":msg,"label":"1",
+            "labels":{"ana":ana,"ben":null}});
+        assert_eq!(crate::panes::post(&s, None, &path, &body), json!({}));
+    };
+    let seen = |message: &Value| {
+        assert!(!message.to_string().contains("labels"), "{message}");
+        let status = &message["status"];
+        (
+            record(status, "t")["label"].clone(),
+            record(status, "t")["msg"].clone(),
+        )
+    };
+    let of_row = |panes: &Value| record(&panes[0]["status"], "t")["label"].clone();
+
+    publish("3", "first");
+    let owner = probe.next();
+    assert_eq!(record(&owner, "t")["label"], "1");
+    let [ana, ana_too, ben] = people.each_mut().map(|ws| ws.event("status"));
+    let serial_of_ben = serial(&ben["status"]);
+    assert_eq!(ana, ana_too);
+    assert_eq!(seen(&ana), (json!("3"), json!("first")));
+    assert_eq!(seen(&ben), (Value::Null, json!("first")));
+
+    let (_late, layout) = join("ana");
+    assert!(!layout.to_string().contains("labels"), "{layout}");
+    assert_eq!(of_row(&layout["panes"]), "3");
+    let listed = |login| {
+        let (status, body) = s.exchange("GET", "/panes", &named(login), b"");
+        assert_eq!(status, 200);
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    assert_eq!(of_row(&listed("ana")), "3");
+    assert_eq!(of_row(&s.ko(&["api", "/panes"], "").json()), "1");
+    assert_eq!(of_row(&listed("cy")), "1");
+
+    publish("4", "first");
+    let [ana, ana_too, _] = &mut people;
+    for ws in [ana, ana_too] {
+        assert_eq!(seen(&ws.event("status")), (json!("4"), json!("first")));
+    }
+    assert_eq!(serial(&listed("ben")[0]["status"]), serial_of_ben);
+    publish("4", "later");
+    let owner = probe.next();
+    assert_eq!(record(&owner, "t")["msg"], "later");
+    let [ana, _, ben] = people.each_mut().map(|ws| ws.event("status"));
+    assert_eq!(seen(&ana), (json!("4"), json!("later")));
+    assert_eq!(seen(&ben), (Value::Null, json!("later")));
+}
+
+#[test]
 fn status_route_shares_records_and_restricts_the_caller() {
     let s = start(&[]);
     let pane = s.token_pane("stty raw -echo; exec cat");

@@ -2126,6 +2126,14 @@ export interface components {
             colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
             label?: components["schemas"]["StatusText16"];
+            /**
+             * @description A label for each person, by login, in place of `label`: `null` means that the person has
+             *     no label, and a person without an entry sees `label`. A client gets only its own person's,
+             *     as `label`.
+             */
+            labels?: {
+                [key: string]: components["schemas"]["StatusText16"] | null;
+            };
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
@@ -2164,6 +2172,14 @@ export interface components {
             colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
             label?: components["schemas"]["StatusText16"];
+            /**
+             * @description A label for each person, by login, in place of `label`: `null` means that the person has
+             *     no label, and a person without an entry sees `label`. A client gets only its own person's,
+             *     as `label`.
+             */
+            labels?: {
+                [key: string]: components["schemas"]["StatusText16"] | null;
+            };
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;

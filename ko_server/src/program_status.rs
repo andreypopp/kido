@@ -28,6 +28,38 @@ pub(crate) struct Set {
     owner: Option<Owner>,
 }
 
+pub(crate) fn bare(record: &ProgramRecord) -> bool {
+    matches!(
+        record,
+        ProgramRecord {
+            state: ProgramState::Working { progress: Some(progress) },
+            app: None,
+            title: None,
+            msg: None,
+            selectable: false,
+            colour: None,
+            label: None,
+            labels,
+            closeable: false,
+            promptable: false,
+            ..
+        } if u8::from(*progress) == 0 && labels.is_empty()
+    )
+}
+
+fn only_labels(old: &[ProgramRecord], new: &[ProgramRecord]) -> bool {
+    old.len() == new.len()
+        && old.iter().zip(new).all(|(old, new)| {
+            old == new
+                || !(old.labels.is_empty() && new.labels.is_empty())
+                    && ProgramRecord {
+                        label: new.label.clone(),
+                        labels: new.labels.clone(),
+                        ..old.clone()
+                    } == *new
+        })
+}
+
 fn final_state(record: &ProgramRecord) -> bool {
     matches!(record.state, ProgramState::Done | ProgramState::Error)
 }
@@ -36,6 +68,13 @@ impl Set {
     fn changed(&mut self) -> bool {
         self.serial = self.serial.saturating_add(1);
         true
+    }
+
+    // Clients mark records as seen by the serial, so another person's label must not advance it.
+    fn store(&mut self, records: Vec<ProgramRecord>, rebound: bool) -> bool {
+        let quiet = !rebound && only_labels(&self.records, &records);
+        self.records = records;
+        quiet || self.changed()
     }
 
     fn remove(&mut self, keep: impl Fn(&ProgramRecord) -> bool) -> bool {
@@ -93,8 +132,7 @@ impl Set {
                 if candidate == self.records {
                     return Ok(false);
                 }
-                self.records = candidate;
-                return Ok(self.changed());
+                return Ok(self.store(candidate, false));
             }
             StatusReport::Set { record } => record,
         };
@@ -133,12 +171,12 @@ impl Set {
         if !ProgramRecord::fits_capacity(&candidate) {
             return Err(CapacityExceeded);
         }
-        self.records = candidate;
         if is_root {
             self.owner = owner;
         }
+        let changed = self.store(candidate, rebound);
         self.unbind_without_root();
-        Ok(self.changed())
+        Ok(changed)
     }
 
     pub(crate) fn prompt_start(&mut self) -> bool {
@@ -171,23 +209,7 @@ impl Set {
         let records: Vec<ProgramRecord> = self
             .records
             .iter()
-            .filter(|record| {
-                !matches!(
-                    record,
-                    ProgramRecord {
-                        state: ProgramState::Working { progress: Some(progress) },
-                        app: None,
-                        title: None,
-                        msg: None,
-                        selectable: false,
-                        colour: None,
-                        label: None,
-                        closeable: false,
-                        promptable: false,
-                        ..
-                    } if u8::from(*progress) == 0
-                )
-            })
+            .filter(|record| !bare(record))
             .cloned()
             .collect();
         ProgramStatus {
@@ -235,6 +257,7 @@ mod tests {
                 id: id.to_owned().try_into().unwrap(),
                 colour: None,
                 label: None,
+                labels: Default::default(),
                 state,
                 app: (!app.is_empty()).then(|| app.to_owned().try_into().unwrap()),
                 title: None,
@@ -767,6 +790,41 @@ mod tests {
         assert_eq!(
             found.owned_app(Some(Owner::Foreground(shell.clone()))),
             None
+        );
+    }
+
+    #[test]
+    fn only_a_change_of_personal_labels_keeps_the_serial() {
+        let mut found = Set::default();
+        let mut apply = |label: &str, ana: Option<&str>, msg: &str| {
+            let labels: serde_json::Value =
+                ana.map_or(serde_json::json!({}), |ana| serde_json::json!({"ana": ana}));
+            let record = serde_json::from_value(serde_json::json!(
+                {"id": "a", "state": "idle", "label": label, "labels": labels, "msg": msg}
+            ))
+            .unwrap();
+            let changed = found
+                .apply(StatusReport::Set { record }, Mono::from_nanos(1), None)
+                .unwrap();
+            (changed, found.published().serial)
+        };
+        assert_eq!(
+            [
+                apply("1", Some("1"), "m"),
+                apply("1", Some("2"), "m"),
+                apply("2", Some("2"), "m"),
+                apply("2", Some("3"), "n"),
+                apply("2", None, "n"),
+                apply("3", None, "n"),
+            ],
+            [
+                (true, 1),
+                (true, 1),
+                (true, 1),
+                (true, 2),
+                (true, 2),
+                (true, 3)
+            ]
         );
     }
 }

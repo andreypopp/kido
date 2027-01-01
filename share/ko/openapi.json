@@ -5572,6 +5572,20 @@
           "label": {
             "$ref": "#/components/schemas/StatusText16"
           },
+          "labels": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusText16"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "A label for each person, by login, in place of `label`: `null` means that the person has\nno label, and a person without an entry sees `label`. A client gets only its own person's,\nas `label`.",
+            "type": "object"
+          },
           "msg": {
             "$ref": "#/components/schemas/StatusText2048"
           },
@@ -5682,6 +5696,20 @@
               },
               "label": {
                 "$ref": "#/components/schemas/StatusText16"
+              },
+              "labels": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StatusText16"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "description": "A label for each person, by login, in place of `label`: `null` means that the person has\nno label, and a person without an entry sees `label`. A client gets only its own person's,\nas `label`.",
+                "type": "object"
               },
               "msg": {
                 "$ref": "#/components/schemas/StatusText2048"

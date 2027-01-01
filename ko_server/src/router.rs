@@ -333,28 +333,17 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             ok::<routes::ListClients>(&mut state.conns[index], &clients);
         }
         Request::ListPanes {} => {
-            let listing = match (&origin, caller) {
-                (Origin::Runtime(runtime), Some(caller)) => {
-                    state
-                        .visible_layout(&state.visible_to(runtime, caller))
-                        .panes
-                }
-                _ => state.layout_panes().panes,
-            };
+            let listing = state.layout_for(&origin, &who).panes;
             ok::<routes::ListPanes>(&mut state.conns[index], &listing);
         }
         Request::GetPane { id } => {
-            if let Some(listing) = state.pane_listing(id) {
+            let viewer = who.person().map(|person| &person.login);
+            if let Some(listing) = state.pane_listing(id, viewer) {
                 ok::<routes::GetPane>(&mut state.conns[index], &listing);
             }
         }
         Request::GetLayout {} => {
-            let layout = match (&origin, caller) {
-                (Origin::Runtime(runtime), Some(caller)) => {
-                    state.visible_layout(&state.visible_to(runtime, caller))
-                }
-                _ => state.layout_panes(),
-            };
+            let layout = state.layout_for(&origin, &who);
             ok::<routes::GetLayout>(&mut state.conns[index], &layout);
         }
         Request::PutLayout { body } => match state.put_layout(poll, body, caller) {

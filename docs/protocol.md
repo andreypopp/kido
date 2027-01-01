@@ -766,8 +766,23 @@ A record of the route can also carry `label` (`MAX_STATUS_LABEL` in
 `ko_wire/src/ids.rs`), again never from OSC 7501, so an OSC set of an
 id clears it. It is a short plain text that the program formats, such
 as an unread count ("3", "99+"); a client shows it in the record's
-trailing slot, in place of the elapsed clock. The server stores it as
-any other field and reads it nowhere.
+trailing slot, in place of the elapsed clock.
+
+Beside `label`, a record of the route can carry `labels`, a label for
+each person by login name (section 1), because two people do not have
+the same unread count. ko sends each client the label of its own person
+in `label`, and never sends `labels`, so a client needs no rule for it
+and sees no other person's count. Each answer with a pane's row does the
+same for the person of its request; a request without a person, such as
+`ko api` in a pane, gets `label`. A program gives an entry to each
+person that it knows, `null` for no label, because a person without an
+entry sees `label`. ko does not check the names: it has no list of
+people. The labels count in the size limits of the records.
+
+A client gets a `status` event only when what it sees changes, apart
+from `since`. So a change of one person's label sends the others
+nothing, and the `since` of their last status can be older than the
+server's.
 
 In a page pane the route is the only edge, and its root record binds
 to the pane's program (design-program-status.md, "The record set").
