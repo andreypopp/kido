@@ -12,3 +12,6 @@ export function shortName(person: Person, people: readonly Person[]): string {
   if (!clash(firstName)) return firstName(person);
   return clash(longName) ? fullName(person) : longName(person);
 }
+
+// The reader of a person: their login, and none for the owner.
+export const readerOf = (person: Person | undefined): string | undefined => person && !person.owner ? person.login : undefined;

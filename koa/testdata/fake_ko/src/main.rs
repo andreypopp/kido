@@ -1230,6 +1230,11 @@ fn status_report(pane: &str, body: &str) -> ExitCode {
             .or_else(|| row["status"].get("program_status"))
             .map(fixture)
             .unwrap_or_default();
+        for record in &mut status.records {
+            if let Some(labels) = row["labels"].get(record.id.as_str()) {
+                record.labels = fixture(labels);
+            }
+        }
         let before = status.records.clone();
         let (insertion, replacement) = match report {
             StatusReport::ReplaceSubtrees { replacement } => {
@@ -1295,10 +1300,19 @@ fn status_report(pane: &str, body: &str) -> ExitCode {
         if status.records != before {
             status.serial += 1;
             row["program_status"] = fixture(&serde_json::json!(status));
-            append(
-                "KO_FAKE_STATUS_REVISIONS",
-                &json!({"pane": pane, "status": status}).to_string(),
-            );
+            // A record's labels are not in its JSON: they stand beside the records, by id.
+            let labels: serde_json::Map<_, _> = status
+                .records
+                .iter()
+                .filter(|record| !record.labels.is_empty())
+                .map(|record| (record.id.as_str().to_owned(), json!(record.labels)))
+                .collect();
+            let mut revision = json!({"pane": pane, "status": status});
+            if !labels.is_empty() {
+                revision["labels"] = json!(labels);
+            }
+            row["labels"] = fixture(&serde_json::Value::Object(labels));
+            append("KO_FAKE_STATUS_REVISIONS", &revision.to_string());
         }
         Ok(())
     });

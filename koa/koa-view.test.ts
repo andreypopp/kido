@@ -13,6 +13,8 @@ import { customDraft, messageDraft } from './extension/entries.ts';
 import { attachments } from './koa-attach.ts';
 import type { BashResultMessage, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
 import { captureFeed } from './koa-feed-fixture.ts';
+import { queueFeed } from './koa-feed.ts';
+import { threadRows } from './row-client.ts';
 import type { RowFeedRecord } from './koa-records.ts';
 import { resolveSelection } from './page/topics.ts';
 import { gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
@@ -996,7 +998,7 @@ test('a switch between a shown store and its session gives the page only whole s
     await view.show(one.store);
     view.life = { type: life }; view.detach(); await one.store.storage.close(BACKGROUND_CONTEXT);
     t.mock.method(two.store, 'items', async () => { await read.promise; if (fails) throw Error('The disk is gone'); return (await items()).slice(0, 1); });
-    t.mock.method(two.store, 'topics', async () => ({ rows: [] }));
+    t.mock.method(two.store, 'topics', async () => ({ rows: [], floors: [] }));
     const showing = view.show(two.store), answer = view.hooks.ui.confirm('Trust', 'the folder'), [dialog] = view.state.dialogs;
     view.removeDialog(dialog.id, { type: 'confirmed', confirmed: true }); assert.equal(await answer, true);
     read.resolve();
@@ -1219,4 +1221,91 @@ test('the output limit of a session fails the turn of the newest input', async t
   assert.equal(typeof stopped, 'function');
   view.stopped('The model reached its output limit');
   assert.deepEqual([await problems(view), listed(view)[1]], [[[A, 'error', 'The model reached its output limit']], []]);
+});
+
+// A page of a reader on the row feed, as koa-main opens it.
+async function pageOf(t: TestContext, view: View, reader?: string) {
+  const { subscriber, take, close } = queueFeed(new AbortController().signal), records: RowFeedRecord[] = [];
+  t.after(close);
+  if (reader !== undefined) { subscriber.reader = reader; view.join(reader); await drained(view); }
+  await view.feed.openRows(subscriber, 'root');
+  const read = () => { for (let json = take(); json !== undefined; json = take()) records.push(JSON.parse(json)); return records; };
+  return {
+    unread: () => read().findLast(record => record.type === 'unread')?.topics.map(row => [row.topic, row.count]),
+    threads: () => read().findLast(record => record.type === 'reset')?.threads ?? [],
+  };
+}
+const floorOf = (at: number, person?: string) => customDraft('koa.seen', { type: 'floor', at, ...(person && { person }) }, 1);
+const postedAt = (call: string, topic: string, at: number) => customDraft(MESSAGE, { type: 'post', call, topic, at, message: call }, at);
+const seenTo = (topic: string, at: number, person?: string) => customDraft('koa.seen', { type: 'topics', times: [{ topic, at }], ...(person && { person }) }, 1);
+
+test('a topic that one reader reads stays unread for the others', async t => {
+  const fake = await fakeSession(t, made(A), floorOf(0)), { view } = await attached(t, fake);
+  const [ana, second] = [await pageOf(t, view, 'ana'), await pageOf(t, view, 'ana')], owner = await pageOf(t, view), ben = await pageOf(t, view, '__proto__');
+  await view.post('one', A, 'First');
+  await view.acceptSeen([{ topic: A, at: Date.now() }], 'ana');
+  assert.deepEqual([ana.unread(), second.unread(), ben.unread(), owner.unread()], [[], [], [[A, 1]], [[A, 1]]]);
+  assert.deepEqual(view.readers, ['ana', '__proto__']);
+  await sameAsNewLoad(view, fake);
+});
+test('a new reader starts with everything read, also after a reopen', async t => {
+  const fake = await fakeSession(t, made(A), floorOf(0), postedAt('old', A, 10)), { view } = await attached(t, fake);
+  const page = await pageOf(t, view, 'ana');
+  assert.deepEqual([page.unread(), seenAt(view.topics, A, 'ana')], [[], 10]);
+  await view.post('new', A, 'Later');
+  assert.deepEqual(page.unread(), [[A, 1]]);
+  const written = fake.written.length, again = (await attached(t, fake)).view, reopened = await pageOf(t, again, 'ana');
+  assert.deepEqual([reopened.unread(), seenAt(again.topics, A, 'ana'), fake.written.length], [[[A, 1]], 10, written]);
+});
+test('merge and move treat each reader by their own marks', async t => {
+  const load = async (...drafts: EntryDraft[]) => (await attached(t, await fakeSession(t, made(A), made(B), floorOf(0), floorOf(0, 'ana'), floorOf(0, 'ben'), ...drafts))).view;
+  const posts = [postedAt('a', A, 30), postedAt('b', B, 20)];
+  const merged = await load(...posts, seenTo(A, 30), seenTo(B, 20), seenTo(B, 40, 'ana'), seenTo(A, 30, 'ben'));
+  await merged.mergeTopic(A, B);
+  assert.deepEqual([undefined, 'ana', 'ben'].map(reader => seenAt(merged.topics, B, reader)), [30, 29, 0]);
+  const moved = await load(...posts, seenTo(A, 30, 'ana'), seenTo(B, 20, 'ana'), seenTo(A, 30, 'ben'));
+  await moved.moveMessage(moved.feed.epoch, 0, B);
+  assert.deepEqual([undefined, 'ana', 'ben'].map(reader => [seenAt(moved.topics, A, reader), seenAt(moved.topics, B, reader)]), [[0, 0], [30, 30], [30, 0]]);
+});
+test('a thread holds a post that only a connected reader has not read, and the owner does not see it as unread', async t => {
+  const fake = await fakeSession(t, made(A), floorOf(0), floorOf(0, 'ana'), postedAt('a', A, 10), postedAt('b', A, 20), seenTo(A, 20)), { view } = await attached(t, fake);
+  const posts = (page: Awaited<ReturnType<typeof pageOf>>) => page.threads().flatMap(thread => thread.rows);
+  const alone = await pageOf(t, view);
+  assert.equal(posts(alone).length, 1);
+  await pageOf(t, view, 'ana');
+  const owner = await pageOf(t, view), thread = owner.threads()[0];
+  assert.equal(thread.rows.length, 2);
+  assert.equal(threadRows(thread, () => false).length, 1);
+});
+
+const olga = { login: 'olga', name: 'Olga Öst', owner: true }, anaLind = { login: 'ana', name: 'Ana Lind', owner: false };
+const noticed = (view: View) => view.feed.notices.record().notices.map(notice => notice.text.text);
+
+const actedOn = async (t: TestContext, ...readers: EntryDraft[]) => {
+  const fake = await fakeSession(t, made(A), made(B), made(C), user('In A', 1, { topic: A }), ...readers);
+  const { view } = await attached(t, fake, { owner: () => olga });
+  const hidden = async () => (await fake.notices()).map(notice => String(notice.content).replace(/^\[[^\]]*\] /, '').split(' ').slice(0, 2).join(' '));
+  return { view, hidden };
+};
+const topicActions = async (view: View, renamer: typeof olga) => {
+  const name = parseTopicName('New'); assert.ok(name && A && B && C);
+  await view.nameTopic(A, name, renamer);
+  await view.archiveTopic(A, true);
+  await view.archiveTopic(A, false, false, olga);
+  await view.moveMessage(view.feed.epoch, 0, B, renamer);
+  await view.mergeTopic(B, C, olga);
+};
+
+test('an owner alone does the topic actions: no line, and the model hears of the user', async t => {
+  const { view, hidden } = await actedOn(t);
+  await topicActions(view, olga);
+  view.acted(olga, 'stopped the turn');
+  view.acted(undefined, 'stopped the turn');
+  assert.deepEqual([noticed(view), await hidden()], [[], ['The user', 'The user', 'The user', 'The user', 'The user']]);
+});
+test('in a session with a reader the list and the model are told who did each topic action', async t => {
+  const { view, hidden } = await actedOn(t, floorOf(0, 'ana'));
+  await topicActions(view, anaLind);
+  assert.deepEqual(noticed(view), ['Ana renamed the topic "New topic" to "New"', 'Olga archived the topic "New"', 'Olga restored the topic "New"', 'Ana moved a message to the topic "New topic"', 'Olga merged the topic "New topic" into "New topic"']);
+  assert.deepEqual(await hidden(), ['Ana Lind', 'Olga Öst', 'Olga Öst', 'Ana Lind', 'Olga Öst']);
 });

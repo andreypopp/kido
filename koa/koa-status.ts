@@ -75,6 +75,8 @@ export function liveRecords(root: Agent) {
     }
   }
   const snapshot = root.view.topicsState(), counts = root.view.unreadCounts();
+  const readers = root.view.readers.map(reader => ({ reader, counts: root.view.unreadCounts(reader), total: 0 }));
+  const labelled = (label: (reader: typeof readers[number]) => string | undefined) => readers.length ? { labels: Object.fromEntries(readers.map(one => [one.reader, label(one) ?? null])) } : {};
   const topics = new Map<TopicId, Extract<Entry, { kind: "topic" }>>();
   let total = 0;
   for (const topic of [...snapshot.topics].sort((a, b) => newestActivityFirst(a.at, b.at))) {
@@ -82,10 +84,11 @@ export function liveRecords(root: Agent) {
     if (!address || topic.archived) continue;
     const unread = counts.get(topic.id) ?? 0;
     total += unread;
+    for (const one of readers) one.total += one.counts.get(topic.id) ?? 0;
     const label = unreadLabel(unread);
-    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: topicTitle(topic.name), colour: topic.colour, ...selection, ...(label ? { label } : {}) } });
+    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: topicTitle(topic.name), colour: topic.colour, ...selection, ...(label ? { label } : {}), ...labelled(one => unreadLabel(one.counts.get(topic.id) ?? 0)) } });
   }
-  return { children, topics, snapshot, totalLabel: unreadLabel(total) };
+  return { children, topics, snapshot, totalLabel: unreadLabel(total), ...labelled(one => unreadLabel(one.total)) };
 }
 
 function recordBytes(record: Api["StatusRecord"] | Api["ProgramRecord"]): number {
@@ -97,8 +100,9 @@ const replacement = (records: Replacement["records"]): Replacement => ({ type: "
 
 export function deriveRecords(root: Agent | undefined, budget: number, byteBudget = Infinity): Replacement {
   if (!root) return replacement([]);
-  const { topics, children } = liveRecords(root), records = new Map<string, Entry>();
-  let bytes = 0;
+  const { topics, children, labels } = liveRecords(root), records = new Map<string, Entry>();
+  // A pane's listing does not give back the labels of the root's record, and ko counts them.
+  let bytes = labels ? Buffer.byteLength(`,"labels":${JSON.stringify(labels)}`) : 0;
   const admit = (group: Entry[]) => {
     const additions = group.filter(entry => !records.has(entry.record.id));
     const cost = additions.reduce((sum, entry) => sum + recordBytes(entry.record) + 1, 0);

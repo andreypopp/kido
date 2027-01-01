@@ -15,7 +15,7 @@ function edit(topics: Topics, id: TopicId, change: Partial<TopicRow>): void {
   rows.set(topics, known);
   const row = { ...known.get(id) ?? { id, entry: known.size + 1, archived: false, dropped: false }, ...change };
   known.set(id, row);
-  applyTopics(topics, { items: [], topics: [row] });
+  applyTopics(topics, { items: [], topics: [row], floors: [] });
 }
 
 test('only visible topics get sidebar records', () => {
@@ -44,6 +44,13 @@ test('the total unread label counts only listed topics and caps their sum', () =
   counts.set(first, 60); counts.set(second, 50);
   assert.deepEqual(deriveRecords(root, 20).records.map(record => record.label), ['50', '60']);
   assert.equal(liveRecords(root).totalLabel, '99+');
+  assert.ok(deriveRecords(root, 20).records.every(record => !('labels' in record)));
+  const theirs = new Map([[first, 2]]);
+  Object.assign(root.view, { readers: ['__proto__'], unreadCounts: (reader?: string) => reader === undefined ? counts : theirs });
+  const { records } = deriveRecords(root, 20), { labels } = liveRecords(root);
+  assert.deepEqual([records.map(record => [record.label, Object.entries(record.labels ?? {})]), Object.entries(labels ?? {})], [[['50', [['__proto__', null]]], ['60', [['__proto__', '2']]]], [['__proto__', '2']]]);
+  // The root's labels are not in the listing of the pane, so they count here.
+  assert.deepEqual([deriveRecords(root, 20, 345).records.length, deriveRecords(root, 20, 346).records.length], [1, 2]);
   counts.delete(first); counts.delete(second);
   assert.equal(liveRecords(root).totalLabel, undefined);
 });

@@ -54,9 +54,11 @@ function decodeFact(kind: string, data: JsonValue): Fact | undefined {
       return value.type === 'post' && isTime(at) && typeof call === 'string' && call ? { kind, value: { type: 'post', call, topic, at, ...(typeof message === 'string' && { message }) } } : undefined;
     }
     case SEEN: {
-      if (value.type === 'floor') return isCount(value.at) ? { kind, value: { type: 'floor', at: value.at } } : undefined;
+      if (value.person !== undefined && (typeof value.person !== 'string' || !value.person)) return;
+      const person = typeof value.person === 'string' ? { person: value.person } : {};
+      if (value.type === 'floor') return isCount(value.at) ? { kind, value: { type: 'floor', at: value.at, ...person } } : undefined;
       const times = value.type === 'topics' ? decodeSeenTimes(value.times) : undefined;
-      return times && { kind, value: { type: 'topics', times } };
+      return times && { kind, value: { type: 'topics', times, ...person } };
     }
     case JOB: return topic && typeof value.job === 'string' ? { kind, value: { job: value.job, topic } } : undefined;
     case AGENT: return topic && typeof value.session === 'string' ? { kind, value: { session: value.session, topic } } : undefined;
@@ -80,7 +82,7 @@ function decodeFact(kind: string, data: JsonValue): Fact | undefined {
   }
 }
 
-const VERSION = 9, PAGE = 200;
+const VERSION = 10, PAGE = 200;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER, hidden TEXT NOT NULL) STRICT;
@@ -92,7 +94,7 @@ CREATE INDEX koa_item_time ON koa_item(kind, at);
 CREATE INDEX koa_item_call ON koa_item(call) WHERE call IS NOT NULL;
 CREATE TABLE koa_topic(id TEXT PRIMARY KEY, record TEXT NOT NULL, target ANY GENERATED ALWAYS AS (record ->> 'into')) STRICT, WITHOUT ROWID;
 CREATE INDEX koa_topic_target ON koa_topic(target) WHERE target IS NOT NULL;
-CREATE TABLE koa_seen(one INTEGER PRIMARY KEY CHECK(one = 1), floor INTEGER NOT NULL) STRICT;
+CREATE TABLE koa_seen(reader TEXT PRIMARY KEY, floor INTEGER NOT NULL) STRICT, WITHOUT ROWID;   -- '' is the owner
 CREATE TABLE koa_started(key TEXT PRIMARY KEY, topic TEXT NOT NULL, at REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE INDEX koa_started_topic ON koa_started(topic);
 CREATE TABLE koa_custom(entry INTEGER PRIMARY KEY, list TEXT NOT NULL CHECK(list IN ('ledger', 'extensions'))) STRICT;`;
@@ -103,7 +105,7 @@ type Stored = { id: number; record: string };
 type AssistantDraft = { task?: number; ended: boolean; steps: boolean; end: number; failed: boolean; agentCalls: string[] };
 type PostDraft = { visible: boolean; named: boolean; state: 'pending' | 'done' | 'failed' | 'skipped' };
 type Saved<D> = { row: ItemRow; draft: D };
-type Changes = { items: Map<string, string>; topics: Map<string, string>; floor?: number; session: boolean };
+type Changes = { items: Map<string, string>; topics: Map<string, string>; floors: [string | undefined, number][]; session: boolean };
 
 // koa names each session that has no name `koa`.
 const sessionName = (name: string | null) => name && name !== 'koa' ? name : null;
@@ -275,15 +277,17 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         }
         return;
       }
-      case SEEN:
+      case SEEN: {
+        const { person } = fact.value;
         if (fact.value.type === 'floor') {
-          await tx.run('INSERT INTO koa_seen VALUES(1, ?) ON CONFLICT(one) DO UPDATE SET floor = excluded.floor', fact.value.at);
-          changes.floor = fact.value.at;
+          await tx.run('INSERT INTO koa_seen VALUES(?, ?) ON CONFLICT(reader) DO UPDATE SET floor = excluded.floor', person ?? '', fact.value.at);
+          changes.floors.push([person, fact.value.at]);
         } else for (const time of fact.value.times) {
           const row = await topic(time.topic);
-          if (row) await putTopic({ ...row, seen: time.at });
+          if (row) await putTopic(person === undefined ? { ...row, seen: time.at } : { ...row, seenBy: Object.fromEntries([...Object.entries(row.seenBy ?? {}), [person, time.at]]) });
         }
         return;
+      }
       case TOPIC: {
         const { topic: id, change } = fact.value;
         if (change.type === 'made') {
@@ -393,7 +397,7 @@ async function undo(tx: SqliteExecutor, error: unknown): Promise<void> {
   try { await tx.exec('ROLLBACK TO koa_step; RELEASE koa_step'); }
   catch { throw error; }
 }
-const noChanges = (): Changes => ({ items: new Map(), topics: new Map(), session: false });
+const noChanges = (): Changes => ({ items: new Map(), topics: new Map(), floors: [], session: false });
 
 export async function hasSession(get: (sql: string) => unknown): Promise<boolean> {
   return !!await get("SELECT 1 FROM sqlite_master WHERE name = 'koa_session'") && !!await get('SELECT 1 FROM koa_session');
@@ -404,7 +408,8 @@ const sessionRow = (row: SessionColumns | undefined, file: string): SessionRow |
 const LISTED = `SELECT json_object('id', id, 'cwd', cwd, 'parent', parent, 'name', name, 'first', first, 'at', at, 'messages', messages) AS row,
   messages = 0 AND name IS NULL AND imported IS NULL AND NOT EXISTS (SELECT 1 FROM koa_topic WHERE NOT record ->> 'dropped') AND NOT EXISTS (SELECT 1 FROM koa_item WHERE kind IN ('agent', 'job'))
     AND NOT EXISTS (SELECT 1 FROM submissions WHERE status = 'queued') AND NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'koa.jobs' AND owner_id = (SELECT max(id) FROM conversations))
-    AND coalesce((SELECT content FROM document_revisions WHERE document_id = (SELECT max(id) FROM documents WHERE kind = 'koa.drafts' AND owner_id = (SELECT max(id) FROM conversations)) ORDER BY seq DESC LIMIT 1), '{}') = '{}' AS empty,
+    AND coalesce((SELECT content FROM document_revisions WHERE document_id = (SELECT max(id) FROM documents WHERE kind = 'koa.drafts' AND owner_id = (SELECT max(id) FROM conversations)) ORDER BY seq DESC LIMIT 1), '{}') = '{}'
+    AND coalesce((SELECT content FROM document_revisions WHERE document_id = (SELECT max(id) FROM documents WHERE kind = 'koa.drafts.people' AND owner_id = (SELECT max(id) FROM conversations)) ORDER BY seq DESC LIMIT 1), '{}') = '{}' AS empty,
   (SELECT json_object('session', record ->> '$.data.value.session', 'at', record ->> '$.data.at') FROM entries WHERE id = imported AND NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'koa.self')) AS import
   FROM koa_session`;
 export function readSession(database: DatabaseSync, file: string): SessionRow | undefined {
@@ -471,7 +476,7 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
       await tx.exec('RELEASE koa_step');
       return () => {
         facts = next;
-        if (listeners.size) emit({ type: 'rows', entry, items: [...changes.items.values()].map((record): ItemRow => JSON.parse(record)), topics: [...changes.topics.values()].map((record): TopicRow => JSON.parse(record)), ...(changes.floor !== undefined && { floor: changes.floor }) });
+        if (listeners.size) emit({ type: 'rows', entry, items: [...changes.items.values()].map((record): ItemRow => JSON.parse(record)), topics: [...changes.topics.values()].map((record): TopicRow => JSON.parse(record)), floors: changes.floors });
       };
     } catch (error) {
       await undo(tx, error);
@@ -558,10 +563,10 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
       await settled();
       return (await inner.all<{ record: string }>('SELECT record FROM koa_item ORDER BY entry, part')).map(({ record }) => JSON.parse(record));
     },
-    async topics(): Promise<{ rows: TopicRow[]; floor?: number }> {
+    async topics(): Promise<{ rows: TopicRow[]; floors: [string | undefined, number][] }> {
       await settled();
-      const [rows, seen] = await Promise.all([inner.all<{ record: string }>("SELECT record FROM koa_topic ORDER BY record ->> 'entry', id"), inner.get<{ floor: number }>('SELECT floor FROM koa_seen')]);
-      return { rows: rows.map(({ record }) => JSON.parse(record)), ...(seen && { floor: seen.floor }) };
+      const [rows, seen] = await Promise.all([inner.all<{ record: string }>("SELECT record FROM koa_topic ORDER BY record ->> 'entry', id"), inner.all<{ reader: string; floor: number }>('SELECT reader, floor FROM koa_seen ORDER BY reader')]);
+      return { rows: rows.map(({ record }) => JSON.parse(record)), floors: seen.map(({ reader, floor }): [string | undefined, number] => [reader || undefined, floor]) };
     },
     async entries(ids: readonly number[]): Promise<EntryRecord[]> {
       check();

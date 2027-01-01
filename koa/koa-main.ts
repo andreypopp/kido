@@ -65,6 +65,7 @@ import { createTree, hostFacts, missingDirectory, sessionRows, type Agent, type 
 import { addressOf, jobRecord, liveRecords } from "./koa-status.ts";
 import { createView, type AgentView, type Own } from "./koa-view.ts";
 import { parseDraftSave, parseDraftText } from './drafts.ts';
+import { readerOf, shortName } from './person.ts';
 import { dropDraft, readDrafts, saveDrafts, sentFiles } from './koa-drafts.ts';
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
@@ -327,15 +328,16 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
     let rootReport: { state: "idle" | "working" | "done" | "error"; message: string; question?: string; title: string } = { state: "idle", message: "", title: "" };
     let statusWrite: { pending: RootStatus | undefined } | undefined;
-    let sentRootLabel: string | undefined;
+    let sentRootLabel: string | undefined = '{}';
     const publishRoot = (mode: "status" | "unread" = "status") => {
       const question = closeDialog?.title ?? rootReport.question;
       if (view.surface?.type === "page") {
-        const label = loaded && liveRecords(loaded.tree.root).totalLabel;
-        if (mode === "unread" && label === sentRootLabel) return;
-        sentRootLabel = label;
+        const live = loaded && liveRecords(loaded.tree.root), label = live?.totalLabel, labels = live?.labels;
+        const marks = { ...(label && { label }), ...(labels && { labels }) }, sent = JSON.stringify(marks);
+        if (mode === "unread" && sent === sentRootLabel) return;
+        sentRootLabel = sent;
         const title = cleanLine(rootReport.title, 192), msg = cleanLine(question ?? rootReport.message, 2048);
-        const status: RootStatus = { app: "koa", closeable: started, ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...(label ? { label } : {}), ...(question ? { state: "blocked", kind: "question" } : { state: rootReport.state }) };
+        const status: RootStatus = { app: "koa", closeable: started, ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...marks, ...(question ? { state: "blocked", kind: "question" } : { state: rootReport.state }) };
         if (statusWrite) { statusWrite.pending = status; return; }
         const current = view;
         const writing: { pending: RootStatus | undefined } = { pending: status };
@@ -657,7 +659,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         })());
       }
     };
-    const changeQueue = (value: { topic?: TopicId; id?: string }, req: Req, operation: 'clear' | 'remove') => {
+    const acted = (agent: Agent, by: Person | undefined, text: string) => root().view.acted(by, text, agent.view.hooks.notify);
+    const changeQueue = (value: { topic?: TopicId; id?: string }, req: Req, operation: 'clear' | 'remove', by: Person | undefined) => {
       const { agent } = req, v = agent.view, owner = live(agent);
       return v.serial(async () => {
         owned(req, owner);
@@ -670,6 +673,10 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         if (id && !taken.size) throw refuse('The queue changed', { kind: 'stale' });
         const returned = { steering: steering.filter(prompt => taken.has(prompt.id)), followUp: followUp.filter(prompt => taken.has(prompt.id)) };
         const prompts = [...returned.steering, ...returned.followUp];
+        for (const { person: writer, text } of prompts) if (readerOf(writer) !== readerOf(by)) {
+          const of = root().view.writerOf(writer);
+          if (of) acted(agent, by, `removed a waiting message of ${shortName(of, root().view.people ?? [])}: ${cleanLine(text.trimStart().split('\n')[0] ?? '', 80)}`);
+        }
         v.attached.restore(prompts.flatMap(prompt => prompt.attachments));
         await dropTopics(v, prompts);
         v.publish();
@@ -682,8 +689,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       const id = sendId ?? randomUUID(), message = [text, ...files.paths].filter(Boolean).join('\n');
       return v.serial(async () => {
         owned(req, owner);
-        const stamped = v.stamp(writer);
-        const disposition = await submitPrompt({ session: owner, view: v, topic, draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.answer(textResult(warning, 'warning'), topic); }, input: {
+        const stamped = v.stamp(writer), reader = readerOf(writer);
+        root().view.join(reader);
+        const disposition = await submitPrompt({ session: owner, view: v, topic, draft: draft && { ...draft, reader }, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.answer(textResult(warning, 'warning'), topic); }, input: {
           type: 'user', id, sendId: id, mode: mode === 'follow_up' ? 'followUp' : 'steer', text, ...inputFiles(files), ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
           ...(spoken && { spoken, literal: true as const }), ...(stamped && { person: stamped }),
         } });
@@ -807,13 +815,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         if (!valid() || epoch !== feed.epoch || data.groups.some(group => !group.current())) return stale();
         return type === 'find' ? { type, epoch, counts } : type === 'copy' ? { type, epoch, groups } : { type, epoch, groups: details };
       },
-      async seen({ agent }, value) {
+      async seen({ agent }, value, signal) {
         const times = decodeSeenTimes(value.topics);
         if (!times) throw new Error('Invalid seen times');
         const view = agent.view;
         checkSession(view, value.sessionId);
         if (!view.running()) throw new Error(ageError(view));
-        await view.acceptSeen(times);
+        await view.acceptSeen(times, readerOf(person(signal)));
         return {};
       },
       async noticesRead({ agent }, { epoch, before }) {
@@ -828,9 +836,11 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         if (!chunk || !req.valid()) throw refuse('that view changed', { kind: 'stale' });
         return chunk;
       },
-      async jobStop(req, value) {
+      async jobStop(req, value, signal) {
         if (req.type !== 'job' || value.id !== req.job.id) throw new Error('that job is not open');
+        const running = req.job.end === undefined;
         await req.agent.host.jobs.closeJob(req.job);
+        if (running) acted(req.agent, person(signal), `stopped the job "${req.job.name}"`);
         return {};
       },
       async complete({ agent, valid }, query, requestSignal) {
@@ -857,16 +867,16 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         return result;
       },
       async models({ agent }) { return { models: live(agent).models.getAvailableSnapshot().map(({ id, provider }) => ({ id, provider })) }; },
-      async drafts(req) {
-        const owner = live(req.agent), { drafts, missing } = await readDrafts(owner, ({ path }) => existsSync(path));
+      async drafts(req, _session, signal) {
+        const owner = live(req.agent), { drafts, missing } = await readDrafts(owner, readerOf(person(signal)), ({ path }) => existsSync(path));
         owned(req, owner);
         const files = Object.values(drafts).flatMap(({ attachments }) => attachments);
         await attached.adopt(files, since => sentFiles(owner, since));
         attached.drafted(files);
         return { drafts, missing };
       },
-      async draftsSave(req, value) {
-        const owner = live(req.agent), save = parseDraftSave(value);
+      async draftsSave(req, value, signal) {
+        const owner = live(req.agent), reader = readerOf(person(signal)), save = parseDraftSave(value);
         if (!save) throw new Error('A save of a page is required');
         await attached.adopt(await attached.find(Object.values(value.drafts).flatMap(({ draft }) => draft?.attachments ?? [])), since => sentFiles(owner, since));
         owned(req, owner);
@@ -877,7 +887,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         });
         // Before the commit: koa can end directly after it, and then deletes the uploads that no draft names.
         const added = attached.drafted(edits.flatMap(({ draft }) => draft?.attachments ?? []));
-        const { others, kept, dropped } = await saveDrafts(owner, save, edits).catch(error => { attached.undrafted(added); throw error; });
+        const { others, kept, dropped } = await saveDrafts(owner, reader, save, edits).catch(error => { attached.undrafted(added); throw error; });
         attached.undrafted([...dropped, ...added.filter(({ id }) => !kept.some(file => file.id === id))]);
         return { others };
       },
@@ -946,31 +956,33 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         }
         return { disposition: await sendPrompt(req, { ...prompt, topic }, person(signal)) };
       },
-      async abort(req, value) {
+      async abort(req, value, signal) {
         owned(req, live(req.agent));
+        const running = value.target === 'command' || !!req.agent.view.state.turn;
         if (await req.agent.view.abort(value.target) !== 'done') throw new Error('No command is running');
+        if (running) acted(req.agent, person(signal), value.target === 'command' ? 'stopped the command' : 'stopped the turn');
         return {};
       },
-      topicsName(req, value) {
+      topicsName(req, value, signal) {
         const name = parseTopicName(value.name);
         if (!name) throw new Error('A valid topic name is required');
-        return topicRoute(req, view => view.nameTopic(topicId(value.topic), name));
+        return topicRoute(req, view => view.nameTopic(topicId(value.topic), name, person(signal)));
       },
-      async childClose({ agent, valid }, { record, child }) {
+      async childClose({ agent, valid }, { record, child }, signal) {
         const { tree } = active();
         if (!valid()) throw refuse('the session changed', { kind: 'stale' });
         if (agent !== tree.root) throw new Error('Close children from the root view');
-        await tree.closeChild(record, child);
+        await tree.closeChild(record, child, what => acted(agent, person(signal), what));
         return {};
       },
-      topicsArchive(req, value) { return topicRoute(req, view => view.archiveTopic(topicId(value.topic), value.archived, value.exact)); },
-      topicsMerge(req, value) { return topicRoute(req, view => view.mergeTopic(topicId(value.from), topicId(value.into))); },
-      topicsTurn(req, { epoch, seq, topic }) {
+      topicsArchive(req, value, signal) { return topicRoute(req, view => view.archiveTopic(topicId(value.topic), value.archived, value.exact, person(signal))); },
+      topicsMerge(req, value, signal) { return topicRoute(req, view => view.mergeTopic(topicId(value.from), topicId(value.into), person(signal))); },
+      topicsTurn(req, { epoch, seq, topic }, signal) {
         if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('A non-negative row number is required');
-        return topicRoute(req, view => view.moveMessage(epoch, seq, topicId(topic)));
+        return topicRoute(req, view => view.moveMessage(epoch, seq, topicId(topic), person(signal)));
       },
-      queueClear(req, value) { return changeQueue(value, req, 'clear'); },
-      async queueRemove(req, value) { await changeQueue(value, req, 'remove'); return {}; },
+      queueClear(req, value, signal) { return changeQueue(value, req, 'clear', person(signal)); },
+      async queueRemove(req, value, signal) { await changeQueue(value, req, 'remove', person(signal)); return {}; },
       async model({ agent }, { provider, modelId }) {
         const found = live(agent).models.getAvailableSnapshot().find(entry => entry.provider === provider && entry.id === modelId);
         if (!found) throw new Error(`Model not found: ${provider}/${modelId}`);
@@ -982,12 +994,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         await live(agent).setThinking(value.level);
         return {};
       },
-      async dialog({ agent }, value) {
+      async dialog({ agent }, value, signal) {
         const dialog = agent.view.state.dialogs.find(dialog => dialog.id === value.id);
         if (!dialog) throw new Error("Dialog is not open");
         const answer = dialogBody(value, dialog);
 
         agent.view.removeDialog(dialog.id, answer);
+        if (answer.type !== 'cancelled') acted(agent, person(signal), `answered "${dialog.title}"`);
         return {};
       },
       async editorPath({ agent, valid }, value, signal) {
@@ -1151,7 +1164,10 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
         refreshRows(target.agent);
         if (target.type === 'job') jobFeed(target).open(subscriber, id, request.type === 'events' ? request.cursor ?? undefined : undefined);
-        else open(target.agent.view.feed);
+        else {
+          if (!target.agent.parent) target.agent.view.join(subscriber.reader);
+          open(target.agent.view.feed);
+        }
       },
     });
     const show = (supported: boolean) => { if (!stopping() && !supported) write("koa: this client does not show webviews; the page is still served\n"); };

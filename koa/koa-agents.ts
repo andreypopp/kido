@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { readerOf } from './person.ts';
 import { rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
@@ -134,7 +135,7 @@ export type Tree = MovableTree & {
   changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<string>;
   start(selection: RootStart, cwd: string | undefined): Promise<{ continued: string[]; notices: Notice[] }>;
   newSession(): Promise<{ cancelled: boolean }>; switchSession(file: string): Promise<{ cancelled: boolean }>;
-  closeChild(record: string, child: string): Promise<void>;
+  closeChild(record: string, child: string, stopped?: (what: string) => void): Promise<void>;
   openInbox(): void; exit(): void;
 };
 
@@ -908,22 +909,24 @@ export function createTree(options: TreeOptions): Tree {
     records.close();
   };
 
-  const closeRecord = async (record: string, child?: string): Promise<void> => {
+  const closeRecord = async (record: string, child?: string, stopped?: (what: string) => void): Promise<void> => {
     const entry = liveRecords(root).children.find(item => item.record.id === record);
     if (!entry?.record.closeable) {
       if (child === undefined) records.changed(true);
       return;
     }
     if (entry.kind === 'job') {
-      if (child === undefined || child === entry.job.id) await entry.owner.host.jobs.closeJob(entry.job);
+      if (child !== undefined && child !== entry.job.id) return;
+      await entry.owner.host.jobs.closeJob(entry.job);
+      stopped?.(`stopped the job "${entry.job.name}"`);
       return;
     }
     const { agent, owner: parent } = entry;
     if (child !== undefined && child !== agent.id) return;
-    void stop(agent, 'stopped').then(still => parent.extension?.receive({ kind: 'system', child: agent.id, text: [`the user stopped subagent @${agent.name}`, still].filter(Boolean).join('\n') }, `stopped:${agent.id}:${randomUUID()}`)).catch(() => {});
+    void stop(agent, 'stopped').then(still => (stopped?.(`stopped @${agent.name}`), parent.extension?.receive({ kind: 'system', child: agent.id, text: [`the user stopped subagent @${agent.name}`, still].filter(Boolean).join('\n') }, `stopped:${agent.id}:${randomUUID()}`))).catch(() => {});
   };
   return {
-    async closeChild(record, child) { if (record && child) await closeRecord(record, child); },
+    async closeChild(record, child, stopped) { if (record && child) await closeRecord(record, child, stopped); },
     get invocation() { return invocation; },
     working: () => all().some(agent => agent.session?.working || agent.host.jobs.runningJobs().length > 0),
     checkDirectory() { if (!existsSync(root.cwd)) throw Error(missingDirectory(root.cwd, root.file)); },
@@ -963,6 +966,7 @@ export function createTree(options: TreeOptions): Tree {
       inbox = openInbox(facts.ko, facts.pane, facts.env, {
         async user(record, text, topic, id, images, person) {
           const agent = record === '' ? root : byRecord(record);
+          if (agent) root.view.join(readerOf(person));
           return agent ? agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}), ...(images?.length ? { images } : {}), ...(person && { person }) }, id)) : 'refuse';
         },
         async message(target, message, id) {

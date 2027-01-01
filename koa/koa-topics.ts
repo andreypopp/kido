@@ -31,7 +31,7 @@ type Data = {
   names: Map<string, Set<TopicId>>;
   claimed?: TopicId;
   session: Name;
-  floor?: number;
+  floors: Map<string | undefined, number>;
 };
 const firstName = ({ name, first }: Name): string | undefined => (name !== 'koa' && name || first) || undefined;
 const topicName = (data: Data, { id, row }: TopicData): string | undefined => row.name ?? (id === data.claimed ? firstName(data.session) : undefined);
@@ -39,7 +39,7 @@ const state = Symbol();
 export const NEW_TOPIC = 'New topic';
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
-  return { [state]: { rows: new Map(), positions: [], firstPositions: {}, members: new Map(), entries: new Map(), posts: new Map(), contributions: new Map(), workTopics: new Set(), aliases: new Map(), names: new Map(), session: { first: '' } } };
+  return { [state]: { rows: new Map(), positions: [], firstPositions: {}, members: new Map(), entries: new Map(), posts: new Map(), contributions: new Map(), workTopics: new Set(), aliases: new Map(), names: new Map(), session: { first: '' }, floors: new Map() } };
 }
 export function messageTopic(topics: Topics, entry: number): TopicId | undefined {
   const message = topics[state].entries.get(entry);
@@ -54,9 +54,16 @@ export function newestPostAt(topics: Topics, except: string): number {
   for (const [call, { at }] of topics[state].posts) if (call !== except) newest = Math.max(newest, at);
   return newest;
 }
-export function seenAt(topics: Topics, topic: TopicId): number | undefined {
-  const { floor, rows } = topics[state];
-  return floor === undefined ? undefined : Math.max(floor, rows.get(resolveTopic(topics, topic))?.row.seen ?? 0);
+// The readers with a floor, and those of them who are not the owner.
+export const markedReaders = (topics: Topics): (string | undefined)[] => [...topics[state].floors.keys()];
+export const readersOf = (topics: Topics): string[] => markedReaders(topics).filter(reader => reader !== undefined);
+export function seenAt(topics: Topics, topic: TopicId, reader?: string): number | undefined {
+  const { floors, rows } = topics[state];
+  const floor = floors.get(reader);
+  if (floor === undefined) return;
+  const row = rows.get(resolveTopic(topics, topic))?.row;
+  const seen = reader === undefined ? row?.seen : row?.seenBy && Object.hasOwn(row.seenBy, reader) ? row.seenBy[reader] : undefined;
+  return Math.max(floor, seen ?? 0);
 }
 export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
   return topics[state].rows.get(topic)?.into ?? topic;
@@ -178,13 +185,13 @@ export function nameSession(topics: Topics, { name, first }: Name): void {
   if (data.claimed) reindexName(data, data.claimed, before);
 }
 export const topicKnown = (topics: Topics, topic: TopicId): boolean => topics[state].rows.has(topic);
-export function loadTopics(items: readonly ItemRow[], { rows, floor }: Awaited<ReturnType<Store['topics']>>, session: Name): Topics {
+export function loadTopics(items: readonly ItemRow[], { rows, floors }: Awaited<ReturnType<Store['topics']>>, session: Name): Topics {
   const topics = noTopics();
   nameSession(topics, session);
-  applyTopics(topics, { items, topics: rows, floor });
+  applyTopics(topics, { items, topics: rows, floors });
   return topics;
 }
-export function applyTopics(topics: Topics, { items, topics: rows, floor }: { items: readonly ItemRow[] } & Pick<Extract<IndexChange, { type: 'rows' }>, 'topics' | 'floor'>): void {
+export function applyTopics(topics: Topics, { items, topics: rows, floors }: { items: readonly ItemRow[] } & Pick<Extract<IndexChange, { type: 'rows' }>, 'topics' | 'floors'>): void {
   const data = topics[state], changes: TopicChange[] = [];
   const touched = new Map<TopicId, { listing: ReturnType<typeof topicListing>; name?: string }>();
   const touch = (id: TopicId | undefined) => { if (id && !touched.has(id)) touched.set(id, { listing: topicListing(topics, id), name: indexedName(data, id) }); };
@@ -213,7 +220,7 @@ export function applyTopics(topics: Topics, { items, topics: rows, floor }: { it
     members.add(id);
     if (data.workTopics.delete(id)) data.workTopics.add(into);
   }
-  if (floor !== undefined) data.floor = floor;
+  for (const [reader, at] of floors) data.floors.set(reader, at);
   const contribute = ({ topic, at }: Owned, change: 1 | -1) => {
     let value = data.contributions.get(topic);
     if (!value) data.contributions.set(topic, value = { items: 0, times: {} });

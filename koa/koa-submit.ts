@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Input, Session } from './koa-contract.ts';
-import type { DraftSave } from './koa-records.ts';
+import type { SentDraft } from './koa-drafts.ts';
 import { refuse } from './koa-program.ts';
 import { conversationOf } from './koa-store.ts';
 import { storedLine, type Topics } from './koa-topics.ts';
@@ -19,7 +19,7 @@ export const takenBack = async (session: Pick<Session, 'harness' | 'store'>, id:
 export async function submitPrompt({ session, view, input, topic, draft, sent, taken, clear }: {
   session: Pick<Session, 'submit' | 'queued' | 'subscribe'>;
   view: { readonly topics: Topics; ensureTopic(topic: TopicId): Promise<void>; dropEmptyTopic(topic: TopicId): Promise<void> };
-  input: Input; topic: TopicId | undefined; draft?: DraftSave & { key: string }; sent(): void; taken(id: string): Promise<boolean>; clear(draft: DraftSave & { key: string }): Promise<void>;
+  input: Input; topic: TopicId | undefined; draft?: SentDraft; sent(): void; taken(id: string): Promise<boolean>; clear(draft: SentDraft): Promise<void>;
 }): Promise<'started' | 'queued'> {
   if (topic) await view.ensureTopic(topic);
   let waited = false;

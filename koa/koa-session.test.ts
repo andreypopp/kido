@@ -1925,7 +1925,7 @@ test('an input that aborts starts an idle session, and a duplicate of it ends no
 test('the save of a second page gives back the draft of the first with its file, and stores nothing', async t => {
   const { session } = await sessionFixture(t), file = { id: 'file', name: 'note.txt', path: '/tmp/file/note.txt', kind: 'file' as const, size: 1 };
   const draft = (text: string, attachments: typeof file[] = []) => ({ text, selection: { anchor: 0, head: 0 }, attachments });
-  const save = (page: string, text: string, attachments?: typeof file[]) => saveDrafts(session, { page, revision: 1 }, [{ key: 'new', draft: draft(text, attachments), base: undefined }]);
+  const save = (page: string, text: string, attachments?: typeof file[]) => saveDrafts(session, undefined, { page, revision: 1 }, [{ key: 'new', draft: draft(text, attachments), base: undefined }]);
   assert.deepEqual((await save('one', 'from one', [file])).others, {});
   assert.deepEqual(await save('two', 'from two'), { others: { new: { ...draft('from one', [file]), page: 'one', revision: 1 } }, kept: [file], dropped: [] });
 });

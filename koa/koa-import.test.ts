@@ -140,8 +140,8 @@ test('an import keeps the rows, the topics, the memory and the model context of 
   assert.deepEqual(annotations.reply, { entry: reply.entry, part: 0 });
   assert.deepEqual(items.filter(row => row.input).map(({ kind, at, movable }) => ({ kind, at, movable })), [{ kind: 'agent', at: 30, movable: true }]);
 
-  const { rows, floor } = await store.topics();
-  assert.equal(floor, 5);
+  const { rows, floors } = await store.topics();
+  assert.deepEqual(floors, [[undefined, 5]]);
   assert.deepEqual(rows.map(({ id, name, into, seen, claimed, active }) => ({ id, name, into, seen, claimed, active })), [
     { id: first, name: undefined, into: undefined, seen: undefined, claimed: 11, active: undefined },
     { id: A, name: 'Alpha', into: B, seen: undefined, claimed: undefined, active: 33 },

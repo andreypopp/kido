@@ -3,7 +3,7 @@ import { isRecord } from './text.ts';
 import { parseTopicId } from './records.ts';
 
 export const SEEN = 'koa.seen';
-export type SeenEdit = { type: 'floor'; at: number } | { type: 'topics'; times: SeenTime[] };
+export type SeenEdit = ({ type: 'floor'; at: number } | { type: 'topics'; times: SeenTime[] }) & { person?: string };   // none: the owner's
 
 export function decodeSeenTimes(value: unknown): SeenTime[] | undefined {
   if (!Array.isArray(value)) return;

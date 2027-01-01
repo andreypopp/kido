@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { person } from '../webview/app/app.ts';
+import { readerOf } from './person.ts';
 import type { Voice, VoiceUpdate } from '../webview/app/app.ts';
 import { isAttachmentPath } from './koa-attach.ts';
 import type { Agent, ResolvedView, Tree } from './koa-agents.ts';
@@ -135,8 +137,8 @@ export function createVoice(options: Options): Voice {
     return text + fitting(text, rows).toReversed().join('');
   };
 
-  const inboxText = () => {
-    const counts = root.unreadCounts();
+  const inboxText = (reader: string | undefined) => {
+    const counts = root.unreadCounts(reader);
     const head = `The Inbox of "${line(root.state.name, NAME_LIMIT)}". The agent ${activity(root)}.`;
     return head + fitting(head, root.recentTopics(10).map(({ id }) => {
       const unread = counts.get(id);
@@ -154,9 +156,9 @@ export function createVoice(options: Options): Voice {
       ...(last?.kind === 'assistant' ? [`Last reply: ${finish(assistantText(last, '\n\n'))}`] : [])].join('\n');
   };
 
-  const describe = async (target: Target, finish: Finish): Promise<string> => {
+  const describe = async (target: Target, finish: Finish, reader: string | undefined): Promise<string> => {
     switch (target.type) {
-      case 'root': return target.topic ? topicText(target.topic, finish) : inboxText();
+      case 'root': return target.topic ? topicText(target.topic, finish) : inboxText(reader);
       case 'agent': return subagentText(target.agent, finish);
       case 'job': {
         const { name, end } = target.job;
@@ -166,7 +168,7 @@ export function createVoice(options: Options): Voice {
   };
 
   async function* context(location: string, signal: AbortSignal): AsyncGenerator<string> {
-    const place = placeOf(location), current = guard(place);
+    const place = placeOf(location), current = guard(place), reader = readerOf(person(signal));
     let target: Target | undefined, last: string | undefined, finished = new Map<string, string>();
     const pass = async () => {
       const lines = new Map<string, string>();
@@ -174,7 +176,7 @@ export function createVoice(options: Options): Voice {
         const value = lines.get(markdown) ?? finished.get(markdown) ?? brief(speech(markdown));
         lines.set(markdown, value);
         return value;
-      });
+      }, reader);
       finished = lines;
       return text;
     };

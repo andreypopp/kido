@@ -1,6 +1,7 @@
 import type { TaskId } from '@earendil-works/pi-durable';
+import { fullName, shortName } from './person.ts';
 import { SEEN, type SeenEdit } from './koa-seen.ts';
-import { TOPIC_NOTICE, noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, nameTopic, chooseTopic, nameable, resolveTopicRef, topicLabel, topicLine, type JobTopic, type TopicEdit, type Topics, type Small } from './koa-topics.ts';
+import { TOPIC_NOTICE, noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, readersOf, markedReaders, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, nameTopic, chooseTopic, nameable, resolveTopicRef, topicLabel, topicLine, type JobTopic, type TopicEdit, type Topics, type Small } from './koa-topics.ts';
 import { newTopicId, parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -59,31 +60,35 @@ const firstWords = (entry: StoredEntry): string => {
   return cleanLine(text.trimStart().split('\n')[0], 80);
 };
 const sidebarLine = (text: string): string => markdownLine(text.replace(/^(?:[^\S\n]*\n)+/, ''));
-const seenEdit = (edit: SeenEdit): Edit => ({ type: SEEN, data: edit });
+const seenEdit = (edit: SeenEdit, reader?: string): Edit => ({ type: SEEN, data: reader === undefined ? edit : { ...edit, person: reader } });
 
 export function createView(options: ViewOptions) {
   let topics = noTopics(), bound: Shown | undefined;
-  let published = new Map<TopicId, number>(), actual = new Map<TopicId, number>(), unreadTimer: ReturnType<typeof later> | undefined;
-  const clearUnread = () => { clearTimeout(unreadTimer); unreadTimer = undefined; published.clear(); actual.clear(); };
-  const syncUnread = () => {
-    const next = new Map(feed.unreadTopics().flatMap(({ topic, count }) => {
+  type Counts = { published: Map<TopicId, number>; actual: Map<TopicId, number>; timer?: ReturnType<typeof later> };
+  const counts = new Map<string | undefined, Counts>(), none: ReadonlyMap<TopicId, number> = new Map();
+  const clearUnread = () => { for (const { timer } of counts.values()) clearTimeout(timer); counts.clear(); };
+  const syncReader = (reader: string | undefined) => {
+    let own = counts.get(reader);
+    if (!own) counts.set(reader, own = { published: new Map(), actual: new Map() });
+    const next = new Map(feed.unreadTopics(reader).flatMap(({ topic, count }) => {
       const row = topicRow(topics, topic);
       return row && !row.archived ? [[topic, count] as const] : [];
     }));
-    const rise = [...next].some(([topic, count]) => count > (actual.get(topic) ?? 0));
-    actual = next;
+    const rise = [...next].some(([topic, count]) => count > (own.actual.get(topic) ?? 0));
+    own.actual = next;
     let fell = false;
-    for (const [topic, count] of published) {
-      const current = actual.get(topic) ?? 0;
+    for (const [topic, count] of own.published) {
+      const current = next.get(topic) ?? 0;
       if (current >= count) continue;
-      if (current) published.set(topic, current); else published.delete(topic);
+      if (current) own.published.set(topic, current); else own.published.delete(topic);
       fell = true;
     }
-    const waiting = [...actual].some(([topic, count]) => count > (published.get(topic) ?? 0));
-    if (rise || !waiting) { clearTimeout(unreadTimer); unreadTimer = undefined; }
-    if (waiting) unreadTimer ??= later(() => { unreadTimer = undefined; published = new Map(actual); options.changed(); }, 300);
+    const waiting = [...next].some(([topic, count]) => count > (own.published.get(topic) ?? 0));
+    if (rise || !waiting) { clearTimeout(own.timer); delete own.timer; }
+    if (waiting) own.timer ??= later(() => { delete own.timer; own.published = new Map(own.actual); options.changed(); }, 300);
     return fell;
   };
+  const syncUnread = () => [undefined, ...readersOf(topics)].map(syncReader).includes(true);
   // The prompts that koa sent, not those of an extension. session.queued drops an input before its entry comes: here it stays until its row can take its place.
   let queue: { input: Extract<Input, { type: 'user' }>; at: number }[] = [];
   const setQueue = (owner: Shown, inputs: readonly Input[]) => {
@@ -104,6 +109,18 @@ export function createView(options: ViewOptions) {
     if (all.every(person => person.owner)) return;
     const owner = all.some(person => person.owner) ? undefined : options.owner?.();
     return owner ? [owner, ...all] : all;
+  };
+  const writerOf = (person: Person | undefined): Person | undefined => person ?? people()?.find(one => one.owner) ?? options.owner?.();
+  // Who acted, for the session: none while only the owner is here.
+  const actor = (person: Person | undefined): Person | undefined =>
+    (!person || person.owner) && !shared() && !readersOf(topics).length ? undefined : writerOf(person);
+  const acted = (person: Person | undefined, text: string, say = notify): void => {
+    const who = actor(person);
+    if (who) say(`${shortName(who, people() ?? [])} ${text}`, 'info');
+  };
+  const inNotice = (person: Person | undefined): string => {
+    const who = actor(person);
+    return who ? fullName(who) : 'The user';
   };
   // The writer that koa stores: none while only the owner wrote.
   const stamp = (person: Person | undefined): Person | undefined => person && (!person.owner || shared()) ? person : undefined;
@@ -136,7 +153,7 @@ export function createView(options: ViewOptions) {
     naming.clear(); choosing.clear();
   };
   let turnPublishPending = false;
-  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId) => seenAt(topics, topic), activityChanged: () => publish(), turnChanged: () => {
+  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId, reader?: string) => seenAt(topics, topic, reader), activityChanged: () => publish(), turnChanged: () => {
     if (turnPublishPending || !agentTurn) return;
     turnPublishPending = true;
     queueMicrotask(() => { if (turnPublishPending && !stopping()) publish(); });
@@ -508,6 +525,18 @@ export function createView(options: ViewOptions) {
     if (!isBound(bound) || !current(bound)) return;
     bound.ready = true; setLife({ type: "ready" });
     options.title(own()); sampleContext(bound); publish();
+    if (options.root) for (const reader of feed.connectedReaders()) join(reader);
+  };
+  // A new reader starts with everything read.
+  const join = (reader: string | undefined): void => {
+    const owner = bound;
+    if (reader === undefined || !isBound(owner)) return;
+    follow(owner, locked(async () => {
+      if (readersOf(topics).includes(reader)) return;
+      await commit(owner, [], [seenEdit({ type: 'floor', at: newestPostAt(topics, '') }, reader)]);
+      // The published labels have no entry for a new reader, who so far sees the owner's.
+      if (current(owner)) options.changed();
+    }, owner));
   };
   const attach = async (session: Session, deferReady = false, remaining?: Remaining): Promise<void> => {
     const { store } = session, owner: Bound = Object.assign(bound?.store === store && !bound.session ? bound : open(store), { session, remaining });
@@ -594,7 +623,7 @@ export function createView(options: ViewOptions) {
     cancelName(row.id);
     return { topic: row.id, change: { ...action, by } };
   };
-  const userEdit = (id: TopicId, action: Action, exact = false): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
+  const userEdit = (id: TopicId, action: Action, person: Person | undefined, exact = false): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
     const row = exact ? listedTopics().topics.find(topic => topic.id === id) : lookupTopic(id);
     if (!row) return { type: exact ? 'unchanged' : 'unknown' };
     const edit = topicEdit(row, action, 'user');
@@ -603,31 +632,34 @@ export function createView(options: ViewOptions) {
     if (remaining?.length) {
       await owner.session.submit({
         type: 'custom', id: randomUUID(), mode: 'steer', customType: TOPIC_NOTICE, details: { topic: row.id }, display: false, wakes: true,
-        content: `${topicLine(row)} The user archived this topic. Check what still needs to run and clean up what is no longer needed: ${remaining.join('; ')}. If the topic may have changed, check list_topics first. Do not post about cleanup, even when later reports or notices arrive. A post restores the topic. Post there only if work must continue there.`,
+        content: `${topicLine(row)} ${inNotice(person)} archived this topic. Check what still needs to run and clean up what is no longer needed: ${remaining.join('; ')}. If the topic may have changed, check list_topics first. Do not post about cleanup, even when later reports or notices arrive. A post restores the topic. Post there only if work must continue there.`,
       }, { edit: { type: TOPIC, data: edit } });
     } else {
       await commit(owner, [edit]);
       if (current(owner)) {
-        if (action.type === 'name') notice(owner, row.id, action.name, `The user renamed this topic from "${row.name ?? NEW_TOPIC}" to "${action.name}".`);
-        else notice(owner, row.id, row.name ?? NEW_TOPIC, action.archived ? 'The user archived this topic. Post into it only when it has new input.' : 'The user restored this topic from the archive.');
+        if (action.type === 'name') notice(owner, row.id, action.name, `${inNotice(person)} renamed this topic from "${row.name ?? NEW_TOPIC}" to "${action.name}".`);
+        else notice(owner, row.id, row.name ?? NEW_TOPIC, `${inNotice(person)} ${action.archived ? 'archived this topic. Post into it only when it has new input.' : 'restored this topic from the archive.'}`);
       }
     }
+    if (current(owner)) acted(person, action.type === 'name' ? `renamed the topic "${row.name ?? NEW_TOPIC}" to "${action.name}"` : `${action.archived ? 'archived' : 'restored'} the topic "${row.name ?? NEW_TOPIC}"`);
     return { type: 'changed' };
   });
   return {
     feed, attached, state, hooks, own, show, attach, ready, detach,
-    unreadCounts: (): ReadonlyMap<TopicId, number> => published,
-    acceptSeen: (report: SeenTime[]): Promise<void> => locked(async owner => {
+    join,
+    get readers(): string[] { return readersOf(topics); },
+    unreadCounts: (reader?: string): ReadonlyMap<TopicId, number> => counts.get(reader)?.published ?? none,
+    acceptSeen: (report: SeenTime[], reader?: string): Promise<void> => locked(async owner => {
       const newest = feed.newestPosts(), accepted = new Map<TopicId, number>();
       for (const { topic, at } of report) {
         const row = lookupTopic(topic);
         if (!row) continue;
-        const latest = newest.get(row.id), previous = accepted.get(row.id) ?? seenAt(topics, row.id);
+        const latest = newest.get(row.id), previous = accepted.get(row.id) ?? seenAt(topics, row.id, reader);
         if (latest === undefined || previous === undefined) continue;
         const time = Math.min(at, latest);
         if (time > previous) accepted.set(row.id, time);
       }
-      if (accepted.size) await commit(owner, [], [seenEdit({ type: 'topics', times: [...accepted].map(([topic, at]) => ({ topic, at })) })]);
+      if (accepted.size) await commit(owner, [], [seenEdit({ type: 'topics', times: [...accepted].map(([topic, at]) => ({ topic, at })) }, reader)]);
     }),
     ensureTopic: (topic: TopicId): Promise<void> => locked(async owner => { if (!hasTopic(topics, topic)) await commit(owner, [{ topic, change: { type: 'made' } }]); }),
     dropEmptyTopic: (topic: TopicId): Promise<void> => locked(async owner => { if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) await commit(owner, [{ topic, change: { type: 'dropped' } }]); }),
@@ -707,8 +739,8 @@ export function createView(options: ViewOptions) {
         case 'turn': await bound?.session?.abort(); return 'done';
       }
     },
-    nameTopic: (id: TopicId, name: TopicName) => userEdit(id, { type: 'name', name }),
-    archiveTopic: (id: TopicId, archived: boolean, exact = false) => userEdit(id, { type: 'archive', archived }, exact),
+    nameTopic: (id: TopicId, name: TopicName, person?: Person) => userEdit(id, { type: 'name', name }, person),
+    archiveTopic: (id: TopicId, archived: boolean, exact = false, person?: Person) => userEdit(id, { type: 'archive', archived }, person, exact),
     editTopic: (task: TaskId, text: string, action: { type: 'archive' } | { type: 'name'; name: TopicName }) => locked(owner => owner.session.commitToolEdit(task, () => {
       const ref = resolveTopicRef(topics, text, 'existing');
       const row = ref.type === 'known' ? topicRow(topics, ref.topic) : undefined;
@@ -716,22 +748,26 @@ export function createView(options: ViewOptions) {
       const edit = topicEdit(row, action.type === 'archive' ? { type: 'archive', archived: true } : action, 'model');
       return { text: action.type === 'archive' ? `Topic ${row.id} is archived.` : `Topic ${row.id} is named "${action.name}".`, ...(edit && { edit: { type: TOPIC, data: edit } }) };
     })),
-    mergeTopic: (source: TopicId, target: TopicId): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
+    mergeTopic: (source: TopicId, target: TopicId, person?: Person): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
       const from = lookupTopic(source), into = lookupTopic(target);
       if (!from || !into) return { type: 'unknown' };
       if (from.id === into.id) return { type: 'refused', reason: 'same' };
-      const fromAt = seenAt(topics, from.id), intoAt = seenAt(topics, into.id);
-      let seen: number | undefined;
-      if (fromAt !== undefined && intoAt !== undefined) {
-        const first = feed.firstUnreadAt(from.id, fromAt);
-        if (first !== undefined) { if (first - 1 < intoAt) seen = first - 1; }
-        else if (fromAt > intoAt && feed.firstUnreadAt(into.id, intoAt) === undefined) seen = fromAt;
-      }
-      await commit(owner, [{ topic: from.id, change: { type: 'merge', into: into.id } }], seen === undefined ? [] : [seenEdit({ type: 'topics', times: [{ topic: into.id, at: seen }] })]);
-      notice(owner, into.id, into.name ?? 'New topic', `The user merged topic "${from.name ?? 'New topic'}" (${from.id}) into this topic; use this topic for it.`);
+      const marks = markedReaders(topics).flatMap((reader): Edit[] => {
+        const fromAt = seenAt(topics, from.id, reader), intoAt = seenAt(topics, into.id, reader);
+        let seen: number | undefined;
+        if (fromAt !== undefined && intoAt !== undefined) {
+          const first = feed.firstUnreadAt(from.id, fromAt);
+          if (first !== undefined) { if (first - 1 < intoAt) seen = first - 1; }
+          else if (fromAt > intoAt && feed.firstUnreadAt(into.id, intoAt) === undefined) seen = fromAt;
+        }
+        return seen === undefined ? [] : [seenEdit({ type: 'topics', times: [{ topic: into.id, at: seen }] }, reader)];
+      });
+      await commit(owner, [{ topic: from.id, change: { type: 'merge', into: into.id } }], marks);
+      notice(owner, into.id, into.name ?? 'New topic', `${inNotice(person)} merged topic "${from.name ?? 'New topic'}" (${from.id}) into this topic; use this topic for it.`);
+      acted(person, `merged the topic "${from.name ?? NEW_TOPIC}" into "${into.name ?? NEW_TOPIC}"`);
       return { type: 'changed' };
     }),
-    moveMessage: (epoch: string, seq: number, target: TopicId): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
+    moveMessage: (epoch: string, seq: number, target: TopicId, mover?: Person): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
       if (epoch !== feed.epoch) return { type: 'refused', reason: 'stale' };
       const row = lookupTopic(target); if (!row) return { type: 'unknown' };
       const found = feed.messageAt(seq);
@@ -744,16 +780,20 @@ export function createView(options: ViewOptions) {
         if (!current(owner) || epoch !== feed.epoch) return { type: 'refused', reason: 'stale' };
         const edits: Edit[] = [];
         if (message.type === 'post' && source) {
-          const from = seenAt(topics, source), into = seenAt(topics, row.id);
-          if (from !== undefined && into !== undefined && message.at <= from && message.at > into && feed.firstUnreadAt(row.id, into) === undefined) edits.push(seenEdit({ type: 'topics', times: [{ topic: row.id, at: message.at }] }));
+          for (const reader of markedReaders(topics)) {
+            const from = seenAt(topics, source, reader), into = seenAt(topics, row.id, reader);
+            if (from !== undefined && into !== undefined && message.at <= from && message.at > into && feed.firstUnreadAt(row.id, into) === undefined) edits.push(seenEdit({ type: 'topics', times: [{ topic: row.id, at: message.at }] }, reader));
+          }
         }
         const [entry] = message.type === 'entry' && source ? await owner.session.store.entries([message.entry]) : [];
         const from = source && topicRow(topics, source)?.name;
         await commit(owner, [], [...edits, { type: MESSAGE, data: { ...message, topic: row.id, ...(message.type === 'entry' && !source && { line: storedLine(topics, row.id, { person }) }) } }]);
-        if (entry) notice(owner, row.id, row.name ?? NEW_TOPIC, `The user moved the message "${firstWords(entry)}" from topic "${from ?? NEW_TOPIC}" (${source}) into this topic; answer it here.`);
+        if (entry) notice(owner, row.id, row.name ?? NEW_TOPIC, `${inNotice(mover)} moved the message "${firstWords(entry)}" from topic "${from ?? NEW_TOPIC}" (${source}) into this topic; answer it here.`);
+        acted(mover, `moved a message to the topic "${row.name ?? NEW_TOPIC}"`);
         return { type: 'changed' };
       } finally { release(); }
     }),
+    acted, writerOf,
     get topics(): Topics { return topics; },
     get people() { return people(); },
     get shared() { return shared(); },

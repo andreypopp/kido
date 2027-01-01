@@ -1,4 +1,4 @@
-import { resolveTopicRef, resolveTopic, watchTopics, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
+import { resolveTopicRef, resolveTopic, watchTopics, type MessageKey, type TopicChange, type Topics, readersOf } from './koa-topics.ts';
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
 import { sessionFields } from './steps.ts';
@@ -35,7 +35,7 @@ type Post = { seq?: number; row?: ItemRow; started?: number; complete?: true };
 type Range = Work | { kind: 'body' };
 type Stage = ReturnType<typeof createStage>;
 
-export function transcript({ dir, flushMs, metrics = false, verifyRows = false, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; verifyRows?: boolean; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
+export function transcript({ dir, flushMs, metrics = false, verifyRows = false, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; verifyRows?: boolean; topics?: () => Topics; topicSeenAt?: (topic: TopicId, reader?: string) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
   const root = topics !== undefined;
   let bound = topics?.();
   let slots: Slot[] = [], runCount = 0;
@@ -185,8 +185,12 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     void load(seqs).then(() => { if (asked === epoch) then(); }).catch(error => { if (source) report(error); });
   };
 
-  let unreadDirty = true, unreadRecord: Extract<PageRecord, { type: 'unread' }> | undefined;
-  const unreadRecords = () => unreadRecord ? [JSON.stringify(unreadRecord)] : [];
+  type Unread = Extract<PageRecord, { type: 'unread' }>;
+  // A record for each reader, and one for the stage: threads are one list for all.
+  let unreadDirty = true, unreadJoined: Unread | undefined, opening: string | undefined;
+  const unreadBy = new Map<string | undefined, Unread>();
+  const unreadRecords = (reader: string | undefined) => { const record = unreadBy.get(reader); return record ? [JSON.stringify(record)] : []; };
+  const connectedReaders = (): string[] => [...new Set([...subscribers, ...rowSubscribers].flatMap(({ reader }) => reader === undefined ? [] : [reader]))];
   let changing = false;
   const foldChanged = (changes: readonly TopicChange[]) => {
     for (const change of changes) if (change.type === 'merge') {
@@ -315,7 +319,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     stage.apply(record);
     if (start !== undefined) rowApplyMs += performance.now() - start;
   };
-  const broadcast = (record: Extract<PageRecord, { type: 'unread' | 'state' }>): void => {
+  const broadcast = (record: Extract<PageRecord, { type: 'state' }>): void => {
     applyRowsInput(record);
     if (!subscribers.size && !rowSubscribers.size) return;
     const json = JSON.stringify(record);
@@ -341,26 +345,58 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     start = head(start);
     return { items: published(span(start, end)), more: start > 0, from: start < end ? start : before };
   };
-  const updateUnread = (notify: boolean) => {
-    if (!topicSeenAt || !unreadDirty) return;
-    unreadDirty = false;
-    const topics = new Map<TopicId, Extract<PageRecord, { type: 'unread' }>['topics'][number]>();
-    for (const { seq, topic, at } of storedPosts()) {
-      if (!slots[seq].fact.counted) continue;
-      const row = topics.get(topic), seen = row?.at ?? topicSeenAt(topic);
+  const unreadOf = (posts: readonly { seq: number; topic: TopicId; at: number }[], reader: string | undefined): Unread => {
+    const topics = new Map<TopicId, Unread['topics'][number]>();
+    for (const { seq, topic, at } of posts) {
+      const row = topics.get(topic), seen = row?.at ?? topicSeenAt?.(topic, reader);
       if (seen === undefined || at <= seen) continue;
       if (row) { row.count++; row.first = Math.min(row.first, seq); row.newest = Math.max(row.newest, at); }
       else topics.set(topic, { topic, at: seen, count: 1, first: seq, newest: at });
     }
-    const record = { type: 'unread', epoch, topics: [...topics.values()] } satisfies PageRecord;
-    if (unreadRecord?.epoch === epoch && unreadRecord.topics.length === topics.size && unreadRecord.topics.every(row => {
-      const current = topics.get(row.topic);
+    return { type: 'unread', epoch, topics: [...topics.values()] };
+  };
+  const joinedUnread = (records: readonly Unread[]): Unread => {
+    if (records.length === 1) return records[0];
+    const topics = new Map<TopicId, Unread['topics'][number]>();
+    for (const row of records.flatMap(record => record.topics)) {
+      const old = topics.get(row.topic);
+      topics.set(row.topic, old ? { ...old, at: Math.min(old.at, row.at), first: Math.min(old.first, row.first), count: Math.max(old.count, row.count), newest: Math.max(old.newest, row.newest) } : row);
+    }
+    return { type: 'unread', epoch, topics: [...topics.values()] };
+  };
+  const sameUnread = (old: Unread | undefined, next: Unread): boolean => {
+    if (old?.epoch !== next.epoch || old.topics.length !== next.topics.length) return false;
+    const rows = new Map(next.topics.map(row => [row.topic, row]));
+    return old.topics.every(row => {
+      const current = rows.get(row.topic);
       return current?.at === row.at && current.count === row.count && current.first === row.first && current.newest === row.newest;
-    })) return;
-    unreadRecord = record;
-    if (notify) broadcast(record);
-    refreshThreads();
-    unreadChanged?.();
+    });
+  };
+  const updateUnread = (notify: boolean) => {
+    if (!topicSeenAt || !unreadDirty) return;
+    unreadDirty = false;
+    const connected = new Set(connectedReaders());
+    if (opening !== undefined) connected.add(opening);
+    const wanted = new Set([undefined, ...topics ? readersOf(topics()) : [], ...connected]);
+    for (const reader of unreadBy.keys()) if (!wanted.has(reader)) unreadBy.delete(reader);
+    const posts = [...storedPosts()].filter(({ seq }) => slots[seq].fact.counted);
+    let changed = false;
+    for (const reader of wanted) {
+      const record = unreadOf(posts, reader);
+      if (sameUnread(unreadBy.get(reader), record)) continue;
+      unreadBy.set(reader, record);
+      changed = true;
+      if (!notify) continue;
+      const json = JSON.stringify(record);
+      for (const set of [subscribers, rowSubscribers]) tell(new Set([...set].filter(subscriber => subscriber.reader === reader)), json);
+    }
+    const joined = joinedUnread([undefined, ...connected].flatMap(reader => unreadBy.get(reader) ?? []));
+    if (!sameUnread(unreadJoined, joined)) {
+      unreadJoined = joined;
+      if (notify) applyRowsInput(joined);
+      refreshThreads();
+    }
+    if (changed) unreadChanged?.();
   };
   function* storedPosts() {
     for (const { seq, row } of posts.values()) {
@@ -368,7 +404,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (seq !== undefined && row && topic) yield { seq, topic, at: row.at };
     }
   }
-  const inboxSeqs = (before: number) => history?.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row]))) ?? [];
+  const inboxSeqs = (before: number) => history?.inbox(head(before), new Map(unreadJoined?.topics.map(row => [row.topic, row]))) ?? [];
   const refreshThreads = () => {
     const active = stage;
     if (!active || !history) return;
@@ -425,13 +461,13 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     settle();
     stage = createStage({ verify: verifyRows, startVersion: lastRowVersion + 1, measure: metrics });
     if (currentState) applyRowsInput(currentState);
-    if (unreadRecord) applyRowsInput(unreadRecord);
+    if (unreadJoined) applyRowsInput(unreadJoined);
     applyRowsInput({ type: 'reset', epoch, ...next });
     installed = stage.size;
     refreshThreads();
     emitRows(false);
-    const rows = [...unreadRecords(), JSON.stringify(stage.reset())];
-    if (!silent) for (const req of rowSubscribers) write(req, rows, 'reset');
+    const reset = JSON.stringify(stage.reset());
+    if (!silent) for (const req of rowSubscribers) write(req, [...unreadRecords(req.reader), reset], 'reset');
     return stage;
   };
   const closeStage = () => {
@@ -443,7 +479,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     seal(new Set(slots.keys()), currentState?.turn, true);
     unreadDirty = true; updateUnread(false);
     notifyTurnTopics();
-    if (!silent) for (const req of subscribers) write(req, unreadRecords(), 'live');
+    if (!silent) for (const req of subscribers) write(req, unreadRecords(req.reader), 'live');
   };
   const trim = () => {
     if (reading) return;
@@ -899,10 +935,17 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     closeFeeds(rowSubscribers);
   };
   const openEvents = (subscriber: Subscriber, view: string): void => {
-    flush();
+    flushFor(subscriber.reader);
     if (currentState) write(subscriber, JSON.stringify(currentState), 'live');
-    write(subscriber, [...unreadRecords(), JSON.stringify(list.record())], 'live');
+    write(subscriber, [...unreadRecords(subscriber.reader), JSON.stringify(list.record())], 'live');
     if (!subscriber.closed) follow(subscribers, subscriber, view);
+  };
+  // A reader who connects joins the stage's record before their reset.
+  const flushFor = (reader: string | undefined) => {
+    if (reader === undefined) { flush(); return; }
+    opening = reader;
+    if (!connectedReaders().includes(reader)) unreadDirty = true;
+    try { flush(); } finally { opening = undefined; }
   };
   let reader: (() => void) | undefined;
   const pageHasRows = (): Promise<void> => new Promise(done => {
@@ -912,13 +955,13 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const openRows = (subscriber: Subscriber, view: string, cursor?: RowCursor): Promise<void> => {
     if (counters) counters.opens++;
     return whole(() => {
-      flush();
+      flushFor(subscriber.reader);
       if (subscriber.closed) return;
       const resumable = stage && cursor?.epoch === stage.epoch && cursor.version === stage.version, active = openStage();
       if (currentState) write(subscriber, JSON.stringify(currentState), 'live');
       if (subscriber.closed) return;
       if (counters) counters[resumable ? 'cursors' : 'resets']++;
-      write(subscriber, [...unreadRecords(), JSON.stringify(list.record()), JSON.stringify(resumable ? { type: 'resume', epoch: active.epoch, version: active.version } : active.reset())], 'reset');
+      write(subscriber, [...unreadRecords(subscriber.reader), JSON.stringify(list.record()), JSON.stringify(resumable ? { type: 'resume', epoch: active.epoch, version: active.version } : active.reset())], 'reset');
       if (!subscriber.closed) follow(rowSubscribers, subscriber, view, closeStage);
       if (reader) whenWritten(subscriber, reader);
     });
@@ -1147,7 +1190,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       for (const { seq, topic, at } of storedPosts()) if (topic === target && at > seen && (first === undefined || at < first) && slots[seq].fact.counted) first = at;
       return first;
     },
-    unreadTopics: () => unreadRecord?.topics ?? [],
+    connectedReaders,
+    unreadTopics: (reader?: string) => unreadBy.get(reader)?.topics ?? [],
     seenChanged() { unreadDirty = true; flush(); },
     topicActivity: () => new Map(history?.maxima),
     lastAssistantText: (topic?: TopicId) => whole((): string | undefined => {

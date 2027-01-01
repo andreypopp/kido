@@ -1579,7 +1579,9 @@ Control-D, `/quit`, a closed pane or a crash. The document `koa.drafts`
 draft. Its keys are a topic id, `new` and `agent`. A draft has the text,
 the selection, the files, the id of a send without an answer, and the
 target of an open external editor. A save writes a full copy, and
-durable keeps no old one, so 1,000 saves do not grow the file. A draft
+durable keeps no old one, so 1,000 saves do not grow the file. The
+drafts of other people are in a document of their own ("Who wrote a
+message"). A draft
 is no entry: the model, the transcript, the index, the unread state and
 the topic order do not see it. A fork and an import start with none. A
 session that holds only a draft counts as used, so the session list
@@ -2683,7 +2685,7 @@ of an agent's post to a topic (`countedMessage` in `koa/runs.ts`).
 A user's message is never unread, on any client (user decision), and
 neither is a run, an agent report, a job event or a message with no
 topic. The host keeps the read state of the root's session, one for
-every client ("The read state"): a post is unread when its time is
+each person on all of their clients ("The read state"): a post is unread when its time is
 later than its topic's last-read time. So the unread posts of a topic
 are always its newest, and a read of a post also reads the older
 posts of its topic, also one that no screen showed: this is the cost
@@ -2720,7 +2722,8 @@ a child's view has no topics, no line and no list row.
 
 **The read state** is the host's (`koa/koa-seen.ts`): `koa.seen`
 entries in the root's session file (user decision), with one floor
-and one time for each topic. A post's time is
+and one time for each topic, for each person ("Each person's marks and
+drafts"). A post's time is
 the one of its `koa.message` entry, so the state does not depend on
 the feed's epoch: a new load, a reload and a restart keep it. The
 page reports times through `seen`; the host limits a time to the
@@ -4230,6 +4233,38 @@ message. A prompt from a pane has no person.
   decision). In the root view a row without a person is the owner's. In
   a subagent's view it can be the parent agent's task, so it has no
   name.
+
+**Each person's marks and drafts.** Each person has their own read
+state and their own drafts in one session. A request without a person,
+or with the owner's, is the owner's. koa knows all others by login.
+
+- A `koa.seen` entry of another person has the login in `person`. An
+  entry without it is the owner's. A person starts with everything read:
+  the first open of the root's feed, or the first prompt, writes a floor
+  at the newest stored post. The rules of a read, a merge and a move
+  apply to each person alone.
+- The feed sends each client the `unread` record of its person. The
+  Inbox threads are one list for all clients: a thread has each post that
+  is unread for the owner or for a connected person. A client filters
+  them by its own `unread` record.
+- The topic records and the root's record have a label for each person
+  with a floor (`labels`, protocol.md section 6), `null` at zero. `label`
+  is the owner's count, and ko shows it to a person without a floor.
+- The drafts of the other persons are in the document
+  `koa.drafts.people`, by login. `koa.drafts` holds only the owner's.
+- The queue, the dialogs, the prompt history and the notices with their
+  read state are shared. Each person can answer a dialog, stop work and
+  remove a waiting message. The first answer counts.
+- An action on a shared thing adds a notice with the short name of the
+  person, such as `Ana archived the topic "X"`: an edit of a topic, a
+  moved message, a stop, an answer, and the removal of another person's
+  waiting message. The model's own notice of a topic edit then has the
+  full name in place of "The user". While only the owner is in the
+  session, there is no such notice and the model reads "The user". A
+  stop from ko's sidebar has no person, so it adds none.
+
+A session that only the owner opened has no new entry, document or
+field from this.
 
 Limits: a subagent's model gets no names, because it gets no topic
 lines. A terminal agent gets keys, so it gets no name either. A prompt

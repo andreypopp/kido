@@ -594,6 +594,16 @@ test('the session list tells which sessions nobody used', async t => {
   assert.deepEqual(Object.fromEntries((await listSessions(dir, new AbortController().signal)).map(row => [row.id, row.empty])), Object.fromEntries(Object.entries(cases).map(([id, [empty]]) => [id, empty])));
 });
 
+test('the floor of a second person leaves an empty session empty, at its time', async t => {
+  const dir = directory(t), file = join(dir, 'opened.sqlite'), listed = () => listSessions(dir, new AbortController().signal);
+  await (await harness(await open(file, { id: 'opened', cwd: '/work' }))).close();
+  const before = await listed(), store = await open(file), agent = await harness(store);
+  await agent.add(customDraft('koa.seen', { type: 'floor', at: 0, person: 'ana' }, Date.now() + 60000));
+  assert.deepEqual((await store.topics()).floors, [['ana', 0]]);
+  await agent.close();
+  assert.deepEqual([await listed(), before.map(row => row.empty)], [before, [true]]);
+});
+
 // An earlier koa could fork at an entry. Its file has all entries of the source and the ranges that the fork left out.
 test('a session with a hidden range shows nothing of it, also after a new build of the index', async t => {
   const file = join(directory(t), 'cut.sqlite'), agent = await harness(await open(file, { id: 'cut', cwd: '/work' }));
@@ -681,4 +691,18 @@ test('entries have the shape of pi', () => {
   const draft = bashDraft(bash, { sendId: 's' });
   assert.deepEqual(draft.model, [{ role: 'user', content: [{ type: 'text', text: 'Ran `x`\n(no output)\n\nCommand exited with code 2' }], timestamp: 7 }]);
   assert.deepEqual(entry(draft), { ...base, type: 'message', message: bash });
+});
+
+test('an index of version 9 is built again with the marks of each reader', async t => {
+  const file = join(directory(t), 'old.sqlite'), agent = await harness(await open(file, facts));
+  const floor = (at: number, person?: string) => customDraft('koa.seen', { type: 'floor', at, ...(person && { person }) }, at);
+  const seen = (at: number, person?: string) => customDraft('koa.seen', { type: 'topics', times: [{ topic: A, at }], ...(person && { person }) }, at);
+  await agent.add(topic(A, { type: 'made' }), floor(10), seen(30), floor(20, '__proto__'), seen(25, '__proto__'));
+  await agent.close();
+  const database = new DatabaseSync(file);
+  database.exec('UPDATE koa_index SET version = 9; DROP TABLE koa_seen; CREATE TABLE koa_seen(one INTEGER PRIMARY KEY CHECK(one = 1), floor INTEGER NOT NULL) STRICT; INSERT INTO koa_seen VALUES(1, 10)');
+  database.close();
+  const store = await open(file), { rows, floors } = await store.topics();
+  assert.deepEqual([floors, rows.map(row => [row.seen, Object.entries(row.seenBy ?? {})])], [[[undefined, 10], ['__proto__', 20]], [[30, [['__proto__', 25]]]]]);
+  await store.storage.close(context);
 });

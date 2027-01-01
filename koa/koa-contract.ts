@@ -33,19 +33,19 @@ export type ItemRow = {
   text?: number;                                        // post: the koa.message entry with its text; none: the text is in the call
   reply?: { entry: number; part: number };              // annotations: the item that they belong to
 };
-export type TopicRow = { id: string; entry: number; name?: string; by?: 'user' | 'model' | 'command'; archived: boolean; dropped: boolean; into?: string; seen?: number;
+export type TopicRow = { id: string; entry: number; name?: string; by?: 'user' | 'model' | 'command'; archived: boolean; dropped: boolean; into?: string; seen?: number; seenBy?: Record<string, number>;
   aliases?: { name: string; entry: number }[];          // earlier names; of two topics with one alias the higher entry counts
   receiver?: string;                                    // the topic that got its last moved message
   active?: number;                                      // the newest start of a job or subagent for it
   claimed?: number;                                     // the newest time of a saved first-topic claim
 };
 // One change for each commit; entry is its newest entry.
-export type IndexChange = { type: 'rows'; entry: number; items: ItemRow[]; topics: TopicRow[]; floor?: number } | { type: 'rebuilt' };
+export type IndexChange = { type: 'rows'; entry: number; items: ItemRow[]; topics: TopicRow[]; floors: [string | undefined, number][] } | { type: 'rebuilt' };
 export type Store = {
   readonly storage: Storage;                            // for Harness.open()
   conversation(): Promise<number | undefined>;          // koa.self; undefined: durable's root
   facts(): SessionRow;
-  items(): Promise<ItemRow[]>; topics(): Promise<{ rows: TopicRow[]; floor?: number }>;
+  items(): Promise<ItemRow[]>; topics(): Promise<{ rows: TopicRow[]; floors: [string | undefined, number][] }>;
   follow(listener: (change: IndexChange) => void): () => void;   // after the COMMIT, in order
   entries(ids: readonly number[]): Promise<StoredEntry[]>;
   since(entry: number): Promise<StoredEntry[]>;        // since(0) is all
@@ -94,7 +94,7 @@ export type Session = {
   readonly working: boolean; readonly running: boolean;   // running: a run is open or goes on; without the queue and without arriving inputs
   readonly queued: readonly Input[]; readonly model: Model<Api> | undefined; readonly thinking: string; readonly levels: string[];
   readonly commands: readonly Command[]; readonly prompts: readonly PromptTemplate[]; readonly skills: readonly Skill[];
-  submit(input: Input, options?: { aborts?: boolean; draft?: { key: string; page: string; revision: number }; edit?: Edit }): Promise<'accepted' | 'duplicate'>;   // compacts first when the session was idle for long. draft: the commit of the input also removes this saved draft, or an older save of its page. aborts: the present run or manual compaction ends when the input is stored, and the queue goes on
+  submit(input: Input, options?: { aborts?: boolean; draft?: { key: string; page: string; revision: number; reader?: string }; edit?: Edit }): Promise<'accepted' | 'duplicate'>;   // compacts first when the session was idle for long. draft: the commit of the input also removes this saved draft, or an older save of its page. aborts: the present run or manual compaction ends when the input is stored, and the queue goes on
   withdraw(ids: readonly string[]): Promise<Input[]>;   // those that were still in the queue
   commitToolEdit(task: TaskId, decide: () => { text: string; edit?: Edit } | { error: string }): Promise<string>;
   commit(edits: readonly Edit[]): Promise<number[]>;    // one commit, one IndexChange

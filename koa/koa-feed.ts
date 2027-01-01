@@ -6,7 +6,7 @@ const FRAME_BYTES = Buffer.byteLength(frame(""));
 
 type Queued = { json: string; bytes: number; reset: boolean };
 type Mark = { written: () => void };
-export type Subscriber = { records: (Queued | Mark | undefined)[]; bytes: number; resetBytes: number; closed: boolean; wake?: () => void };
+export type Subscriber = { records: (Queued | Mark | undefined)[]; bytes: number; resetBytes: number; closed: boolean; wake?: () => void; reader?: string | undefined };
 
 type FeedCounters = { bytes: number; highWater: number; caps: number };
 const owners = new Map<Subscriber, { set: Set<Subscriber>; view: string; empty: () => void }>();
