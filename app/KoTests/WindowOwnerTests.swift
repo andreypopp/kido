@@ -74,7 +74,7 @@ import KoModel
         let previous = receiver.testHistory.current
         let stale = try XCTUnwrap(receiver.testModel)
         let destination = try XCTUnwrap(receiver.testSession?.windows[WindowID(number: 2)])
-        session.dockFloat(.dock(.init(edge: .right, pane: PaneID(number: 3), target: PaneID(number: 2))), destination)
+        session.dockFloat(.dock(.init(edge: .right, pane: PaneID(number: 3), target: PaneID(number: 2))), destination, nil)
         wait("the receiver selects the moved pane") { receiver.testModel?.selection.pane == PaneID(number: 3) && receiver.testNavigationIdle && !session.editing() }
         XCTAssertEqual(receiver.testHistory.target(.back), previous)
         XCTAssertEqual(receiver.testHistory.current?.pane, PaneID(number: 3))

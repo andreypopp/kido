@@ -1476,26 +1476,29 @@ private class AlertEscape: NSView {
         }
         view.outageBannerVisible = { [weak self] in self?.banner.isHidden == false }
         view.floatDropView = { [weak self] point, pane in self?.floatDropView(at: point, pane: pane) }
-        view.dockFloat = { [weak self] edit, destination in
+        view.dockFloat = { [weak self] edit, destination, pressed in
             guard let self else { return }
-            let shown = shownWindow
+            let shown = pressed ?? shownWindow
             editor?.submit(edit) { [weak self, weak destination] result in
                 guard case .success(let edited) = result else {
                     if case .failure(let error) = result { self?.notice(edit.failureTitle, failureText(error)) }
+                    if let pressed, pressed != self?.shownWindow { self?.showWindow(pressed, keepingFocus: true) }
                     return
                 }
-                guard case .dock(let dock) = edit else { return }
+                guard let pane = edit.movedPane else { return }
                 guard let receiver = destination?.window?.delegate as? WindowOwner else { return }
-                if let self, receiver !== self, let shown, edited.snapshot.layout.window(shown)?.panes.contains(dock.pane) != true,
+                if let self, receiver !== self, let shown, edited.snapshot.layout.window(shown)?.panes.contains(pane) != true,
                    let source = edited.snapshot.layout.window(shown), let client = attachment.client {
                     do { _ = try client.select(KO_SELECT_PANE, source.focus) }
                     catch { notice("Could not select the pane", failureText(error)) }
-                    showWindow(shown)
+                    showWindow(shown, keepingFocus: pressed != nil)
                 }
-                guard let location = edited.snapshot.layout.locate(dock.pane), case .tiled(let window) = location.place else { return }
-                receiver.perform(.relayout(.init(session: location.session.id, window: window.id, pane: dock.pane)),
-                                 cause: receiver !== self || receiver.shownWindow != window.id ? .user : .automatic)
+                guard let location = edited.snapshot.layout.locate(pane), case .tiled(let window) = location.place else { return }
+                let cause: VisitCause = receiver !== self || shown != window.id ? .user : .automatic
+                // Before the visit: a window that becomes key supersedes it, and an old first responder selects its pane.
+                receiver.window.makeFirstResponder(nil)
                 receiver.window.makeKeyAndOrderFront(nil)
+                receiver.perform(.relayout(.init(session: location.session.id, window: window.id, pane: pane)), cause: cause)
             }
         }
         view.floatTitle = { [weak self] pane, session in
@@ -1535,12 +1538,8 @@ private class AlertEscape: NSView {
         view.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
         view.paneDrop = { [weak self] point, source, route, offer, motion in
             guard let self else { return .refuses }
-            let hit = sidebar.paneDrop(at: point, source: source, route: route, newWindow: offer)
-            switch hit.place {
-            case .newWindow, .scrolling: break
-            case .rows, .panes, .refuses: return hit.place
-            }
             let screen = window.convertPoint(toScreen: point)
+            if movingFloat?.dockSourceCovers(screen) == true { return .panes }
             let dragged = movingFloat?.movingFloatHost
             let front = NSApp.orderedWindows.first { native in
                 if let float = native as? FloatWindow {
@@ -1549,15 +1548,22 @@ private class AlertEscape: NSView {
                 }
                 return Self.nativeOwner(native, at: screen) != nil
             }
+            // A Dock button drag drops on the Kido window in front, so this window's rows under it take nothing.
+            if movingFloat?.dockingFloat == true, let front, front !== window, Self.nativeOwner(front, at: screen) != nil { return .panes }
+            let hit = sidebar.paneDrop(at: point, source: source, route: route, newWindow: offer)
+            switch hit.place {
+            case .newWindow, .scrolling: break
+            case .rows, .panes, .refuses: return hit.place
+            }
             guard front === window else { return .refuses }
             return motion == .step ? hit.step?() ?? hit.place : hit.place
         }
         sidebar.list.shownWindow = { [weak self] in self?.shownWindow }
         sidebar.list.zoomed = { [weak self] in self?.koModel?.layout.layout.window($0)?.effectiveZoom != nil }
         view.paneDragMarks = { [weak sidebar] in sidebar?.list.paneDrag = $0 }
-        view.paneDragOffer = { [weak self] pane, content in
+        view.paneDragOffer = { [weak self] pane, content, route in
             let location = self?.koModel?.layout.layout.locate(pane)
-            let allowed: Set<WindowID>? = if case .window = content {
+            let allowed: Set<WindowID>? = if case .pane = route {
                 Set(location?.session.windows.filter { $0.effectiveZoom == nil }.map(\.id) ?? [])
             } else { nil }
             var offer = PaneDragOffer(pane: pane, allowed: allowed)
@@ -1579,7 +1585,7 @@ private class AlertEscape: NSView {
             sidebar.dismissFloating()
         }
         view.rowTitle = { [weak self] in self?.projection.items[$0]?.item.rowTitle ?? $0.description }
-        view.springLoadWindow = { [weak self] in self?.showWindow($0) }
+        view.springLoadWindow = { [weak self] in self?.showWindow($0, keepingFocus: $1) }
         view.reorder = reorder
         view.edit = { [weak self] edit, key in self?.editor?.submit(edit, key: key) }
         view.editSelecting = { [weak self] in self?.submitSelecting($0) }
@@ -2164,14 +2170,14 @@ private class AlertEscape: NSView {
         if changed { menuChanged() }
     }
 
-    func showWindow(_ window: WindowID) {
+    func showWindow(_ window: WindowID, keepingFocus: Bool = false) {
         guard let ko = koModel, ko.layout.layout.window(window) != nil else { return }
         shownWindow = window
         session?.update(ko.layout.layout.openSessions, shown: window, selected: ko.selection.pane, marks: ko.runtimeMarks)
-        if let session { present(session) }
+        if let session { present(session, keepingFocus: keepingFocus) }
     }
 
-    private func present(_ view: SessionView, projected: Snapshot?? = nil) {
+    private func present(_ view: SessionView, projected: Snapshot?? = nil, keepingFocus: Bool = false) {
         window.title = placeTitle(model.title)
         if model.session == nil { received.snapshot = nil }
         updateTabs(projected)
@@ -2181,7 +2187,7 @@ private class AlertEscape: NSView {
             view.frame = sidebar.content.bounds
             sidebar.content.addSubview(view, positioned: .below, relativeTo: banner)
         }
-        view.show(model.window)
+        view.show(model.window, keepingFocus: keepingFocus)
         if focusTarget != nil { focusSelected() }
         ready()
         let shown = shownPanes

@@ -438,7 +438,7 @@ import XCTest
 
         var shown: [WindowID] = []
         let show = session.springLoadWindow
-        session.springLoadWindow = { shown.append($0); show($0) }
+        session.springLoadWindow = { shown.append($0); show($0, $1) }
         try driver.beginDrag(source, event(.leftMouseDown, start))
         try driver.continueDrag(event(.leftMouseDragged, row(second)))
         try driver.continueDrag(event(.leftMouseDragged, row(third)))
@@ -473,6 +473,241 @@ import XCTest
         XCTAssertNil(session.reorder.gesture)
         XCTAssertFalse(driver.visualSidebarDragMonitoring)
         try assertPaneClick(owner, target)
+    }
+
+    private struct DockDrag {
+        let owner: WindowOwner
+        let client: KoClient
+        let session: SessionView
+        let layer: WindowView
+        let host: FloatWindow
+        let start: NSPoint
+
+        @MainActor func event(_ type: NSEvent.EventType, _ screen: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: 0,
+                windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        @MainActor func press() throws { host.sendEvent(try event(.leftMouseDown, start)) }
+        @MainActor func drag(_ screen: NSPoint) throws { layer.continueDrag(try event(.leftMouseDragged, screen)) }
+        @MainActor func release(_ screen: NSPoint) throws { layer.continueDrag(try event(.leftMouseUp, screen)) }
+        @MainActor func row(_ window: WindowID) throws -> NSPoint {
+            let list = owner.sidebar.list
+            let index = try XCTUnwrap(list.visualEntries.firstIndex { if case .pane(_, let row) = $0 { row.root == window } else { false } })
+            let rect = list.table.rect(ofRow: index)
+            return owner.window.convertPoint(toScreen: list.table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil))
+        }
+        // A point of a pane of a window, `inset` points left of its right side.
+        @MainActor func side(_ pane: PaneID, of window: WindowID, inset: CGFloat) throws -> NSPoint {
+            let chrome = try XCTUnwrap(session.windows[window]?.visualChromes.first { $0.pane == pane })
+            return owner.window.convertPoint(toScreen: chrome.convert(NSPoint(x: chrome.bounds.maxX - inset, y: chrome.bounds.midY), to: nil))
+        }
+    }
+
+    private let floatingID = PaneID(number: 4), firstWindow = WindowID(number: 1), secondWindow = WindowID(number: 2)
+
+    // Window a holds panes 1 and 2, window b pane 3, and pane 4 floats.
+    private func dockDrag() async throws -> DockDrag {
+        let new = String(sleep.dropFirst(8).dropLast())
+        let dir = try server()
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"a","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}},{"name":"b","tree":\#(sleep)}],"floats":[{"pane":\#(new),"x":2,"y":2,"cols":24,"rows":8}]}]}}"#, dir: dir)
+        let owner = try owner(dir)
+        owner.window.orderFront(nil)
+        owner.sidebar.isCollapsed = false
+        await waitAsync("the owner shows the layout and its float") {
+            owner.testBanner.isHidden && owner.testSession?.windows.values.contains { !$0.isHidden && $0.visualGeometryReady } == true
+                && owner.testSession?.pane(self.floatingID)?.window is FloatWindow
+                && owner.testSession?.floatLayer(of: self.floatingID)?.visualGeometryReady == true
+        }
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let session = try XCTUnwrap(owner.testSession), client = try XCTUnwrap(owner.testClient)
+        session.selectPane(floatingID)
+        await waitAsync("the float is selected") { owner.testModel?.selection.pane == self.floatingID && owner.testNavigationIdle }
+        await waitAsync("the owner has the selection") { owner.testModel?.layout.revision == (try? client.model())?.layout.revision }
+        let button = try toolbarButton(session, floatingID)
+        await waitAsync("the toolbar takes a click") { button.superview?.alphaValue ?? 0 > 0 }
+        let host = try XCTUnwrap(button.window as? FloatWindow)
+        XCTAssertNotNil(button.press)
+        return DockDrag(owner: owner, client: client, session: session, layer: try XCTUnwrap(session.floatLayer(of: floatingID)), host: host,
+                        start: host.convertPoint(toScreen: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)))
+    }
+
+    private func assertDockDragEnded(_ drag: DockDrag) {
+        XCTAssertFalse(drag.layer.visualPaneDragging)
+        XCTAssertFalse(drag.layer.visualSidebarDragMonitoring)
+        XCTAssertNil(drag.session.reorder.gesture)
+        XCTAssertEqual(drag.host.alphaValue, 1)
+    }
+
+    private func springLoad(_ drag: DockDrag) async throws {
+        drag.session.springLoadDelay = 0.01
+        try drag.press()
+        try drag.drag(drag.row(secondWindow))
+        await waitAsync("the second window spring-loads") { drag.owner.shownWindow == self.secondWindow && drag.session.windows[self.secondWindow]?.visualGeometryReady == true }
+    }
+
+    private func activate(_ drag: DockDrag) async {
+        if !NSApp.isActive {
+            let activated = expectation(forNotification: NSApplication.didBecomeActiveNotification, object: NSApp)
+            NSApp.activate(ignoringOtherApps: true)
+            await fulfillment(of: [activated], timeout: 5)
+        }
+        drag.host.makeKeyAndOrderFront(nil)
+        await waitAsync("the float is key") { drag.host.isKeyWindow && drag.owner.testNavigationIdle }
+    }
+
+    func testASpringLoadAndEscapeKeepTheFloatKey() async throws {
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let drag = try await dockDrag()
+        await activate(drag)
+        let pane = try XCTUnwrap(drag.session.pane(floatingID))
+        XCTAssertTrue(drag.host.isKeyWindow)
+        try await springLoad(drag)
+        XCTAssertTrue(drag.layer.visualPaneDragging)
+        XCTAssertTrue(drag.host.isKeyWindow)
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: drag.host.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+        XCTAssertEqual(drag.owner.shownWindow, firstWindow)
+        XCTAssertTrue(drag.host.isKeyWindow)
+        XCTAssertTrue(drag.host.firstResponder === pane.inputResponder)
+        assertDockDragEnded(drag)
+    }
+
+    func testADockButtonClickDocksOnce() async throws {
+        let drag = try await dockDrag()
+        let revision = try drag.client.model().layout.revision
+        try drag.press()
+        let near = NSPoint(x: drag.start.x + 2, y: drag.start.y - 2)
+        drag.host.sendEvent(try drag.event(.leftMouseDragged, near))
+        XCTAssertEqual(drag.host.alphaValue, 1)
+        drag.host.sendEvent(try drag.event(.leftMouseUp, near))
+        await waitAsync("the float docks") { self.floats(drag.client).isEmpty && drag.owner.testNavigationIdle }
+        XCTAssertEqual(try drag.client.model().layout.revision, revision + 1)
+        assertDockDragEnded(drag)
+    }
+
+    func testADockButtonDragDocksAtAPaneEdgeAndAtTheWindowEdge() async throws {
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        for (inset, expected) in [(CGFloat(30), KoSchema.Edit.dock(.init(edge: .right, pane: PaneID(number: 4), target: PaneID(number: 2)))),
+                                  (4, .dockWindow(.init(edge: .right, pane: PaneID(number: 4), window: WindowID(number: 1))))] {
+            let drag = try await dockDrag()
+            await activate(drag)
+            var edits: [KoSchema.Edit] = []
+            let dock = drag.session.dockFloat
+            drag.session.dockFloat = { edits.append($0); dock($0, $1, $2) }
+            let end = try drag.side(PaneID(number: 2), of: firstWindow, inset: inset)
+            try drag.press()
+            try drag.drag(end)
+            XCTAssertEqual(drag.host.alphaValue, drag.owner.runtime.chromeTheme.outageAlpha)
+            XCTAssertNotNil(drag.session.windows[firstWindow]?.visualPreview.rect)
+            XCTAssertNil(drag.layer.visualGhost)
+            try drag.release(end)
+            XCTAssertEqual(edits, [expected])
+            assertDockDragEnded(drag)
+            await waitAsync("\(expected): the docked pane is selected") {
+                self.floats(drag.client).isEmpty && drag.owner.testModel?.selection.pane == self.floatingID && drag.owner.testNavigationIdle
+            }
+            await waitAsync("\(expected): its window is key") { drag.owner.window.isKeyWindow }
+        }
+    }
+
+    func testADockButtonDragKeepsTheSpringLoadedWindow() async throws {
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let drag = try await dockDrag()
+        await activate(drag)
+        try await springLoad(drag)
+        _ = try drag.client.select(KO_SELECT_PANE, PaneID(number: 1))
+        await waitAsync("the owner has the tiled selection") { drag.owner.testModel?.selection.pane == PaneID(number: 1) }
+        XCTAssertEqual(drag.owner.shownWindow, secondWindow)
+        XCTAssertTrue(drag.layer.visualPaneDragging)
+        XCTAssertTrue(drag.host.isKeyWindow)
+        drag.layer.cancelDrag()
+        assertDockDragEnded(drag)
+    }
+
+    func testADockButtonDropInASpringLoadedWindowRecordsOneVisit() async throws {
+        let drag = try await dockDrag()
+        drag.session.selectPane(PaneID(number: 1))
+        await waitAsync("history is at a tiled pane") { drag.owner.testHistory.current?.pane == PaneID(number: 1) && drag.owner.testNavigationIdle }
+        // Another client selects the float, so the press records no visit of its own.
+        _ = try drag.client.select(KO_SELECT_PANE, floatingID)
+        await waitAsync("the float is selected") { drag.owner.testModel?.selection.pane == self.floatingID }
+        let history = drag.owner.testHistory
+        try await springLoad(drag)
+        XCTAssertEqual(drag.owner.testHistory, history)
+        let end = try drag.side(PaneID(number: 3), of: secondWindow, inset: 30)
+        try drag.drag(end)
+        try drag.release(end)
+        await waitAsync("the pane docks in the second window") {
+            self.windows(drag.client).last?.panes == [PaneID(number: 3), self.floatingID]
+                && drag.owner.testModel?.layout.revision == (try? drag.client.model())?.layout.revision
+                && !drag.session.editing() && drag.owner.testNavigationIdle
+        }
+        XCTAssertEqual(drag.owner.shownWindow, secondWindow)
+        XCTAssertEqual(drag.owner.testHistory.current?.window, secondWindow)
+        XCTAssertEqual(drag.owner.testHistory.current?.pane, floatingID)
+        XCTAssertEqual(drag.owner.testHistory.target(.back), history.current)
+        XCTAssertNil(drag.owner.testHistory.target(.forward))
+        assertDockDragEnded(drag)
+    }
+
+    func testEscapeRestoresADockButtonDrag() async throws {
+        let drag = try await dockDrag()
+        let frame = drag.host.frame
+        var edits: [KoSchema.Edit] = []
+        drag.session.edit = { edit, _ in edits.append(edit) }
+        drag.session.editSelecting = { edits.append($0) }
+        drag.session.dockFloat = { edit, _, _ in edits.append(edit) }
+        try await springLoad(drag)
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: drag.host.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+        XCTAssertEqual(drag.owner.shownWindow, firstWindow)
+        XCTAssertEqual(drag.host.frame, frame)
+        assertDockDragEnded(drag)
+        XCTAssertEqual(edits, [])
+    }
+
+    func testADockButtonDropOnTheListTailBreaksThePane() async throws {
+        let drag = try await dockDrag()
+        var edits: [KoSchema.Edit] = []
+        let submit = drag.session.editSelecting
+        drag.session.editSelecting = { edits.append($0); submit($0) }
+        let list = drag.owner.sidebar.list
+        try await springLoad(drag)
+        list.layoutSubtreeIfNeeded()
+        let tail = list.visualTailFrame
+        let end = drag.owner.window.convertPoint(toScreen: list.convert(NSPoint(x: tail.midX, y: tail.midY), to: nil))
+        try drag.drag(end)
+        XCTAssertEqual(list.paneDrag?.target, .newWindow)
+        try drag.release(end)
+        XCTAssertEqual(edits.count, 1)
+        guard case .breakPane(let move)? = edits.first else { return XCTFail("the drop breaks the pane") }
+        XCTAssertEqual(move.pane, floatingID)
+        XCTAssertNil(move.source)
+        assertDockDragEnded(drag)
+        await waitAsync("the pane has a new window") {
+            self.windows(drag.client).count == 3 && drag.owner.testHistory.current?.pane == self.floatingID
+                && drag.owner.testHistory.current?.window != self.firstWindow && drag.owner.testNavigationIdle
+        }
+        XCTAssertEqual(drag.owner.testHistory.target(.back)?.window, firstWindow)
+    }
+
+    func testALayoutThatRemovesTheFloatEndsADockButtonDrag() async throws {
+        let drag = try await dockDrag()
+        try drag.press()
+        try drag.drag(drag.row(secondWindow))
+        XCTAssertTrue(drag.layer.visualSidebarDragMonitoring)
+        _ = try drag.client.edit(.dock(.init(edge: .right, pane: floatingID, target: PaneID(number: 3))))
+        await waitAsync("the owner shows the docked pane") { drag.owner.testModel?.layout.layout.locate(self.floatingID).map { if case .tiled = $0.place { true } else { false } } == true }
+        XCTAssertFalse(drag.layer.visualPaneDragging)
+        XCTAssertFalse(drag.layer.visualSidebarDragMonitoring)
+        XCTAssertNil(drag.session.reorder.gesture)
+        XCTAssertNil(drag.owner.sidebar.list.paneDrag)
     }
 
     func testPaneGripDropsIntoANewWindowFromTheListTail() throws {

@@ -585,7 +585,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         toolbar.frame = chrome.toolbarFrame
         toolbar.alphaValue = 1
         var commands: [PaneCommand] = []
-        toolbar.update(command: { commands.append($0) }, zoomed: false, canZoom: false, canDrag: false, floatState: nil, drag: { _ in })
+        toolbar.update(command: { commands.append($0) }, zoomed: false, canZoom: false, canDrag: false, floatState: nil, drag: { _ in }, dock: { _ in })
         let split = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first { $0.toolTip == "Split right" })
         let splitPoint = split.convert(NSPoint(x: split.bounds.midX, y: split.bounds.midY), to: nil)
         XCTAssertTrue(root.hitTest(root.convert(splitPoint, from: nil)) === split)
@@ -1743,14 +1743,14 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
         let toolbar = PaneToolbar(runtime: runtime)
-        toolbar.update(command: { _ in }, zoomed: true, canZoom: true, canDrag: false, floatState: .cannotFloat, drag: { _ in })
+        toolbar.update(command: { _ in }, zoomed: true, canZoom: true, canDrag: false, floatState: .cannotFloat, drag: { _ in }, dock: { _ in })
         let buttons = toolbar.subviews.compactMap { $0 as? IconButton }
         for button in buttons { XCTAssertEqual(button.toolTip, button.accessibilityLabel()) }
         let grip = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == "Drag pane" })
         XCTAssertFalse(grip.isHidden)
         XCTAssertFalse(grip.isEnabled)
         XCTAssertEqual(grip.alphaValue, 0.35)
-        toolbar.update(command: { _ in }, zoomed: false, canZoom: true, canDrag: true, floatState: .dock, drag: { _ in })
+        toolbar.update(command: { _ in }, zoomed: false, canZoom: true, canDrag: true, floatState: .dock, drag: { _ in }, dock: { _ in })
         XCTAssertEqual(buttons.first { $0.accessibilityLabel() == "Dock pane" }?.toolTip, "Dock pane")
     }
 

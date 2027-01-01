@@ -35,7 +35,7 @@ struct PaneDropHit {
 }
 
 enum PaneDropRoute {
-    case tiled(arrived: WindowID?)
+    case pane(arrived: WindowID?)
     case float
 }
 
@@ -595,7 +595,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         let viewport = listViewport
         guard viewport.contains(local) else { return .init(place: .refuses) }
         func rowPlace() -> PaneDropPlace {
-            guard case .tiled(let arrived) = route,
+            guard case .pane(let arrived) = route,
                   let (target, row) = pane(contentRow(at: table.convert(point, from: nil))), acceptsPane(source, in: target),
                   row.root != shownWindow() || arrived == row.root, !zoomed(row.root) else { return .refuses }
             return .rows(row.root)

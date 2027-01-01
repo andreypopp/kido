@@ -193,7 +193,7 @@ import XCTest
                   let view = session.windows[shown], !view.isHidden else { return nil }
             return view
         }
-        session.dockFloat = { edit, _ in editor.submit(edit) }
+        session.dockFloat = { edit, _, _ in editor.submit(edit) }
         session.selectPane = { pane in try? client.select(KO_SELECT_PANE, pane) }
         session.sizeClient = { [weak self] viewport, windows in
             self?.sentSizes.append("\(viewport.cols)x\(viewport.rows)")

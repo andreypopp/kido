@@ -260,7 +260,7 @@ final class PaneToolbar: PaneCapsule {
         alphaValue = 0
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, canZoom: Bool, canDrag: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
+    func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, canZoom: Bool, canDrag: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void, dock: @escaping (NSEvent) -> Void) {
         let floating = (superview as? PaneChrome)?.kind == .floating
         for button in [right, down, zoom] { button.isHidden = floating }
         float.frame.origin.x = floating ? 29 : 107
@@ -271,6 +271,8 @@ final class PaneToolbar: PaneCapsule {
         float.toolTip = floatState == .dock || floatState == .cannotDock ? "Dock pane" : "Float pane"
         float.setAccessibilityLabel(float.toolTip)
         float.invoke = { if floatState?.isEnabled == true { command(.float) } }
+        float.press = floating && floatState?.isEnabled == true ? dock : nil
+        float.acceptsFirstClick = floating
         let label = floating ? "Move pane" : "Drag pane"
         if grip.toolTip != label {
             grip.toolTip = label

@@ -1258,7 +1258,7 @@ import XCTest
         let remembered = try XCTUnwrap(floats(client).first { $0.pane == id })
         let host = try XCTUnwrap(session.pane(id)?.window as? FloatWindow)
         let target = try XCTUnwrap(destination.visualChromes.first { $0.pane == targetID })
-        let end = receiver.window.convertPoint(toScreen: target.convert(CGPoint(x: 8, y: target.bounds.midY), to: nil))
+        let end = receiver.window.convertPoint(toScreen: target.convert(CGPoint(x: 40, y: target.bounds.midY), to: nil))
         let start = local(host, CGPoint(x: host.content.chrome.midX, y: host.content.chrome.minY + 12))
         let ownerOrigin = owner.window.frame.origin
         owner.window.setFrameOrigin(receiver.window.frame.origin)
@@ -1309,7 +1309,7 @@ import XCTest
         var edits: [KoSchema.Edit] = []
         session.edit = { edit, key in edits.append(edit); submit(edit, key) }
         let dock = session.dockFloat
-        session.dockFloat = { edit, destination in edits.append(edit); dock(edit, destination) }
+        session.dockFloat = { edit, destination, pressed in edits.append(edit); dock(edit, destination, pressed) }
         driver.visualBeginDrag(id, try mouse(.leftMouseDown, start, in: host))
         driver.continueDrag(try mouse(.leftMouseDragged, end, in: host, flags: .option))
         XCTAssertNotNil(destination.visualPreview.rect, "the other window draws the bar")
@@ -1354,7 +1354,7 @@ import XCTest
         var edits: [KoSchema.Edit] = []
         session.edit = { edit, key in edits.append(edit); submit(edit, key) }
         let dock = session.dockFloat
-        session.dockFloat = { edit, destination in edits.append(edit); dock(edit, destination) }
+        session.dockFloat = { edit, destination, pressed in edits.append(edit); dock(edit, destination, pressed) }
         let start = local(host, CGPoint(x: host.content.chrome.midX, y: host.content.chrome.minY + 12))
         driver.visualBeginDrag(id, try mouse(.leftMouseDown, start, in: host))
         driver.continueDrag(try mouse(.leftMouseDragged, targetPoint, in: host))
@@ -1369,8 +1369,13 @@ import XCTest
         XCTAssertNil(driver.visualGhost)
         driver.continueDrag(try mouse(.leftMouseDragged, targetPoint, in: host))
         XCTAssertNil(terminal.visualPreview.rect)
+        let inner = owner.window.convertPoint(toScreen: target.convert(CGPoint(x: 40, y: target.bounds.midY), to: nil))
+        driver.continueDrag(try mouse(.leftMouseDragged, inner, in: host, flags: .option))
+        let paneBar = try XCTUnwrap(terminal.visualPreview.rect)
+        driver.continueDrag(try mouse(.leftMouseDragged, targetPoint, in: host, flags: .option))
+        XCTAssertGreaterThan(try XCTUnwrap(terminal.visualPreview.rect).width, paneBar.width, "the window edge offers the whole window")
         driver.continueDrag(try mouse(.leftMouseUp, targetPoint, in: host, flags: .option))
-        XCTAssertEqual(edits, [.dock(.init(edge: .left, pane: id, target: PaneID(number: 1)))])
+        XCTAssertEqual(edits, [.dockWindow(.init(edge: .left, pane: id, window: WindowID(number: 1)))])
         wait("Option docks the float") { !session.editing() && !self.floats(client).contains { $0.pane == id } }
         XCTAssertFalse(session.editing(), "submitted edits: \(edits)")
         XCTAssertFalse(floats(client).contains { $0.pane == id }, "server floats: \(floats(client)); client layout: \(String(describing: owner.testModel?.layout.layout.windows))")

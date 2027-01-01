@@ -13,6 +13,64 @@ import XCTest
     func testPaneDragRefusingRows() async throws { try await scene(.refuses) }
     func testPaneDragAfterTheDrop() async throws { try await scene(.dropped) }
 
+    func testDockButtonDragOverAnotherWindowsRows() async throws {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        try loadRuntime()
+        let pane = koPane("printf '\\033]2;make test\\007'; exec /bin/sleep 60")
+        let docs = koPane("printf '\\033]2;@docs\\007'; exec /bin/sleep 60")
+        let float = pane.dropFirst(8).dropLast()
+        _ = try await KoServer.launch(dir: directory.path)
+        try await koPut(directory.path, #"[{"name":"work","windows":[{"name":"Shell","tree":{"split":"h","children":[\#(pane),\#(pane)]}},{"name":"Docs","tree":\#(docs)}],"floats":[{"pane":\#(float),"x":8,"y":4,"cols":40,"rows":10}]}]"#)
+        let app = AppDelegate(runtime: runtime)
+        app.testConfigureConnection = { $0.testServerDir = self.directory.path; $0.testEndpoint = .unix(self.directory.path + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        owner.window.orderFront(nil)
+        owner.sidebar.list.chooseFilter(.all)
+        let first = WindowID(number: 1), id = PaneID(number: 4)
+        try await wait("the drag fixture is ready") {
+            owner.testSession?.windows[first]?.visualGeometryReady == true && owner.testSession?.pane(id)?.window is FloatWindow
+        }
+        owner.window.setContentSize(NSSize(width: 1100, height: 740))
+        owner.sidebar.isCollapsed = false
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        root.layoutSubtreeIfNeeded()
+        let session = try XCTUnwrap(owner.testSession)
+        let driver = try XCTUnwrap(session.floatLayer(of: id))
+        let list = owner.sidebar.list
+        try await wait("the sidebar has the other window's row") { list.visualEntries.contains { if case .pane(_, let row) = $0 { row.root == WindowID(number: 2) } else { false } } }
+        let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == id })
+        let host = try XCTUnwrap(chrome.window as? FloatWindow)
+        chrome.hover(chrome, CGPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY))
+        let button = try XCTUnwrap(chrome.subviews.compactMap { $0 as? PaneToolbar }.first?.subviews
+            .compactMap { $0 as? IconButton }.first { $0.accessibilityLabel() == "Dock pane" })
+        let start = host.convertPoint(toScreen: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil))
+        func event(_ type: NSEvent.EventType, _ screen: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: 0,
+                windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let index = try XCTUnwrap(list.visualEntries.firstIndex { if case .pane(_, let row) = $0 { row.root == WindowID(number: 2) } else { false } })
+        let rect = list.table.rect(ofRow: index)
+        let row = owner.window.convertPoint(toScreen: list.table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil))
+        session.springLoadDelay = 60
+        host.sendEvent(try event(.leftMouseDown, start))
+        driver.continueDrag(try event(.leftMouseDragged, row))
+        XCTAssertEqual(list.paneDrag?.target, .rows(WindowID(number: 2)))
+        for dark in [false, true] {
+            await applyTheme(dark: dark, to: owner.window)
+            root.layoutSubtreeIfNeeded()
+            list.layoutSubtreeIfNeeded()
+            driver.continueDrag(try event(.leftMouseDragged, row))
+            XCTAssertEqual(host.alphaValue, runtime.chromeTheme.outageAlpha)
+            for view in session.views where !view.isHidden || view === driver {
+                for pane in view.displayedPanes where !pane.isHidden { await presentedFrame(pane) }
+            }
+            let image = familyImage(of: root, hosts: [host] + [driver.visualChipWindow].compactMap { $0 }, extend: true)
+            checkSnapshot { verifySnapshot(of: image, as: .pixels, named: dark ? "dark" : "light", record: $0) }
+        }
+        driver.cancelDrag()
+    }
+
     func testNewWindowListTailWindowed() async throws { try await newWindowListTail(.windowed) }
     func testNewWindowListTailGrouped() async throws { try await newWindowListTail(.grouped) }
     func testNewWindowListTailFloatingFullScreen() async throws { try await newWindowListTail(.floating) }

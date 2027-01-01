@@ -1947,10 +1947,37 @@ its main window becomes key. When another Kido window received the
 drop, the source owner selects the server's repaired focus of the ko
 window it showed (that window's `focus`, always a tiled pane) and keeps showing it,
 because its client's selection would otherwise follow the moved pane
-to the receiver's ko window. A float has no window-edge zone and no centre target: the
-window-edge test runs only for a tiled source, so a float's outer pane
-edges stay targets; a float never shows the pop-out
-ghost. `PaneDrag` names the float's gesture (move or resize). A move
+to the receiver's ko window. A float docks at a pane edge or at a window
+edge, and it has no centre target, because a float cannot swap; a float never
+shows the pop-out ghost.
+
+**The drag of the Dock button.** A press of a float's Dock Pane button
+starts a pane drag with the float as its source (`WindowView.beginDock`).
+A release within 4pt is the click: it runs the button's command once.
+After 4pt the float stays at its place, dimmed with `outageAlpha`, and
+the chip with the pane's name follows the pointer with the closed hand.
+The chip is a child window of the float, because the float can cover a
+child of the main window. The targets are those of a tiled pane that
+arrived in another window (pane edges, window edges, the rows of
+another window of the session with their 600ms, and New Window), in
+each main window that `floatDropView` finds. There is no swap and no
+ghost. The float covers what is under it: a pointer over its frame has
+no target, also where it stands on the sidebar. Escape, a second click,
+the loss of the key window and a release on no target show the window
+of the press again and send nothing. A refused dock shows it again too.
+To show a window in this drag leaves the focus alone
+(`showWindow(_:keepingFocus:)`): the float stays the key window, because
+the loss of the key window ends the drag. A different Kido window in
+front of the sidebar takes the drop, not the rows under it. A drop on
+New Window shows the window of the press before it sends the edit, so
+the history records that window as the one that the user left.
+The drop holds the float in `awaitingDock` and goes through
+`SessionView.dockFloat` with the window of the press, so a dock into a
+window that the drag showed records one visit. The button takes the
+first click of a float that is not key. Space, Return and VoiceOver run
+the command without a drag.
+
+`PaneDrag` names the float's gesture (move or resize). A move
 keeps its frame local and sends one `float` edit on the drop; a resize
 streams its edits. The grip's drag makes the float's content first
 responder, and the float window refuses every other first responder until
@@ -2008,8 +2035,10 @@ outline on a window's rows is "into this window", and a ghost or a
 chip is the dragged pane.
 
 **Through the sidebar** (design: `app/design/pane-drag/NOTES.md`,
-`sidebar-drop.html`). A tiled grip drag reaches another ko window of
-its session by the sidebar. `Sidebar.paneDrop(at:source:)` names the
+`sidebar-drop.html`). A tiled grip drag, and the drag of a float's Dock
+button, reach another ko window of the session by the sidebar. The text
+below describes the grip; "The drag of the Dock button" above gives the
+differences of the float. `Sidebar.paneDrop(at:source:)` names the
 place under the pointer as a `PaneDropPlace`: the pane area or
 outside the window (the plain drag), the rows of a window that can take
 the pane, New Window, or a place that refuses (the shown window's rows, the heads,
@@ -2056,7 +2085,7 @@ their panes. The last tiled pane of a window may move: its window
 goes with no alert, because no program ends.
 
 **New Window in the sidebar.** After 4pt of movement by the Move
-grip of a tiled pane or a float, all free space below the last entry
+grip of a tiled pane or a float, or by the Dock button of a float, all free space below the last entry
 of the source owner's sidebar list becomes one drop target. It follows
 all child rows, other groups, stopped sessions, recent hosts and
 “+ new session”. None of those rows is part of the target.
@@ -2082,15 +2111,16 @@ stops the scroll. A row can then start a full 600ms wait again.
 The closed hand, 1pt inset accent outline and 8% accent fill apply
 to the entire visible target at once, with or without Option. Its
 corners are square. It replaces all other destination marks. A tiled
-drag keeps its chip. Over the target, a float drag hides the float
-and shows the chip. It does not spring-load rows. The chip follows
+drag keeps its chip. Over the target, the drag of a float's Move grip
+hides the float and shows the chip, and it does not spring-load rows.
+The drag of its Dock button keeps the float dimmed at its place. The chip follows
 the pointer. It moves above the pointer to avoid the screen edge or
 the label and clears the label by 4pt. Away from the target the
 usual drag rules apply.
 
 The drop checks the source and target again. A different main window
-or float in front of the target blocks the drop. The dragged float
-and its chip do not. The drop sends one `break_pane` for the existing pane, not a
+or float in front of the target blocks the drop. A float that moves with its grip
+and the chip do not. The drop sends one `break_pane` for the existing pane, not a
 request to start a program or open a macOS window. The drag and the
 palette name the source session and the unzoomed source window or
 float. The client core checks the source again on each layout retry.

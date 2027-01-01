@@ -201,7 +201,7 @@ final class SessionView: NSView {
     var ownsFloats: () -> Bool = { true }
     var floatTitle: (PaneID, SessionID) -> String = { _, _ in "" }
     var floatDropView: (CGPoint, PaneID) -> WindowView? = { _, _ in nil }
-    var dockFloat: (KoSchema.Edit, WindowView) -> Void = { _, _ in }
+    var dockFloat: (KoSchema.Edit, WindowView, WindowID?) -> Void = { _, _, _ in }
     var hostFocusChanged: (NSResponder?, NSResponder?) -> Void = { _, _ in }
     func contains(_ pane: PaneView) -> Bool { views.contains { $0.contains(pane) } }
     var hostWindows: [FloatWindow] { views.flatMap(\.hostWindows) }
@@ -250,27 +250,30 @@ final class SessionView: NSView {
     var sidebarFocused: () -> Bool = { false }
     var paneDrop: (NSPoint, PaneID, PaneDropRoute, PaneDragOffer.NewWindow?, PaneDropMotion) -> PaneDropPlace = { _, _, _, _, _ in .refuses }
     var paneDragMarks: (PaneDragMarks?) -> Void = { _ in }
-    var paneDragOffer: (PaneID, WindowView.Content) -> PaneDragOffer = { pane, content in
-        let allowed: Set<WindowID>? = if case .window = content { [] } else { nil }
+    var paneDragOffer: (PaneID, WindowView.Content, PaneDropRoute) -> PaneDragOffer = { pane, _, route in
+        let allowed: Set<WindowID>? = if case .pane = route { [] } else { nil }
         return .init(pane: pane, allowed: allowed)
     }
     var floatMoveEnded: (FloatWindow) -> Void = { _ in }
     var rowTitle: (PaneID) -> String = { $0.description }
     var springLoadDelay: TimeInterval = 0.6
-    var springLoadWindow: (WindowID) -> Void = { _ in }
+    var springLoadWindow: (WindowID, _ keepingFocus: Bool) -> Void = { _, _ in }
     private(set) var updating = false
-    private var showAfterUpdate: WindowID?
+    private var showAfterUpdate: (window: WindowID, keepingFocus: Bool)?
 
-    func restoreWindowAfterDrag(_ window: WindowID) {
-        if updating { showAfterUpdate = window }
-        else { springLoadWindow(window); windows[window]?.focusActive(force: true) }
+    func restoreWindowAfterDrag(_ window: WindowID, keepingFocus: Bool) {
+        if updating { showAfterUpdate = (window, keepingFocus) }
+        else {
+            springLoadWindow(window, keepingFocus)
+            if !keepingFocus { windows[window]?.focusActive(force: true) }
+        }
     }
 
     private func finishUpdate(_ previous: Bool) {
         updating = previous
-        if !updating, let window = showAfterUpdate {
+        if !updating, let pending = showAfterUpdate {
             showAfterUpdate = nil
-            springLoadWindow(window)
+            springLoadWindow(pending.window, pending.keepingFocus)
         }
     }
     let runtime: GhosttyRuntime
@@ -399,7 +402,7 @@ final class SessionView: NSView {
             focused.window?.makeKeyAndOrderFront(nil)
             focused.window?.makeFirstResponder(focused.inputResponder)
         }
-        if paneFocused, let selected, selected != previous, let previousView,
+        if paneFocused, !floatLayers.values.contains(where: \.dockingFloat), let selected, selected != previous, let previousView,
            let next = views.first(where: { $0.displayedPanes.contains { $0.pane == selected } }), next !== previousView {
             focusPane(selected, makeKey: wasKey)
         }
@@ -449,11 +452,11 @@ final class SessionView: NSView {
         views.forEach { $0.editsSettled() }
     }
 
-    var springLoading: Bool { windows.values.contains { $0.springLoading } }
-    private var shown: WindowView? { windows.values.first { !$0.isHidden } }
+    var springLoading: Bool { views.contains { $0.springLoading } }
+    var shown: WindowView? { windows.values.first { !$0.isHidden } }
     var activePane: PaneView? { shown?.activePane }
 
-    func show(_ window: WindowID?) {
+    func show(_ window: WindowID?, keepingFocus: Bool = false) {
         let previousUpdate = updating
         updating = true
         defer { finishUpdate(previousUpdate) }
@@ -465,7 +468,7 @@ final class SessionView: NSView {
         recent.removeAll { $0 == window }
         recent.insert(window, at: 0)
         let created = view.present()
-        view.focusActive(force: focused)
+        if !keepingFocus { view.focusActive(force: focused) }
         views.forEach { $0.refreshFloatIdentity() }
         debug("switch \(last?.description ?? "-")->\(window): created \(created), shown in \(milliseconds(since: start))")
     }
