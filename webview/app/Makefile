@@ -40,7 +40,7 @@ build: dashboard-deps
 	cp $(filter-out %.test.ts tools/table-schema-cases.ts,$(wildcard tools/*.ts)) "$(APP)/tools"
 	cp $(filter-out %.test.ts,$(wildcard dashboard-services/*.ts)) "$(APP)/dashboard-services"
 	cp bin/koapp "$(APP)/bin"
-	cp -R examples/shelf "$(APP)/examples"
+	cp -R examples/shelf examples/notes "$(APP)/examples"
 	cd "$(APP)" && npm ci --silent --ignore-scripts --include=dev --os=$(OS) --cpu=$(CPU)
 	ln -s ../share/koapp/app/bin/koapp "$(OUT)/bin/koapp"
 

@@ -8,8 +8,9 @@
     "tsBuildInfoFile": "build/app.tsbuildinfo",
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": { "ko:app/data": ["./tools/page-types.d.ts"] }
   },
-  "include": ["*.ts", "dashboard-services/**/*.ts", "tools/**/*.ts"],
+  "include": ["*.ts", "dashboard-services/**/*.ts", "tools/**/*.ts", "examples/notes/*.ts"],
   "exclude": ["capture-overlay.ts", "base.test.ts"]
 }

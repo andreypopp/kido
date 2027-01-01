@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: Data in pages
 group: 'koapp: data'
-order: 5
+order: 6
 ---
 
 A page imports `ko:app/data` to call the tools of the services and to read and change their data. This works in a page of one file in `.koapp/apps`, and in an ordinary [koapp app](../koapp-getting-started/). The page needs no server module and no npm package for it.

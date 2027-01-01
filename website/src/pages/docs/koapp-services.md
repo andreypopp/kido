@@ -7,7 +7,7 @@ order: 2
 
 A service is one TypeScript file in `.koapp/services`. The [dashboard](../koapp-dashboard/) runs it in Node while it is open. A service has a name, tables and tools. A **tool** is a function that pages, other services and agents call by name.
 
-This page describes the service file, the tools, transactions and errors. [Tables](../koapp-tables/) describes the tables.
+This page describes the service file, the tools, transactions and errors. [Tables](../koapp-tables/) describes the tables. [Tables of outside data](../koapp-sources/) describes a table that gets its rows from files.
 
 ## A service file
 

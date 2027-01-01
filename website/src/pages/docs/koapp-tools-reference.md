@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: SDK reference
 group: 'koapp: data'
-order: 8
+order: 9
 ---
 
 This page lists each export of the module `ko:app/data`. The module has no package to install: koapp supplies it to a service file in `.koapp/services` and to a page.
@@ -35,10 +35,10 @@ Declares a service. Its result is the default export of a file in `.koapp/servic
 ### `table`
 
 ```ts
-table(name: string, fields: Properties, options?: TableOptions): Table
+table(name: string, fields: Properties, options?: TableOptions & { source?: Source<Row> }): Table
 ```
 
-Makes one table for the `tables` list of a service. It adds the field `id`, the row id of the table. The result is also the schema of a row: use it in `Static`, `arr()`, `nullable()` and as the `input` or `output` of a tool. See [Tables](../koapp-tables/).
+Makes one table for the `tables` list of a service. It adds the field `id`, the row id of the table. Only a table with a `source` can declare its own `id`, a required `str()`. The result is also the schema of a row: use it in `Static`, `arr()`, `nullable()` and as the `input` or `output` of a tool. See [Tables](../koapp-tables/).
 
 ```ts
 const todo = table("Todo", { title: str(), done: bool() }, { indexes: [["done"]] });
@@ -58,6 +58,23 @@ type IndexEntry = readonly string[] | { on: readonly string[]; where: string };
 ```
 
 A field name in an entry can end with ` asc` or ` desc`. TypeScript accepts only names of fields of the table. See [Indexes and unique lists](../koapp-tables/#indexes-and-unique-lists).
+
+### `Source`, `Rows`, `Change`
+
+```ts
+type Source<Row> = {
+  start(rows: Rows<Row>, signal: AbortSignal): void | Promise<void>;
+  write?(changes: Change<Row>[], signal: AbortSignal): void | Promise<void>;
+};
+type Rows<Row> = {
+  replace(rows: readonly Row[]): Promise<void>;
+  put(rows: Row | readonly Row[]): Promise<void>;
+  delete(ids: string | readonly string[]): Promise<void>;
+};
+type Change<Row> = { before?: Row; after?: Row };
+```
+
+The option `source` of a table whose rows come from outside the database. The module does not export these three types: TypeScript knows them inside `source`. `start` writes them with `rows`: `replace` gives the complete set, `put` inserts or updates by `id`, and `delete` takes ids. `write` gets the changes that SQL makes, before the commit: an entry without `before` is an insert, and one without `after` is a delete. A throw refuses the change. See [Tables of outside data](../koapp-sources/) for the rules.
 
 ### `Start`, `Cleanup`, `RunningService`
 

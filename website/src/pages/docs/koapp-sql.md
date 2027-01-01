@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: SQL and live queries
 group: 'koapp: data'
-order: 4
+order: 5
 ---
 
 You read and change the data with SQL. The database is SQLite 3.55, so the SQL is the SQL of SQLite. A tool uses `ctx.execute`, and a page imports `execute` from `ko:app/data`. Both work in the same way.

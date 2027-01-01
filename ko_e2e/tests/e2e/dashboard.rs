@@ -2385,6 +2385,13 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         include_str!("dashboard_fixtures/sales.ts"),
     )
     .unwrap();
+    fs::create_dir_all(project.join("files")).unwrap();
+    fs::write(project.join("files/a"), "one").unwrap();
+    fs::write(
+        services.join("files.ts"),
+        include_str!("dashboard_fixtures/files.ts"),
+    )
+    .unwrap();
     fs::write(
         apps.join("notes.ts"),
         r#"
@@ -2511,6 +2518,28 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     assert_eq!(page_services.len(), 1, "{rows:?}");
     assert_eq!(page_services[0]["kind"], "connected");
     assert_eq!(todo["createdBy"], page_services[0]["id"]);
+    // SQL of a page writes a table with a source through its service.
+    let write = |id: u32, text: &str| {
+        let sql = format!("UPDATE \"files.File\" SET text = '{text}'");
+        rpc(
+            id,
+            &owner,
+            &build,
+            json!({"lane":"data","op":{"type":"execute","statement":{"sql":sql, "params":[]}}}),
+        )
+        .1
+    };
+    let mut id = 100;
+    poll("the table takes writes", || {
+        id += 1;
+        write(id, "two")["type"] == "executed"
+    });
+    let written = || fs::read_to_string(project.join("files/a")).unwrap();
+    assert_eq!(written(), "two");
+    let thrown = write(99, "refused");
+    assert_eq!(thrown["error"], "refused", "{thrown}");
+    assert!(thrown.to_string().contains("the disk says no"), "{thrown}");
+    assert_eq!(written(), "two");
     let watch = rpc(2, &owner, &build, json!({"lane":"data","op":{"type":"watch","statement":{"sql":"SELECT id, done FROM \"todo.Todo\" ORDER BY id", "params":[]}}})).1;
     assert_eq!(watch["type"], "reset");
     assert_eq!(
@@ -3972,5 +4001,82 @@ export default service("other", { start(self, signal) {
         "{out}"
     );
     assert_eq!(read("a").as_deref(), Some("three"));
+    dashboard.stop();
+}
+
+#[test]
+fn dashboard_example_notes_keeps_files_and_table_equal() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    let notes = project.join("notes");
+    fs::create_dir_all(&services).unwrap();
+    fs::create_dir_all(&notes).unwrap();
+    // Each step changes another file: a late event of an earlier write could show old text.
+    for name in ["a.md", "d.md", "p.md", "u.md"] {
+        fs::write(notes.join(name), "one").unwrap();
+    }
+    fs::write(
+        services.join("notes.ts"),
+        include_str!("../../../webview/app/examples/notes/notes.ts"),
+    )
+    .unwrap();
+
+    let dashboard = HostedDashboard::start(&s, &project);
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let query = |sql: &str| koapp(&format!(r#"query "{}""#, sql.replace('"', r#"\""#)));
+    poll("the files are rows", || {
+        query(r#"SELECT id FROM "notes.Note""#).1.contains("u.md")
+    });
+    let (ok, out) = koapp(
+        r#"watch --initial 'SELECT id, text FROM "notes.Note" ORDER BY id' >watched 2>&1 & :"#,
+    );
+    assert!(ok, "{out}");
+    let mut expected = Vec::new();
+    let mut watched = |lines: &[&str]| {
+        expected.extend(lines.iter().map(|line| line.to_string()));
+        poll(lines[0], || {
+            fs::read_to_string(project.join("watched"))
+                .is_ok_and(|text| text.lines().count() >= expected.len())
+        });
+        let text = fs::read_to_string(project.join("watched")).unwrap();
+        assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+    };
+    watched(&[
+        r#"{"added":{"id":"a.md","text":"one"}}"#,
+        r#"{"added":{"id":"d.md","text":"one"}}"#,
+        r#"{"added":{"id":"p.md","text":"one"}}"#,
+        r#"{"added":{"id":"u.md","text":"one"}}"#,
+    ]);
+    fs::write(notes.join(".save"), "two").unwrap();
+    fs::rename(notes.join(".save"), notes.join("a.md")).unwrap();
+    watched(&[r#"{"changed":{"id":"a.md","text":"two"},"was":{"text":"one"}}"#]);
+    let write = |sql: &str| {
+        let (ok, out) = query(sql);
+        assert!(ok, "{out}");
+    };
+    let read = |name: &str| fs::read_to_string(notes.join(name)).ok();
+    write(r#"INSERT INTO "notes.Note" VALUES ('b.md', 'new')"#);
+    assert_eq!(read("b.md").as_deref(), Some("new"));
+    watched(&[r#"{"added":{"id":"b.md","text":"new"}}"#]);
+    write(r#"UPDATE "notes.Note" SET text = 'newer' WHERE id = 'u.md'"#);
+    assert_eq!(read("u.md").as_deref(), Some("newer"));
+    watched(&[r#"{"changed":{"id":"u.md","text":"newer"},"was":{"text":"one"}}"#]);
+    write(r#"UPDATE "notes.Note" SET id = 'c.md' WHERE id = 'p.md'"#);
+    assert_eq!((read("p.md"), read("c.md").as_deref()), (None, Some("one")));
+    watched(&[
+        r#"{"added":{"id":"c.md","text":"one"}}"#,
+        r#"{"removed":{"id":"p.md","text":"one"}}"#,
+    ]);
+    write(r#"DELETE FROM "notes.Note" WHERE id = 'd.md'"#);
+    assert_eq!(read("d.md"), None);
+    watched(&[r#"{"removed":{"id":"d.md","text":"one"}}"#]);
+    let (ok, out) = query(r#"INSERT INTO "notes.Note" VALUES ('../out.md', 'out')"#);
+    assert!(!ok);
+    assert!(
+        out.contains("is not a file name which ends in .md"),
+        "{out}"
+    );
+    assert!(!project.join("out.md").exists());
     dashboard.stop();
 }

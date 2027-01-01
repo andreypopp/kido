@@ -409,7 +409,8 @@ end, or the `write` of a second table throws. The broker then ends the
 connection of each service that wrote or was still writing, after the reply
 to the caller. The host starts it again, and `start` reads all. A service
 whose `write` only threw does not start again. A `write` that throws must
-thus leave the outside as it was.
+thus leave the outside as it was, or the source must see its own change, as
+a source that watches files does, and bring it into the table with `rows`.
 
 The stop of a service waits for a `write` that runs, so that the next
 `start` does not read while the old service still writes. A `write` that

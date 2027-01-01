@@ -70,6 +70,41 @@ export default service("todo", {
   some rows. They are the complete set of the table.
 - `start(service, signal)` of `service()` is optional; see the guide.
 
+## A table of files or other outside data
+
+When the data has a home already, such as files that the user also edits,
+give the table a `source`. Readers see a normal table.
+
+```ts
+const link = table("Link", { id: str({ minLength: 1 }), title: str() }, {
+  source: {
+    async start(rows, signal) {
+      const events = on(watch(directory, { signal }), "change", { signal }); // watch first
+      await rows.replace(await read());          // the complete set: other rows are deleted
+      for await (const _ of events) await rows.replace(await read());   // one after the other
+    },
+    async write(changes) {                       // optional: without it SQL cannot write
+      for (const { before, after } of changes) { /* no before: insert; no after: delete */ }
+    },
+  },
+});
+```
+
+- Copy from `examples/notes/notes.ts` beside the guide (`koapp --help`
+  prints its path), and read "Keep the rows of a table outside the
+  database" there before you write one.
+- Such a table can have its own `id`, a required `str()`. `rows.put` and
+  `rows.delete` change single rows by `id`.
+- `write` runs before the commit. It compares the outside with `before`
+  and throws if it is different. It checks all entries before it changes
+  something. A throw refuses the SQL with its message. It cannot use the
+  database.
+- Ask the user before a source writes files outside the project.
+- A service with `node:` imports cannot give its type to a page: use SQL
+  and `call` there.
+- For a table that has rows: write them outside first, add `source`, then
+  `koapp migrate --empty links.Link`.
+
 ## SQL
 
 - Tables are `"service.Table"`, in double quotes. Parameters are `$1`, `$2`,

@@ -49,7 +49,8 @@ export default service("billing", {
 `table(name, fields, options)` makes a table, here `Invoice`. You then list it in `tables` of the service. In SQL, the table has the name of the service, a period, and this name, in double quotes: `"billing.Invoice"`.
 
 - `table()` adds the field `id`, the [row id](#row-ids). Do not write it.
-- The options are `title`, `description`, `indexes` and `unique`. All are optional.
+- A table can also get its rows from files or another place outside the database, with the option `source`: see [Tables of outside data](../koapp-sources/). Only such a table can declare its own `id`.
+- The options are `title`, `description`, `indexes`, `unique` and `source`. All are optional.
 - The table is also the schema of its rows. Use it for the result of a tool, in `arr()`, in `nullable()` and in `Static<typeof invoice>`.
 
 ## Field types
@@ -147,7 +148,7 @@ A row that you read has `null` for an empty field, also for a field with `opt()`
 
 ## Row ids
 
-Each table has the field `id`. `table()` adds it, so you do not declare it.
+Each table has the field `id`. `table()` adds it, so you do not declare it. A table with a [`source`](../koapp-sources/) can declare its own.
 
 A row id is the table name in small letters, `_`, and 20 characters:
 

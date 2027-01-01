@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: Data from a terminal
 group: 'koapp: data'
-order: 6
+order: 7
 ---
 
 Five commands of `koapp` use the services and the data of a running dashboard from a terminal. With them you look at the data while you write an app, and you use the data in a shell script.
