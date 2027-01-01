@@ -225,7 +225,7 @@ test("runDefinition sends the bytes of obj() with define(), in the order of the 
   const steps: string[] = [];
   const sent = await defined(async define => {
     await runDefinition(definition, { define, register: async () => {}, ready: async () => {} } as never, new AbortController().signal,
-      { step: (label, work) => { steps.push(label); return work(); }, start: async () => {} });
+      { step: (label, work) => { steps.push(label); return work(); }, source() {}, start: async () => {} });
   });
   assert.equal(sent[0], (await defined(define => define("X", old, lists)))[0]);
   assert.equal(sent[1], (await defined(define => define("Y", obj({ id: id("Y") }))))[0]);
@@ -239,7 +239,7 @@ test("an error of define() has one label", async () => {
   for (const fields of [{ a: undefined as never }, { a: deep }, { a: str({ description: "x".repeat(1 << 20) }) }]) {
     const definition = serviceDefinition(service("s", { tables: [table("A", fields)] }))!;
     await assert.rejects(runDefinition(definition, { define: client.define } as never, new AbortController().signal,
-      { step: (_, work) => work(), start: async () => {} }), (error: Error) => /^Table "A": (?!Table)/.test(error.message));
+      { step: (_, work) => work(), source() {}, start: async () => {} }), (error: Error) => /^Table "A": (?!Table)/.test(error.message));
   }
 });
 
@@ -260,7 +260,7 @@ test("runDefinition registers the whole list, also an empty one, and labels its 
         registered.push(Object.keys(tools));
       },
       async ready() {},
-    } as unknown as Service, new AbortController().signal, { step: (_, work) => work(), start: async () => {} });
+    } as unknown as Service, new AbortController().signal, { step: (_, work) => work(), source() {}, start: async () => {} });
     return registered;
   };
   const one = (text = "") => tool({ description: "", input: obj({}, { description: text }), output: str(), async run() { return ""; } });
@@ -270,4 +270,44 @@ test("runDefinition registers the whole list, also an empty one, and labels its 
     { message: "Tools: The tool is taken." });
   await assert.rejects(run(service("s", { tools: many(65) })), { message: "Tools: A service can have at most 64 tools." });
   await assert.rejects(run(service("s", { tools: many(64, "x".repeat(20_000)) })), { message: "Tools: The definitions are larger than 1 MiB." });
+});
+
+/** Only tsc reads this. */
+export function sourceTableTypes() {
+  const note = table("Note", { id: str({ minLength: 1 }), text: str() }, {
+    indexes: [["text"]],
+    source: {
+      async start(rows, signal) {
+        signal.throwIfAborted();
+        await rows.replace([{ id: "/a", text: "x" }]);
+        await rows.put({ id: "/a", text: "y" });
+        await rows.delete(["/a"]);
+        // @ts-expect-error a field is missing
+        await rows.put({ id: "/a" });
+        // @ts-expect-error wrong type
+        await rows.replace([{ id: 1, text: "x" }]);
+      },
+    },
+  });
+  const value: Static<typeof note> = { id: "/a", text: "x" };
+  const counted = table("Count", { n: int() }, { source: { start: async rows => rows.put({ id: "count_1" as never, n: 1 }) } });
+  const number: number = ({} as Static<typeof counted>).n;
+  // @ts-expect-error id is there already
+  table("Note", { id: str() });
+  // @ts-expect-error id must be a str()
+  table("Note", { id: int() }, { source: { start() {} } });
+  // @ts-expect-error not a field
+  table("Note", { id: str() }, { indexes: [["text"]], source: { start() {} } });
+  return [value, number];
+}
+
+test("table() with a source takes its own id", () => {
+  const source = { start() {} };
+  const note = table("Note", { id: str(), text: str() }, { source });
+  assert.equal(JSON.stringify(note), JSON.stringify(obj({ id: str(), text: str() })));
+  const plain = table("Note", { text: str() }, { source });
+  assert.equal(JSON.stringify(plain), JSON.stringify(obj({ id: id("Note"), text: str() })));
+  assert.throws(() => table("Note", { id: str() } as never), { message: 'Table "Note": The field "id" is there already. Remove it.' });
+  assert.throws(() => table("Note", { id: opt(str()) } as never, { source }), { message: 'Table "Note": The field "id" must be a required str().' });
+  assert.throws(() => table("Note", {}, { source: {} as never }), { message: 'Table "Note": Expected source to be an object with a start() function.' });
 });

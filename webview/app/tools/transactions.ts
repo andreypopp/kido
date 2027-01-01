@@ -116,7 +116,8 @@ export function transactionClient(port: TransactionPort) {
     }
   }
 
-  async function own<T>(signal: AbortSignal, work: Work<T>, readOnly: boolean, invocation?: InvocationId): Promise<T> {
+  /** Begins, commits or rolls back a transaction around `work`. */
+  async function held<T>(signal: AbortSignal, work: (tx: TxHandle) => Promise<T>, readOnly = false, invocation?: InvocationId): Promise<T> {
     signal.throwIfAborted();
     const reply = await port.request({
       type: "begin",
@@ -127,7 +128,7 @@ export function transactionClient(port: TransactionPort) {
     const { tx } = reply;
     let result: T;
     try {
-      result = await participate(tx, signal, work);
+      result = await work(tx);
       signal.throwIfAborted();
     } catch (error) {
       await rollback(tx);
@@ -136,6 +137,10 @@ export function transactionClient(port: TransactionPort) {
     const committed = await port.request({ type: "commit", tx });
     if (committed.type !== "committed") throw new Error("Invalid transaction commit reply.");
     return result;
+  }
+
+  function own<T>(signal: AbortSignal, work: Work<T>, readOnly: boolean, invocation?: InvocationId): Promise<T> {
+    return held(signal, tx => participate(tx, signal, work), readOnly, invocation);
   }
 
   async function transact<T>(work: Work<T>, options?: TransactOptions): Promise<T> {
@@ -208,5 +213,5 @@ export function transactionClient(port: TransactionPort) {
     return { context, finish };
   }
 
-  return { transact, invocation, outside: <T>(work: () => T): T => guard ? guard.outside(work) : work() };
+  return { transact, held, invocation, outside: <T>(work: () => T): T => guard ? guard.outside(work) : work() };
 }

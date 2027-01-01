@@ -1,7 +1,7 @@
 import { addAbortListener } from "node:events";
 import { createConnection, type Socket } from "node:net";
 import { isAbsolute } from "node:path";
-import { matchesData, type DataOperation, type DataResult } from "./data-wire.ts";
+import { matchesData, type DataOperation, type DataResult, takesTx } from "./data-wire.ts";
 import { matchesInvoke, type InvokeEvent, type InvokeOperation, type InvokeOutcome } from "./invoke-wire.ts";
 import { isTxOperation, matchesTx, type TxHandle, type TxOperation, type TxOutcome } from "./transaction-wire.ts";
 import {
@@ -53,7 +53,7 @@ type TransactionRequest = Framed<TransactionContext>;
 type Operation = { type: SimpleOperation } | DataRequest | InvokeRequest | TransactionRequest;
 type InvokeContext = { type: "invoke"; op: "describe"; name: string }
   | { type: "invoke"; op: Exclude<InvokeOperation["type"], "describe">; tx?: TxHandle };
-type DataContext = { type: "define" | "migrate" | "watch" | "tables" } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
+type DataContext = { type: "define" | "migrate" | "watch" | "tables" } | { type: "rows"; tx?: TxHandle } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
   | { type: "execute_batch"; count: number } | { type: "next" | "unwatch"; watch: string };
 type Context = { type: SimpleOperation } | { type: "data"; op: DataContext } | InvokeContext | TransactionContext;
 type Root = { ending: boolean };
@@ -99,7 +99,7 @@ function slot(operation: Context): Slot {
     case "data": return operation.op.type === "unwatch" ? "unwatch" : operation.op.type === "next" ? "direct"
       : operation.op.type === "watch" ? "watch"
       : operation.op.type === "tables" || operation.op.type === "describe_table" ? "discovery"
-      : operation.op.type === "execute" && operation.op.tx !== undefined ? "tx" : "window";
+      : takesTx(operation.op) && operation.op.tx !== undefined ? "tx" : "window";
     case "invoke": switch (operation.op) {
       case "return": return "urgent";
       case "call": return operation.tx === undefined ? "direct" : "tx";
@@ -115,7 +115,7 @@ function slot(operation: Context): Slot {
 
 function handle(operation: Context): TxHandle | undefined {
   switch (operation.type) {
-    case "data": return operation.op.type === "execute" ? operation.op.tx : undefined;
+    case "data": return takesTx(operation.op) ? operation.op.tx : undefined;
     case "invoke": return operation.op === "describe" ? undefined : operation.tx;
     case "transaction": return operation.op.type === "begin" ? undefined : operation.op.tx;
     default: return undefined;
@@ -650,7 +650,7 @@ export class ToolsSocket {
     try {
       this.#check();
       if (this.#phase !== "authenticated") throw new Error("Invalid service connection phase.");
-      if (tx !== undefined && op.type !== "execute") throw new Error("Invalid scoped data operation.");
+      if (tx !== undefined && !takesTx(op)) throw new Error("Invalid scoped data operation.");
       if (op.type === "unwatch") {
         if (!this.#watches.has(op.watch)) {
           this.#fail(new Error("Invalid data watch token."));
@@ -662,7 +662,7 @@ export class ToolsSocket {
       this.#admit();
       const context: DataContext = op.type === "execute_batch" ? { type: op.type, count: op.statements.length }
         : op.type === "next" ? { type: op.type, watch: op.watch }
-          : op.type === "execute" ? { type: op.type, tx }
+          : takesTx(op) ? { type: op.type, tx }
             : op.type === "describe_table" ? { type: op.type, name: op.name } : { type: op.type };
       const scope = tx === undefined ? {} : { tx };
       const frame = prepareOperationFrame({ type: "data", op, ...scope });

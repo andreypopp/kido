@@ -3847,3 +3847,47 @@ fn dashboard_apps_watch_their_files() {
     shows(&broken, "AFTER");
     fs::remove_file(&dashboard.lock).unwrap();
 }
+
+#[test]
+fn dashboard_source_fills_a_table_which_only_rows_writes() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    let file = services.join("notes.ts");
+    fs::write(&file, include_str!("dashboard_fixtures/notes.ts")).unwrap();
+
+    let dashboard = HostedDashboard::start(&s, &project);
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let seen = || fs::read_to_string(project.join("seen")).unwrap_or_default();
+    let last = |wanted: &str| poll(wanted, || seen().lines().last() == Some(wanted));
+    last("2 ba");
+    let (ok, out) = koapp(r#"query 'DELETE FROM "notes.Note"'"#);
+    assert!(!ok);
+    assert!(
+        out.contains(r#""notes.Note" gets its rows from its service, so SQL cannot write it"#),
+        "{out}"
+    );
+    fs::write(project.join("large"), "").unwrap();
+    last("400 ");
+    fs::write(project.join("small"), "").unwrap();
+    last("2 ba");
+    // The watch can start before the first replace.
+    let counts: Vec<_> = seen()
+        .lines()
+        .map(|line| line.split(' ').next().unwrap().to_owned())
+        .skip_while(|count| count == "0")
+        .collect();
+    assert!(
+        counts
+            .iter()
+            .all(|count| ["2", "12002", "400"].contains(&count.as_str())),
+        "{counts:?}"
+    );
+    fs::remove_file(&file).unwrap();
+    poll("the service stops", || dashboard.services().is_empty());
+    let (ok, out) = koapp(r#"query 'SELECT id FROM "notes.Note" ORDER BY id'"#);
+    assert!(ok, "{out}");
+    assert!(out.contains("/a") && out.contains("/b"), "{out}");
+    dashboard.stop();
+}

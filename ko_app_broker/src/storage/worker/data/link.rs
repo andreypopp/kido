@@ -15,7 +15,7 @@ use ko_wire::protocol::tools::{
 
 use super::frame::{Input, Output};
 use super::{
-    Failure, Reply, Request, ToolOp, ToolResult, TxOp, TxResult, checked_statement, invalid,
+    Command, Failure, Reply, Request, ToolOp, ToolResult, TxOp, TxResult, checked_command, invalid,
 };
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -289,13 +289,14 @@ impl DataLink {
     pub(crate) fn submit_tx(&mut self, key: NonZeroU64, op: TxOp) -> io::Result<Receipt> {
         let (expected, op) = match op {
             TxOp::Begin { read_only } => (TxExpected::Begin, TxOp::Begin { read_only }),
-            TxOp::Execute { actor, statement } => (
-                TxExpected::Execute,
-                TxOp::Execute {
-                    actor,
-                    statement: checked_statement(statement).map_err(|_| invalid())?,
-                },
-            ),
+            TxOp::Execute { actor, command } => {
+                let rows = matches!(command, Command::Rows(_));
+                let command = checked_command(command).map_err(|_| invalid())?;
+                (
+                    TxExpected::Execute { rows },
+                    TxOp::Execute { actor, command },
+                )
+            }
             TxOp::Commit => (TxExpected::Commit, TxOp::Commit),
             TxOp::Rollback => (TxExpected::Rollback, TxOp::Rollback),
         };
@@ -317,7 +318,7 @@ impl DataLink {
             expected,
             JobKind::Tx(
                 _,
-                TxExpected::Execute | TxExpected::Commit | TxExpected::Rollback
+                TxExpected::Execute { .. } | TxExpected::Commit | TxExpected::Rollback
             )
         );
         if self.failed || !holder && !self.capacity() {
@@ -888,7 +889,7 @@ impl ToolExpected {
 #[derive(Debug)]
 enum TxExpected {
     Begin,
-    Execute,
+    Execute { rows: bool },
     Commit,
     Rollback,
 }
@@ -898,7 +899,18 @@ impl TxExpected {
         matches!(
             (self, result),
             (Self::Begin, TxResult::Begun)
-                | (Self::Execute, TxResult::Executed { .. })
+                | (
+                    Self::Execute { rows: false },
+                    TxResult::Executed {
+                        outcome: Outcome::Executed { .. }
+                    }
+                )
+                | (
+                    Self::Execute { rows: true },
+                    TxResult::Executed {
+                        outcome: Outcome::Rows {}
+                    }
+                )
                 | (Self::Commit, TxResult::Committed)
                 | (Self::Rollback, TxResult::RolledBack)
         )
@@ -908,6 +920,7 @@ impl TxExpected {
 #[derive(Debug)]
 enum Expected {
     Define,
+    Rows,
     Migrate,
     Execute,
     Batch(usize),
@@ -924,6 +937,7 @@ impl Expected {
     fn of(op: &Operation) -> Option<Self> {
         Some(match op {
             Operation::Define { .. } => Self::Define,
+            Operation::Rows { .. } => Self::Rows,
             Operation::Migrate { .. } => Self::Migrate,
             Operation::Execute { .. } => Self::Execute,
             Operation::ExecuteBatch { statements } => Self::Batch(statements.len()),
@@ -940,6 +954,7 @@ impl Expected {
     fn matches(&self, outcome: &Outcome) -> bool {
         match (self, outcome) {
             (Self::Define, Outcome::Defined {})
+            | (Self::Rows, Outcome::Rows {})
             | (Self::Migrate, Outcome::Migrated { .. })
             | (Self::Execute, Outcome::Executed { .. })
             | (Self::Watch, Outcome::Reset { .. }) => true,

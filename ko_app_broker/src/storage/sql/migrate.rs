@@ -164,7 +164,9 @@ pub(in crate::storage) fn plan(
                 }
                 Some((_, old)) => {
                     let new = schema::without_annotations(&table.definition);
-                    if schema::changed_field(&old.definition.schema, &new.schema).is_some() {
+                    if schema::changed_field(&old.definition.schema, &new.schema).is_some()
+                        || old.definition.source != new.source
+                    {
                         Some(Change::Rebuilt)
                     } else if writes && old.owner == table.owner {
                         None
@@ -341,7 +343,14 @@ impl Migration {
                 )?,
                 Change::Created | Change::Dropped => 0,
             };
-            if old > 0 && kept == 0 && !self.empty.contains(name) {
+            // The service fills a source table again, unless its rows came from elsewhere.
+            let refilled = table.definition.source
+                && compiled
+                    .schema
+                    .tables
+                    .get(name)
+                    .is_some_and(|old| old.definition.source);
+            if old > 0 && kept == 0 && !refilled && !self.empty.contains(name) {
                 return Err(conflict(&format!(
                     "table \"{name}\" would keep none of its {old} rows: copy them with their id \
                      into new.\"{name}\", or --empty {name}"

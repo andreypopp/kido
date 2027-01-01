@@ -2,7 +2,7 @@ use crate::TableName;
 use crate::storage::hooks::Transaction;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use ko_wire::protocol::tools::Service;
+use ko_wire::protocol::tools::{Service, data::Rows};
 
 use super::super::{
     Mode, QueryContext, QueryError, QueryResult, Statement,
@@ -214,15 +214,15 @@ impl PinnedCapture {
         self.wrote
     }
 
-    pub(in crate::storage) fn run(
+    /// Runs `work` under the capture of this transaction.
+    pub(in crate::storage) fn run<T>(
         &mut self,
         state: &mut CaptureState,
         tx: &Transaction<'_>,
         compiled: &Compiled,
         registry: &Registry,
-        statement: &Statement,
-    ) -> Result<QueryResult, QueryError> {
-        let mut bytes = statement_budget(statement)?;
+        work: impl FnOnce(&QueryContext<'_, '_>, &mut bool) -> Result<T, QueryError>,
+    ) -> Result<T, QueryError> {
         let tables = &compiled.schema.tables;
         let mut capture = state.resume(self.pending.take());
         let result = (|| {
@@ -263,7 +263,7 @@ impl PinnedCapture {
             };
             // Counted after the trigger install: its DDL is not a write of the service.
             let changes = tx.total_changes();
-            let result = query.run_in_transaction(statement, &mut bytes, &mut self.write_ran)?;
+            let result = work(&query, &mut self.write_ran)?;
             self.wrote |= tx.total_changes() > changes;
             if let Some(armed) = armed {
                 self.recording = Some(armed.suspend().map_err(QueryError::Storage)?);
@@ -298,6 +298,8 @@ impl PinnedCapture {
 pub(in crate::storage) enum Write<'a> {
     One(&'a Statement),
     Batch(&'a [Statement]),
+    /// `rows` of a source table.
+    Rows(&'a Service, &'a Rows),
 }
 
 impl Write<'_> {
@@ -308,6 +310,10 @@ impl Write<'_> {
                 execute_checked(tx, statement, Mode::Execute).map(|result| vec![result])
             }
             Self::Batch(statements) => execute_batch_checked(tx, statements),
+            Self::Rows(actor, rows) => QueryContext::new(tx)
+                .map_err(QueryError::Storage)?
+                .write_rows(actor, rows, &Cancel::new())
+                .map(|()| Vec::new()),
         }
     }
 
@@ -322,6 +328,7 @@ impl Write<'_> {
                 .run(statement, Mode::Execute, bytes)
                 .map(|result| vec![result]),
             Self::Batch(statements) => query.run_batch(statements, bytes, cancel),
+            Self::Rows(actor, rows) => query.write_rows(actor, rows, cancel).map(|()| Vec::new()),
         }
     }
 }
@@ -448,6 +455,7 @@ impl CaptureTxn<'_> {
         let mut bytes = match write {
             Write::One(statement) => statement_budget(statement)?,
             Write::Batch(statements) => batch_budget(statements)?,
+            Write::Rows(..) => 0,
         };
         let tables = &compiled.schema.tables;
         if self.pending.is_none() {

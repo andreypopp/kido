@@ -717,6 +717,9 @@ pub struct Definition {
     /// The complete set of secondary indexes, strictly ascending.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<Index>,
+    /// The table gets its rows from its service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source: bool,
 }
 
 /// The order of the fields is the canonical order of a list of indexes.
@@ -907,6 +910,29 @@ pub struct Put {
     pub row: Row,
 }
 
+/// The change of one source table of the service which asks for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Rows {
+    pub table: String,
+    /// The columns of each row of `put`.
+    #[serde(deserialize_with = "bounded::<_, _, MAX_COLUMNS>")]
+    pub columns: Vec<String>,
+    pub put: Vec<Row>,
+    pub delete: Vec<String>,
+}
+
+impl Rows {
+    fn valid(&self) -> bool {
+        identifier(&self.table)
+            && columns_valid(&self.columns)
+            && self.put.iter().all(|Row(row)| {
+                row.len() == self.columns.len()
+                    && !row.iter().any(|cell| matches!(cell, Cell::Json { .. }))
+            })
+    }
+}
+
 /// The table definitions of one service file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -965,6 +991,7 @@ macro_rules! data_enum {
 
 data_enum!(Operation, "Operation" {
     Define { definition: Definition },
+    Rows { rows: Rows },
     Execute { statement: Statement },
     ExecuteBatch {
         statements: Vec<Statement>,
@@ -994,6 +1021,7 @@ impl Operation {
     fn valid(&self) -> bool {
         match self {
             Self::Define { definition } => definition.valid(),
+            Self::Rows { rows } => rows.valid(),
             Self::Execute { statement } | Self::Watch { statement } => statement.charge().is_some(),
             Self::ExecuteBatch { statements } => {
                 batch_fits(statements, BATCH_INPUT_BYTES, Statement::charge)
@@ -1011,6 +1039,7 @@ impl Operation {
     pub fn matches(&self, outcome: &Outcome) -> bool {
         match self {
             Self::Define { .. } => matches!(outcome, Outcome::Defined {}),
+            Self::Rows { .. } => matches!(outcome, Outcome::Rows {}),
             Self::Execute { .. } => matches!(outcome, Outcome::Executed { .. }),
             Self::ExecuteBatch { .. } => matches!(outcome, Outcome::Batch { .. }),
             Self::Watch { .. } => matches!(outcome, Outcome::Reset { .. }),
@@ -1031,6 +1060,7 @@ impl Operation {
 
 data_enum!(Outcome, "Outcome" {
     Defined {},
+    Rows {},
     Executed { result: Query },
     Batch {
         results: Vec<Query>,
@@ -1068,6 +1098,7 @@ impl Outcome {
     fn valid(&self) -> bool {
         match self {
             Self::Defined {}
+            | Self::Rows {}
             | Self::Idle { .. }
             | Self::Unwatched { .. }
             | Self::Tables { .. }

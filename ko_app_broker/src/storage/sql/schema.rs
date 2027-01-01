@@ -144,10 +144,15 @@ impl Table {
         let schema = &mut definition.schema;
         schema.required.sort_unstable();
         let table = row_prefix(&definition.name);
-        let id = format!(
-            "field \"id\": must be the required row id of the table: id: id(\"{}\")",
-            definition.name
-        );
+        let source_table = definition.source;
+        let id = if source_table {
+            "field \"id\": must be a required string".to_owned()
+        } else {
+            format!(
+                "field \"id\": must be the required row id of the table: id: id(\"{}\")",
+                definition.name
+            )
+        };
         if schema.additional_properties {
             return Err("a table takes no additional properties".into());
         }
@@ -198,19 +203,22 @@ impl Table {
                 _ => None,
             };
             // Another constraint could refuse every default id.
+            let default_id = name == "id"
+                && required
+                && row == Some(table.as_str())
+                && matches!(
+                    ty,
+                    FieldType::String {
+                        values: None,
+                        min_length: None,
+                        max_length: None,
+                        format: None,
+                        ..
+                    }
+                );
             if name == "id"
-                && !(required
-                    && row == Some(table.as_str())
-                    && matches!(
-                        ty,
-                        FieldType::String {
-                            values: None,
-                            min_length: None,
-                            max_length: None,
-                            format: None,
-                            ..
-                        }
-                    ))
+                && !default_id
+                && !(source_table && required && matches!(ty, FieldType::String { .. }))
             {
                 return Err(id);
             }
@@ -230,7 +238,7 @@ impl Table {
             if required {
                 ddl.push_str(" NOT NULL");
             }
-            if name == "id" {
+            if default_id {
                 ddl.push_str(&format!(" DEFAULT (new_id('{table}'))"));
             }
             ddl.push_str(&check::checks(ty, &source, name));
@@ -501,7 +509,10 @@ fn difference(
             let text = format!("table \"{source}\" exists: it belongs to another service");
             return Err(refused(Rejection::Conflict, &text));
         }
-        if let Some(changed) = changed_field(&existing.definition.schema, &bare.schema) {
+        let changed = changed_field(&existing.definition.schema, &bare.schema).or_else(|| {
+            (existing.definition.source != bare.source).then(|| "its source differs".into())
+        });
+        if let Some(changed) = changed {
             let text = format!(
                 "table \"{source}\" exists: {changed}. Write the SQL and run koapp migrate."
             );

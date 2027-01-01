@@ -564,7 +564,13 @@ impl Request {
         match self {
             Self::Data {
                 op, tx: Some(_), ..
-            } if !matches!(op, data::Operation::Execute { .. }) => Err(FrameError::Invalid),
+            } if !matches!(
+                op,
+                data::Operation::Execute { .. } | data::Operation::Rows { .. }
+            ) =>
+            {
+                Err(FrameError::Invalid)
+            }
             Self::Invoke {
                 op, tx: Some(_), ..
             } if !matches!(op, invoke::Operation::Call { .. }) => Err(FrameError::Invalid),

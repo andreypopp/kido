@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { authorize } from "../dashboard-trust.ts";
 import { tool } from "../tools/definitions.ts";
+import { tableRows, type Rows } from "../tools/rows.ts";
 import { service, table } from "../tools/service.ts";
 import { serviceHost, type Row } from "./host.ts";
 
@@ -1041,4 +1042,120 @@ test("the old name of the data module is an error with its place", async t => {
   writeFileSync(join(f.dir, "main.ts"), "\nimport { service } from 'ko:app/tools'; export default service('main');");
   await host.started();
   assert.deepEqual(failed(f.failures()), ['Build failed: .koapp/services/main.ts:2:25: "ko:app/tools" is now "ko:app/data".']);
+});
+
+/** A service whose tables have rows which go nowhere. */
+function sourced(signal: AbortSignal = new AbortController().signal) {
+  const fake = fakeService({ signal });
+  tableRows.set(fake, () => ({}) as Rows<unknown>);
+  return fake;
+}
+
+const withSource = (start: string, serviceStart = "") => `${record} import { table } from 'ko:app/data';
+  export default service('main', { tables: [table('T', {}, { source: { ${start} } })]${serviceStart} });`;
+
+test("a source which waits holds back neither readiness nor start(), and the stop ends it", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), { connect: () => sourced() });
+  writeFileSync(join(f.dir, "main.ts"), withSource(
+    `async start(_rows, signal) { record('source'); await new Promise(resolve => signal.addEventListener('abort', resolve)); record('ended'); }`,
+    `, start() { record('start'); return () => record('cleanup'); }`));
+  await host.scan();
+  while (!events.includes("start")) await new Promise(setImmediate);
+  await host.close();
+  assert.deepEqual(events, ["source", "start", "ended", "cleanup"]);
+});
+
+for (const [name, source] of [
+  ["rejects after readiness", `async start() { record('source'); await new Promise(setImmediate); await new Promise(setImmediate); throw new Error('no network'); }`],
+  ["throws at once", `start() { record('source'); throw new Error('no network'); }`],
+] as const) {
+  test(`a source which ${name} stops its service once and starts it again`, async t => {
+    const f = await fixture(t);
+    mkdirSync(f.dir);
+    const events: string[] = [];
+    let time = 0;
+    const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+      now: () => time, progressMs: Infinity,
+      connect: (_name, { onDispose }) => { onDispose(() => { events.push("dispose"); }); return sourced(); },
+    });
+    writeFileSync(join(f.dir, "main.ts"), withSource(source));
+    const round = async () => {
+      await host.started();
+      while (events.at(-1) !== "dispose") await new Promise(setImmediate);
+      await host.idle();
+      assert.deepEqual(failed(f.failures()), ['Table "T" source: no network']);
+    };
+    await round();
+    for (const wait of [1000, 2000]) {
+      const count = events.length;
+      time += wait - 1;
+      await host.started();
+      assert.equal(events.length, count);
+      time += 1;
+      await round();
+    }
+    assert.deepEqual(events, ["source", "dispose", "source", "dispose", "source", "dispose"]);
+  });
+}
+
+test("a source which does not end keeps its service stopped", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+    timeoutMs: 200, connect: () => sourced(),
+  });
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, withSource(`start() { record('source'); return new Promise(() => {}); }`,
+    `, start() { return () => record('cleanup'); }`));
+  await host.started();
+  rmSync(path);
+  await host.started();
+  assert.deepEqual(events, ["source", "cleanup"]);
+  assert.deepEqual(failed(f.failures()), ['Start the dashboard again. Table "T" source: did not end after the service stopped.']);
+});
+
+test("a source which throws while start() waits cleans up once and starts again once", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  let time = 0;
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+    now: () => time, progressMs: Infinity,
+    connect: (_name, { onDispose }) => { onDispose(() => { events.push("dispose"); }); return sourced(); },
+  });
+  writeFileSync(join(f.dir, "main.ts"), withSource(
+    `async start() { await new Promise(setImmediate); throw new Error('no network'); }`,
+    `, async start(_service, signal) { record('start'); await new Promise(resolve => signal.addEventListener('abort', resolve)); return () => record('cleanup'); }`));
+  const round = async () => {
+    await host.started();
+    while (!events.includes("dispose")) await new Promise(setImmediate);
+    await host.idle();
+    assert.deepEqual(events.splice(0), ["start", "cleanup", "dispose"]);
+    assert.deepEqual(failed(f.failures()), ['Table "T" source: no network']);
+  };
+  await round();
+  time += 1000;
+  await round();
+});
+
+test("a stop gives a hanging start() and a hanging source one limit together", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+    timeoutMs: 1000, progressMs: Infinity,
+    connect: (_name, { onDispose }) => { onDispose(() => { events.push("dispose"); }); return sourced(); },
+  });
+  writeFileSync(join(f.dir, "main.ts"), withSource(`start() { return new Promise(() => {}); }`,
+    `, start() { record('start'); return new Promise(() => {}); }`));
+  await host.scan();
+  while (!events.includes("start")) await new Promise(setImmediate);
+  const from = performance.now();
+  await host.close();
+  assert.ok(performance.now() - from < 1900);
+  assert.deepEqual(events, ["start", "dispose"]);
 });

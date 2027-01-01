@@ -363,6 +363,16 @@ pub(super) fn execute(
                 batch,
             );
         }
+        Operation::Rows { rows } => {
+            return sealed_output(
+                database,
+                registry,
+                actor,
+                sequence,
+                Some(sql::Write::Rows(actor, &rows)),
+                |_| Ok(Outcome::Rows {}),
+            );
+        }
         op @ Operation::Migrate { .. } => {
             return super::migrate::execute(database, registry, sequence, actor, op);
         }
@@ -644,9 +654,10 @@ mod tests {
 
     use ko_wire::protocol::{
         self,
-        tools::data::{Cell, Row, Statement},
+        tools::data::{Cell, Row, Rows, Statement},
     };
 
+    use super::super::Command;
     use super::direct::{Next, execute, next};
     use super::*;
     use crate::ipc::GUARD;
@@ -807,7 +818,7 @@ mod tests {
                 assert!(!injected::waits(&state));
             }
             let key = Key::new(NonZeroU64::MIN);
-            let statement = protocol::decode(insert(first + 2).as_bytes()).unwrap();
+            let statement: Statement = protocol::decode(insert(first + 2).as_bytes()).unwrap();
             slots.begin(&mut db, key).unwrap().unwrap();
             slots
                 .execute(&mut db, &registry, key, &actor, statement)
@@ -1739,6 +1750,240 @@ mod tests {
                 "{strategy:?}"
             );
         }
+        db.close().unwrap();
+    }
+
+    const NOTE: &str = r#"{"name":"Note","source":true,"schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","minLength":1},"text":{"type":"string"}},"required":["id"]}}"#;
+    const KEY: &str = r#"{"name":"Key","source":true,"schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}}"#;
+
+    /// The SQL which `rows` runs.
+    const DELETE: &str = r#"DELETE FROM main."sales.Note" WHERE "id" = $1"#;
+    const PUT: &str = r#"INSERT INTO main."sales.Note" ("id", "text") VALUES ($1, $2) ON CONFLICT ("id") DO UPDATE SET "text" = excluded."text" WHERE ("text") IS NOT (excluded."text")"#;
+    const PUT_KEY: &str =
+        r#"INSERT INTO main."sales.Key" ("id") VALUES ($1) ON CONFLICT ("id") DO NOTHING"#;
+
+    fn cell(value: &str) -> Cell {
+        Cell::Text {
+            value: value.to_owned(),
+        }
+    }
+
+    fn rows(table: &str, put: &[(&str, &str)], delete: &[&str]) -> Rows {
+        let columns = if table == "Key" {
+            vec!["id".to_owned()]
+        } else {
+            vec!["id".to_owned(), "text".to_owned()]
+        };
+        let put = put
+            .iter()
+            .map(|(id, text)| {
+                let mut row = vec![cell(id), cell(text)];
+                row.truncate(columns.len());
+                Row(row)
+            })
+            .collect();
+        Rows {
+            table: table.to_owned(),
+            columns,
+            put,
+            delete: delete.iter().map(|id| (*id).to_owned()).collect(),
+        }
+    }
+
+    fn op(rows: Rows) -> Operation {
+        Operation::Rows { rows }
+    }
+
+    #[test]
+    fn only_rows_writes_a_source_table_and_a_watch_stays_equal_to_sqlite() {
+        let project = Project::new();
+        let mut db = project.open();
+        let secret: ko_wire::protocol::tools::EnrollmentSecret = "1".repeat(64).try_into().unwrap();
+        let enroll = |db: &mut Database, name: &str| {
+            let name = name.to_owned().try_into().unwrap();
+            db.enroll(&name, &secret, None, None)
+                .unwrap()
+                .unwrap()
+                .service
+        };
+        let actor = enroll(&mut db, "sales");
+        let other = enroll(&mut db, "other");
+        let plain = r#"{"name":"Plain","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^plain_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#;
+        db.store
+            .transaction(GUARD, |tx| {
+                for definition in [NOTE, KEY, plain] {
+                    let definition = protocol::decode(definition.as_bytes()).unwrap();
+                    sql::define(tx, &actor, &definition)?;
+                }
+                // A table without a source keeps the row id of koapp.
+                let own = NOTE.replace(r#""source":true,"#, "").replace("Note", "Own");
+                let own = protocol::decode(own.as_bytes()).unwrap();
+                assert!(sql::define(tx, &actor, &own).is_err());
+                Ok(())
+            })
+            .unwrap();
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let query = sql::Statement {
+            sql: r#"SELECT id, text FROM "sales.Note" ORDER BY id"#.to_owned(),
+            params: Vec::new(),
+        };
+        let reset = db
+            .store
+            .transaction(GUARD, |tx| {
+                Ok(registry
+                    .watch(tx, &sql::compiled(tx), peer, &actor, query.clone())
+                    .unwrap())
+            })
+            .unwrap();
+        let mut client = Consumer::new(reset);
+        let (watch, mut version) = (client.watch, client.version);
+        // Gives whether the watch changed.
+        let mut check = |db: &mut Database, registry: &mut Registry| {
+            let changed =
+                match next(db, registry, peer, &actor, sequence, (watch, Some(version))).unwrap() {
+                    Next::Ready(output) => {
+                        let Reply::Result { outcome, .. } = reply(output) else {
+                            panic!("no result")
+                        };
+                        client.deliver(outcome).unwrap();
+                        true
+                    }
+                    Next::Current(_) => false,
+                    Next::Error => panic!("the watch failed"),
+                };
+            version = client.version;
+            let expected = db
+                .store
+                .transaction(GUARD, |tx| sql::execute(tx, &query, sql::Mode::Watch))
+                .unwrap();
+            let expected = ko_wire::protocol::tools::data::Query::try_from(expected).unwrap();
+            assert_eq!(client.rows(), expected.rows);
+            changed
+        };
+        let run = |db: &mut Database, registry: &mut Registry, actor: &Service, op| {
+            reply(execute(db, registry, sequence, peer, actor, op).unwrap())
+        };
+        let done = |reply: Reply| {
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Result {
+                        outcome: Outcome::Rows {},
+                        ..
+                    }
+                ),
+                "{reply:?}"
+            );
+        };
+
+        let one = rows("Note", &[("/a", "x"), ("/b", "y")], &[]);
+        done(run(&mut db, &mut registry, &actor, op(one.clone())));
+        assert!(check(&mut db, &mut registry));
+        done(run(&mut db, &mut registry, &actor, op(one)));
+        assert!(!check(&mut db, &mut registry), "an equal row is no change");
+        let changed = rows("Note", &[("/a", "z")], &["/b", "/none"]);
+        done(run(&mut db, &mut registry, &actor, op(changed)));
+        assert!(check(&mut db, &mut registry));
+        for _ in 0..2 {
+            let key = rows("Key", &[("k", "")], &[]);
+            done(run(&mut db, &mut registry, &actor, op(key)));
+        }
+
+        // Random operations, single and in a transaction.
+        let mut pool = Pool::open(&mut db).unwrap();
+        let mut slots = pool.slots();
+        let key = Key::new(sequence);
+        let mut state = 7_u64;
+        let mut random = move |limit: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % limit
+        };
+        for _ in 0..200 {
+            let ids: Vec<String> = (0..3).map(|_| format!("/{}", random(8))).collect();
+            let text = random(3).to_string();
+            let change = rows(
+                "Note",
+                &[(&ids[0], &text), (&ids[1], "0")],
+                &[ids[2].as_str()],
+            );
+            match random(3) {
+                0 => done(run(&mut db, &mut registry, &actor, op(change))),
+                end => {
+                    slots.begin(&mut db, key).unwrap().unwrap();
+                    let command = Command::Rows(change);
+                    slots
+                        .command(&mut db, &registry, key, &actor, command)
+                        .unwrap()
+                        .unwrap();
+                    slots
+                        .end(&mut db, &mut registry, key, end == 1)
+                        .unwrap()
+                        .unwrap();
+                }
+            }
+            check(&mut db, &mut registry);
+        }
+
+        let refused = |reply: Reply, expected: &str| match reply {
+            Reply::Error {
+                message: Some(message),
+                ..
+            } => assert_eq!(message.as_ref(), expected),
+            reply => panic!("{reply:?}"),
+        };
+        let closed = r#""sales.Note" gets its rows from its service, so SQL cannot write it"#;
+        // Also the exact text which `rows` runs, for the owner.
+        let writes = [
+            (DELETE, vec![cell("/a")]),
+            (PUT, vec![cell("/a"), cell("t")]),
+            (r#"INSERT INTO "sales.Note" VALUES ('n', 't')"#, vec![]),
+            (r#"UPDATE "sales.Note" SET text = 't'"#, vec![]),
+            (r#"DELETE FROM "sales.Note""#, vec![]),
+            (r#"REPLACE INTO "sales.Note" VALUES ('n', 't')"#, vec![]),
+        ];
+        for (text, params) in writes {
+            let statement = Statement {
+                sql: text.to_owned(),
+                params,
+            };
+            let single = Operation::Execute {
+                statement: statement.clone(),
+            };
+            refused(run(&mut db, &mut registry, &actor, single), closed);
+            slots.begin(&mut db, key).unwrap().unwrap();
+            let in_transaction = slots.execute(&mut db, &registry, key, &actor, statement);
+            assert_eq!(in_transaction.unwrap(), Err(Failure::Refused), "{text}");
+            let message = slots.take_message().unwrap();
+            assert_eq!(message.as_ref(), closed);
+        }
+        let key_statement = Operation::Execute {
+            statement: Statement {
+                sql: PUT_KEY.to_owned(),
+                params: vec![cell("n")],
+            },
+        };
+        refused(
+            run(&mut db, &mut registry, &actor, key_statement),
+            r#""sales.Key" gets its rows from its service, so SQL cannot write it"#,
+        );
+        assert!(!check(&mut db, &mut registry));
+
+        let foreign = op(rows("Note", &[("n", "t")], &[]));
+        refused(
+            run(&mut db, &mut registry, &other, foreign),
+            "table \"other.Note\" is not available to apps",
+        );
+        let plain = op(rows("Plain", &[], &["x"]));
+        refused(
+            run(&mut db, &mut registry, &actor, plain),
+            "\"sales.Plain\" has no source, so rows cannot write it",
+        );
+        drop(slots);
+        pool.close().unwrap();
         db.close().unwrap();
     }
 }

@@ -296,6 +296,59 @@ After a commit the broker ends the connections of the services with a
 changed table which are not ready. The service host starts a service again
 when such a connection ends.
 
+## Tables with a source
+
+A table can get its rows from outside of the database: from files, a network
+service or another program. Its service gives `table()` a `source` with a
+`start(rows, signal)` function (`webview/app/tools/rows.ts`). The table is a
+normal SQLite table with a copy of the outside data, not a SQLite virtual
+table. Thus indexes, joins and incremental watches work as for each other
+table. SQLite scans a virtual table synchronously, and it allows no trigger
+for change capture on one. When the service does not run, a read gives the
+last copy.
+
+Such a table can declare its own `id`, a required string such as a file
+path. A reference to it is a `str()`. Without an own `id` it has the usual
+row id.
+
+Only the operation `rows` of the service that owns the table writes it. The
+broker refuses all SQL writes, also those of the owner. SQLite asks the
+authorizer when it compiles a statement, so the broker compiles the
+statements of `rows` for each operation and keeps them in no statement
+cache. SQL of an app with the same text stays refused. `rows` first deletes
+by `id` and then inserts or updates by `id`, in one write. The update has a
+condition that leaves an equal row alone, so such a row causes no change for
+a watch. The change capture is the one of each other write.
+
+`put` and `delete` send one operation if it fits into one frame, and a
+transaction of parts if not. `replace` is always one transaction. In it, the
+client reads the ids of the table, deletes those that are not in the new set
+and then puts the rows. So a watch never shows a part of a `replace`. The
+calls of one table run one after the other, in the order in which the source
+made them. The client encodes the rows at the call, so a later change of a
+row object by the source has no effect. One row must fit into one frame, and
+an `id` has at most 128 KiB, because a page of ids must fit into one result.
+
+With a unique index, the order of the rows can refuse a valid set, for
+example when two rows swap a value. After a conflict the client thus tries
+once more. It first deletes the rows with the ids of a `put`, or all rows of
+the table for a `replace`, and then puts the new ones. The net change of
+such a row is still only its difference.
+
+The host starts the sources after the tables and tools exist, and before
+`start()` of the service. Readiness does not wait for a source: until the
+first `replace` ends, the table has the last copy. A source that returns has
+done its work. One that throws stops only its own service, which starts
+again with the wait times of a lost connection. At the stop the signal
+aborts. If a source does not end in time, its service stays stopped until
+the dashboard starts again.
+
+`define` refuses to add `source` to a stored table or to remove it, because
+the first `replace` deletes each row that is not outside. `koapp migrate`
+makes this change. It needs `--empty` if the SQL keeps no row of the old
+table. A table that had a source and keeps it does not need `--empty`,
+because the source fills it again.
+
 ## Transaction callbacks
 
 `webview/app/tools/transactions.ts` manages callback lifetimes. The

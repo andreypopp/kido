@@ -8,6 +8,7 @@ import { nodeGuard as guard } from "./node-guard.ts";
 import { arr, bool, id, int, lit, map, newId, nullable, union, oneOf, num, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient, invokeCalls, type ToolFailure } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
+import { sourceRows, tableRows } from "./rows.ts";
 import { outerData, outerOperations, transactionClient } from "./transactions.ts";
 import { service as defineService, table } from "./service.ts";
 import { isServiceName, type Reply, type Service as Identity } from "./wire.ts";
@@ -114,6 +115,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
     close: () => link.close(),
   };
   ports.set(authenticated, link);
+  tableRows.set(authenticated, sourceRows({ signal: link.signal, request: data }, transactions.held, guard, service.name));
   return authenticated;
 }
 

@@ -5,7 +5,7 @@ use ko_wire::protocol::{
     json,
     tools::{
         Message, Service, ToolName,
-        data::{Operation, Outcome, Query, Statement},
+        data::{Operation, Outcome, Rows, Statement},
         invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
         tables::{TableDescription, TableName, TableSummaries},
     },
@@ -13,6 +13,14 @@ use ko_wire::protocol::{
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::invocations::MAX_NAMES_BYTES;
+
+/// What one request of a transaction runs.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Command {
+    Statement(Statement),
+    Rows(Rows),
+}
 
 mod child;
 mod frame;
@@ -150,8 +158,8 @@ pub(crate) enum TxOp {
     },
     Execute {
         actor: Service,
-        #[serde(deserialize_with = "decode_statement")]
-        statement: Statement,
+        #[serde(deserialize_with = "decode_command")]
+        command: Command,
     },
     #[serde(deserialize_with = "decode_empty")]
     Commit,
@@ -165,8 +173,8 @@ pub(crate) enum TxResult {
     #[serde(deserialize_with = "decode_empty")]
     Begun,
     Executed {
-        #[serde(deserialize_with = "decode_query")]
-        result: Query,
+        #[serde(deserialize_with = "decode_executed")]
+        outcome: Outcome,
     },
     #[serde(deserialize_with = "decode_empty")]
     Committed,
@@ -189,27 +197,29 @@ fn decode_empty<'de, D: Deserializer<'de>>(decoder: D) -> Result<(), D::Error> {
     Empty::deserialize(decoder).map(|_| ())
 }
 
-fn decode_statement<'de, D: Deserializer<'de>>(decoder: D) -> Result<Statement, D::Error> {
-    checked_statement(Statement::deserialize(decoder)?).map_err(de::Error::custom)
+fn decode_command<'de, D: Deserializer<'de>>(decoder: D) -> Result<Command, D::Error> {
+    checked_command(Command::deserialize(decoder)?).map_err(de::Error::custom)
 }
 
-fn checked_statement(statement: Statement) -> Result<Statement, &'static str> {
-    let op = Operation::Execute { statement };
+fn checked_command(command: Command) -> Result<Command, &'static str> {
+    let op = match command {
+        Command::Statement(statement) => Operation::Execute { statement },
+        Command::Rows(rows) => Operation::Rows { rows },
+    };
     op.validate()?;
     match op {
-        Operation::Execute { statement } => Ok(statement),
-        _ => Err("expected execute operation"),
+        Operation::Execute { statement } => Ok(Command::Statement(statement)),
+        Operation::Rows { rows } => Ok(Command::Rows(rows)),
+        _ => Err("expected a transaction command"),
     }
 }
 
-fn decode_query<'de, D: Deserializer<'de>>(decoder: D) -> Result<Query, D::Error> {
-    let outcome = Outcome::Executed {
-        result: Query::deserialize(decoder)?,
-    };
+fn decode_executed<'de, D: Deserializer<'de>>(decoder: D) -> Result<Outcome, D::Error> {
+    let outcome = Outcome::deserialize(decoder)?;
     outcome.validate().map_err(de::Error::custom)?;
     match outcome {
-        Outcome::Executed { result } => Ok(result),
-        _ => Err(de::Error::custom("expected executed outcome")),
+        Outcome::Executed { .. } | Outcome::Rows {} => Ok(outcome),
+        _ => Err(de::Error::custom("expected a transaction outcome")),
     }
 }
 
@@ -241,12 +251,12 @@ mod tests {
     fn transaction_payloads_obey_data_envelope_limits() {
         let sql = "x".repeat(65_537);
         let execute = format!(
-            r#"{{"type":"execute","actor":{{"id":"55555555-5555-4555-8555-555555555555","name":"notes"}},"statement":{{"sql":"{sql}","params":[]}}}}"#
+            r#"{{"type":"execute","actor":{{"id":"55555555-5555-4555-8555-555555555555","name":"notes"}},"command":{{"statement":{{"sql":"{sql}","params":[]}}}}}}"#
         );
         assert!(decode::<TxOp>(execute.as_bytes()).is_err());
         assert!(
             decode::<TxResult>(
-                br#"{"type":"executed","result":{"columns":["n"],"rows":[],"row_count":"1"}}"#
+                br#"{"type":"executed","outcome":{"type":"executed","result":{"columns":["n"],"rows":[],"row_count":"1"}}}"#
             )
             .is_err()
         );

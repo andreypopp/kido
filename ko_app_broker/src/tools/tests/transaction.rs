@@ -1,3 +1,4 @@
+use crate::storage::data::Command;
 use ko_wire::protocol::tools::{
     Message, data,
     transaction::{Handle, Operation, Outcome},
@@ -86,7 +87,10 @@ fn transaction_executes_with_the_authenticated_actor_and_keeps_commit_result() {
         },
     );
     let execute = h.transaction(3);
-    assert_eq!(execute.execute, Some((actor, statement)));
+    assert_eq!(
+        execute.execute,
+        Some((actor, Command::Statement(statement)))
+    );
     h.tools.transaction_dispatched(execute.job).unwrap();
     assert_eq!(
         h.tools
@@ -101,7 +105,12 @@ fn transaction_executes_with_the_authenticated_actor_and_keeps_commit_result() {
         row_count: "1".to_owned().try_into().unwrap(),
     };
     h.tools
-        .complete_transaction(execute.job, TransactionResult::Executed(result.clone()))
+        .complete_transaction(
+            execute.job,
+            TransactionResult::Executed(data::Outcome::Executed {
+                result: result.clone(),
+            }),
+        )
         .unwrap();
     assert_eq!(
         h.reply(&peer),

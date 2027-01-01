@@ -136,6 +136,10 @@ pub(in crate::storage) fn unavailable(table: &str) -> String {
     )
 }
 
+pub(in crate::storage) fn source_write(table: &str) -> String {
+    format!("\"{table}\" gets its rows from its service, so SQL cannot write it")
+}
+
 pub(in crate::storage) fn denial(action: &AuthAction<'_>) -> String {
     use AuthAction::*;
     let text = match *action {

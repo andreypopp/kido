@@ -15,6 +15,7 @@ use time::{OffsetDateTime, macros::format_description};
 
 use crate::admission::{Grant, session_directory, session_stem};
 use crate::lease::{Lease, Membership};
+use crate::storage::data::Command;
 
 mod data;
 mod invoke;
@@ -851,7 +852,21 @@ impl Tools {
                     tx: Some(tx),
                     ..
                 } => LiveOp::Transaction {
-                    op: transaction::Request::Execute { tx, statement },
+                    op: transaction::Request::Execute {
+                        tx,
+                        command: Command::Statement(statement),
+                    },
+                    bytes,
+                },
+                Request::Data {
+                    op: ko_wire::protocol::tools::data::Operation::Rows { rows },
+                    tx: Some(tx),
+                    ..
+                } => LiveOp::Transaction {
+                    op: transaction::Request::Execute {
+                        tx,
+                        command: Command::Rows(rows),
+                    },
                     bytes,
                 },
                 Request::Transaction { op, .. } => LiveOp::Transaction {

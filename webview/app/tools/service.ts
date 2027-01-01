@@ -1,9 +1,10 @@
-import { obj, type Properties, type Schema, type StaticObject } from "@earendil-works/pi-schema";
+import { obj, str, type Properties, type Schema, type StaticObject } from "@earendil-works/pi-schema";
 import { id } from "../row-id.ts";
 import { toolHandler, type CheckedTools, type JsonObject, type ServiceDefinition, type Tools } from "./definitions.ts";
 import { isInvokeOperation, MAX_DEFINITIONS } from "./invoke-wire.ts";
+import { sourceSchemas, tableRows, type Source } from "./rows.ts";
 import type { RunningService, Service } from "./service-types.ts";
-import { tableIndexes, type TableSchema } from "./table-schema.ts";
+import { tableIndexes, tableSchema, type TableSchema } from "./table-schema.ts";
 import { isServiceName } from "./wire.ts";
 
 export type IndexEntry<F extends string = string> = readonly F[] | { readonly on: readonly F[]; readonly where: string };
@@ -29,6 +30,7 @@ type TableDefinition = {
   readonly schema: Schema<JsonObject>;
   readonly indexes?: readonly IndexEntry[];
   readonly unique?: readonly IndexEntry[];
+  readonly source?: Source<unknown>;
 };
 type Definition = {
   readonly name: string;
@@ -47,7 +49,7 @@ export function serviceDefinition(value: unknown): Definition | undefined {
 }
 
 const optionNames = ["title", "description", "tables", "tools", "start"];
-const tableOptionNames = ["title", "description", "indexes", "unique"];
+const tableOptionNames = ["title", "description", "indexes", "unique", "source"];
 const isRecord = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const tableDefinitions = new WeakMap<object, TableDefinition>();
@@ -57,26 +59,45 @@ const copyEntries = (entries: readonly IndexEntry[] | undefined) => entries?.map
 
 type RowTable<F extends Properties> = Table<StaticObject<{ readonly id: ReturnType<typeof id> } & F>>;
 
+type OwnId<F> = F & { readonly [K in keyof F as K extends "id" ? K : never]: ReturnType<typeof str> };
+type SourceRow<F extends Properties> = "id" extends keyof F ? StaticObject<F>
+  : StaticObject<{ readonly id: ReturnType<typeof id> } & F>;
+
+/** With a source, the table gets its rows from its service and can declare its own `id`. */
+export function table<const F extends Properties>(name: string, fields: OwnId<F>,
+  options: TableOptions<Ordered<NoInfer<F>>> & { readonly source: Source<SourceRow<NoInfer<F>>> }): Table<SourceRow<F>>;
 export function table<const F extends Properties>(name: string, fields: F & { readonly [K in keyof F as K extends "id" ? K : never]: "table() adds the field id" },
-  options: TableOptions<Ordered<NoInfer<F>>> = {}): RowTable<F> {
+  options?: TableOptions<Ordered<NoInfer<F>>>): RowTable<F>;
+export function table(name: string, fields: Properties, options: TableOptions & { readonly source?: Source<never> } = {}): Table<unknown> {
   const rowId = id(name);
   const fail = (text: string): never => { throw new TypeError(`Table "${name}": ${text}`); };
   if (!isRecord(fields)) fail("Expected the fields to be an object.");
-  if (Object.hasOwn(fields, "id")) fail('The field "id" is there already. Remove it.');
   if (!isRecord(options)) fail("Expected the options to be an object.");
   const unknown = Object.keys(options).find(key => !tableOptionNames.includes(key));
   if (unknown !== undefined) fail(`Unknown option "${unknown}".`);
+  const { source } = options;
+  if (source !== undefined) {
+    if (!isRecord(source) || typeof source.start !== "function") fail("Expected source to be an object with a start() function.");
+    const other = Object.keys(source).find(key => key !== "start");
+    if (other !== undefined) fail(`Unknown source option "${other}".`);
+  }
+  const own = Object.hasOwn(fields, "id");
+  if (own && source === undefined) fail('The field "id" is there already. Remove it.');
   const { title, description, indexes, unique } = options;
   if (title !== undefined && typeof title !== "string") fail("Expected title to be a string.");
   if (description !== undefined && typeof description !== "string") fail("Expected description to be a string.");
-  const schema = obj({ id: rowId, ...(fields as Properties) },
+  const schema = obj(own ? fields : { id: rowId, ...fields },
     { ...(title !== undefined && { title }), ...(description !== undefined && { description }) });
+  const built = schema as unknown as { properties: { id: { type?: unknown } }; required?: readonly string[] };
+  if (own && (built.properties.id.type !== "string" || !built.required?.includes("id"))) fail('The field "id" must be a required str().');
   try { tableIndexes({ indexes, unique }, schema as unknown as Pick<TableSchema, "properties">); }
   catch (error) { fail((error as Error).message); }
+  if (source !== undefined) sourceSchemas.add(schema);
   tableDefinitions.set(schema, {
     name, schema: schema as Schema<JsonObject>, indexes: copyEntries(indexes), unique: copyEntries(unique),
+    source: source as Source<unknown> | undefined,
   });
-  return schema as unknown as RowTable<F>;
+  return schema as unknown as Table<unknown>;
 }
 
 export function service<const N extends string, T extends Tools = {}>(name: N, options: {
@@ -139,6 +160,8 @@ function labelled(label: string, error: unknown): Error {
 
 export type Steps = {
   step<T>(label: string, work: () => Promise<T>): Promise<T>;
+  /** Runs the source of a table. Nothing waits for it. */
+  source(label: string, work: () => void | Promise<void>): void;
   /** Owns the time limit of start() and keeps its cleanup function. */
   start(work: () => Promise<Cleanup | undefined>): Promise<void>;
 };
@@ -174,14 +197,21 @@ export async function runDefinition(definition: Definition, service: Service, si
   if (!isInvokeOperation({ type: "register", tools: batch })) refuse("The definitions are larger than 1 MiB.");
   await steps.step("Register tools", () => service.register(Object.fromEntries(definition.tools) as {})
     .catch(error => { throw labelled("Tools", error); }));
+  const lifetime = () => AbortSignal.any([signal, service.signal]);
+  for (const { name, schema, unique, source } of definition.tables) {
+    if (!source) continue;
+    const life = lifetime();
+    const rows = tableRows.get(service)!({ name, schema: tableSchema(schema), unique: !!unique?.length }, life);
+    steps.source(`Table "${name}" source`, () => source.start(rows, life));
+  }
   const { start } = definition;
   if (start) {
     const members = Object.keys(running) as (keyof typeof running)[];
     const narrowed = Object.freeze(Object.fromEntries(members.map(key => [key, service[key]]))) as RunningService;
-    const lifetime = AbortSignal.any([signal, service.signal]);
+    const life = lifetime();
     await steps.start(async () => {
       let cleanup;
-      try { cleanup = await start(narrowed, lifetime); }
+      try { cleanup = await start(narrowed, life); }
       catch (error) { throw labelled("start()", error); }
       if (cleanup !== undefined && typeof cleanup !== "function") {
         throw new Error("Expected start() to return a cleanup function or nothing.");

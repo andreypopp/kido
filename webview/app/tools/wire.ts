@@ -1,4 +1,4 @@
-import { isDataOperation, isDataResult } from "./data-wire.ts";
+import { isDataOperation, isDataResult, takesTx } from "./data-wire.ts";
 import { isInvokeEvent, isInvokeOperation, isInvokeOutcome } from "./invoke-wire.ts";
 import { isTxHandle, isTxOperation, isTxOutcome } from "./transaction-wire.ts";
 
@@ -113,7 +113,7 @@ const checks = {
     record({ type: literal("ready"), id }),
     record({ type: literal("list_services"), id }),
     record({ type: literal("data"), id, op: isDataOperation }, { tx: isTxHandle },
-      row => row.tx === undefined || row.op.type === "execute"),
+      row => row.tx === undefined || takesTx(row.op)),
     record({ type: literal("invoke"), id, op: isInvokeOperation }, { tx: isTxHandle },
       row => row.tx === undefined || row.op.type === "call"),
     record({ type: literal("transaction"), id, op: isTxOperation }),

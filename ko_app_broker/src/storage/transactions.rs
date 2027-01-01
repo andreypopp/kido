@@ -10,8 +10,10 @@ use ko_wire::protocol::tools::{Service, data};
 use rusqlite::TransactionBehavior;
 use uuid::Uuid;
 
+use super::cancel::Cancel;
 use super::hooks::{Connection, Transaction};
 use super::watch::Registry;
+use super::worker::data::Command;
 pub(super) use super::worker::data::Failure;
 use super::worker::data::job::{self, Rejection, Work};
 use super::{
@@ -177,6 +179,7 @@ impl<'pool> Slots<'pool> {
         self.complete(database, result, false)
     }
 
+    #[cfg(test)]
     pub(super) fn execute(
         &mut self,
         database: &mut Database,
@@ -185,6 +188,23 @@ impl<'pool> Slots<'pool> {
         actor: &Service,
         statement: data::Statement,
     ) -> Job<data::Query> {
+        let command = Command::Statement(statement);
+        Ok(self
+            .command(database, registry, key, actor, command)?
+            .map(|outcome| match outcome {
+                data::Outcome::Executed { result } => result,
+                outcome => panic!("{outcome:?}"),
+            }))
+    }
+
+    pub(super) fn command(
+        &mut self,
+        database: &mut Database,
+        registry: &Registry,
+        key: Key,
+        actor: &Service,
+        command: Command,
+    ) -> Job<data::Outcome> {
         self.message = None;
         self.prepare(database)?;
         if self.expired.remove(&key) {
@@ -202,7 +222,7 @@ impl<'pool> Slots<'pool> {
             let schema = (self.schema, self.database_id);
             let message = &mut self.message;
             let result = with_cancel(connection, &cancel, || {
-                let result = execute(active, capture, schema, registry, actor, statement);
+                let result = execute(active, capture, schema, registry, actor, command, &cancel);
                 if let Err(Rejection::Statement(_, text)) = &result {
                     *message = Some(text.clone());
                 }
@@ -385,8 +405,9 @@ fn execute(
     (schema, id): (&sql::SchemaStore, Uuid),
     registry: &Registry,
     actor: &Service,
-    statement: data::Statement,
-) -> Work<data::Query> {
+    command: Command,
+    cancel: &Cancel,
+) -> Work<data::Outcome> {
     let tx = &active.tx;
     let compiled = match &active.compiled {
         Some(compiled) => {
@@ -398,27 +419,45 @@ fn execute(
             active.compiled.insert(compiled)
         }
     };
-    let statement =
-        sql::Statement::try_from(statement).map_err(|_| Rejection::Job(Failure::Invalid))?;
+    let command = match command {
+        Command::Statement(statement) => Ok(
+            sql::Statement::try_from(statement).map_err(|_| Rejection::Job(Failure::Invalid))?
+        ),
+        Command::Rows(rows) => Err(rows),
+    };
     let capture = match &mut active.capture {
         Some(capture) => capture,
         None => active
             .capture
             .insert(sql::PinnedCapture::open(state, tx).map_err(job::verified)?),
     };
-    let query = capture
-        .run(state, tx, compiled, registry, &statement)
-        .map_err(job::query_error)?
-        .try_into()
-        .map_err(|_| Rejection::Job(Failure::Refused))?;
-    let outcome = data::Outcome::Executed { result: query };
+    let result = capture
+        .run(
+            state,
+            tx,
+            compiled,
+            registry,
+            |query, written| match &command {
+                Ok(statement) => query.run_in_transaction(statement, written).map(Some),
+                Err(rows) => {
+                    *written = true;
+                    query.write_rows(actor, rows, cancel).map(|()| None)
+                }
+            },
+        )
+        .map_err(job::query_error)?;
+    let outcome = match result {
+        Some(result) => data::Outcome::Executed {
+            result: result
+                .try_into()
+                .map_err(|_| Rejection::Job(Failure::Refused))?,
+        },
+        None => data::Outcome::Rows {},
+    };
     outcome
         .validate()
         .map_err(|_| Rejection::Job(Failure::Refused))?;
-    let data::Outcome::Executed { result } = outcome else {
-        return Err(Rejection::Fatal(invalid("unexpected transaction result")));
-    };
-    Ok(result)
+    Ok(outcome)
 }
 
 #[cfg(test)]

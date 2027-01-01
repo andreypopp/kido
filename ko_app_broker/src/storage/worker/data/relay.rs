@@ -1351,7 +1351,7 @@ mod tests {
             };
             TxOp::Execute {
                 actor: self.actor.clone(),
-                statement,
+                command: crate::storage::worker::data::Command::Statement(statement),
             }
         }
 
@@ -1360,7 +1360,9 @@ mod tests {
             match read::<Reply>(&mut self.data) {
                 Reply::TxResult { sequence, outcome } => {
                     let rows = match outcome {
-                        TxResult::Executed { result } => Some(result.rows.len()),
+                        TxResult::Executed {
+                            outcome: Outcome::Executed { result },
+                        } => Some(result.rows.len()),
                         _ => None,
                     };
                     (sequence, Ok(rows))
@@ -2130,7 +2132,10 @@ mod tests {
         };
         for op in [
             TxOp::Begin { read_only: false },
-            TxOp::Execute { actor, statement },
+            TxOp::Execute {
+                actor,
+                command: crate::storage::worker::data::Command::Statement(statement),
+            },
         ] {
             worker.sequence += 1;
             let sequence = number(worker.sequence);
@@ -2475,7 +2480,14 @@ mod tests {
             panic!("expected a statement")
         };
         let actor = worker.actor.clone();
-        tx(worker, key, TxOp::Execute { actor, statement });
+        tx(
+            worker,
+            key,
+            TxOp::Execute {
+                actor,
+                command: crate::storage::worker::data::Command::Statement(statement),
+            },
+        );
     }
 
     #[test]
@@ -3576,7 +3588,7 @@ mod tests {
                 .unwrap();
             let execute = TxOp::Execute {
                 actor,
-                statement: command,
+                command: crate::storage::worker::data::Command::Statement(command),
             };
             for (sequence, op) in [
                 (2, TxOp::Begin { read_only: false }),
@@ -4562,7 +4574,10 @@ mod tests {
         };
         for op in [
             TxOp::Begin { read_only: false },
-            TxOp::Execute { actor, statement },
+            TxOp::Execute {
+                actor,
+                command: crate::storage::worker::data::Command::Statement(statement),
+            },
         ] {
             worker.sequence += 1;
             let sequence = number(worker.sequence);

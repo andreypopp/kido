@@ -25,6 +25,7 @@ use crate::storage::sql::{Step, planted};
 use crate::storage::tests::Project;
 use crate::storage::transactions::{Key, Pool};
 use crate::storage::watch::Peer;
+use ko_wire::protocol::tools::data::{Row, Rows};
 
 const ONE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -1548,4 +1549,44 @@ fn fills_only_an_empty_table_and_leaves_the_other_ones() {
         [row("todo.Todo", 3, 3, Change::Rebuilt)]
     );
     assert_eq!(fix.run(r#"SELECT title FROM "todo.Task""#), [[text("own")]]);
+}
+
+#[test]
+fn a_source_is_added_only_by_a_migration_and_a_source_table_can_stay_empty() {
+    let sourced = |mut definition: Definition| {
+        definition.source = true;
+        definition
+    };
+    let mut app = Fixture::new();
+    let define = Operation::Define {
+        definition: sourced(todo()),
+    };
+    let Reply::Error {
+        kind,
+        message: Some(message),
+        ..
+    } = app.send(define)
+    else {
+        panic!("the define passed")
+    };
+    assert_eq!(kind, Failure::Conflict);
+    assert!(message.as_ref().contains("its source differs"));
+    let mut ask = Ask::new("", vec![sourced(todo())]);
+    let (kind, _) = app.migrate(&ask).unwrap_err();
+    assert_eq!(kind, Failure::Conflict);
+    ask.empty = vec!["todo.Todo"];
+    app.migrate(&ask).unwrap();
+    // A source table fills itself again.
+    let put = |n: u32| Operation::Rows {
+        rows: Rows {
+            table: "Todo".to_owned(),
+            columns: vec!["id".to_owned(), "title".to_owned()],
+            put: vec![Row(vec![text(&format!("todo_{n:020}")), text("t")])],
+            delete: Vec::new(),
+        },
+    };
+    let reply = app.send(put(1));
+    assert!(matches!(reply, Reply::Result { .. }), "{reply:?}");
+    let changed = definition("Todo", PRIORITY, r#""title""#, "");
+    app.migrate(&Ask::new("", vec![sourced(changed)])).unwrap();
 }

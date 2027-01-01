@@ -40,7 +40,10 @@ type Generation = {
   map?: SourceMap;
   /** The name of its definition. */
   name?: string;
-  ready?: true;
+  /** When it became ready. */
+  ready?: number;
+  /** The sources of its tables which run. */
+  sources: Map<string, Promise<void>>;
   /** The start: it never rejects, and it is false if the service failed. */
   run?: Promise<boolean>;
   close?: Cleanup;
@@ -156,8 +159,11 @@ export function serviceHost(project: Approved, edge: Edge) {
   function clean(gen: Generation): Promise<void> {
     return gen.closing ??= Promise.resolve().then(async () => {
       abort(gen);
+      // Their limit runs from the abort, while the start ends.
+      const sources = ended(gen);
       await gen.run;
-      if (gen.ready) note("info", gen, "stop");
+      if (gen.ready !== undefined) note("info", gen, "stop");
+      await sources;
       try {
         const { close } = gen;
         // A cleanup which throws has ended, so it stops nothing. Its error is known here.
@@ -174,6 +180,25 @@ export function serviceHost(project: Approved, edge: Edge) {
         }, deadline, "dispose");
       }
     }).finally(() => { gen.cleaned = true; });
+  }
+
+  /** Waits for the sources as for a start() after its abort. */
+  async function ended(gen: Generation) {
+    if (!gen.sources.size) return;
+    try {
+      await bounded(() => Promise.all(gen.sources.values()),
+        stopping ? Math.min(deadline, hostStopMs) : deadline, "source");
+    } catch {
+      const labels = [...gen.sources.keys()].join(", ");
+      quarantine(gen, new Error(`${labels}: did not end after the service stopped.`));
+    }
+  }
+
+  /** Stops a service which failed after its start, and starts it again. */
+  function restart(gen: Generation) {
+    if (now() - gen.ready! >= stableMs) waits.delete(gen.entry.target);
+    track(clean(gen).then(() => schedule(gen), error => quarantine(gen, error)));
+    publish();
   }
 
   function quarantine(gen: Generation, error: unknown) {
@@ -229,6 +254,20 @@ export function serviceHost(project: Approved, edge: Edge) {
     /** A start() which did not end in time. */
     let late: Promise<Cleanup | undefined> | undefined;
     let connection: AbortSignal | undefined;
+
+    function source(label: string, work: () => void | Promise<void>) {
+      if (signal.aborted) return;
+      gen.sources.set(label, nodeGuard.outside(() => Promise.resolve().then(work)).catch(error => {
+        // After an abort of the generation or of its connection, the cause is known already.
+        if (signal.aborted || connection?.aborted) return;
+        gen.failure = failure(gen.entry.path, error, gen, `${label}: `);
+        gen.retry = true;
+        note("error", gen, described(gen.failure));
+        // A start which goes on now fails, and its path cleans and schedules.
+        abort(gen);
+        if (gen.ready !== undefined) restart(gen);
+      }).finally(() => { gen.sources.delete(label); }));
+    }
 
     async function start(work: () => Promise<Cleanup | undefined>) {
       signal.throwIfAborted();
@@ -292,18 +331,15 @@ export function serviceHost(project: Approved, edge: Edge) {
         },
       }));
       connection = service.signal;
-      await runDefinition(definition, service, signal, { step, start });
+      await runDefinition(definition, service, signal, { step, source, start });
       signal.throwIfAborted();
       conflicts.delete(entry.target);
-      const ready = now();
-      gen.ready = true;
+      gen.ready = now();
       note("info", gen, "ready");
       addAbortListener(service.signal, () => {
         if (gen.scope.signal.aborted || stop.signal.aborted) return;
-        if (now() - ready >= stableMs) waits.delete(entry.target);
         gen.failure = lost(gen, service.signal);
-        track(clean(gen).then(() => schedule(gen), error => quarantine(gen, error)));
-        publish();
+        restart(gen);
       });
       return true;
     } catch (error) {
@@ -347,7 +383,7 @@ export function serviceHost(project: Approved, edge: Edge) {
 
   function launch(entry: Entry, previous?: ServiceInputs) {
     const inputs = new ServiceInputs(project, entry, previous);
-    const gen: Generation = { entry, inputs, scope: new AbortController(), disposers: [], since: now() };
+    const gen: Generation = { entry, inputs, scope: new AbortController(), disposers: [], sources: new Map(), since: now() };
     entries.set(entry.target, gen);
     note("info", gen, "start");
     gen.run = current.run(gen, () => execute(gen));

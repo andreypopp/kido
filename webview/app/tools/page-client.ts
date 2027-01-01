@@ -58,7 +58,7 @@ async function post(operation: PageOperation, caller?: AbortSignal): Promise<Pag
 }
 
 const data: DataPort = { signal, request: (op, caller, tx) => {
-  if (op.type === "define" || op.type === "next") return Promise.reject(pageError("refused"));
+  if (op.type === "define" || op.type === "rows" || op.type === "next") return Promise.reject(pageError("refused"));
   return post({ lane: "data", op, tx }, caller).then(reply => { if (!isDataResult(reply)) throw pageError("invalid"); return reply; });
 } };
 const invokes: InvokePort = { signal, request: (op, caller, tx) => {

@@ -358,10 +358,10 @@ impl<'pool> Child<'pool> {
             TxOp::Begin { read_only: false } => {
                 self.slots.begin(database, key)?.map(|()| TxResult::Begun)
             }
-            TxOp::Execute { actor, statement } => self
+            TxOp::Execute { actor, command } => self
                 .slots
-                .execute(database, &self.registry, key, &actor, statement)?
-                .map(|result| TxResult::Executed { result }),
+                .command(database, &self.registry, key, &actor, command)?
+                .map(|outcome| TxResult::Executed { outcome }),
             TxOp::Commit => match self.slots.end(database, &mut self.registry, key, true)? {
                 Err(Failure::UnknownOutcome) => {
                     return Err(io::Error::other("transaction commit outcome is unknown"));

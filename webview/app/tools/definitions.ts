@@ -118,7 +118,7 @@ function allowsNull(schema: unknown): boolean {
 }
 
 /** An optional column of a table reads as null: drop such a null where the schema has only "not there". */
-function dropNulls(schema: unknown, value: unknown): unknown {
+export function dropNulls(schema: unknown, value: unknown): unknown {
   const { anyOf, properties, required, items, prefixItems } = (schema || {}) as Node;
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(anyOf) && anyOf.length === 2) {

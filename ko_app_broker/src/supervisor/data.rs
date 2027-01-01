@@ -341,7 +341,7 @@ impl Data {
         let rollback = job.operation() == TxOperation::Rollback;
         let result = match result {
             Ok(TxResult::Begun) => TransactionResult::Begun,
-            Ok(TxResult::Executed { result }) => TransactionResult::Executed(result),
+            Ok(TxResult::Executed { outcome }) => TransactionResult::Executed(outcome),
             Ok(TxResult::Committed) => TransactionResult::Committed,
             Ok(TxResult::RolledBack) => TransactionResult::RolledBack,
             // A dispatched job that was cancelled closed its transaction.
@@ -622,9 +622,7 @@ impl Data {
             (TxOperation::Begin, None) => TxOp::Begin {
                 read_only: job.read_only(),
             },
-            (TxOperation::Execute(_), Some((actor, statement))) => {
-                TxOp::Execute { actor, statement }
-            }
+            (TxOperation::Execute(_), Some((actor, command))) => TxOp::Execute { actor, command },
             (TxOperation::Commit, None) => TxOp::Commit,
             _ => return Err(io::ErrorKind::InvalidData.into()),
         };
@@ -1146,10 +1144,12 @@ mod tests {
         h.tx_result(
             sequence,
             &TxResult::Executed {
-                result: ko_wire::protocol::tools::data::Query {
-                    columns: Vec::new(),
-                    rows: Vec::new(),
-                    row_count: "0".to_owned().try_into().unwrap(),
+                outcome: Outcome::Executed {
+                    result: ko_wire::protocol::tools::data::Query {
+                        columns: Vec::new(),
+                        rows: Vec::new(),
+                        row_count: "0".to_owned().try_into().unwrap(),
+                    },
                 },
             },
         );

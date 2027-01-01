@@ -27,7 +27,7 @@ use super::child::{ToStorage, Work};
 use super::frame::Output;
 use super::job::{self, Rejection};
 use super::watches::Report;
-use super::{Failure, Reply, TxOp, TxResult, invalid};
+use super::{Command, Failure, Reply, TxOp, TxResult, invalid};
 use crate::storage::watch;
 use crate::storage::worker::threads::{Outcome, Threads};
 use crate::storage::{Files, cancel, cancel::Cancel, read_id, sql, sql_error};
@@ -389,7 +389,7 @@ fn held(
     let reply = |outcome| Output::record(&Reply::TxResult { sequence, outcome });
     let result = (|| {
         files.verify().map_err(Rejection::Fatal)?;
-        if cancel.is_cancelled() && matches!(op, TxOp::Begin { .. } | TxOp::Execute { .. }) {
+        if cancel.is_cancelled() && !matches!(op, TxOp::Commit | TxOp::Rollback) {
             return Err(Rejection::Job(Failure::Cancelled));
         }
         match op {
@@ -406,7 +406,10 @@ fn held(
                     .map(Read::Rows)
                     .map_err(Rejection::Fatal)
             }
-            TxOp::Execute { actor, statement } => {
+            TxOp::Execute {
+                actor,
+                command: Command::Statement(statement),
+            } => {
                 let tx = resumed(db).map_err(job::storage)?;
                 let outcome = cancel::run(tx.hooks(), cancel, || {
                     query_held(&tx, cancel, schema, database, &actor, statement)
@@ -416,10 +419,16 @@ fn held(
                 }
                 let result = outcome?;
                 files.verify().map_err(Rejection::Fatal)?;
-                reply(TxResult::Executed { result })
+                let outcome = wire::Outcome::Executed { result };
+                reply(TxResult::Executed { outcome })
                     .map(Read::Rows)
                     .map_err(|_| Rejection::Job(Failure::Refused))
             }
+            // A read transaction writes nothing.
+            TxOp::Execute {
+                command: Command::Rows(_),
+                ..
+            } => Err(Rejection::Job(Failure::Refused)),
             TxOp::Commit | TxOp::Rollback => {
                 finished(db).map_err(Rejection::Fatal)?;
                 let outcome = if matches!(op, TxOp::Commit) {

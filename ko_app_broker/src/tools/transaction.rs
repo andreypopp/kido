@@ -7,6 +7,7 @@ use ko_wire::protocol::tools::{
 
 use crate::{
     lease::Lease,
+    storage::data::Command,
     transactions::{Ack, Error, Job, Operation as JobOp, Reply as TxReply, Transactions},
 };
 
@@ -20,13 +21,13 @@ use super::{
 #[derive(Debug)]
 pub(crate) struct TransactionCall {
     pub job: Job,
-    pub execute: Option<(Service, data::Statement)>,
+    pub execute: Option<(Service, Command)>,
 }
 
 #[derive(Debug)]
 pub(crate) enum TransactionResult {
     Begun,
-    Executed(data::Query),
+    Executed(data::Outcome),
     Committed,
     RolledBack,
     /// The worker refused the job and confirmed there is no live transaction slot.
@@ -37,10 +38,7 @@ pub(crate) enum TransactionResult {
 #[derive(Debug)]
 pub(super) enum Request {
     Control(Operation),
-    Execute {
-        tx: Handle,
-        statement: data::Statement,
-    },
+    Execute { tx: Handle, command: Command },
 }
 
 #[derive(Debug)]
@@ -276,7 +274,7 @@ impl Tools {
             Request::Control(Operation::Rollback { tx }) => {
                 (self.tx.engine.rollback(key, &tx, ticket), None)
             }
-            Request::Execute { tx, statement } => {
+            Request::Execute { tx, command } => {
                 let actor = Service {
                     id: row.id.clone(),
                     name: row.name.clone(),
@@ -286,7 +284,7 @@ impl Tools {
                     let effects = self.tx.engine.fail(key, &tx);
                     self.apply_transaction_effects(Some(peer), effects, None)?;
                 }
-                (alone(job), Some((actor, statement)))
+                (alone(job), Some((actor, command)))
             }
         };
         let (job, effects) = match staged {
@@ -384,13 +382,10 @@ impl Tools {
                 outcome: Outcome::RolledBack {},
             },
             Ok(TxReply::Executed) => {
-                let Some(TransactionResult::Executed(result)) = result else {
+                let Some(TransactionResult::Executed(outcome)) = result else {
                     return Err(invalid_ack(Error::UnexpectedAck));
                 };
-                Reply::Data {
-                    id,
-                    outcome: data::Outcome::Executed { result },
-                }
+                Reply::Data { id, outcome }
             }
             Err(error) => {
                 let (kind, text) = match (error, result) {

@@ -928,7 +928,7 @@ mod tests {
                 key_of,
                 data::TxOp::Execute {
                     actor: actor.clone(),
-                    statement: text_of(sql),
+                    command: crate::storage::worker::data::Command::Statement(text_of(sql)),
                 },
             );
             execute_tx(
@@ -952,7 +952,7 @@ mod tests {
                 key_of,
                 data::TxOp::Execute {
                     actor: actor.clone(),
-                    statement: text_of(sql),
+                    command: crate::storage::worker::data::Command::Statement(text_of(sql)),
                 },
             );
             execute_tx(
@@ -1115,7 +1115,7 @@ mod tests {
         .unwrap();
         let execute = |sql| data::TxOp::Execute {
             actor: actor.clone(),
-            statement: text_of(sql),
+            command: crate::storage::worker::data::Command::Statement(text_of(sql)),
         };
         execute_tx(&mut link, key, execute(skipped), data::Dispatch::Live).unwrap();
         assert_eq!(
@@ -1720,7 +1720,7 @@ mod tests {
         let calendar = r#"SELECT date FROM "example.calendar" ORDER BY id"#;
         let tx_sql = |sql| TxOp::Execute {
             actor: service.clone(),
-            statement: statement(sql),
+            command: crate::storage::worker::data::Command::Statement(statement(sql)),
         };
         let count = |link: &mut data::DataLink| {
             let Outcome::Executed { result } = execute_data(
@@ -2777,7 +2777,7 @@ mod tests {
         let in_tx = |link: &mut data::DataLink, sql: &str| {
             let op = data::TxOp::Execute {
                 actor: service.clone(),
-                statement: statement(sql),
+                command: crate::storage::worker::data::Command::Statement(statement(sql)),
             };
             execute_tx(link, key, op, data::Dispatch::Live)
         };
@@ -2804,7 +2804,10 @@ mod tests {
             );
             in_tx(&mut link, &sql).unwrap();
         }
-        let data::TxResult::Executed { result } = in_tx(&mut link, allowed).unwrap() else {
+        let data::TxResult::Executed {
+            outcome: Outcome::Executed { result },
+        } = in_tx(&mut link, allowed).unwrap()
+        else {
             panic!("expected rows")
         };
         assert_eq!(js::cells(&result.rows), number(2));

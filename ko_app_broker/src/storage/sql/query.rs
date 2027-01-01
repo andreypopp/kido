@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use super::super::{cancel::Cancel, catalog::bounded_text, function_error};
 #[cfg(test)]
 use super::verdicts;
+use ko_wire::protocol::tools::{Service, data::Rows};
+
 use super::{
     capture, check, explain,
     schema::without_annotations,
@@ -59,6 +61,8 @@ pub struct Statement {
 pub enum Mode {
     Execute,
     Watch,
+    /// The statements of `rows`: `Execute` which also writes a source table.
+    Rows,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -445,22 +449,22 @@ fn authorize<'db>(
         let capture_source = ctx.accessor.and_then(|name| policy.capture.source(name));
         let allowed = if let Some(source) = capture_source {
             match ctx.action {
-                Select => mode == Mode::Execute,
+                Select => mode != Mode::Watch,
                 Read {
                     table_name,
                     column_name,
                 } => {
-                    mode == Mode::Execute
+                    mode != Mode::Watch
                         && ((main
                             && table_name.eq_ignore_ascii_case(source)
                             && policy.capture.main_column(column_name, source))
                             || policy.capture.read(table_name, column_name, database))
                 }
                 Insert { table_name } => {
-                    mode == Mode::Execute && policy.capture.insert(table_name, database)
+                    mode != Mode::Watch && policy.capture.insert(table_name, database)
                 }
                 Function { function_name } => {
-                    mode == Mode::Execute && policy.capture.function(function_name)
+                    mode != Mode::Watch && policy.capture.function(function_name)
                 }
                 _ => false,
             }
@@ -516,11 +520,15 @@ fn authorize<'db>(
                     if policy.new.is_some() && MIGRATE_GUARD_OFF.get() {
                         return Authorization::Allow;
                     }
-                    mode == Mode::Execute
+                    mode != Mode::Watch
                         && policy.capture.allows_write()
                         && match &policy.new {
                             Some(_) => new.is_some_and(|new| new.tables.contains_key(&name)),
-                            None => main && policy.schema.tables.contains_key(&name),
+                            None => {
+                                main && policy.schema.tables.get(&name).is_some_and(|table| {
+                                    mode == Mode::Rows || !table.definition.source
+                                })
+                            }
                         }
                 }
                 _ => false,
@@ -545,7 +553,19 @@ fn authorize<'db>(
                     "a migration writes only the new tables: write new.\"{}\"",
                     name.as_str()
                 ),
-                None => explain::denial(&ctx.action),
+                None => match ctx.action {
+                    Insert { table_name } | Delete { table_name } | Update { table_name, .. }
+                        if policy.new.is_none()
+                            && policy
+                                .schema
+                                .tables
+                                .get(&table_name.into())
+                                .is_some_and(|table| table.definition.source) =>
+                    {
+                        explain::source_write(table_name)
+                    }
+                    _ => explain::denial(&ctx.action),
+                },
             });
             Authorization::Deny
         }
@@ -1401,6 +1421,100 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         })
     }
 
+    /// Deletes and then upserts rows of a source table of `actor`. An equal row stays.
+    pub(in crate::storage) fn write_rows(
+        &self,
+        actor: &Service,
+        rows: &Rows,
+        cancel: &Cancel,
+    ) -> Result<(), QueryError> {
+        let statement = |text: String| QueryError::Statement(explain::refused(text));
+        let name = format!("{}.{}", actor.name.as_ref(), rows.table);
+        let (declared, table) = self
+            .policy
+            .schema
+            .tables
+            .get_key_value(&TableName::from(name.as_str()))
+            .filter(|(_, table)| table.owner == *actor)
+            .ok_or_else(|| statement(explain::unavailable(&name)))?;
+        if !table.definition.source {
+            let text = format!("\"{name}\" has no source, so rows cannot write it");
+            return Err(statement(text));
+        }
+        let fields = &table.definition.schema.properties;
+        let columns = &rows.columns;
+        if !rows.put.is_empty()
+            && (!columns.iter().any(|column| column == "id")
+                || !columns.iter().all(|column| fields.contains_key(column)))
+        {
+            return Err(statement(format!(
+                "the columns of \"{name}\" must be its fields, with id"
+            )));
+        }
+        let refused = Arc::<OnceLock<String>>::default();
+        let reads = Arc::default();
+        let _guard = authorize(
+            self.tx.hooks(),
+            Mode::Rows,
+            self.policy.clone(),
+            reads,
+            Counters::Refused,
+            refused.clone(),
+        );
+        let target = format!("main.\"{}\"", declared.as_str());
+        let failed = |error: rusqlite::Error, sql: &str| {
+            let error = explain::refused_id(error, &self.policy.schema.tables);
+            QueryError::Statement(explained(error, sql, &refused))
+        };
+        if !rows.delete.is_empty() {
+            let sql = format!("DELETE FROM {target} WHERE \"id\" = $1");
+            let mut delete = self.tx.prepare(&sql).map_err(|error| failed(error, &sql))?;
+            for id in &rows.delete {
+                running(cancel).map_err(QueryError::Statement)?;
+                delete.execute([id]).map_err(|error| failed(error, &sql))?;
+            }
+        }
+        if !rows.put.is_empty() {
+            let quoted: Vec<_> = columns.iter().map(|c| format!("\"{c}\"")).collect();
+            let values: Vec<_> = (1..=columns.len()).map(|n| format!("${n}")).collect();
+            let others: Vec<_> = quoted.iter().filter(|c| *c != "\"id\"").collect();
+            let action = if others.is_empty() {
+                "DO NOTHING".to_owned()
+            } else {
+                let set: Vec<_> = others
+                    .iter()
+                    .map(|c| format!("{c} = excluded.{c}"))
+                    .collect();
+                let old: Vec<_> = others.iter().map(|c| c.as_str()).collect();
+                let new: Vec<_> = others.iter().map(|c| format!("excluded.{c}")).collect();
+                format!(
+                    "DO UPDATE SET {} WHERE ({}) IS NOT ({})",
+                    set.join(", "),
+                    old.join(", "),
+                    new.join(", ")
+                )
+            };
+            let sql = format!(
+                "INSERT INTO {target} ({}) VALUES ({}) ON CONFLICT (\"id\") {action}",
+                quoted.join(", "),
+                values.join(", ")
+            );
+            let mut put = self.tx.prepare(&sql).map_err(|error| failed(error, &sql))?;
+            for row in &rows.put {
+                running(cancel).map_err(QueryError::Statement)?;
+                let values = row
+                    .0
+                    .iter()
+                    .map(|cell| Scalar::try_from(cell.clone()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| QueryError::Statement(function_error("invalid SQL number")))?;
+                bind(&mut put, &values).map_err(|error| failed(error, &sql))?;
+                put.raw_execute().map_err(|error| failed(error, &sql))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn finish_baseline(&self) -> rusqlite::Result<Option<capture::Changes>> {
         match &self.policy.capture {
             capture::Access::Baseline(names) => names
@@ -1518,18 +1632,18 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     }
 
     /// A statement of a transaction. `written` says whether a statement before it wrote.
-    pub(super) fn run_in_transaction(
+    pub(in crate::storage) fn run_in_transaction(
         &self,
         statement: &Statement,
-        bytes: &mut usize,
         written: &mut bool,
     ) -> Result<QueryResult, QueryError> {
+        let mut bytes = statement_budget(statement)?;
         let counters = Counters::Work { written: *written };
         let mut writes = false;
         let result = self.run_one(
             statement,
             Mode::Execute,
-            bytes,
+            &mut bytes,
             counters,
             |readonly| {
                 writes = !readonly;
