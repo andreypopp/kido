@@ -30,9 +30,9 @@ local ok, err = pcall(function()
   end
   write("layout", vim.json.encode({
     layout = { sessions = {
-      { windows = { { name = "editor", tree = { children = { { pane = "pane_1" } } }, floats = {} },
-        { name = "other", tree = { pane = "pane_2" }, floats = { { pane = "pane_3" } } } } },
-      { windows = { { name = "elsewhere", tree = { pane = "pane_4" }, floats = {} } } },
+      { windows = { { name = "elsewhere", tree = { pane = "pane_4" } } }, floats = {} },
+      { windows = { { name = "editor", tree = { children = { { pane = "pane_5" } } } },
+        { name = "other", tree = { pane = "pane_2" } } }, floats = { { pane = "pane_1" }, { pane = "pane_3" } } },
     } },
     panes = {
       { id = "pane_2", title = "helper", vars = { ["koa.name"] = "helper" }, status = { kind = { pane = { type = "koa_agent" } } } },

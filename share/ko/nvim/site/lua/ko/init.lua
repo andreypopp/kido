@@ -30,21 +30,17 @@ function M.pick(callback, cancelled)
     if result.code ~= 0 then notify(result.stderr); if cancelled then cancelled() end; return end
     local ok, data = pcall(vim.json.decode, result.stdout)
     if not ok then notify("Invalid ko layout: " .. tostring(data)); if cancelled then cancelled() end; return end
-    local windows
-    for _, session in ipairs(data.layout.sessions) do
-      local ids = {}
-      for _, window in ipairs(session.windows) do
-        panes(window.tree, ids)
-        for _, float in ipairs(window.floats or {}) do ids[float.pane] = true end
-      end
-      if ids[vim.env.KO_PANE] then windows = session.windows; break end
-    end
+    -- The panes of the session that has this pane, each with the name of its window.
     local names = {}
-    for _, window in ipairs(windows or {}) do
-      local ids = {}
-      panes(window.tree, ids)
-      for _, float in ipairs(window.floats or {}) do ids[float.pane] = true end
-      for id in pairs(ids) do names[id] = window.name end
+    for _, session in ipairs(data.layout.sessions) do
+      local found = {}
+      for _, window in ipairs(session.windows) do
+        local ids = {}
+        panes(window.tree, ids)
+        for id in pairs(ids) do found[id] = window.name end
+      end
+      for _, float in ipairs(session.floats or {}) do found[float.pane] = "float" end
+      if found[vim.env.KO_PANE] then names = found; break end
     end
     local choices = {}
     for _, pane in ipairs(data.panes) do
