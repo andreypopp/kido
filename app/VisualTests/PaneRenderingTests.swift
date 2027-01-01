@@ -79,6 +79,78 @@ import XCTest
         await mainQueueFence()
     }
 
+    // The window server starts a window drag from this region before any view gets the press, so a synthetic event does not show it.
+    func testPanesUnderAnOpenSidebarAreOutsideTheWindowDragRegion() async throws {
+        let toy = try WebviewToy(path: directory.appendingPathComponent("webview.sock").path)
+        try await toy.start()
+        addTeardownBlock { toy.stop() }
+        let argv = String(decoding: try JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", toy.path]), as: UTF8.self)
+        let page = #"{"pane":{"new":{"command":{"type":"page","argv":\#(argv)}}}}"#
+        try await start(windows: #"[{"name":"w","tree":{"split":"h","children":[\#(page),\#(koPane())]}}]"#)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close() }
+        let sidebar = owner.sidebar, window = owner.window!
+        sidebar.isCollapsed = false
+        sidebar.content.addSubview(session)
+        session.frame = sidebar.content.bounds
+        session.autoresizingMask = [.width, .height]
+        window.orderFront(nil)
+        let root = try XCTUnwrap(window.contentView?.superview)
+
+        typealias Create = @convention(c) (CFData) -> Unmanaged<AnyObject>?
+        typealias Contains = @convention(c) (AnyObject, CGPoint) -> Bool
+        let library = UnsafeMutableRawPointer(bitPattern: -2)
+        let create = unsafeBitCast(try XCTUnwrap(dlsym(library, "CGRegionCreateWithData")), to: Create.self)
+        let contains = unsafeBitCast(try XCTUnwrap(dlsym(library, "CGRegionContainsPoint")), to: Contains.self)
+        func drags(_ point: NSPoint) -> Bool? {
+            guard let data = window.perform(NSSelectorFromString("_lastDragRegionData"))?.takeUnretainedValue() as? Data,
+                  let region = create(data as CFData)?.takeRetainedValue() else { return nil }
+            return contains(region, point)
+        }
+        func check(_ state: String) async throws {
+            root.layoutSubtreeIfNeeded()
+            await mainQueueFence()
+            let y = window.frame.height - 24
+            let section = sidebar.sessionTitle.convert(sidebar.sessionTitle.bounds, to: nil)
+            try await wait("\(state): the sidebar's top band moves the window") { drags(NSPoint(x: section.maxX + 20, y: y)) == true }
+            for chrome in try XCTUnwrap(terminal).visualChromes {
+                let bar = chrome.toolbarFrame
+                chrome.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(NSPoint(x: bar.midX, y: bar.midY), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
+                let toolbar = try XCTUnwrap(chrome.subviews.compactMap { $0 as? PaneToolbar }.first)
+                toolbar.alphaValue = 1
+                let grip = toolbar.convert(NSPoint(x: PaneToolbar.gripFrame.midX, y: PaneToolbar.gripFrame.midY), to: nil)
+                XCTAssertGreaterThan(grip.y, window.contentLayoutRect.maxY, "the grip is in the titlebar band")
+                XCTAssertEqual((root.hitTest(root.convert(grip, from: nil)) as? IconButton)?.accessibilityLabel(), "Drag pane", state)
+                let body = chrome.convert(NSPoint(x: 40, y: 24), to: nil)
+                XCTAssertTrue(root.hitTest(root.convert(body, from: nil))?.isDescendant(of: session) == true, state)
+                try await wait("\(state): a press on the grip of \(chrome.pane) does not move the window", within: 2) { drags(grip) == false }
+                try await wait("\(state): a press in the top rows of \(chrome.pane) does not move the window", within: 2) { drags(body) == false }
+            }
+        }
+        try await check("open")
+        window.title = "another title"
+        try await check("new title")
+        sidebar.view.needsLayout = true
+        try await check("layout after the title")
+        window.setContentSize(NSSize(width: 1000, height: 600))
+        try await check("resized")
+        let before = sidebar.content.convert(sidebar.content.bounds, to: nil).minX
+        sidebar.splitView.setPosition(sidebar.maxSidebarWidth, ofDividerAt: 0)
+        root.layoutSubtreeIfNeeded()
+        let edge = sidebar.content.convert(sidebar.content.bounds, to: nil).minX
+        XCTAssertGreaterThan(edge - 12, before)
+        try await wait("the wider sidebar's top band moves the window", within: 2) { drags(NSPoint(x: edge - 12, y: window.frame.height - 36)) == true }
+        try await check("wide sidebar")
+        sidebar.splitView.setPosition(300, ofDividerAt: 0)
+        try await check("narrow sidebar")
+        sidebar.isCollapsed = true
+        root.layoutSubtreeIfNeeded()
+        try await wait("the band over the panes moves the window, under the tab strip") { drags(NSPoint(x: window.frame.width / 2, y: window.frame.height - 37)) == true }
+        sidebar.isCollapsed = false
+        try await check("reopened")
+    }
+
     func testSinglePaneHeaderPaper() async throws {
         let config = directory.appendingPathComponent("single-pane-header.yaml")
         try configYAML(at: config, background: "fffaf0").write(to: config, atomically: true, encoding: .utf8)

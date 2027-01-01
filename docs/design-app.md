@@ -1593,10 +1593,11 @@ sheet or an open command palette does not take this focus. A click on a
 pane in a key window goes to the terminal. The pane hover
 toolbar's zoom, split, float and close buttons do not accept first mouse
 either, so a first click on one only activates the window. The grip
-accepts it, and the toolbar is not part of the title bar's window-drag
-region (`mouseDownCanMoveWindow`): in the title bar band AppKit takes a
+accepts it, and the toolbar refuses window drags
+(`mouseDownCanMoveWindow`): in the title bar band AppKit takes a
 refused mouse-down as a window drag, which would move the window from
-the top pane's grip.
+the top pane's grip. The window server starts other window drags itself
+([Sidebar](#sidebar), "drag region").
 
 ### Runtime marks
 
@@ -2529,20 +2530,26 @@ pane's notice. The file's name is the base name of the response's
 beside the terminal's `pixels`, so the panel, its control, its file and
 its removal are the terminal's.
 
-**Focus from a page.** `window.ko.focus(pane)` posts the document's
-generation and the pane id to the script message handler `koFocus`.
-Every page has it, not only koa's, so the handler drops the message
-silently unless it passes `koPreview`'s guards (not stopped, main
-frame, allowed URL, matching generation, no pending navigation), the
-web view is the first responder of a key window, so a background or
-unfocused page never moves the selection, and the id names a pane of
-the window owner's current projection. It then does exactly what a
-click on that pane's sidebar row does, `perform(.jump)`, and nothing
-else. A page can name a pane that its program has just created, such
-as koa's editor float, before the snapshot that adds it arrives: an
-unknown id becomes the window owner's one pending jump, which the
-snapshot that places the pane performs. A later `focus` replaces it,
-any other selection drops it, and it expires after 2 s.
+**Focus from a page.** `window.ko.focus(pane, record)` posts the
+document's generation, the pane id and the optional record id to the
+script message handler `koFocus`. Every page has it, not only koa's,
+so the handler drops the message silently unless it passes
+`koPreview`'s guards (not stopped, main frame, allowed URL, matching
+generation, no pending navigation), the web view is the first
+responder of a key window, so a background or unfocused page never
+moves the selection, and the id names a pane of the window owner's
+current projection. It then does exactly what a click on that pane's
+sidebar row does, `perform(.jump)`, and nothing else. With a record id
+it does what a click on that record's sidebar row does: the same
+activation, with a pick of the record ("The selection of a page"). It
+drops a message whose record id no record can have. It does not ask
+whether the pane publishes the record, so a page can still open one
+that has no row. A page can name a pane that its program has just
+created, such as koa's editor float, before the snapshot that adds it
+arrives: an unknown id becomes the window owner's one pending jump,
+which the snapshot that places the pane performs, with its record. A
+later `focus` replaces it, any other selection drops it, and it
+expires after 2 s.
 
 **The composer from a page.** A page that has a composer (koa's)
 posts its ⌘O state to the script message handler `koComposer` with the
@@ -3320,15 +3327,20 @@ collapsed the tracking separator leaves the toolbar, so the toggle
 follows the title directly; the title keeps its x in all states. While the
 docked sidebar is open, also in full screen, the window has no band
 over the panes: the list shows every window, the tabs item leaves the
-toolbar, the terminal area starts at the window's top edge, and the
-title bar region ends at the sidebar's edge, so clicks, drags and
-selections in the panes' first rows reach the terminal. The window then
-drags only by the sidebar's top band; a drag that starts on the title
-moves the window, and a click opens the session menu. Only then the +
-shows; it acts as the tab strip's + (Option-click: New Agent). The
-title bar region's children keep the window's width while their
-container clips at the sidebar, because AppKit does not resize them
-while the container's autoresizing is off. With the sidebar closed or
+toolbar, the terminal area starts at the window's top edge, and clicks,
+drags and selections in the panes' first rows reach the terminal. The
+window then drags only by the sidebar's top band; a drag that starts on
+the title moves the window, and a click opens the session menu. Only
+then the + shows; it acts as the tab strip's + (Option-click: New
+Agent). AppKit gives the window server a drag region, in which the
+server moves the window before a view gets the press. The region is the
+title bar band of the whole window width, without the
+`_opaqueRectForWindowMoveWhenInTitlebar` of each view under the title
+bar, so the view that holds the panes, `Sidebar.content`, returns its
+bounds there. Its `mouseDownCanMoveWindow` does not cut it out. AppKit
+cuts out a view only where it overlaps the title bar container's frame, so
+the container keeps the window's width. A synthetic event does not pass
+the window server, so the test reads the region. With the sidebar closed or
 floating, the band and the tabs with their own + come back. The
 toolbar has no New Session, Back or Forward button; ⌘N and the menus
 stay ([Navigation history](#navigation-history)).

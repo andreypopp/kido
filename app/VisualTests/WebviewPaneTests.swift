@@ -1384,6 +1384,7 @@ import PaneGeometry
         (()=>{
           webkit.messageHandlers.koFocus.postMessage({document:'wrong',pane:'\(target.pane)'});
           ko.focus('pane_9999');ko.focus('not a pane');
+          ko.focus('\(target.pane)','not a record');ko.focus('\(target.pane)','a'.repeat(129));
           ko.focus('\(target.pane)');
           return true;
         })()
@@ -1407,6 +1408,17 @@ import PaneGeometry
         let late = try JSONDecoder().decode(Snapshot.Position.self, from: Data(try await ko(["api", "-X", "POST", "--input", other.path, "/panes"], dir: directory.path).utf8))
         XCTAssertEqual(late.pane.description, next)
         try await wait("focus waits for a pane that appears") { owner.snapshot?.client.pane == late.pane }
+        func picked(_ pane: PaneID) -> String? {
+            guard let instance = owner.snapshot?.serverInstance else { return nil }
+            return owner.shownRecords(.init(place: owner.connection.id, instance: instance, session: target.session))[pane]?.id
+        }
+        _ = try await webviewJS(web, "(()=>{ko.focus('\(target.pane)','topic/0f082ddd');return true})()")
+        try await wait("focus picks the record") { owner.snapshot?.client.pane == target.pane && picked(target.pane) == "topic/0f082ddd" }
+        let after = "pane_\((Int(late.pane.description.dropFirst(5)) ?? 0) + 1)"
+        _ = try await webviewJS(web, "(()=>{ko.focus('\(after)','topic/1');return true})()")
+        let last = try JSONDecoder().decode(Snapshot.Position.self, from: Data(try await ko(["api", "-X", "POST", "--input", other.path, "/panes"], dir: directory.path).utf8))
+        XCTAssertEqual(last.pane.description, after)
+        try await wait("a pending focus keeps its record") { owner.snapshot?.client.pane == last.pane && picked(last.pane) == "topic/1" }
     }
 
     func testWebviewNativePreview() async throws {
