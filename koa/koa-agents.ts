@@ -20,7 +20,7 @@ import { messageDraft } from './extension/entries.ts';
 import { withInvocation, withParent, type Guards } from './koa-native.ts';
 import { allSessions, conversationOf, rootSessionFile, sessionFile, type SessionDirectories } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
-import { dashboardTools, type DashboardAgentTools } from './koa-dashboard-tools.ts';
+import { dashboardTools, noDashboard, RUNTIME, type DashboardAgent } from './koa-dashboard-tools.ts';
 import { placeOf, placeText, readPlace, samePlace, writePlace, type Place } from './koa-place.ts';
 import { setWorkTopics, type Small } from './koa-topics.ts';
 import type { AgentView, TopicModels } from './koa-view.ts';
@@ -184,7 +184,7 @@ export const missingDirectory = (cwd: string, file: string | undefined): string 
 
 export function createTree(options: TreeOptions): Tree {
   const { kit, facts, dirs, sessionDirectory } = options, { library } = kit;
-  const brokerTools = options.browser ? undefined : dashboardTools(facts);
+  const brokerTools = dashboardTools(facts, options.browser);
   let invocation = options.invocation;
   const notices: Notice[] = [];
   const note = (text: string, level: Notice['level'] = 'warning'): void => { if (!notices.some(known => known.text === text)) notices.push({ text, level }); };
@@ -389,7 +389,7 @@ export function createTree(options: TreeOptions): Tree {
 
   const openAgent = async (agent: Member, store: Store, plan: Opening): Promise<Session> => {
     const { view } = agent, own = store.facts(), { cwd } = own;
-    let session: Session | undefined, tools: DashboardAgentTools | undefined, cut: string[] = [];
+    let session: Session | undefined, tools: DashboardAgent | undefined, cut: string[] = [];
     try {
       Object.assign(agent, { id: own.id, cwd, file: own.file, routing: { type: 'host' }, ready: readiness() });
       if (!agent.parent) {
@@ -452,7 +452,7 @@ export function createTree(options: TreeOptions): Tree {
         routed = [{ name: 'koa.refusal', tools: refusing(cwd, message), hooks: [hook(ToolTask, { beforeTool: (call, api) => ROUTED_TOOLS.includes(call.name) && !existsSync(runDirOf(agent, String(api.taskId))) ? { block: message } : undefined })] }];
         view.hooks.notify(message, 'error');
       }
-      if (agent.routing.type === 'host') tools = brokerTools?.(own.id);
+      tools = agent.routing.type === 'host' ? brokerTools(own.id) : noDashboard(RUNTIME);
       agent.part = agentExtension(agent.host, tools);
       void readContext?.();
       agent.jobs = makeJobs(agent, async command => { if (agent.routing.type === 'refused') throw Error(agent.routing.message); return kit.shellRun(place, command); }, () => settings.getShellCommandPrefix(), activeTools(settings).includes('bash'));
@@ -461,7 +461,7 @@ export function createTree(options: TreeOptions): Tree {
         opened: async session => { cut = await settle(agent, session, here, plan.reason); },
         store, models: loaded.models, plugins: { native, get bridge() { return loaded.bridge; } }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent, ...(agent.parent ? { parent: agent.parent.id } : {}), rootUi,
         dirs, trusted, ui: view.hooks.ui, stopped: view.stopped, reason: plan.reason, skillPaths: agent.routing.type !== 'host' ? [] : [...facts.insideKo ? [options.skills.ko, options.skills.app] : [], options.skills.extension], sandbox: kit.sandbox,
-        env: place, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
+        env: place, data: tools.data, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
       });
       if (plan.model) {
         const { model, error } = library.pi.resolveCliModel({ cliModel: plan.model, modelRuntime: session.models });

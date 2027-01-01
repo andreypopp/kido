@@ -704,6 +704,35 @@ have them.
   with a stream, so the batches of the job wake it, and the job has the
   life, the view and the stop of each other job.
 
+**`koa.data`** gives an extension `execute`, `watch` and `call`, with the
+names, arguments and types of `ko:app/data`. It uses the connection of the
+dashboard tools of its agent, so an agent has one connection or none.
+
+- **It is always there.** Where it cannot work (a browser session, an
+  agent in a runtime, koa outside a pane of ko, no `koapp` on the `PATH` at
+  the open), each use fails with the reason. It does not depend on the
+  setting that selects the tools of the model.
+- **The types are declared in `koa/extension/index.ts`,** because Node
+  loads that directory without `webview/`. The typecheck of
+  `koa/koa-dashboard-tools.ts` compares them with those of the client.
+- **No statement and no call runs a second time.** The error of the client
+  comes through with its `kind`, so an extension sees `unknown_outcome`.
+- **A watch lives as long as the extension.** Without a dashboard, or when
+  the connection ends, it tries again after 250 ms, with a wait that doubles
+  up to 10 s, and then gives all rows again. Each try without a socket runs
+  `ko api` three times, so the wait does not stay short. A statement that
+  the broker refuses throws at once. Other failures of the connection throw
+  after 8 in a row, because some of them never end: the pane moved to
+  another ko session, or the directory of the credentials is not private.
+- **The close of the agent ends a watch without an error.** Its loop runs
+  in the background, and an error that nobody catches there ends the host
+  with all its panes. The client closes before `koa.signal` aborts, but a
+  watch then waits for `koa.signal`: an extension that starts a new watch
+  until `koa.signal` aborts would else run without a pause and stop the
+  event loop of the host.
+- An extension gets no fact of the connection, such as the token of the
+  pane.
+
 ### Binding and readiness
 
 The HTTP server and the view exist before the session opens. The root

@@ -9,9 +9,12 @@ import { test, type TestContext } from 'node:test';
 import type { Query, TableDescription } from '../webview/app/tools/data-wire.ts';
 import { decodeFrame, encodeFrame, type ClientHello, type Credential, type Request } from '../webview/app/tools/wire.ts';
 import { agentFixture, text } from './koa-agent-fixture.ts';
-import { hostFacts, type TreeOptions } from './koa-agents.ts';
-import { dashboardTools, MAX_QUERY_ROWS, NO_DASHBOARD, queryText, SERVICE, tablesText } from './koa-dashboard-tools.ts';
+import { hostFacts, type Kit, type TreeOptions } from './koa-agents.ts';
+import { NO_DASHBOARD } from './extension/host.ts';
+import type { Data, Koa } from './extension/index.ts';
+import { dashboardTools, MAX_QUERY_ROWS, queryText, SERVICE, tablesText } from './koa-dashboard-tools.ts';
 import { openSession } from './koa-session.ts';
+import { nativeOf } from './koa-session-fixture.ts';
 import { eventually, open, treeFixture } from './koa-tree-fixture.ts';
 
 const instance = 'a'.repeat(32), token = 'b'.repeat(32), session = 'session_1', pane = 'pane_1';
@@ -56,9 +59,10 @@ switch (process.argv[3]) {
 `);
   const directory = `/tmp/koapp-${process.getuid!()}`, endpoint = `${directory}/${instance}-${session}.sock`;
   const lstat = fs.lstat.bind(fs);
+  const watched = { title: 'a', lookups: 0, cancel: false };
   t.mock.method(fs, 'lstat', (path: string, ...args: unknown[]) => {
     if (path === directory) path = root;
-    else if (path.startsWith(`${directory}/`)) { assert.equal(path, endpoint); path = socket; }
+    else if (path.startsWith(`${directory}/`)) { assert.equal(path, endpoint); path = socket; watched.lookups++; }
     return Reflect.apply(lstat, fs, [path, ...args]);
   });
   const connect = Socket.prototype.connect;
@@ -97,6 +101,16 @@ switch (process.argv[3]) {
       if (frame.type === 'data') {
         if (frame.op.type === 'tables') return void socket.write(encodeFrame('reply', { type: 'data', id, outcome: { type: 'tables', tables: [summary] } }, phase));
         if (frame.op.type === 'describe_table') return void socket.write(encodeFrame('reply', { type: 'data', id, outcome: { type: 'table', table: ORDER } }, phase));
+        if (frame.op.type === 'unwatch') return void socket.write(encodeFrame('reply', { type: 'data', id, outcome: { type: 'unwatched', watch: frame.op.watch } }, phase));
+        if (frame.op.type === 'next') return;
+        if (frame.op.type === 'watch' && watched.cancel) {
+          watched.cancel = false;
+          return void socket.write(encodeFrame('reply', { type: 'error', id, kind: 'cancelled', message: 'cancelled' }, phase));
+        }
+        if (frame.op.type === 'watch' && frame.op.statement.sql === 'select w') {
+          return void socket.write(encodeFrame('reply', { type: 'data', id, outcome: { type: 'reset', watch: '1', version: '1', columns: ['title'], items: [{ key: '1', row: [{ type: 'text', value: watched.title }] }] } }, phase));
+        }
+        if (frame.op.type === 'watch') return void socket.write(encodeFrame('reply', { type: 'error', id, kind: 'invalid', message: `near "${frame.op.statement.sql}": syntax error` }, phase));
         assert.ok(frame.op.type === 'execute');
         const { sql } = frame.op.statement, query = QUERIES[sql];
         if (query) socket.write(encodeFrame('reply', { type: 'data', id, outcome: { type: 'executed', result: query } }, phase));
@@ -142,7 +156,7 @@ switch (process.argv[3]) {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await fs.rm(root, { force: true, recursive: true });
   });
-  return { root, env, socket, peers, credentials, held: held.promise, closed(index: number) {
+  return { root, env, socket, peers, credentials, watched, held: held.promise, closed(index: number) {
     const peer = peers[index];
     assert.ok(peer);
     return peer.closed;
@@ -227,6 +241,57 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   await f.tree.close('quit');
 });
 
+// An extension of koa which keeps the koa of each agent.
+function keeping(kit: Kit): Map<string, Koa> {
+  const made = new Map<string, Koa>(), { loadPlugins } = kit;
+  kit.loadPlugins = async plan => ({ ...await loadPlugins(plan), native: [nativeOf(koa => { made.set(koa.id, koa); return {}; })] });
+  return made;
+}
+
+test('koa.data uses the connection of its agent, and its watch connects again until koa closes', { timeout: 20_000 }, async t => {
+  const b = await broker(t);
+  await installKoapp(b.root);
+  const f = await agentFixture(t, { env: b.env, kit: { resolveTrust: async () => ({ trusted: false, projects: [], grants: false }) } });
+  const made = keeping(f.kit);
+  await f.open({ type: 'new', id: 'data-session' });
+  const dataOf = (id: string): Data => made.get(id)?.data ?? assert.fail(id);
+  const data = dataOf(f.root.id);
+  assert.equal(b.peers.length, 0);
+  assert.deepEqual((await data.execute('select a, b')).rows, [{ a: 1, b: null }]);
+  await f.run(f.root, SEARCH, {});
+  assert.equal(b.peers.length, 1);
+  const child = await f.spawn('kid', 'Work without tools');
+  assert.deepEqual(await dataOf(child.id).call('calendar.list', { limit: 2 }), ['event']);
+  await f.run(child, SEARCH, {});
+  assert.equal(b.peers.length, 2);
+
+  b.watched.cancel = true;
+  const rows = data.watch<{ title: string }>('select w')[Symbol.asyncIterator]();
+  assert.deepEqual((await rows.next()).value, [{ title: 'a' }]);
+  assert.equal(b.watched.cancel, false);
+  let next = rows.next();
+  b.watched.title = 'b';
+  b.peers[0]?.socket.destroy();
+  assert.deepEqual((await next).value, [{ title: 'b' }]);
+  next = rows.next();
+  await fs.rename(b.socket, `${b.socket}.off`);
+  const lookups = b.watched.lookups;
+  b.watched.title = 'c';
+  b.peers.at(-1)?.socket.destroy();
+  await eventually(() => b.watched.lookups > lookups, 'a connect without a broker');
+  await fs.rename(`${b.socket}.off`, b.socket);
+  assert.deepEqual((await next).value, [{ title: 'c' }]);
+  await assert.rejects(data.watch('oops')[Symbol.asyncIterator]().next(), { kind: 'invalid', message: 'near "oops": syntax error' });
+  await assert.rejects(data.execute('lose'), { kind: 'unknown_outcome' });
+  assert.equal(b.peers.flatMap(({ frames }) => frames).filter(frame => frame.type === 'data' && frame.op.type === 'execute' && frame.op.statement.sql === 'lose').length, 1);
+
+  assert.deepEqual((await rows.next()).value, [{ title: 'c' }]);
+  next = rows.next();
+  await f.tree.close('quit');
+  assert.equal((await next).done, true);
+  await Promise.all(b.peers.map((_, index) => b.closed(index)));
+});
+
 test('dashboard tools are absent without koapp, in a browser, inside a runtime or when routing fails', { timeout: 15_000 }, async t => {
   const b = await broker(t);
   const options: Partial<TreeOptions> = {};
@@ -236,14 +301,25 @@ test('dashboard tools are absent without koapp, in a browser, inside a runtime o
     registrations.push(...plan.extensions.flatMap(extension => (extension.tools ?? []).map(({ name }) => name).filter(name => NAMES.includes(name))));
     return openSession(plan);
   } } });
+  const made = keeping(f.kit);
+  const refuses = async (id: string, message: RegExp) => {
+    const { data } = made.get(id) ?? assert.fail(id);
+    await assert.rejects(data.execute('select a, b'), { message });
+    await assert.rejects(data.call('calendar.list', {}), { message });
+    await assert.rejects(data.watch('select w')[Symbol.asyncIterator]().next(), { message });
+  };
   const without = await f.start({ type: 'new' });
+  await refuses(without.tree.root.id, /koapp is not on PATH/);
   await installKoapp(b.root);
   assert.deepEqual(registrations, []);
   await without.tree.close('quit');
-  for (const [browser, inside, runtime] of [[true, undefined, undefined], [false, 'inside', undefined], [false, undefined, 'missing']] as const) {
+  for (const [browser, more, runtime, message] of [
+    [true, {}, undefined, /browser session/], [false, { KO_RUNTIME: 'inside' }, undefined, /runtime/], [false, {}, 'missing', /runtime/], [false, { KO_PANE_TOKEN: undefined }, undefined, /not run in a pane of ko/],
+  ] as const) {
     Object.assign(options, { browser, runtime });
-    const { tree } = await f.start({ type: 'new' }, { KO_RUNTIME: inside });
+    const { tree } = await f.start({ type: 'new' }, more);
     assert.equal(tree.root.host.refusal, runtime ? 'Runtime refused.' : undefined);
+    await refuses(tree.root.id, message);
     assert.deepEqual(registrations, []);
     await tree.close('quit');
   }
@@ -273,7 +349,14 @@ test('dashboard tools require the explicit host tree executable, state directory
   for (const override of [
     { PATH: undefined }, { PATH: '.' }, { KO_PANE_TOKEN: undefined }, { KO_RUNTIME: 'runtime' },
     { XDG_STATE_HOME: 'relative' }, { XDG_STATE_HOME: undefined, HOME: undefined },
-  ]) assert.equal(dashboardTools(hostFacts({ ...b.env, ...override }, b.root)), undefined);
-  assert.ok(dashboardTools(hostFacts(b.env, b.root)));
+  ]) {
+    const refused = dashboardTools(hostFacts({ ...b.env, ...override }, b.root), false)('root');
+    assert.deepEqual(refused.tools, []);
+    await assert.rejects(refused.data.execute('select a, b'), /runtime|pane of ko/);
+  }
+  await installKoapp(b.root);
+  const made = dashboardTools(hostFacts(b.env, b.root), false)('root');
+  assert.equal(made.tools.length, NAMES.length);
+  await made.close();
   assert.equal(b.peers.length, 0);
 });

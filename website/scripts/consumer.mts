@@ -1,4 +1,4 @@
-import { defineTool, extension, hook, obj, str, ToolTask, type Koa, type Model, type ProviderConfig, type ToolRegistration } from 'koa:extension';
+import { defineTool, extension, hook, obj, str, ToolTask, type Json, type Koa, type Model, type SqlWatch, type ProviderConfig, type ToolRegistration } from 'koa:extension';
 import { call, openTest } from 'koa:extension/test';
 // @ts-expect-error This type is not an export.
 import type { AssistantMessage } from 'koa:extension';
@@ -43,7 +43,16 @@ const source = extension(koa => ({
     },
   }],
 }));
-const test = await openTest(source, { replies: [call('say', { word: 'hi' }), 'done'] });
+extension(async koa => {
+  const { rows } = await koa.data.execute<{ id: string }>('SELECT id FROM "todo.Todo" WHERE title = $1', ['milk'], { signal: koa.signal });
+  const added: Json = await koa.data.call('todo.add', { title: rows[0]?.id ?? '' });
+  const watch: SqlWatch<{ id: string }> = koa.data.watch<{ id: string }>('SELECT id FROM "todo.Todo"', [added]);
+  for await (const found of watch) found[0]?.id.toUpperCase();
+  // @ts-expect-error A date is not a SQL value.
+  await koa.data.execute('SELECT 1', [new Date()]);
+  return {};
+});
+const test = await openTest(source, { replies: [call('say', { word: 'hi' }), 'done'], data: { async *watch() { yield [{ id: 'todo_1' }]; } } });
 const koa: Koa = test.koa;
 declare const stream: NonNullable<ProviderConfig['streamSimple']>;
 declare const model: Model<string>;

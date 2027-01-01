@@ -3,15 +3,17 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
-import { delimiter } from 'node:path';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 
 import { hostFacts } from '../koa-agents.ts';
+import type { Koa } from '../extension/index.ts';
 import { dashboardTools } from '../koa-dashboard-tools.ts';
+import { loadNative } from '../koa-native.ts';
 import { call, eventually, open, prompt, settled, treeFixture } from '../koa-tree-fixture.ts';
 
 const sql = (text: string, params?: (string | string[])[]) => call('data_query', { sql: text, ...(params ? { params } : {}) });
@@ -39,6 +41,18 @@ test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t =
       return steps.shift() ?? 'done';
     },
   });
+  // An extension file, as a user has it, which shows the test its koa.
+  const file = join(f.dir, 'probe.ts'), loaded: Koa[] = [];
+  await writeFile(file, `import { extension } from 'koa:extension';
+export default extension(koa => { globalThis.dashboardProbe(koa); return {}; });
+`);
+  Object.assign(globalThis, { dashboardProbe: (koa: Koa) => { loaded.push(koa); } });
+  const { loadPlugins } = f.kit;
+  f.kit.loadPlugins = async plan => {
+    const plugins = await loadPlugins(plan), { sources, problems } = await loadNative(f.kit.library, plugins.models, [{ name: 'probe', path: file, from: 'user', root: f.dir }]);
+    assert.deepEqual(problems, []);
+    return { ...plugins, native: sources };
+  };
   const { tree } = await f.start({ type: 'new' });
   const say = async (text: string) => {
     const done = settled(open(tree.root));
@@ -62,8 +76,7 @@ test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t =
     '{"columns":["customer","tags","address"],"rows":[["Ada",["vip"],{"city":"Bern"}],["Grace",["new"],null]],"rowCount":2}');
 
   // The command of the text of data_query, so that its path is tested.
-  const built = dashboardTools(hostFacts({ ...env, HOME: process.env.HOME }, f.dir))?.(randomUUID());
-  assert.ok(built);
+  const built = dashboardTools(hostFacts({ ...env, HOME: process.env.HOME }, f.dir), false)(randomUUID());
   const description = built.tools.find(tool => tool.name === 'data_query')?.description ?? '';
   await built.close();
   const command = /run `(.+?) watch --no-removed 'SQL'`/.exec(description)?.[1];
@@ -119,4 +132,44 @@ test('koa uses the dashboard of its ko session', { timeout: 240_000 }, async t =
   steps.push(call('service_call', { name: 'sales.add', args: { customer: 'Linus' } }), 'done');
   await say('add an order');
   await eventually(() => wakes.some(wake => wake.includes('"Linus"')), 'the wake for the new row', 30_000);
+  await eventually(() => !open(tree.root).working, 'the end of the turn', 30_000);
+
+  const names = 'SELECT customer FROM "sales.Order" ORDER BY customer';
+  type Order = { customer: string };
+  const watch = (koa: Koa) => {
+    const rows = koa.data.watch<Order>(names)[Symbol.asyncIterator]();
+    return { rows, async until(customer: string) {
+      for (;;) {
+        const { value, done } = await rows.next();
+        assert.ok(!done, `the watch ended before ${customer}`);
+        if (value.some(row => row.customer === customer)) return;
+      }
+    } };
+  };
+  const [first] = loaded;
+  assert.ok(first);
+  assert.ok((await first.data.execute<Order>(names)).rows.some(row => row.customer === 'Linus'));
+  const old = watch(first);
+  await old.until('Linus');
+  assert.equal(await first.data.call('sales.add', { customer: 'Barbara' }), 'koa:' + tree.root.id);
+  await old.until('Barbara');
+  // The dashboard stops and starts again while the watch waits.
+  const restarted = once(input, 'line', { signal: t.signal }), pending = old.rows.next();
+  console.log('KOA-RESTARTS');
+  await restarted;
+  assert.equal((await pending).done, false);
+  await first.data.call('sales.add', { customer: 'Tony' });
+  await old.until('Tony');
+
+  const ending = old.rows.next();
+  await tree.close('reload');
+  assert.equal((await ending).done, true);
+  await f.start({ type: 'continue' }, { KOA_RELOAD: '1' });
+  const second = loaded.at(-1);
+  assert.ok(second && second !== first);
+  const next = watch(second);
+  await next.until('Tony');
+  await second.data.call('sales.add', { customer: 'Niklaus' });
+  await next.until('Niklaus');
+  assert.equal((await old.rows.next()).done, true);
 });

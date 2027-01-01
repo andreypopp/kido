@@ -4,6 +4,8 @@ import { format } from 'prettier';
 const groups = [
   ['Extension and agent', /^(extension|KoaExtension|Koa|Parts|Command|Ui|EntryQuery|ModelText|SessionEntry)$/,
     'Export the result of `extension` as the default export. koa calls `create` once for each agent. You can read settings and entries there. Wait until the session opens before you call `commit`, `append`, `compact` or `usage`.'],
+  ['Data of the dashboard', /^(Data$|Sql|Json$)/,
+    '`koa.data` reads and changes the data of the `koapp dashboard` of the same ko session and calls its services. `execute` runs one statement, `watch` gives all rows again after each change, `call` calls a tool of a service.'],
   ['Tools', /^(defineTool|Tool|Nested)/,
     'Use `defineTool` for a tool of koa. It requires `replay` even though `ToolRegistration` alone does not. Use `safe` only if koa can run the call again after a restart. `promptSnippet` and `promptGuidelines` add text to the system prompt.'],
   ['Schemas and JSON', /^(obj|str|num|int|bool|arr|oneOf|opt|StringEnum|Static|JsonObject|JsonValue)$/,

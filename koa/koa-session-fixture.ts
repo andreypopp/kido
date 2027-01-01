@@ -10,6 +10,7 @@ import type { Bridge, BridgeAgent } from './koa-bridge.ts';
 import { extension, type KoaExtension } from './extension/index.ts';
 import type { CloseReason, Dirs, Input, NativeSource, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
 import { endRuns } from './koa-run-fixture.ts';
+import { noDashboard } from './koa-dashboard-tools.ts';
 import { openSession, type SessionParts } from './koa-session.ts';
 import { openStore } from './koa-store.ts';
 import { xdgEnv } from './koa-fake-provider.ts';
@@ -67,7 +68,7 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
     const store = await openStore(file, existsSync(file) ? undefined : { id: 'session-1', cwd: dir });
     if ('type' in store) throw Error(`The file ${file} is in use`);
     const session = await (options.openSession ?? openSession)({
-      store, models, plugins: { ...noPlugins(models), ...options.plugins }, extensions: options.extensions ?? [], root: options.root ?? true, dirs, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] }, rootUi: { ended: false, notify() {} },
+      store, models, plugins: { ...noPlugins(models), ...options.plugins }, extensions: options.extensions ?? [], root: options.root ?? true, dirs, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], data: noDashboard('The fixture has no dashboard.').data, prompt: { guidelines: [] }, rootUi: { ended: false, notify() {} },
       stopped: (text: string) => { stops.push(text); },
       ui: { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify: (message, level = 'info') => { notices.push({ message, level }); }, setStatus() {}, setEditorText() {} },
       ...options.plan,

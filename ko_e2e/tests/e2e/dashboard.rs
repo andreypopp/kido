@@ -1518,14 +1518,21 @@ fn dashboard_data_is_there_for_koa_in_the_same_session() {
         });
     };
     screen("KOA-WAITS");
-    let dashboard = HostedDashboard::start_in_session(&s, &project, Some(&made["session"]));
-    poll_for("the sales service", KOA_WAIT, || {
+    let serve = || {
+        let dashboard = HostedDashboard::start_in_session(&s, &project, Some(&made["session"]));
+        poll_for("the sales service", KOA_WAIT, || {
+            dashboard
+                .services()
+                .iter()
+                .any(|row| row["kind"] == "ready" && row["title"] == "Sales")
+        });
+        s.text(pane, "go\n");
         dashboard
-            .services()
-            .iter()
-            .any(|row| row["kind"] == "ready" && row["title"] == "Sales")
-    });
-    s.text(pane, "go\n");
+    };
+    let dashboard = serve();
+    screen("KOA-RESTARTS");
+    dashboard.stop();
+    let dashboard = serve();
     screen("KOA-DONE=0");
     let (status, body) = s.exchange(
         "POST",

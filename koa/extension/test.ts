@@ -5,8 +5,8 @@ import { AssistantEntry, createRegistry, Harness, LiveDoc, MemoryStorage, ROOT_C
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { CUSTOM, customDraft, isKoaType, messageDraft, object, SESSION, sessionEntry, textOf } from './entries.ts';
-import { createExtension, createNames, type Agent } from './host.ts';
-import type { Koa, KoaExtension, Ui } from './index.ts';
+import { createExtension, createNames, NO_DASHBOARD, rowsOf, type Agent, type DataSource } from './host.ts';
+import type { Json, Koa, KoaExtension, SqlResult, SqlRow, SqlValue, Ui } from './index.ts';
 
 const context = BACKGROUND_CONTEXT;
 
@@ -17,6 +17,11 @@ export type TestOptions = {
   settings?: JsonObject;                                // the user's settings.json
   dialogs?: readonly (string | boolean | undefined)[];  // the answers to the dialogs, in order; undefined: the user closed it
   cwd?: string;
+  data?: {                                              // what koa.data finds; an async function* is a watch
+    execute?(sql: string, params: readonly SqlValue[] | undefined): SqlResult | Promise<SqlResult>;
+    watch?(sql: string, params: readonly SqlValue[] | undefined): AsyncIterable<readonly SqlRow[]>;
+    call?(name: string, args: { readonly [key: string]: Json }): Json | Promise<Json>;
+  };
 };
 export type Test = {
   readonly koa: Koa;
@@ -39,7 +44,45 @@ export const call = (tool: string, args: JsonObject): AssistantMessage => fauxAs
 // The storage of a session stays when its harness closes.
 class Kept extends MemoryStorage { override async close(): Promise<void> {} }
 
-export async function openTest(source: KoaExtension, { replies = [], parent, settings = {}, dialogs = [], cwd = process.cwd() }: TestOptions = {}): Promise<Test> {
+// As the real client.
+function checkAbort(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw Object.assign(Error('Service operation cancelled.'), { kind: 'cancelled' });
+}
+
+// As koa without a dashboard for what the test does not give.
+function dataSource({ execute, watch, call }: NonNullable<TestOptions['data']>): DataSource {
+  return {
+    async execute<R>(sql: string, params?: readonly SqlValue[], options?: { signal?: AbortSignal }) {
+      checkAbort(options?.signal);
+      if (!execute) throw Error(NO_DASHBOARD);
+      const found = await execute(sql, params);
+      return { ...found, rows: rowsOf<R>(found.rows) };
+    },
+    async call(name, args, options) {
+      checkAbort(options?.signal);
+      if (!call) throw Error(NO_DASHBOARD);
+      return call(name, args);
+    },
+    async *watch(sql, params, signal) {
+      const aborted = Promise.withResolvers<undefined>(), abort = () => { aborted.resolve(undefined); };
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort();
+      const rows = watch?.(sql, params)[Symbol.asyncIterator]();
+      try {
+        while (rows && !signal.aborted) {
+          const next = await Promise.race([rows.next(), aborted.promise]);
+          if (!next || next.done) break;
+          yield next.value;
+        }
+      } finally {
+        signal.removeEventListener('abort', abort);
+        void rows?.return?.().catch(() => {});
+      }
+    },
+  };
+}
+
+export async function openTest(source: KoaExtension, { replies = [], parent, settings = {}, dialogs = [], cwd = process.cwd(), data = {} }: TestOptions = {}): Promise<Test> {
   const notices: { text: string; level: 'info' | 'warning' | 'error' }[] = [], requests: TranscriptContext[] = [], answers = [...dialogs], storage = new Kept();
   const faux = fauxProvider(), models = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, modelsStore: new InMemoryModelsStore(), refreshOnCreate: false });
   models.registerNativeProvider(faux.provider);
@@ -85,7 +128,7 @@ export async function openTest(source: KoaExtension, { replies = [], parent, set
     // As Store.custom() and Store.ledger() of koa.
     const isStored = ({ kind, data }: EntryRecord): boolean => kind === 'pi.compaction' || kind === CUSTOM ? kind === 'pi.compaction' || !isKoaType(String(object(data)?.customType)) : !/^(?:pi|koa)\./.test(kind);
     const loaded = await createExtension('test', { ...source, create: given => source.create(koa = given) }, {
-      id: 'test', parent, cwd, ui, models, settings: key => settings[key], model: () => model, working: () => running, session: () => session,
+      id: 'test', parent, cwd, ui, models, data: dataSource(data), settings: key => settings[key], model: () => model, working: () => running, session: () => session,
       entries: async query => (await all()).filter(entry => query.type === 'stored' ? isStored(entry) : query.type === 'after' ? entry.id > query.entry : query.ids.includes(entry.id)).map(sessionEntry),
     });
     const registry = createRegistry();

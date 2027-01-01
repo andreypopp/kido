@@ -2107,6 +2107,58 @@ declare module 'koa:extension' {
     kind?: 'permission' | 'question' | 'auth';
     message?: string;
   }
+  type SqlValue =
+    | null
+    | boolean
+    | number
+    | string
+    | readonly SqlValue[]
+    | {
+        readonly [key: string]: SqlValue | undefined;
+      };
+  type SqlRow = Readonly<Record<string, SqlValue>>;
+  type SqlResult<R = SqlRow> = {
+    readonly columns: readonly string[];
+    readonly rows: readonly R[];
+    readonly rowCount: number;
+  };
+  interface SqlWatch<R = SqlRow> extends AsyncIterable<readonly R[]> {
+    close(): Promise<void>;
+  }
+  type Json =
+    | null
+    | boolean
+    | number
+    | string
+    | readonly Json[]
+    | {
+        readonly [key: string]: Json;
+      };
+  type Data = {
+    execute<R = SqlRow>(
+      sql: string,
+      params?: readonly SqlValue[],
+      options?: {
+        signal?: AbortSignal;
+      },
+    ): Promise<SqlResult<R>>;
+    watch<R = SqlRow>(
+      sql: string,
+      params?: readonly SqlValue[],
+      options?: {
+        signal?: AbortSignal;
+      },
+    ): SqlWatch<R>;
+    call(
+      name: string,
+      args: {
+        readonly [key: string]: Json;
+      },
+      options?: {
+        signal?: AbortSignal;
+      },
+    ): Promise<Json>;
+  };
   type EntryQuery =
     | {
         type: 'stored';
@@ -2126,6 +2178,7 @@ declare module 'koa:extension' {
     readonly cwd: string;
     readonly signal: AbortSignal;
     readonly ui: Ui;
+    readonly data: Data;
     readonly models: Models;
     readonly model: Model<Api> | undefined;
     readonly working: boolean;
@@ -5946,6 +5999,12 @@ declare module 'koa:extension' {
     type SessionEntry,
     type TextContent,
     type Ui,
+    type SqlValue,
+    type SqlRow,
+    type SqlResult,
+    type SqlWatch,
+    type Json,
+    type Data,
     type EntryQuery,
     type ModelText,
     type Koa,
@@ -6218,12 +6277,16 @@ declare module 'koa:extension/test' {
     KoaExtension,
     Model,
     JsonObject,
+    SqlValue,
+    SqlResult,
+    SqlRow,
+    Json,
     Koa,
     SessionEntry,
   } from 'koa:extension';
   function openTest(
     source: KoaExtension,
-    { replies, parent, settings, dialogs, cwd }?: TestOptions,
+    { replies, parent, settings, dialogs, cwd, data }?: TestOptions,
   ): Promise<Test>;
   type TestOptions = {
     replies?: readonly Reply[];
@@ -6231,6 +6294,22 @@ declare module 'koa:extension/test' {
     settings?: JsonObject;
     dialogs?: readonly (string | boolean | undefined)[];
     cwd?: string;
+    data?: {
+      execute?(
+        sql: string,
+        params: readonly SqlValue[] | undefined,
+      ): SqlResult | Promise<SqlResult>;
+      watch?(
+        sql: string,
+        params: readonly SqlValue[] | undefined,
+      ): AsyncIterable<readonly SqlRow[]>;
+      call?(
+        name: string,
+        args: {
+          readonly [key: string]: Json;
+        },
+      ): Json | Promise<Json>;
+    };
   };
   type Reply = string | Error | AssistantMessage | FauxResponseFactory;
   type AssistantMessage = Awaited<ReturnType<Models['complete']>>;

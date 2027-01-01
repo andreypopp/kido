@@ -2,13 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { defineDoc, defineTool, extension, hook, obj, section, str, ToolTask, type Koa, type Parts } from './extension/index.ts';
+import { NO_DASHBOARD } from './extension/host.ts';
+import { defineDoc, defineTool, extension, hook, obj, section, str, ToolTask, type Koa, type Parts, type SqlRow } from './extension/index.ts';
 import { call, openTest } from './extension/test.ts';
 import './extension/hooks.ts';
 
 const { default: countLines } = await import('./skills/koa-extension/examples/count-lines.ts');
 const { default: guard } = await import('./skills/koa-extension/examples/guard.ts');
 const { default: todo } = await import('./skills/koa-extension/examples/todo.ts');
+const { default: watchTodos } = await import('./skills/koa-extension/examples/watch-todos.ts');
 
 const empty = (name: string) => defineTool({ name, description: '', parameters: obj({}), replay: 'safe', execute: async () => ({ output: [] }) });
 const directory = (t: { after(hook: () => void): void }): string => {
@@ -99,6 +101,56 @@ test('create reads before the session is open, and a write there rejects', async
   assert.equal((await two.koa.entries({ type: 'ids', ids: [entry] })).length, 1);
   assert.ok((await two.koa.entries({ type: 'after', entry })).length > 2);
   await two.close();
+});
+
+test('the example of a watch notifies about a new row, and its command calls the tool of the service', async () => {
+  const more = Promise.withResolvers<void>(), told = Promise.withResolvers<void>(), calls: unknown[] = [];
+  const { notices, command, close } = await openTest(watchTodos, { data: {
+    async *watch() {
+      yield [{ id: '1', title: 'old' }];
+      await more.promise;
+      yield [{ id: '1', title: 'old' }, { id: '2', title: 'milk' }];
+      told.resolve();
+    },
+    call: (name, args) => { calls.push([name, args]); return null; },
+  } });
+  more.resolve();
+  await told.promise;
+  await command('add-todo', 'bread');
+  assert.deepEqual(notices, [{ text: 'New todo: milk', level: 'info' }]);
+  assert.deepEqual(calls, [['todo.add', { list: 'inbox', title: 'bread' }]]);
+  await close();
+  assert.equal(notices.length, 1);
+});
+
+test('a watch ends quietly at its close and at the close of koa, and throws for the signal of its caller', async () => {
+  let made: Koa | undefined;
+  const source = extension(koa => { made = koa; return {}; });
+  const without = await openTest(source), { data } = made ?? assert.fail();
+  await assert.rejects(data.execute('select 1'), { message: NO_DASHBOARD });
+  await assert.rejects(data.call('a.b', {}), { message: NO_DASHBOARD });
+  const closed = data.watch('select 1'), first = closed[Symbol.asyncIterator]().next();
+  await closed.close();
+  assert.equal((await first).done, true);
+  const stop = new AbortController(), stopped = assert.rejects(data.watch('select 1', [], { signal: stop.signal })[Symbol.asyncIterator]().next(), { name: 'AbortError' });
+  stop.abort();
+  await stopped;
+  const waiting = data.watch('select 1')[Symbol.asyncIterator]().next();
+  await without.close();
+  assert.equal((await waiting).done, true);
+  await assert.rejects(data.execute('select 1'), { kind: 'cancelled', message: 'Service operation cancelled.' });
+  assert.deepEqual(without.notices, []);
+
+  // A watch of the test which ends does not end the watch of koa.
+  const seen: SqlRow[] = [], gives = await openTest(source, { data: { async *watch() { yield [{ n: 1 }]; } } });
+  const rows = (made ?? assert.fail()).data.watch('select n')[Symbol.asyncIterator]();
+  seen.push(...(await rows.next()).value ?? []);
+  let ended = false;
+  const end = rows.next().finally(() => { ended = true; });
+  await new Promise(setImmediate);
+  assert.equal(ended, false);
+  await gives.close();
+  assert.deepEqual([seen, (await end).done], [[{ n: 1 }], true]);
 });
 
 test('a dialog without an answer and a guard that throws are errors', async () => {

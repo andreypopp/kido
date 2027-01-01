@@ -34,6 +34,7 @@ export default extension(koa => ({
 ```
 
 - [Extension and agent](#extension-and-agent)
+- [Data of the dashboard](#data-of-the-dashboard)
 - [Tools](#tools)
 - [Schemas and JSON](#schemas-and-json)
 - [Models and providers](#models-and-providers)
@@ -111,6 +112,7 @@ type Koa = {
   readonly cwd: string;
   readonly signal: AbortSignal;
   readonly ui: Ui;
+  readonly data: Data;
   readonly models: Models;
   readonly model: Model<Api> | undefined;
   readonly working: boolean;
@@ -205,6 +207,94 @@ interface ExtensionUIDialogOptions {
   signal?: AbortSignal;
   timeout?: number;
   blockedKind?: NonNullable<ProgramStatus['kind']>;
+}
+```
+
+### Data of the dashboard
+
+`koa.data` reads and changes the data of the `koapp dashboard` of the same ko session and calls its services. `execute` runs one statement, `watch` gives all rows again after each change, `call` calls a tool of a service.
+
+[`Data`](#data) · [`Json`](#json) · [`SqlResult`](#sqlresult) · [`SqlRow`](#sqlrow) · [`SqlValue`](#sqlvalue) · [`SqlWatch`](#sqlwatch)
+
+#### Data
+
+```ts
+type Data = {
+  execute<R = SqlRow>(
+    sql: string,
+    params?: readonly SqlValue[],
+    options?: {
+      signal?: AbortSignal;
+    },
+  ): Promise<SqlResult<R>>;
+  watch<R = SqlRow>(
+    sql: string,
+    params?: readonly SqlValue[],
+    options?: {
+      signal?: AbortSignal;
+    },
+  ): SqlWatch<R>;
+  call(
+    name: string,
+    args: {
+      readonly [key: string]: Json;
+    },
+    options?: {
+      signal?: AbortSignal;
+    },
+  ): Promise<Json>;
+};
+```
+
+#### Json
+
+```ts
+type Json =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly Json[]
+  | {
+      readonly [key: string]: Json;
+    };
+```
+
+#### SqlResult
+
+```ts
+type SqlResult<R = SqlRow> = {
+  readonly columns: readonly string[];
+  readonly rows: readonly R[];
+  readonly rowCount: number;
+};
+```
+
+#### SqlRow
+
+```ts
+type SqlRow = Readonly<Record<string, SqlValue>>;
+```
+
+#### SqlValue
+
+```ts
+type SqlValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly SqlValue[]
+  | {
+      readonly [key: string]: SqlValue | undefined;
+    };
+```
+
+#### SqlWatch
+
+```ts
+interface SqlWatch<R = SqlRow> extends AsyncIterable<readonly R[]> {
+  close(): Promise<void>;
 }
 ```
 
@@ -5265,7 +5355,7 @@ declare const call: (tool: string, args: JsonObject) => AssistantMessage;
 ```ts
 declare function openTest(
   source: KoaExtension,
-  { replies, parent, settings, dialogs, cwd }?: TestOptions,
+  { replies, parent, settings, dialogs, cwd, data }?: TestOptions,
 ): Promise<Test>;
 ```
 
@@ -5334,6 +5424,22 @@ type TestOptions = {
   settings?: JsonObject;
   dialogs?: readonly (string | boolean | undefined)[];
   cwd?: string;
+  data?: {
+    execute?(
+      sql: string,
+      params: readonly SqlValue[] | undefined,
+    ): SqlResult | Promise<SqlResult>;
+    watch?(
+      sql: string,
+      params: readonly SqlValue[] | undefined,
+    ): AsyncIterable<readonly SqlRow[]>;
+    call?(
+      name: string,
+      args: {
+        readonly [key: string]: Json;
+      },
+    ): Json | Promise<Json>;
+  };
 };
 ```
 

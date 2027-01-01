@@ -10,6 +10,19 @@ export type { Api, ImageContent, JsonValue, Model, Models, ProviderConfig, Sessi
 
 export type Ui = Pick<ExtensionUIContext, 'notify' | 'select' | 'confirm' | 'input' | 'editor' | 'setEditorText'>;
 
+export type SqlValue = null | boolean | number | string | readonly SqlValue[] | { readonly [key: string]: SqlValue | undefined };   // a list or an object is stored as JSON text
+export type SqlRow = Readonly<Record<string, SqlValue>>;
+export type SqlResult<R = SqlRow> = { readonly columns: readonly string[]; readonly rows: readonly R[]; readonly rowCount: number };
+export interface SqlWatch<R = SqlRow> extends AsyncIterable<readonly R[]> { close(): Promise<void> }
+export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
+
+// The data and the services of the dashboard of the ko session.
+export type Data = {
+  execute<R = SqlRow>(sql: string, params?: readonly SqlValue[], options?: { signal?: AbortSignal }): Promise<SqlResult<R>>;
+  watch<R = SqlRow>(sql: string, params?: readonly SqlValue[], options?: { signal?: AbortSignal }): SqlWatch<R>;   // all rows again after each change; ends without an error at close() and when koa.signal aborts
+  call(name: string, args: { readonly [key: string]: Json }, options?: { signal?: AbortSignal }): Promise<Json>;
+};
+
 export type EntryQuery =
   | { type: 'stored' }   // the entries of extensions and the compactions, oldest first
   | { type: 'after'; entry: number }
@@ -24,6 +37,7 @@ export type Koa = {
   readonly cwd: string;
   readonly signal: AbortSignal;          // ends when the agent starts to close
   readonly ui: Ui;
+  readonly data: Data;                    // of the koapp dashboard in the same ko session
   readonly models: Models;
   readonly model: Model<Api> | undefined;
   readonly working: boolean;

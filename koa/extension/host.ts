@@ -1,12 +1,19 @@
+import { once } from 'node:events';
 import timers from 'node:timers/promises';
 import { CompactionTask, createRegistry, GenerationTask, ToolTask, type CompactionHooks, type Extension, type GenerationHooks, type RegistrySnapshot, type ToolHooks } from '@earendil-works/pi-durable';
 import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode';
 import { TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search';
 import { isKoaType } from './entries.ts';
-import type { Command, JsonValue, Koa, KoaExtension, ModelText, Parts } from './index.ts';
+import type { Command, Data, JsonValue, Koa, KoaExtension, ModelText, Parts, SqlRow, SqlValue, SqlWatch } from './index.ts';
 
 export const CLOSE_MS = 3000;
 const CREATE_MS = 10_000;
+export const NO_DASHBOARD = 'No dashboard runs in this ko session. Start "koapp dashboard" in this session.';
+
+// What an agent gives for koa.data. watch() ends or throws when the signal aborts.
+export type DataSource = Pick<Data, 'execute' | 'call'> & {
+  watch(sql: string, params: readonly SqlValue[] | undefined, signal: AbortSignal): AsyncIterable<readonly SqlRow[]>;
+};
 
 type Opened = Pick<Koa, 'commit' | 'compact' | 'usage'> & {
   append(type: string, data: JsonValue): Promise<number>;
@@ -14,6 +21,7 @@ type Opened = Pick<Koa, 'commit' | 'compact' | 'usage'> & {
 };
 // What an agent gives to all its extensions.
 export type Agent = Pick<Koa, 'id' | 'parent' | 'cwd' | 'ui' | 'models' | 'settings' | 'entries'> & {
+  data: DataSource;
   model(): Koa['model'];
   working(): boolean;
   session(): Opened | undefined;                        // undefined until the session is open
@@ -34,7 +42,41 @@ async function within<T>(ms: number, what: string, work: Promise<T>): Promise<T>
   finally { done.abort(); }
 }
 
-function createKoa({ session, model, working, ...agent }: Agent, signal: AbortSignal): Koa {
+// The caller of koa.data names the type of the rows; nothing checks it.
+export function rowsOf<R>(rows: readonly SqlRow[]): readonly R[];
+export function rowsOf(rows: readonly SqlRow[]): readonly unknown[] { return rows; }
+
+function createData(source: DataSource, life: AbortSignal): Data {
+  const joined = (given: AbortSignal | undefined): AbortSignal => given ? AbortSignal.any([life, given]) : life;
+  return {
+    execute: (sql, params, options) => source.execute(sql, params, { signal: joined(options?.signal) }),
+    call: (name, args, options) => source.call(name, args, { signal: joined(options?.signal) }),
+    watch<R>(sql: string, params?: readonly SqlValue[], options?: { signal?: AbortSignal }): SqlWatch<R> {
+      const closer = new AbortController(), ends = joined(closer.signal), given = options?.signal;
+      const signal = given ? AbortSignal.any([ends, given]) : ends;
+      const rows = (async function* () {
+        if (ends.aborted) return;
+        given?.throwIfAborted();
+        try {
+          for await (const found of source.watch(sql, params, signal)) {
+            if (signal.aborted) break;
+            yield rowsOf<R>(found);
+          }
+          // A source can end before the signal aborts, and a loop around the watch must not spin.
+          if (!signal.aborted) await once(signal, 'abort');
+        } catch (error) {
+          if (!signal.aborted) throw error;
+        }
+        if (!ends.aborted) given?.throwIfAborted();
+      })();
+      // A generator queues return() behind a next() that waits, so the abort comes first.
+      const stop = () => { closer.abort(); return rows.return(); };
+      return { [Symbol.asyncIterator]: () => ({ next: () => rows.next(), return: stop }), close: async () => { await stop(); } };
+    },
+  };
+}
+
+function createKoa({ session, model, working, data, ...agent }: Agent, signal: AbortSignal): Koa {
   const opened = (name: string): Opened => {
     const found = session();
     if (!found) throw Error(`koa.${name}() works only after the session is open: in a tool, a hook or a command, and not while koa creates the extension.`);
@@ -49,7 +91,7 @@ function createKoa({ session, model, working, ...agent }: Agent, signal: AbortSi
     return opened('append').queue(type, data, text);
   }
   return {
-    ...agent, signal, append,
+    ...agent, signal, append, data: createData(data, signal),
     get model() { return model(); },
     get working() { return working(); },
     async secret(provider) { return (await agent.models.getAuth(provider))?.auth.apiKey; },

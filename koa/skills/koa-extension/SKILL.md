@@ -70,6 +70,8 @@ example that is nearest to the task:
 - [examples/todo.ts](examples/todo.ts): a command with a dialog, and state
   that stays in the session.
 - [examples/guard.ts](examples/guard.ts): a hook that blocks a tool call.
+- [examples/watch-todos.ts](examples/watch-todos.ts): a watch of a table of
+  the dashboard, and a call of a service.
 
 Import the extension API from `koa:extension`. The installed skill's
 `tsconfig.json` points to the modules of the running build.
@@ -87,7 +89,7 @@ Import the extension API from `koa:extension`. The installed skill's
 - **State that must stay** after a restart is a document or an entry
   ("State"). All else is made again at `/reload` and at a restart.
 - **`create` runs before the session is open.** There, `koa.entries`,
-  `koa.settings`, `koa.secret` and `koa.models` work. `koa.commit`,
+  `koa.settings`, `koa.secret`, `koa.models` and `koa.data` work. `koa.commit`,
   `koa.append`, `koa.compact` and `koa.usage` work only later, in a tool, a
   hook or a command. `koa.compact` works only while the agent does not work,
   so not in a tool. `create` has 10 seconds.
@@ -170,6 +172,40 @@ each small document, and choose `kind` (unique, `'NAME.what'`), `initial` and
   step. The first gives the number of the entry, the second nothing.
   `koa.entries({ type: 'stored' })` gives them back.
 
+## Data and services of the dashboard
+
+`koa.data` uses the `koapp dashboard` of the same ko session, with the
+functions of `ko:app/data`. The skill `koapp` describes the tables, the SQL
+and the services.
+
+- `execute(sql, params?, { signal }?)` runs one statement, a read or a
+  write, and gives `{ columns, rows, rowCount }`. Tables are
+  `"service.Table"`, parameters are `$1`, `$2`.
+- `call('service.tool', args, { signal }?)` calls a tool of a service and
+  gives its result. Prefer it to a write of the tables of a service.
+- `watch(sql, params?, { signal }?)` gives all rows now and again after each
+  change, for `for await`. It waits for a dashboard that does not run yet,
+  connects again after a restart and then gives all rows again, so compare
+  them by an id and not by the number of times. It ends without an error
+  when `koa.signal` aborts, or at its `close()`.
+
+A watch runs in the background, so do not await its loop in `create`, and
+catch its error: a refused statement throws, also for a table that no
+service has made yet. [examples/watch-todos.ts](examples/watch-todos.ts)
+shows it. Each agent gets its own instance, so check `koa.parent` when only
+the root must act.
+
+`execute` and `call` reject when no dashboard runs, and never run again by
+themselves. An error can have a `kind`. With `'unknown_outcome'` or, for a
+call, `'failed'`, the work can be done. An error about a value of the result
+has no `kind`, for example an integer outside the safe range that
+`RETURNING` gives, and there the write is saved. Read the data before you
+try a write again.
+Do not await them in `create`, because that delays the open of the session.
+They do not work in `close`, because `koa.signal` has aborted. In a browser
+session, in a runtime, outside ko and without `koapp` on the `PATH`, each
+use fails with the reason.
+
 ## A command
 
 `{ name, description, complete?, run(args, ui) }` gives `/name`. `args` is
@@ -238,6 +274,10 @@ test('it counts the lines of a file', async () => {
 - `parent: 'ID'` makes the agent a subagent. `settings` is the content of
   the user's `settings.json`. `dialogs` are the answers to the dialogs, in
   order; `undefined` closes one.
+- `data: { execute, watch, call }` is the dashboard of the test, each a
+  function of yours with the arguments of `koa.data`; an `async function*`
+  is a watch. The test gives `execute` the whole result: `{ columns, rows,
+  rowCount }`. Without it no dashboard runs.
 - `run(tool, args, { signal })` runs one tool without the model and gives
   `{ text, isError, details, shown }`; `shown` has the texts of
   `api.output`.

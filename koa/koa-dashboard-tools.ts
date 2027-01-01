@@ -2,23 +2,30 @@ import { realpathSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { isJsonValue } from '@earendil-works/chord/json';
 import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
+import { scheduler } from 'node:timers/promises';
 import type { ToolRegistration } from '@earendil-works/pi-durable';
 import { map, nul, union, unknown } from '@earendil-works/pi-schema';
+import type { Service } from '../webview/app/tools/client.ts';
 import type { SqlResult, TableSummary } from '../webview/app/tools/data-access.ts';
-import { onlyReads, SqlResultError, UnsafeIntegerError } from '../webview/app/tools/data-values.ts';
+import { onlyReads, SqlResultError, UnsafeIntegerError, type SqlValue } from '../webview/app/tools/data-values.ts';
 import { paneClient } from '../webview/app/tools/pane-client.ts';
 import { NoBrokerError } from '../webview/app/tools/pane.ts';
+import { NO_DASHBOARD, type DataSource } from './extension/host.ts';
 import { arr, bool, defineTool, num, obj, opt, str } from './extension/index.ts';
 import type { HostFacts } from './koa-agents.ts';
 import { which } from './koa-child.ts';
 
 export const SERVICE = 'service';
-export const NO_DASHBOARD = 'No dashboard runs in this ko session. Start "koapp dashboard" in this session.';
 export const MAX_QUERY_ROWS = 2000;
 const RAN = 'The statement ran, and a write is saved: do not run it again.';
 const UNSAFE = 'The result has an integer outside the safe range; use CAST(... AS TEXT) for that column.';
 
 const TOOL_FAILED = 'The tool can have run and saved changes. Check before you call it again.';
+const BROWSER = 'koa in a browser session has no access to a dashboard.';
+export const RUNTIME = 'An agent in a runtime has no access to the dashboard.';
+const OUTSIDE = 'koa does not run in a pane of ko, so it has no access to a dashboard.';
+const NO_KOAPP = 'koapp is not on PATH, so koa has no access to the dashboard.';
+const RETRY_MS = 250, MAX_RETRY_MS = 10_000, MAX_FAILURES = 8;
 
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 const result = (value: unknown) => output(JSON.stringify(value));
@@ -55,33 +62,71 @@ export function tablesText(tables: readonly TableSummary[]): string {
   return noted(`[${shown.join(',')}]`, shown.length, tables.length, 'tables', 'Use a narrower query.');
 }
 
-export type DashboardAgentTools = { close(): Promise<void>; tools: ToolRegistration[] };
+export type DashboardAgent = { tools: ToolRegistration[]; data: DataSource; close(): Promise<void> };
 
-export function dashboardTools({ ko, env, cwd, pane, runtime, insideKo }: HostFacts): ((id: string) => DashboardAgentTools | undefined) | undefined {
+export function noDashboard(reason: string): DashboardAgent {
+  const refuse = async (): Promise<never> => { throw Error(reason); };
+  return { tools: [], close: async () => {}, data: { execute: refuse, call: refuse, async *watch() { await refuse(); } } };
+}
+
+// The watch of ko:app/data ends with its connection; this one connects again.
+async function* watchRows(client: ReturnType<typeof paneClient>, sql: string, params: readonly SqlValue[] | undefined, signal: AbortSignal) {
+  let delay = RETRY_MS, failures = 0;
+  while (!signal.aborted) {
+    let service: Service | undefined;
+    try {
+      service = await client.get(signal);
+      for await (const rows of service.watch(sql, params, { signal })) {
+        delay = RETRY_MS;
+        failures = 0;
+        yield rows;
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      // On a live connection the broker refused the statement, or the rows are bad. A broker whose storage dies answers cancelled before it closes.
+      if (service && !service.signal.aborted && !(error instanceof Error && 'kind' in error && (error.kind === 'busy' || error.kind === 'cancelled'))) throw error;
+      if (error instanceof NoBrokerError) failures = 0;
+      else if (++failures === MAX_FAILURES) throw error;
+    }
+    await scheduler.wait(delay, { signal }).catch(() => {});
+    delay = Math.min(delay * 2, MAX_RETRY_MS);
+  }
+}
+
+export function dashboardTools({ ko, env, cwd, pane, runtime, insideKo }: HostFacts, browser: boolean): (id: string) => DashboardAgent {
   const { KO_SOCKET, KO_PANE_TOKEN, XDG_STATE_HOME, HOME, PATH } = env;
-  if (!ko || !insideKo || runtime || !pane || pane !== env.KO_PANE || !KO_SOCKET || !KO_PANE_TOKEN || !PATH) return;
+  const without = (reason: string) => () => noDashboard(reason);
+  if (browser) return without(BROWSER);
+  if (runtime) return without(RUNTIME);
+  if (!ko || !insideKo || !pane || pane !== env.KO_PANE || !KO_SOCKET || !KO_PANE_TOKEN || !PATH) return without(OUTSIDE);
   const paths = PATH.split(delimiter).filter(path => isAbsolute(path)), searched = paths.join(delimiter);
-  if (!paths.length || which('ko', searched, cwd) !== ko) return;
+  if (!paths.length || which('ko', searched, cwd) !== ko) return without(OUTSIDE);
   const stateHome = XDG_STATE_HOME || (HOME && isAbsolute(HOME) ? join(HOME, '.local/state') : '');
-  if (!isAbsolute(stateHome) || resolve(stateHome) !== stateHome) return;
+  if (!isAbsolute(stateHome) || resolve(stateHome) !== stateHome) return without(OUTSIDE);
   let executable: string;
-  try { executable = realpathSync(ko); } catch { return; }
+  try { executable = realpathSync(ko); } catch { return without(OUTSIDE); }
   const facts = { ko: executable, KO_SOCKET, KO_PANE: pane, KO_PANE_TOKEN };
   return (id: string) => {
     const koapp = which('koapp', searched, cwd);
-    if (!koapp) return;
+    if (!koapp) return noDashboard(NO_KOAPP);
     const life = new AbortController();
     let client: ReturnType<typeof paneClient>;
     try {
       client = paneClient(facts, { stateHome, name: `koa:${id}`, title: 'Koa', description: 'Use dashboard tools from a Koa session.', signal: life.signal });
-    } catch { return; }
+    } catch { return noDashboard(OUTSIDE); }
     const dashboard = async (signal: AbortSignal | undefined) => {
       try { return await client.get(signal); } catch (error) {
         if (error instanceof NoBrokerError) throw new Error(NO_DASHBOARD, { cause: error });
         throw error;
       }
     };
+    const data: DataSource = {
+      execute: async <R>(sql: string, params?: readonly SqlValue[], options?: { signal?: AbortSignal }) => (await dashboard(options?.signal)).execute<R>(sql, params, options),
+      call: async (name, args, options) => (await dashboard(options?.signal)).call(name, args, options),
+      watch: (sql, params, signal) => watchRows(client, sql, params, AbortSignal.any([signal, life.signal])),
+    };
     return {
+      data,
       close() { life.abort(); return client.close(); },
       tools: [
         defineTool({

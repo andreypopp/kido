@@ -283,7 +283,7 @@ export type AgentPart = {
   close(reason: CloseReason): Promise<void>;
 };
 
-export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashboard-tools.ts').DashboardAgentTools): AgentPart {
+export function agentExtension(host: AgentHost, dashboard?: import('./koa-dashboard-tools.ts').DashboardAgent): AgentPart {
   const { env } = host.facts, isRoot = (): boolean => !host.self.parent;
   let session: Session | undefined, conversation: Conversation | undefined;
   let ownSessionId = '';

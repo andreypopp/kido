@@ -6,6 +6,7 @@ import type { ConversationId, EntryRecord, Extension, Harness, RunFailureReason,
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { StoredEntry } from './extension/entries.ts';
+import type { DataSource } from './extension/host.ts';
 import type { Command, KoaExtension } from './extension/index.ts';
 import type { Bridge } from './koa-bridge.ts';
 import type { AgentEnd } from './records.ts';
@@ -121,6 +122,7 @@ export type OpenSession = (plan: {
   parent?: string;                                      // the id of the parent in the running tree; the one of the session file can be old
   dirs: Dirs; trusted: boolean; ui: Dialogs; stopped(text: string): void; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
+  data: DataSource;                                     // of koa.data in the extensions
   rootUi: RootUi;                                       // for the bridge
   opened?(session: Session): Promise<void>;             // before the work starts: the caller decides about the stored work. It may call interrupt() and read; not resume(), submit() or append(). A throw fails the open
   prompt: {

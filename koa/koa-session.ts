@@ -381,7 +381,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     for (const extension of [cutAnswers(plan.stopped), gates.extension, followUps, prompt, ...tools, ...plan.extensions, ...bridge ? [bridge.extension] : [], ...installed.flatMap(source => source.extensions)]) install(gates.watch(extension));
     let opened: ReturnType<Parameters<typeof createNative>[1]['session']>;
     native = await createNative(plugins.native, {
-      id: facts.id, parent: plan.parent, cwd: facts.cwd, ui, models, model: () => opened && session.model, working: () => opened !== undefined && session.working, session: () => opened,
+      id: facts.id, parent: plan.parent, cwd: facts.cwd, ui, models, data: plan.data, model: () => opened && session.model, working: () => opened !== undefined && session.working, session: () => opened,
       settings: key => { const all: unknown = settings.getGlobalSettings(), block = isRecord(all) ? all[key] : undefined; return block === undefined ? undefined : json(block); },
       async entries(query) {
         switch (query.type) {
