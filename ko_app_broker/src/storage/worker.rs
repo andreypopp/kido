@@ -1326,8 +1326,9 @@ mod tests {
     }
 
     #[test]
-    fn durable_tool_contracts_survive_reopen_and_conflicts_rollback_the_batch() {
+    fn a_registration_replaces_the_tools_of_its_owner_and_of_no_other() {
         use data::{Failure, ToolOp, ToolResult};
+        use wire::data::{Operation, Outcome};
         use wire::invoke::{Definition, Definitions};
 
         let project = Project::new();
@@ -1336,70 +1337,233 @@ mod tests {
         let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
             panic!("expected service")
         };
+        send(
+            &mut client,
+            &Request::Enroll {
+                sequence: seq(2),
+                name: wire::ServiceName::try_from("other".to_owned()).unwrap(),
+                secret: wire::EnrollmentSecret::try_from("2".repeat(64)).unwrap(),
+                title: None,
+                description: None,
+            },
+        );
+        let Reply::Accepted { service: other, .. } = receive_reply(&mut client) else {
+            panic!("expected service")
+        };
         stream.set_nonblocking(true).unwrap();
         let mut link = data::DataLink::new(stream).unwrap();
         let provider = link.open_peer(service.clone()).unwrap();
+        let second = link.open_peer(other.clone()).unwrap();
         let definition = |name: &str, description: &str, input: &str, output: &str| Definition {
             name: name.to_owned().try_into().unwrap(),
             description: description.to_owned().try_into().unwrap(),
             input: input.to_owned().try_into().unwrap(),
             output: output.to_owned().try_into().unwrap(),
         };
-        let register = |tools: Vec<Definition>| ToolOp::Register {
+        let register = |tools: Vec<Definition>, keep: &[&str]| ToolOp::Register {
             tools: Definitions::try_from(tools).unwrap(),
+            keep: keep
+                .iter()
+                .map(|name| (*name).to_owned().try_into().unwrap())
+                .collect(),
         };
-        let describe = |name: &str| ToolOp::Describe {
-            name: name.to_owned().try_into().unwrap(),
+        let contracts = |link: &mut data::DataLink| {
+            let ToolResult::Found { tools } = execute_tool(
+                link,
+                provider,
+                ToolOp::Search {
+                    query: String::new().try_into().unwrap(),
+                },
+            )
+            .unwrap() else {
+                panic!("expected summaries")
+            };
+            tools
+                .as_ref()
+                .iter()
+                .map(|tool| {
+                    let name = tool.name.clone();
+                    let ToolResult::Described { contract } =
+                        execute_tool(link, provider, ToolOp::Describe { name }).unwrap()
+                    else {
+                        panic!("expected a contract")
+                    };
+                    [
+                        contract.name.as_ref().clone(),
+                        contract.description.as_ref().clone(),
+                        contract.input.as_ref().clone(),
+                        contract.output.as_ref().clone(),
+                    ]
+                })
+                .collect::<Vec<_>>()
         };
-        let original = r#"{"a":1,"b":2}"#;
-        let reordered = r#"{"b":2,"a":1}"#;
-        assert!(matches!(
+        let ab = r#"{"type":"object","required":["a","b"]}"#;
+        let ba = r#"{"type":"object","required":["b","a"]}"#;
+
+        execute_data(
+            &mut link,
+            provider,
+            Operation::Define {
+                definition: item_definition(),
+            },
+        )
+        .unwrap();
+        let watched = Operation::Watch {
+            statement: text_of(r#"SELECT id FROM "example.item""#),
+        };
+        let Outcome::Reset { watch, version, .. } =
+            execute_data(&mut link, provider, watched).unwrap()
+        else {
+            panic!("expected Reset")
+        };
+        execute_tool(
+            &mut link,
+            second,
+            register(vec![definition("Keep", "theirs", "true", "true")], &[]),
+        )
+        .unwrap();
+        let theirs = ["other.Keep", "theirs", "true", "true"].map(str::to_owned);
+        execute_tool(
+            &mut link,
+            provider,
+            register(
+                vec![
+                    definition("Run", "old", ab, "true"),
+                    definition("Array", "Ångström", "true", "true"),
+                    definition("Gone", "", "true", "true"),
+                ],
+                &[],
+            ),
+        )
+        .unwrap();
+        let next = link
+            .submit(
+                provider,
+                Operation::Next {
+                    watch,
+                    after: Some(version),
+                },
+            )
+            .unwrap();
+        link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+            .unwrap();
+
+        let check = |link: &mut data::DataLink, tools: &[[&str; 4]]| {
+            let mut expected: Vec<_> = tools.iter().map(|tool| tool.map(str::to_owned)).collect();
+            expected.push(theirs.clone());
+            assert_eq!(contracts(link), expected);
+        };
+        let array = ["example.Array", "Ångström", "true", "true"];
+        for (input, output) in [(ba, "true"), ("false", "true"), ("false", "false")] {
             execute_tool(
                 &mut link,
                 provider,
-                register(vec![
-                    definition("Run", "old", original, "true"),
-                    definition("Array", "Ångström", "true", "true")
-                ])
+                register(
+                    vec![
+                        definition("Run", "new", input, output),
+                        definition("Array", "Ångström", "true", "true"),
+                    ],
+                    &[],
+                ),
             )
-            .unwrap(),
-            ToolResult::Registered {}
-        ));
-        assert!(matches!(
-            execute_tool(
-                &mut link,
-                provider,
-                register(vec![definition("Run", "ÅNGSTRÖM", reordered, "true")])
-            )
-            .unwrap(),
-            ToolResult::Registered {}
-        ));
-        for (input, output) in [("false", "true"), (original, "false")] {
-            assert_eq!(
-                execute_tool(
-                    &mut link,
-                    provider,
-                    register(vec![
-                        definition("Fresh", "new", "true", "true"),
-                        definition("Array", "wrong", "true", "true"),
-                        definition("Run", "wrong", input, output),
-                    ])
-                )
-                .unwrap_err(),
-                Failure::Conflict
-            );
+            .unwrap();
+            check(&mut link, &[array, ["example.Run", "new", input, output]]);
         }
-        let actor = wire::Service {
+        execute_tool(
+            &mut link,
+            provider,
+            register(
+                vec![definition("Fresh", "", "true", "true")],
+                &["example.Run"],
+            ),
+        )
+        .unwrap();
+        let fresh = ["example.Fresh", "", "true", "true"];
+        let run = ["example.Run", "new", "false", "false"];
+        check(&mut link, &[fresh, run]);
+
+        let db = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        db.execute(
+            "INSERT INTO koapp_tools VALUES ('example.Stolen', ?1, '', 'true', 'true')",
+            [other.id.as_ref()],
+        )
+        .unwrap();
+        let taken = register(
+            vec![
+                definition("New", "", "true", "true"),
+                definition("Stolen", "mine", "true", "true"),
+            ],
+            &[],
+        );
+        let receipt = link.submit_tool(provider, taken).unwrap();
+        let end = until(GUARD).unwrap();
+        let refused = loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            if let Some(completion) = link.take_tool_completion() {
+                assert_eq!(completion.receipt, receipt);
+                break completion;
+            }
+            wait_data(&link, end);
+        };
+        assert_eq!(refused.result.unwrap_err(), Failure::Conflict);
+        assert_eq!(
+            refused.message.as_ref().map(|text| text.as_ref().as_str()),
+            Some("Tool \"example.Stolen\" belongs to another service.")
+        );
+        let stolen: (String, String) = db
+            .query_row(
+                "SELECT service_id, description FROM koapp_tools WHERE name = 'example.Stolen'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stolen, (other.id.as_ref().clone(), String::new()));
+        db.execute("DELETE FROM koapp_tools WHERE name = 'example.Stolen'", [])
+            .unwrap();
+        check(&mut link, &[fresh, run]);
+
+        execute_tool(&mut link, provider, register(vec![], &[])).unwrap();
+        check(&mut link, &[]);
+        let last = register(vec![definition("Last", "ÅNGSTRÖM", "true", "true")], &[]);
+        execute_tool(&mut link, provider, last).unwrap();
+        let revoked = wire::Service {
             id: "00000000-0000-4000-8000-000000000000"
                 .to_owned()
                 .try_into()
                 .unwrap(),
             ..service.clone()
         };
-        let unverified = link.open_peer(actor).unwrap();
+        let revoked = link.open_peer(revoked).unwrap();
+        let describe = |name: &str| ToolOp::Describe {
+            name: name.to_owned().try_into().unwrap(),
+        };
         assert_eq!(
-            execute_tool(&mut link, unverified, describe("example.Run")).unwrap_err(),
+            execute_tool(&mut link, revoked, describe("example.Last")).unwrap_err(),
             Failure::Refused
+        );
+
+        // A registration neither wakes nor resets a watch: the next change is its first result.
+        let row = r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001')"#;
+        let receipt = link.submit(provider, statement(row)).unwrap();
+        let mut done = Vec::new();
+        let end = until(GUARD).unwrap();
+        while done.len() < 2 {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            while let Some(completion) = link.take_completion() {
+                done.push((completion.receipt, completion.result.unwrap()));
+            }
+            if done.len() < 2 {
+                wait_data(&link, end);
+            }
+        }
+        assert_eq!(done[0].0, receipt);
+        assert_eq!(done[1].0, next);
+        assert!(
+            matches!(done[1].1, Outcome::Patch { .. }),
+            "{:?}",
+            done[1].1
         );
         send(&mut client, &Request::Close {});
         assert_eq!(receive_reply(&mut client), Reply::Closed {});
@@ -1411,38 +1575,24 @@ mod tests {
         stream.set_nonblocking(true).unwrap();
         let mut link = data::DataLink::new(stream).unwrap();
         let caller = link.open_peer(service).unwrap();
-        let ToolResult::Found { tools } = execute_tool(
-            &mut link,
-            caller,
-            ToolOp::Search {
-                query: "ångstrÖm".to_owned().try_into().unwrap(),
-            },
-        )
-        .unwrap() else {
+        assert_eq!(
+            execute_tool(&mut link, caller, describe("example.Run")).unwrap_err(),
+            Failure::Unavailable
+        );
+        let search = ToolOp::Search {
+            query: "ångstrÖm".to_owned().try_into().unwrap(),
+        };
+        let ToolResult::Found { tools } = execute_tool(&mut link, caller, search).unwrap() else {
             panic!("expected summaries")
         };
-        assert_eq!(
-            tools
-                .as_ref()
-                .iter()
-                .map(|tool| (
-                    tool.name.as_ref().as_str(),
-                    tool.description.as_ref().as_str()
-                ))
-                .collect::<Vec<_>>(),
-            vec![("example.Array", "Ångström"), ("example.Run", "ÅNGSTRÖM")]
-        );
+        let found: Vec<_> = tools.as_ref().iter().map(|t| t.name.as_ref()).collect();
+        assert_eq!(found, ["example.Last"]);
         let ToolResult::Described { contract } =
-            execute_tool(&mut link, caller, describe("example.Run")).unwrap()
+            execute_tool(&mut link, caller, describe("example.Last")).unwrap()
         else {
             panic!("expected a contract")
         };
-        assert_eq!(contract.input.as_ref(), original);
-        assert_eq!(contract.output.as_ref(), "true");
-        assert_eq!(
-            execute_tool(&mut link, caller, describe("example.Fresh")).unwrap_err(),
-            Failure::Unavailable
-        );
+        assert_eq!(contract.description.as_ref(), "ÅNGSTRÖM");
         send(&mut client, &Request::Close {});
         assert_eq!(receive_reply(&mut client), Reply::Closed {});
         finish(&mut client, worker).unwrap();
@@ -1500,6 +1650,19 @@ mod tests {
         let describe = |name: &str| ToolOp::DescribeTable {
             name: name.to_owned().try_into().unwrap(),
         };
+        // A read without an actor is for the names of the tables only.
+        let own = link.open_own_peer().unwrap();
+        let list = ToolOp::Tables {
+            query: String::new().try_into().unwrap(),
+        };
+        assert!(matches!(
+            execute_tool(&mut link, own, list).unwrap(),
+            ToolResult::Tables { .. }
+        ));
+        assert_eq!(
+            execute_tool(&mut link, own, describe("example.Item")).unwrap_err(),
+            Failure::Refused
+        );
         let ToolResult::Table { table } =
             execute_tool(&mut link, caller, describe("example.ITEM")).unwrap()
         else {

@@ -46,7 +46,6 @@ fn an_early_upload_refusal_keeps_its_reply_when_the_body_arrives_late() {
     assert_eq!(head.status, 400);
     stream.read_to_end(&mut reply).unwrap();
     stream.write_all(b"x").unwrap();
-    stream.shutdown(std::net::Shutdown::Write).unwrap();
 }
 
 #[test]

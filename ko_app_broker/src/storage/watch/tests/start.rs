@@ -28,7 +28,7 @@ pub(super) struct Fixture {
 
 impl Fixture {
     /// Without plans, for the runs that are only a query.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut fixture = Self::planned();
         fixture.registry.sqlite_only = true;
         fixture

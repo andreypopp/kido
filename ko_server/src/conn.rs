@@ -18,8 +18,10 @@ use crate::runtime::RuntimeKey;
 use crate::server::{Origin, Verified};
 use crate::spill::Spill;
 use crate::ws::{Header, Record};
+use ko_wire::api::Route;
 use ko_wire::http::{self, Framing, Head, MAX_HEAD, Parsed, Status};
 use ko_wire::ids::PaneId;
+use ko_wire::route::Intake;
 
 const SLICES: usize = 64;
 const PIECE: usize = 1 << 20;
@@ -820,7 +822,7 @@ impl fmt::Debug for Batch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Payload {
     Bytes(Vec<u8>),
-    Oversized,
+    Oversized { length: usize, limit: usize },
     Stream(usize),
 }
 
@@ -848,6 +850,7 @@ pub(crate) enum Phase {
         head: Option<Head>,
         seen: usize,
         length: usize,
+        limit: usize,
     },
     Handling(Handling),
     Webview {
@@ -1060,25 +1063,28 @@ impl Conn {
                     Parsed::Complete { head, size } => {
                         self.start = self.start.saturating_add(size);
                         self.scanned = 0;
-                        if ko_wire::api::Route::streams_body(&head.method, &head.target) {
-                            let length = match head.framing() {
-                                Framing::Length(length) | Framing::Oversized(length)
-                                    if head.header(http::CONTENT_LENGTH_HEADER).is_some() =>
-                                {
-                                    length
-                                }
-                                _ => {
-                                    self.close_with(http::BAD_REQUEST.to_vec());
-                                    continue;
-                                }
-                            };
-                            self.phase = Phase::Closing(Close::body(length));
-                            return Some(Request {
-                                head,
-                                body: Payload::Stream(length),
-                            });
-                        }
-                        match head.framing() {
+                        let limit = match Route::intake(&head.method, &head.target) {
+                            Intake::Stream => {
+                                let length = match head.framing(http::MAX_BODY) {
+                                    Framing::Length(length) | Framing::Oversized(length)
+                                        if head.header(http::CONTENT_LENGTH_HEADER).is_some() =>
+                                    {
+                                        length
+                                    }
+                                    _ => {
+                                        self.close_with(http::BAD_REQUEST.to_vec());
+                                        continue;
+                                    }
+                                };
+                                self.phase = Phase::Closing(Close::body(length));
+                                return Some(Request {
+                                    head,
+                                    body: Payload::Stream(length),
+                                });
+                            }
+                            Intake::Buffer { limit } => limit,
+                        };
+                        match head.framing(limit) {
                             Framing::Chunked => {
                                 self.refuse(Status::LengthRequired, request_policy(&head))
                             }
@@ -1104,6 +1110,7 @@ impl Conn {
                                     head: Some(head),
                                     seen: 0,
                                     length,
+                                    limit,
                                 }
                             }
                         }
@@ -1129,12 +1136,18 @@ impl Conn {
                         body: Payload::Bytes(body),
                     });
                 }
-                Phase::Oversized { head, seen, length } => {
+                Phase::Oversized {
+                    head,
+                    seen,
+                    length,
+                    limit,
+                } => {
                     let skipped = length.saturating_sub(*seen).min(buffered.len());
                     *seen = seen.saturating_add(skipped);
                     self.start = self.start.saturating_add(skipped);
-                    let ready = http::oversized(*seen).then(|| head.take()).flatten();
-                    if seen == length {
+                    let (length, limit) = (*length, *limit);
+                    let ready = (*seen > limit).then(|| head.take()).flatten();
+                    if *seen == length {
                         self.phase = Phase::Head;
                     } else if self.input_state == InputState::Ended {
                         self.out.close();
@@ -1142,7 +1155,7 @@ impl Conn {
                     if let Some(head) = ready {
                         return Some(Request {
                             head,
-                            body: Payload::Oversized,
+                            body: Payload::Oversized { length, limit },
                         });
                     }
                     if !matches!(self.phase, Phase::Head) {
@@ -1439,6 +1452,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_route_buffers_a_body_up_to_its_own_limit() {
+        let taken = |path: &str, length: usize| {
+            let data = format!(
+                "POST {path} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{}",
+                "x".repeat(length)
+            );
+            let pieces: Vec<&[u8]> = data.as_bytes().chunks(1 << 16).collect();
+            let mut taken = Vec::new();
+            exchange(&pieces, &mut |conn, request| {
+                taken.push(match request.body {
+                    Payload::Bytes(body) => (body.len(), None),
+                    Payload::Oversized { length, limit } => (length, Some(limit)),
+                    Payload::Stream(length) => (length, None),
+                });
+                respond_ok(conn);
+            });
+            taken
+        };
+        for (path, limit) in [("/prompt/images", 8 << 20), ("/prompt", 1 << 20)] {
+            assert_eq!(taken(path, limit), [(limit, None)], "{path}");
+            assert_eq!(taken(path, limit + 1), [(limit + 1, Some(limit))], "{path}");
+        }
+    }
+
+    #[test]
     fn a_request_head_is_limited_as_a_whole_however_it_arrives() {
         let mut ok = |conn: &mut Conn, _| respond_ok(conn);
         let prefix = "GET / HTTP/1.1\r\nHost: ko\r\nX: ";
@@ -1627,7 +1665,7 @@ pub(crate) mod tests {
         let mut wait = |conn: &mut Conn, request: Request| {
             bodies.borrow_mut().push(match request.body {
                 Payload::Bytes(body) => body.len(),
-                Payload::Oversized => usize::MAX,
+                Payload::Oversized { .. } => usize::MAX,
                 Payload::Stream(length) => length,
             });
             conn.phase = Phase::Handling(Handling::Wait);

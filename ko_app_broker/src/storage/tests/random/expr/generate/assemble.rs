@@ -71,7 +71,7 @@ fn left_keys(g: &mut Generator<'_>, from: usize, mut joins: Vec<Join>) -> ExprQu
 }
 
 /// Also sets the domain of the texts of the case.
-pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> ExprQuery {
+pub(in crate::storage::tests::random) fn generate(rng: &mut Rng, lists: bool) -> ExprQuery {
     let (focus, domain) = focus(rng);
     rng.2 = domain;
     let mut g = Generator {
@@ -80,6 +80,7 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> ExprQuery {
         focus,
         groups: None,
         fixed: false,
+        lists,
     };
     let from = g.rng.below(TABLES);
     let count = [0, 0, 1, 1, 1, 2, 2, 2, 3, 3][g.rng.below(10)];

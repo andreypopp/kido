@@ -558,3 +558,94 @@ pub(in crate::storage::tests::random) fn generate(rng: &mut Rng) -> Nested {
     }
     query
 }
+
+fn limited(rng: &mut Rng, inner: Source) -> Source {
+    let order = rng
+        .chance(85)
+        .then(|| (pick(rng, &COLUMNS), rng.chance(40)));
+    Source::Limited {
+        inner: Box::new(inner),
+        order,
+        limit: if rng.chance(4) { 0 } else { 1 + rng.below(6) },
+        offset: if rng.chance(65) { 0 } else { 1 + rng.below(3) },
+    }
+}
+
+/// A query over the rows that a LIMIT in FROM takes.
+pub(in crate::storage::tests::random) fn generate_limited(rng: &mut Rng) -> Nested {
+    let table = rng.below(TABLES);
+    let inner = match rng.below(12) {
+        0..=3 => Source::Table(table),
+        4 => Source::Plain { table, id: true },
+        5 => Source::Grouped(table),
+        6 => Source::Distinct(table),
+        7 | 8 => Source::Halves(table),
+        _ => limited(rng, Source::Table(table)),
+    };
+    let halves = matches!(inner, Source::Halves(_));
+    let mut sources = vec![limited(rng, inner)];
+    let mut inputs = vec![0];
+    let has_id = sources[0].has_id();
+    let shape = rng.below(100);
+    if shape >= 40 && rng.chance(30) {
+        if has_id && !halves && rng.chance(40) {
+            inputs.push(0);
+        } else {
+            sources.push(Source::Table(rng.below(TABLES)));
+            inputs.push(1);
+        }
+    }
+    let mut group = None;
+    let mut single = false;
+    let mut outputs = Vec::new();
+    let mut order = Vec::new();
+    if shape < 25 {
+        group = Some("a0.k".to_owned());
+        outputs = vec![plain("a0.k"), plain("COUNT(*)"), plain("SUM(a0.io)")];
+        if rng.chance(60) {
+            order.push((plain("a0.k"), rng.chance(40)));
+        }
+    } else if shape < 40 {
+        single = true;
+        outputs = vec![plain("COUNT(*)"), plain("SUM(a0.io)"), plain("MAX(a0.s)")];
+    } else {
+        if has_id {
+            outputs.push(plain("a0.id"));
+        }
+        for at in 0..inputs.len() {
+            let column = pick(rng, &COLUMNS);
+            outputs.push(plain(&format!("a{at}.{column}")));
+        }
+        if rng.chance(40) {
+            let column = pick(rng, &COLUMNS);
+            order.push((plain(&format!("a0.{column}")), rng.chance(40)));
+        }
+    }
+    let mut query = Nested {
+        with: inputs == [0, 0] || rng.chance(40),
+        materialized: rng.chance(25),
+        sources,
+        inputs,
+        left: rng.chance(50),
+        group,
+        single,
+        on: None,
+        turn: None,
+        outputs,
+        filter: Vec::new(),
+        order,
+        window: None,
+    };
+    // Also a total order, which `a0.id` alone is not for the two halves.
+    if !query.single && query.group.is_none() && (halves || rng.chance(40)) {
+        for (term, shown) in query.identity_terms() {
+            if shown && !query.order.iter().any(|o| o.0.text == term) {
+                query.order.push((plain(&term), false));
+            }
+        }
+    }
+    if !query.order.is_empty() && rng.chance(15) {
+        query.window = Some((1 + rng.below(5), rng.below(3)));
+    }
+    query
+}

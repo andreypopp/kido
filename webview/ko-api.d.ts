@@ -219,7 +219,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The messages that other panes and the user send to a pane, one text message each, in the order of the pane's queue. The receiver answers each with an ack or a refuse. Only the pane itself may open the stream, and a pane has one stream at most. */
+        /** @description The messages that other panes and the user send to a pane, one text message each, in the order of the pane's queue. The receiver answers each with an ack or a refuse. Only the pane itself may open the stream, and a pane has one stream at most. images says that the program that opens the stream takes prompts with images; without it a queued one is refused. */
         get: operations["Messages"];
         put?: never;
         /** @description Sends a message to a pane. The server stamps the sender and keeps the message in the pane's queue until the pane's stream gets it. A message that is written at once waits up to two seconds for its ack. An id that the pane has seen is not queued again: the reply is the state of the original, with duplicate set. */
@@ -399,6 +399,23 @@ export interface paths {
         put?: never;
         /** @description Sends a prompt to an agent pane or a promptable record of it. */
         post: operations["SendPrompt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/prompt/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Sends a prompt with at least one image to a koa agent whose stream takes images. It is never pasted. The text may be empty and is at most 1 MiB. */
+        post: operations["SendPromptImages"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1745,6 +1762,13 @@ export interface components {
         };
         /** @enum {string} */
         ProgressState: "set" | "error" | "indeterminate" | "pause";
+        /** @description A picture of a prompt: the bytes of a PNG, JPEG, GIF or WebP file. */
+        PromptImage: {
+            data: components["schemas"]["Base64"];
+            name?: components["schemas"]["DropName"];
+        };
+        /** @description PNG, JPEG, GIF or WebP files, at most 5 MiB (5242880 bytes) decoded together. */
+        PromptImages: components["schemas"]["PromptImage"][];
         /**
          * @description A live agent pane and one of its records. The root record names the pane's own agent;
          *     another record must be published as promptable by the pane's program.
@@ -1902,6 +1926,8 @@ export interface components {
             from: components["schemas"]["PaneId"];
             /** @description The id of the message when the prompt goes through the agent's message stream. */
             id: components["schemas"]["MessageId"];
+            /** @description The pictures of the prompt. Only /prompt/images takes them, and it needs at least one. */
+            images?: components["schemas"]["PromptImages"];
             target?: components["schemas"]["PromptTarget"];
             text: string;
             topic?: components["schemas"]["PromptTopic"];
@@ -2193,6 +2219,7 @@ export interface components {
         /** @description a user name or id */
         User: string;
         UserPrompt: {
+            images?: components["schemas"]["PromptImages"];
             /** @description The record of the pane to prompt; the root record names the pane's own agent. */
             record: components["schemas"]["StatusId"];
             text: string;
@@ -2951,7 +2978,10 @@ export interface operations {
     };
     Messages: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @example true */
+                images?: boolean;
+            };
             header?: {
                 /** @example pane_1 */
                 "Ko-Pane"?: components["schemas"]["PaneId"];
@@ -3714,6 +3744,44 @@ export interface operations {
         };
     };
     SendPrompt: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @example pane_1 */
+                "Ko-Pane"?: components["schemas"]["PaneId"];
+                /** @example 0123456789abcdef0123456789abcdef */
+                "Ko-Pane-Token"?: components["schemas"]["PaneToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendPrompt"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sent"];
+                };
+            };
+            /** @description The common error body. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    SendPromptImages: {
         parameters: {
             query?: never;
             header?: {

@@ -128,7 +128,8 @@ if [ -f "$repo_root/.git" ]; then
 	git_args=(-v "$git_common:$git_common:ro")
 fi
 
-env_args=()
+# A test which needs what CI does not install skips when CI is set.
+env_args=(-e CI=1)
 for var in $(env | awk -F= '/^KO_/{print $1}'); do
 	case "$var" in
 	KO_STATE_DIR) continue ;; # always the container's own, below
@@ -193,6 +194,8 @@ status=0
 	-v ko-ci-like-build:/repo/build \
 	-v ko-ci-like-koa-node-modules:/repo/koa/node_modules:nocopy \
 	-v ko-ci-like-openapi-node-modules:/repo/scripts/openapi/node_modules:nocopy \
+	-v ko-ci-like-app-node-modules:/repo/webview/app/node_modules:nocopy \
+	-v ko-ci-like-ui-node-modules:/repo/webview/ui/node_modules:nocopy \
 	-w /repo \
 	"$image" \
 	"$@" || status=$?

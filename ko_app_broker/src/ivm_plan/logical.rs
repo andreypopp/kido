@@ -2,6 +2,7 @@
 //! row of its node.
 
 use crate::ivm::SetKind;
+use std::rc::Rc;
 
 use super::{Atom, Extreme, JoinKind, Kind, Operand, Predicate, Source, Window, scalar};
 
@@ -21,8 +22,35 @@ pub(super) enum Metric {
     Total(usize),
     Extreme(Extreme, usize),
     Distinct(usize),
+    /// The members at the column, joined as the list of the aggregate node says.
+    List(usize, usize),
     /// A sum of computed values, which can be integers and reals.
     Mixed(Fold, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListKind {
+    Concat,
+    Array,
+    Object,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Separator<T> {
+    Constant(Rc<str>),
+    Value(T),
+}
+
+/// An aggregate that joins the texts of its members in order. `T` names a value
+/// and `O` a term of the order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Listing<T, O> {
+    pub kind: ListKind,
+    /// The members with equal order are one.
+    pub distinct: bool,
+    pub separator: Separator<T>,
+    /// The terms of the aggregate, then those that tell each two rows apart.
+    pub order: Vec<O>,
 }
 
 /// The values that SQL takes for one and the engine for two.
@@ -46,6 +74,9 @@ pub(super) struct Program {
     /// In the order of the marks in the texts, or the used numbers.
     pub parameters: Vec<usize>,
     pub numbered: bool,
+    pub queries: usize,
+    /// As [`scalar::Program::table`].
+    pub table: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -88,6 +119,7 @@ pub(super) enum Node {
         input: usize,
         keys: Vec<usize>,
         metrics: Vec<Metric>,
+        lists: Vec<Listing<usize, SortColumn>>,
     },
     Map {
         input: usize,
@@ -102,11 +134,12 @@ pub(super) enum Node {
     Distinct {
         input: usize,
     },
-    /// The first row in the order of the sink for each value of the columns at
-    /// `keys`.
-    First {
+    /// The rows that the window takes, in the order of the sink, for each
+    /// value of the columns at `keys`.
+    Limit {
         input: usize,
         keys: Vec<usize>,
+        window: crate::ivm_plan::Window,
     },
     /// The output is the columns of the input, then the values of the program,
     /// whose filter can drop the row.
@@ -211,7 +244,7 @@ pub(super) struct Plan {
     pub sink: Sink,
     /// The text to add at a byte of the statement, so that SQLite orders tied
     /// rows of a window as the plan does.
-    pub inserts: Vec<(usize, String)>,
+    pub inserts: Vec<(usize, String, bool)>,
 }
 
 /// What gives the rows of a source.
@@ -219,6 +252,12 @@ pub(super) struct Plan {
 pub(super) enum Relation {
     Table(Source),
     Query(Box<Nested>),
+    /// `json_each` or `json_tree` of the row before it. The program of the
+    /// arguments gives its columns but the last, which is the ordinal.
+    Each {
+        program: usize,
+        width: usize,
+    },
 }
 
 impl Relation {
@@ -227,6 +266,7 @@ impl Relation {
         match self {
             Self::Table(source) => source.required.len(),
             Self::Query(nested) => nested.kinds.len(),
+            Self::Each { width, .. } => *width,
         }
     }
 }

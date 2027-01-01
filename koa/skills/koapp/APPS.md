@@ -1,49 +1,48 @@
----
-name: ko-app
-description: Write, run, debug and look at a koapp app - a TypeScript webview app (a `ko:app` program) that `koapp` builds and runs - or the page of a page pane with `ko page` (picture, console, eval, debugger, network). Use when the user wants to write, run, debug or look at a webview app or a page pane, or wants a screenshot of a page.
----
+# Apps and page panes
 
-# A koapp app, and the page of a pane
+The build, the look, the run and the debug of a `koapp` app, and `ko page`.
+What an app is and where `koapp` is: [SKILL.md](SKILL.md).
 
-koapp is a tool of its own, not a part of ko or Kido.app. A koapp app is a
-small TypeScript program with a page. The page shows in a pane
-of Kido.app, or in a browser. A module whose first statement is
-`"use server"` runs in Node; the page imports its functions and calls them
-as async functions. `koapp` builds, checks and starts the app, and
-`ko:app` is the module that only `koapp` resolves. No configuration file
-and no `package.json` are necessary.
+## The look
 
-## Where `koapp` is
+An app with no HTML file of its own gets Kido's look, light and dark. Write
+plain HTML by these rules and no CSS of your own: no CSS file, no `style`
+attribute, no class and no `page.html`, unless the user asks for another
+look.
 
-Try `command -v koapp`. ko and Kido.app do not install it: else ask the
-user if you may run `brew install andreypopp/tap/koapp`. It needs Node 24
-or later. A checkout of <https://github.com/andreypopp/kido> has it as
-`webview/app/bin/koapp`, after one `npm ci` in `webview/app`.
-
-`koapp watch` prints the changes of a dashboard's rows; if a `koapp` does not
-know the command, use the one of the checkout that runs the dashboard.
-`koapp --help` prints the path of its guide, `README.md`, with the whole
-API. Read it before you write more than the app below. `examples/shelf/`
-beside it uses every form of the API.
-
-## The smallest app
-
-```ts
-// hello/clock.ts
-"use server";
-
-export async function greet(from: string): Promise<{ text: string }> {
-  return { text: `Hello, ${from}, from Node ${process.version}` };
-}
+```html
+<main>
+  <h1>Todos</h1>
+  <form>
+    <label>What to do<input name="title" required></label>
+    <button>Add</button> <button type="button">Clear</button>
+  </form>
+  <p role="alert"></p>
+  <h2>Open</h2>
+  <ul role="list" data-empty="Nothing to do.">
+    <li><span>Buy coffee beans</span><time>10:30</time></li>
+  </ul>
+</main>
 ```
 
-```ts
-// hello/page.ts
-import { greet } from "./clock.ts";
+- All is in `<main>`. One `<h1>` is the title line, `<h2>` starts a part.
+- `<small>` and `<time>` are secondary text, `<s>` is done.
+- `<ul role="list">` is a list of rows: the first element of a row takes
+  the room, the others stand at the end. A list whose items start with
+  `<label>` (a checkbox and a text) is one without the attribute.
+- `data-empty` on an element is the text that shows while it is empty (no
+  child and no white space in it).
+- `<label>Name<input></label>` puts the text above the field. The submit
+  button is the main one; other buttons are quiet.
+- `data-num` on a table cell is for a number. `<dl>` is names and values.
+- `<p role="alert">` is for an error and takes no room while it is empty.
+- A canvas or a root element directly in `body` gets no margin. With React,
+  render a `<main>` into `#root`.
 
-const root = document.querySelector<HTMLDivElement>("#root")!;
-root.textContent = (await greet("page")).text;
-```
+If the user wants another look, your CSS wins without `!important`. Set
+the background of the page on `:root`, and use the variables of the theme: `--bg`, `--fg`, `--secondary`, `--line-color`, `--accent`,
+`--action` and `--error`. The section "The look of an app" of the guide has
+the rest.
 
 ## Check and run
 
@@ -79,7 +78,7 @@ cannot look at that tab.
 ko page list $PANE                        # the views of the page
 ko page picture $PANE /tmp/page.png       # then read the file with the read tool
 ko page console $PANE                     # one JSON line for each message
-ko page eval $PANE 'return document.querySelector("#root").textContent'
+ko page eval $PANE 'return document.querySelector("main").textContent'
 ```
 
 `eval` runs the body of an async function and prints the value as JSON.

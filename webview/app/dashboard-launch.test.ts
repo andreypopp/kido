@@ -18,7 +18,7 @@ async function fixture(t: TestContext) {
   mkdirSync(external);
   symlinkSync(external, join(root, ".koapp", "services"));
   const project = await authorize(root, {
-    stateHome: join(base, "state"), interactive: true, async ask() { return "once"; }, async handoff() {},
+    stateHome: join(base, "state"), interactive: true, platform: process.platform, async ask() { return "y"; }, notify() {}, async handoff() {},
   });
   assert.equal(project.type, "approved");
   assert.equal(project.external?.root, external);
@@ -26,6 +26,7 @@ async function fixture(t: TestContext) {
   const edge: Edge = {
     session: placement.session, owner: "pane_2",
     async postIfCurrent(body) { calls.push(body); return placement; },
+    async floatIfCurrent(body) { calls.push(body); return placement.pane; },
   };
   function directory(id: string) {
     const path = join(apps, id);
@@ -51,16 +52,16 @@ test("launches exact IDs as page commands and uses the fresh directory name", as
     ["foo.ts", "foo.ts"], ["todo", "todo"], ["todo.ts", "todo"],
   ]);
   writeFileSync(join(todo, "app.json"), '{"name":"New title","path":"/elsewhere","argv":["cmd"]}');
-  for (const id of ["todo.ts", "todo", "foo.ts"]) assert.deepEqual(await original.open(id), placement);
+  for (const id of ["todo.ts", "todo", "foo.ts"]) assert.deepEqual(await original.open(id), placement.pane);
   const bound = {
     session: placement.session, parent: "pane_2", cwd: root,
     env: [{ name: "NODE_OPTIONS", value: "" }, { name: "NODE_PATH", value: "" }],
   };
   const runner = [process.execPath, "--require", join(import.meta.dirname, "start.cjs"), join(import.meta.dirname, "cli.ts"), "run"];
   assert.deepEqual(calls, [
-    { ...bound, name: "todo", command: { type: "page", argv: [...runner, file, "--ko-page-only"] } },
-    { ...bound, name: "New title", command: { type: "page", argv: [...runner, join(todo, "page.ts")] } },
-    { ...bound, name: "foo.ts", command: { type: "page", argv: [...runner, join(foo, "page.ts")] } },
+    { ...bound, name: "todo", command: { type: "page", argv: [...runner, file, "--ko-page-only", "--ko-watch"] } },
+    { ...bound, name: "New title", command: { type: "page", argv: [...runner, join(todo, "page.ts"), "--ko-watch"] } },
+    { ...bound, name: "foo.ts", command: { type: "page", argv: [...runner, join(foo, "page.ts"), "--ko-watch"] } },
   ]);
   assert.equal(existsSync(marker), false);
 });
@@ -83,7 +84,7 @@ test("only the original view authorizes IDs and kinds", async t => {
     await assert.rejects(current.open(id as string), /Invalid app ID/);
   }
   assert.deepEqual(calls, []);
-  assert.deepEqual(await current.open("swap.ts"), placement);
+  assert.deepEqual(await current.open("swap.ts"), placement.pane);
 });
 
 test("refuses missing launch paths and links even into approved services", async t => {
@@ -149,12 +150,12 @@ test("a new list of the view finds added and removed apps, and a failed one keep
   directory("added");
   rmSync(join(apps, "old.ts"));
   assert.deepEqual((await dashboard.list()).apps.map(app => app.id), ["added"]);
-  assert.deepEqual(await dashboard.open("added"), placement);
+  assert.deepEqual(await dashboard.open("added"), placement.pane);
   await assert.rejects(dashboard.open("old.ts"), /view/);
   renameSync(apps, `${apps}-moved`);
   writeFileSync(apps, "");
   await assert.rejects(dashboard.list(), /Cannot list the apps directory/);
   rmSync(apps);
   renameSync(`${apps}-moved`, apps);
-  assert.deepEqual(await dashboard.open("added"), placement);
+  assert.deepEqual(await dashboard.open("added"), placement.pane);
 });

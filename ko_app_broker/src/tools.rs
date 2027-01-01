@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
@@ -112,6 +113,8 @@ pub struct Tools {
     sequence: u64,
     peers: Vec<Peer>,
     retired: Vec<Token>,
+    /// The callers of the taken jobs which change tables.
+    migrating: BTreeMap<Ticket, PeerKey>,
     data_retired: Vec<PeerKey>,
     proofs: Vec<Ticket>,
     catalog: Option<Catalog>,
@@ -394,6 +397,7 @@ impl Tools {
             sequence: 0,
             peers: Vec::new(),
             retired: Vec::new(),
+            migrating: BTreeMap::new(),
             data_retired: Vec::new(),
             proofs: Vec::new(),
             catalog: None,
@@ -891,6 +895,7 @@ impl Tools {
                 } => LiveOp::Data {
                     op: Box::new(DataOp::Tool(crate::storage::data::ToolOp::Register {
                         tools,
+                        keep: Vec::new(),
                     })),
                     bytes,
                 },

@@ -49,7 +49,7 @@ import { endSessionRuns, QUIT_KILL_MS, type UserCommand } from "./koa-jobs.ts";
 import { dropTopics, submitPrompt, takenBack } from "./koa-submit.ts";
 import { shellComplete } from "./koa-shell.ts";
 import schema from "./openapi.json" with { type: "json" };
-import { attachments } from "./koa-attach.ts";
+import { attachments, inputFiles } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 
 import { bashCommand, slashCommand, storedText } from "./prompt.ts";
@@ -147,7 +147,7 @@ async function invocationExtension(value: string | undefined, launch: string, or
   throw new UsageError('--extension requires a regular file');
 }
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_MOVE_NOTICE", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE", "KOA_EXTENSION_NAME"], commands, options: {
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_MOVE_NOTICE", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE", "KOA_EXTENSION_NAME"], commands, title: false, options: {
   isolated: { type: "flag", help: "Run this pane in its own process" },
   extension: { type: "value", short: "e", value: "PATH", help: "Load a local koa extension file for this session only" },
   resume: { type: "flag", short: "r", help: "Select a session" },
@@ -677,8 +677,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       return v.serial(async () => {
         owned(req, owner);
         const disposition = await submitPrompt({ session: owner, view: v, topic, draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.answer(textResult(warning, 'warning'), topic); }, input: {
-          type: 'user', id, sendId: id, mode: mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
-          ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}), ...(spoken && { spoken, literal: true as const }),
+          type: 'user', id, sendId: id, mode: mode === 'follow_up' ? 'followUp' : 'steer', text, ...inputFiles(files), ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
+          ...(spoken && { spoken, literal: true as const }),
         } });
         v.attached.consume(attachments, disposition === 'queued' ? 'queued' : 'used');
         return disposition;

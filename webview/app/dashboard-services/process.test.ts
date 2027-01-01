@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Duplex } from "node:stream";
 import { test, type TestContext } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { InvocationId } from "../tools/invoke-wire.ts";
 import { decodeFrame, encodeFrame, type Reply } from "../tools/wire.ts";
@@ -298,12 +299,10 @@ test("EOF starts sibling cleanup while a scan retires a hung service", { timeout
   f.set("hung.ts", hung("retiring"));
   f.set("sibling.ts", hung("closing"));
   const broker = await f.broker({ services: 2 });
+  // A poll: on macOS a file which is made before the stream of fs.watch runs gives no event.
   async function marked(name: string) {
     const signal = AbortSignal.timeout(2000);
-    const events = watch(f.root, { signal });
-    try {
-      while (!existsSync(join(f.root, name))) await once(events, "change", { signal });
-    } finally { events.close(); }
+    while (!existsSync(join(f.root, name))) await setTimeout(10, undefined, { signal });
   }
   const c = f.child();
   c.control.write(line(f.init));
@@ -317,11 +316,12 @@ test("EOF starts sibling cleanup while a scan retires a hung service", { timeout
   assert.ok(performance.now() - stop < 4800, "The process exceeded its cleanup budget.");
 });
 
-test("broker refusal and entry escape report safely without loading the target", { timeout: 7000 }, async t => {
+test("broker refusal reports safely, also for an entry which links out of the project", { timeout: 7000 }, async t => {
   const f = fixture(t);
   await f.broker({ refuse: true });
   const outside = join(f.scratch, "outside.ts");
-  writeFileSync(outside, `import { writeFileSync } from 'node:fs'; writeFileSync('escaped','yes');`);
+  writeFileSync(outside, `import { writeFileSync } from 'node:fs'; import { service } from 'ko:app/data';
+    writeFileSync('linked','yes'); export default service('linked');`);
   symlinkSync(outside, join(f.services, `${grant}.ts`));
   f.set("main.ts", connected);
   f.set("syntax.ts", `export function ${grant}(`);
@@ -332,13 +332,13 @@ test("broker refusal and entry escape report safely without loading the target",
   assert.deepEqual(failures.map(row => row.path), [
     ".koapp/services/[redacted].ts", ".koapp/services/main.ts", ".koapp/services/revoked.ts", ".koapp/services/syntax.ts",
   ]);
-  assert.equal(failures[0].error, "Service path is outside the approved directories");
+  assert.equal(failures[0].error, "Hidden [redacted]");
   assert.equal(failures[1].error, "Hidden [redacted]");
   assert.equal(failures[2].error, "Project directory changed. Start the dashboard again.");
   assert.match(failures[3].error, /^Build failed: \.koapp\/services\/syntax\.ts:1:\d+: /);
   c.control.end();
   assert.equal((await c.exited).code, 0);
-  assert.equal(existsSync(join(f.root, "escaped")), false);
+  assert.equal(existsSync(join(f.root, "linked")), true);
 });
 
 test("an uncaught error of a tool handler names its service and stops the host", { timeout: 7000 }, async t => {

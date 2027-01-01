@@ -13,7 +13,7 @@ mod tree;
 
 use text::{Names, Out};
 pub(super) use tree::Expr;
-use tree::{COMPARISONS, constant_term, folded, plain_aggregate, plain_condition};
+use tree::{COMPARISONS, constant_term, folded, plain_aggregate, plain_condition, typed};
 
 /// The stage of `plans/koapp-ivm-next.md` whose SQL has incremental plans: 0
 /// for none, 1 for "expressions in each clause", 2 for joins too, 3 for
@@ -41,6 +41,7 @@ pub(super) enum Feature {
     Json,
     Filtered,
     DistinctAggregate,
+    List,
 }
 
 #[derive(Debug, Clone, PartialEq)]

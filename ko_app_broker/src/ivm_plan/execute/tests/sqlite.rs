@@ -1070,6 +1070,7 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
         program: None,
     };
     let aggregate = |input| Node::Aggregate {
+        lists: Vec::new(),
         input,
         keys: vec![0],
         metrics: vec![Metric::Count(0)],

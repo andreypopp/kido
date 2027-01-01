@@ -40,7 +40,7 @@ pub(in crate::storage::worker) enum Work {
     },
     Tool {
         sequence: NonZeroU64,
-        actor: Service,
+        actor: Option<Service>,
         peer: NonZeroU64,
         op: ToolOp,
     },
@@ -291,7 +291,7 @@ impl<'pool> Child<'pool> {
                 op,
                 ..
             } => {
-                let output = job::tool(database, &mut self.registry, sequence, &actor, op)?;
+                let output = job::tool(database, &mut self.registry, sequence, actor.as_ref(), op)?;
                 self.queue(output)
             }
             Work::Tx { sequence, key, op } => {
@@ -335,6 +335,9 @@ impl<'pool> Child<'pool> {
                 self.open_watch(database, (sequence, peer), actor, statement)
             }
             op => {
+                if matches!(op, Operation::Migrate { .. }) {
+                    self.slots.release_capture(database)?;
+                }
                 let output = job::execute(database, &mut self.registry, sequence, &actor, op)?;
                 self.queue(output)
             }

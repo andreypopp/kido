@@ -125,6 +125,10 @@ impl Portion {
         self.list.rows.len()
     }
 
+    pub(in crate::storage) fn slot(&self) -> usize {
+        self.slot
+    }
+
     #[cfg(test)]
     pub(in crate::storage) fn bytes(&self) -> usize {
         self.list.bytes
@@ -723,18 +727,18 @@ impl Registry {
         self.advance(run, |seed, _, _| seed.portion(portion, limit))
     }
 
-    /// Whether the run has work to do with [`Registry::flush`] between its
-    /// scans and its check.
-    pub(in crate::storage) fn flushing(&self, run: Run) -> bool {
+    /// Whether the run has work to do with [`Registry::flush`] before the rows
+    /// of the source `next`, or before its check if there are none.
+    pub(in crate::storage) fn flushing(&self, run: Run, next: Option<usize>) -> bool {
         self.runs
             .get(&run)
             .and_then(|flight| flight.seed.as_ref())
-            .is_some_and(|seed| seed.flushing())
+            .is_some_and(|seed| seed.flushing(next))
     }
 
-    pub(in crate::storage) fn flush(&mut self, run: Run) -> Progress {
+    pub(in crate::storage) fn flush(&mut self, run: Run, next: Option<usize>) -> Progress {
         let limit = self.time_limit.map(|limit| limit.min(STEP_LIMIT));
-        self.advance(run, |seed, _, _| seed.flush(limit))
+        self.advance(run, |seed, _, _| seed.flush(next, limit))
     }
 
     pub(in crate::storage) fn check(&mut self, run: Run, rows: CheckRows) -> Progress {

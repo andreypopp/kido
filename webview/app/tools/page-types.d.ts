@@ -7,7 +7,7 @@ export type { TableOperations } from "./data-access.ts";
 export type { CallContext, CheckedTools, ClientOf, Contract, ErrorKind, Json, JsonObject, JsonSchema, Operations, Options, Schema,
   ServiceDefinition, ServiceError, Static, Tool, ToolName, Tools, ToolSummary } from "./definitions.ts";
 export type { Transaction, TransactionContext, TransactOptions } from "./transactions.ts";
-export type { Cleanup, IndexEntry, Start, Table, TableEntry } from "./service.ts";
+export type { Cleanup, IndexEntry, Start, Table, TableOptions } from "./service.ts";
 export type { ConnectedService, RunningService } from "./service-types.ts";
 export type { Service as ServiceIdentity } from "./wire.ts";
 export { newId } from "../row-id.ts";
@@ -18,4 +18,4 @@ export declare const tables: TableOperations["tables"], describeTable: TableOper
 export declare const transact: TransactionContext["transact"];
 
 export { arr, bool, id, int, lit, map, nullable, num, obj, oneOf, opt, str, tool, union } from "./definitions.ts";
-export { service } from "./service.ts";
+export { service, table } from "./service.ts";

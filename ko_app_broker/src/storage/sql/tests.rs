@@ -26,7 +26,7 @@ use crate::storage::{
     tests::Project,
     watch::{Peer, Registry},
 };
-use ko_wire::protocol::tools::data::{Index, IndexColumn};
+use ko_wire::protocol::tools::data::{Index, IndexColumn, Operation};
 
 type Rows = BTreeMap<String, Option<Vec<Scalar>>>;
 
@@ -710,8 +710,8 @@ fn keywords_constrain_writes_and_annotations_do_not_conflict() {
                 define(tx, &service, &bound.unwrap())
                     .unwrap_err()
                     .to_string(),
-                "table \"sales.rule\" exists: field \"size\" has another type or constraint; \
-                 a change of columns is not supported yet"
+                "table \"sales.rule\" exists: field \"size\" has another type or constraint. \
+                 Write the SQL and run koapp migrate."
             );
             Ok(())
         })
@@ -3286,7 +3286,7 @@ fn the_index_list_is_the_complete_set_of_a_table() {
         try_define(&mut db, &service, &other_columns).unwrap_err(),
         format!(
             "{conflict}: table \"sales.todo\" exists: field \"title\" differs in whether it is \
-             required; a change of columns is not supported yet"
+             required. Write the SQL and run koapp migrate."
         )
     );
 
@@ -3534,7 +3534,7 @@ fn each_refusal_of_a_define_says_what_is_wrong() {
         (
             changed,
             conflict,
-            r#"table "sales.todo" exists: field "title" is missing; a change of columns is not supported yet"#,
+            r#"table "sales.todo" exists: field "title" is missing. Write the SQL and run koapp migrate."#,
         ),
         (
             indexed(plain.clone(), vec![index(false, &[("nope", false)], None)]),
@@ -4083,4 +4083,64 @@ fn two_spellings_have_the_declared_sources_on_a_miss_and_on_a_hit() {
             }
         }
     }
+}
+
+// What the SDK sent for the calendar fixture before table() and after it: only the place of id differs.
+const EVENT_ID_LAST: &str = r#"{"type":"define","definition":{"name":"Event","schema":{"type":"object","properties":{"title":{"type":"string","minLength":1,"pattern":"\\S"},"startsAt":{"type":"string","format":"date-time"},"tripId":{"anyOf":[{"type":"string"},{"type":"null"}]},"id":{"type":"string","description":"Id of a event row, for example event_01jgc3k9x2v7m4q8t5wz","pattern":"^event_[0-9a-hjkmnp-tv-z]{20}$"},"createdBy":{"type":"string"}},"required":["title","startsAt","id","createdBy"],"additionalProperties":false},"indexes":[{"unique":false,"on":[{"field":"startsAt","desc":false},{"field":"id","desc":false}]}]}}"#;
+const EVENT_ID_FIRST: &str = r#"{"type":"define","definition":{"name":"Event","schema":{"type":"object","properties":{"id":{"type":"string","description":"Id of a event row, for example event_01jgc3k9x2v7m4q8t5wz","pattern":"^event_[0-9a-hjkmnp-tv-z]{20}$"},"title":{"type":"string","minLength":1,"pattern":"\\S"},"startsAt":{"type":"string","format":"date-time"},"tripId":{"anyOf":[{"type":"string"},{"type":"null"}]},"createdBy":{"type":"string"}},"required":["id","title","startsAt","createdBy"],"additionalProperties":false},"indexes":[{"unique":false,"on":[{"field":"startsAt","desc":false},{"field":"id","desc":false}]}]}}"#;
+
+#[test]
+fn the_place_of_id_does_not_change_a_table() {
+    let define_text = |db: &mut Database, actor: &Service, text: &str| {
+        let Operation::Define { definition } = decode(text.as_bytes()).unwrap() else {
+            panic!("expected a define");
+        };
+        db.store
+            .transaction(GUARD, |tx| define(tx, actor, &definition))
+            .unwrap();
+    };
+    let stored = |db: &mut Database| {
+        db.store
+            .transaction(GUARD, |tx| {
+                Ok([
+                    "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name",
+                    "SELECT source, service_name, service_id, definition FROM koapp_definitions",
+                    r#"SELECT * FROM "sales.Event""#,
+                ]
+                .map(|sql| {
+                    let mut statement = tx.prepare(sql).unwrap();
+                    let columns = statement.column_count();
+                    statement
+                        .query_map([], |row| {
+                            (0..columns)
+                                .map(|at| row.get::<_, rusqlite::types::Value>(at))
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                        })
+                        .unwrap()
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .unwrap()
+                }))
+            })
+            .unwrap()
+    };
+    let project = Project::new();
+    let mut db = project.open();
+    let actor = owner(&mut db, "sales");
+    define_text(&mut db, &actor, EVENT_ID_LAST);
+    db.store
+        .transaction(GUARD, |tx| {
+            exec(
+                tx,
+                r#"INSERT INTO "sales.Event" (title, "startsAt", "createdBy")
+                   VALUES ('t', to_timestamp('2031-06-07T08:09:10Z'), 'me')"#,
+            )
+        })
+        .unwrap();
+    let before = stored(&mut db);
+    assert_eq!(before[2].len(), 1);
+    db.close().unwrap();
+    let mut db = project.open();
+    define_text(&mut db, &actor, EVENT_ID_FIRST);
+    assert_eq!(stored(&mut db), before);
+    db.close().unwrap();
 }

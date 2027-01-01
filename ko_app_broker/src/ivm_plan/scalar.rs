@@ -9,11 +9,27 @@ use super::execute::Value;
 /// has an [`Input`] with this alias and the name `vn`.
 pub const ALIAS: &str = "koapp_ivm";
 
+/// The aggregates that a subquery over `json_each` of a program can call.
+pub const AGGREGATES: [&str; 10] = [
+    "avg",
+    "count",
+    "group_concat",
+    "json_group_array",
+    "json_group_object",
+    "max",
+    "min",
+    "string_agg",
+    "sum",
+    "total",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Affinity {
     Integer,
     Real,
     Text,
+    /// A column of `json_each`: comparing it with a TEXT column converts nothing.
+    Blob,
     None,
 }
 
@@ -22,6 +38,19 @@ pub struct Input {
     pub alias: String,
     pub name: String,
     pub affinity: Affinity,
+    pub subtype: Subtype,
+}
+
+/// What is known of the JSON subtype of a value that is read from a place that
+/// is no table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subtype {
+    /// It can have had one, which is now lost.
+    Unknown,
+    /// It never has one.
+    Plain,
+    /// It always has one. The text of the program reads it with `json()`.
+    Json,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +68,11 @@ pub struct Program {
     pub filter: Option<String>,
     pub inputs: Vec<Input>,
     pub parameters: Parameters,
+    /// The table function after the inputs in FROM. Such a program gives its
+    /// rows with [`Scalars::rows`].
+    pub table: Option<String>,
+    /// The subqueries over `json_each` that the texts have.
+    pub queries: usize,
 }
 
 #[derive(Debug)]
@@ -94,4 +128,13 @@ pub trait Scalars: fmt::Debug {
         budget: &mut usize,
         out: &mut Vec<Value>,
     ) -> Result<bool, ScalarError>;
+
+    /// Gives each row of a program with a table function. Charges `budget` for
+    /// each row before it copies it.
+    fn rows(
+        &mut self,
+        program: usize,
+        args: &[&Value],
+        budget: &mut usize,
+    ) -> Result<Vec<Vec<Value>>, ScalarError>;
 }

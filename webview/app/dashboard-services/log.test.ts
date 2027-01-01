@@ -165,7 +165,11 @@ test(".gitignore is made once and never changed", t => {
   const f = fixture(t);
   const path = join(f.root, ".koapp/.gitignore");
   ignoreData(f.project);
-  assert.equal(readFileSync(path, "utf8"), "/db\n/db-wal\n/db-shm\n/logs/\n");
+  const text = "/db\n/db-wal\n/db-shm\n/logs/\n/backups/\n";
+  assert.equal(readFileSync(path, "utf8"), text);
+  writeFileSync(path, "/db\n/db-wal\n/db-shm\n/logs/\n");
+  ignoreData(f.project);
+  assert.equal(readFileSync(path, "utf8"), text);
   writeFileSync(path, "mine\n");
   ignoreData(f.project);
   assert.equal(readFileSync(path, "utf8"), "mine\n");

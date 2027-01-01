@@ -1,21 +1,89 @@
 #!/bin/sh
 self=$(command -p readlink -f -- "$0")
 app=${self%/bin/koapp}
+
+fail() {
+  echo "koapp dashboard: $1" >&2
+  exit 1
+}
+
+# True if the file lies below the current directory.
+inside() {
+  # Nobody else chose the home directory, and version managers install below it.
+  if [ -n "${HOME-}" ] && [ . -ef "$HOME" ]; then return 1; fi
+  dir=$1
+  while dir=${dir%/*} && [ -n "$dir" ]; do
+    if [ "$dir" -ef . ]; then return 0; fi
+  done
+  return 1
+}
+
+# The project must not choose a program which runs the trust check.
+outside() {
+  case "$2" in
+    /*) ;;
+    *) fail "$1 on PATH is not an absolute path: $2; remove relative entries from PATH" ;;
+  esac
+  if inside "$2" || inside "$(command -p readlink -f -- "$2")"; then
+    fail "$1 on PATH is inside the current directory: $2; remove that entry from PATH"
+  fi
+}
+
+# PATH without the entries which the project could fill, for the programs that a shim starts.
+clean_path() {
+  set -f
+  IFS=:
+  safe=
+  for entry in $PATH; do
+    case "$entry" in /*) ;; *) continue ;; esac
+    if inside "$entry/x" || inside "$(command -p readlink -f -- "$entry")/x"; then continue; fi
+    safe=${safe:+$safe:}$entry
+  done
+  unset IFS
+  set +f
+}
+
+installed_dashboard() {
+  [ -n "${KO_SOCKET-}" ] && [ -n "${KO_PANE-}" ] && [ -n "${KO_PANE_TOKEN-}" ] ||
+    fail 'run it in a pane of ko (KO_SOCKET, KO_PANE and KO_PANE_TOKEN are not set)'
+  clean_path
+  ko=$(command -v ko) || fail 'no ko on PATH; install ko and run it in a pane of ko'
+  outside ko "$ko"
+  # ko version names no release. ko page came in 0.7.11, with the hello that the broker sends.
+  PATH=$safe "$ko" help page >/dev/null 2>&1 || fail "$ko is older than ko 0.7.11; upgrade ko and restart its server"
+  found=$(command -v node) || fail 'no node on PATH; install Node 24 or later'
+  outside node "$found"
+  # A shim of a version manager answers for the node that it starts.
+  answer=$(cd / && unset NODE_OPTIONS NODE_PATH &&
+    PATH=$safe "$found" -p 'process.versions.node.split(".")[0] + " " + process.execPath') ||
+    fail "$found did not run as Node; install Node 24 or later"
+  major=${answer%% *}
+  node=${answer#* }
+  case "$major" in
+    '' | *[!0-9]*) fail "$found is not Node; install Node 24 or later" ;;
+  esac
+  [ "$major" -ge 24 ] || fail "$found is Node $major; install Node 24 or later"
+  node=$(command -p readlink -f -- "$node")
+  [ -f "$node" ] && [ -x "$node" ] || fail "$found does not name the Node that it runs; install Node 24 or later"
+  outside node "$node"
+  exec "$app/bin/koapp-broker" "$ko" "$node" "$app/dashboard-gate.ts" "$app/dashboard-host.ts"
+}
+
 if [ "${1-}" = dashboard ]; then
   if [ "$#" -ne 1 ]; then
     echo 'Usage: koapp dashboard' >&2
     exit 124
   fi
+  if [ -e "$app/bin/koapp-broker" ]; then installed_dashboard; fi
   case "$app" in
     */webview/app) ;;
-    *) echo 'koapp dashboard: run from a checkout' >&2; exit 1 ;;
+    *) fail 'this installation has no koapp-broker; install koapp again' ;;
   esac
   checkout=${app%/webview/app}
   ko=$checkout/build/ko/bin/ko
   broker=$checkout/build/koapp/bin/koapp-broker
   if [ ! -x "$broker" ] || [ ! -x "$ko" ]; then
-    echo 'koapp dashboard: run make build in the checkout' >&2
-    exit 1
+    fail 'run make build in the checkout'
   fi
   assets=$checkout/build/koapp/share/koapp-dashboard
   if ! { [ -f "$assets/node-path" ] && { IFS= read -r node && ! IFS= read -r extra && [ -z "$extra" ]; } < "$assets/node-path"; }; then
@@ -27,8 +95,7 @@ if [ "${1-}" = dashboard ]; then
   esac
   if [ ! -f "$assets/index.html" ] || [ ! -f "$node" ] || [ ! -x "$node" ] ||
     [ "$(command -p readlink -f -- "$node")" != "$node" ]; then
-    echo 'koapp dashboard: run make -C webview/app dashboard in the checkout' >&2
-    exit 1
+    fail 'run make -C webview/app dashboard in the checkout'
   fi
   exec "$broker" "$ko" "$node" "$app/dashboard-gate.ts" "$app/dashboard-host.ts"
 fi

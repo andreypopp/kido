@@ -13,6 +13,8 @@ type RootSet = Extract<components["schemas"]["StatusReport"], { type: "set" }>;
 export type RootStatus = RootSet extends infer T ? T extends RootSet ? Omit<T, "id" | "type"> : never : never;
 type StatusLine = components["schemas"]["ServeStatus"];
 export type Remote = {
+  /** The app has no pane of its own: nothing writes the status, the title or the inbox of `KO_PANE`. */
+  embedded?: true;
   serve(socket: string): void;
   onStatus(listener: (line: StatusLine) => void): void;
   onEnd(listener: () => void): void;
@@ -100,6 +102,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     : typeof options.target === "object" ? { kind: "remote" as const, remote: options.target }
     : { kind: "pane" as const, restart: undefined as ReturnType<typeof setTimeout> | undefined };
   const ko = options.ko ?? "ko";
+  const embedded = transport.kind === "remote" && transport.remote.embedded === true;
   let supported = transport.kind === "browser";
   let surface: Surface | undefined;
   let ended = false;
@@ -164,7 +167,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   };
   const openInbox = () => {
     if (closed) throw new Error("webview is closed");
-    if (transport.kind === "browser" || inbox || inboxRestart) return;
+    if (transport.kind === "browser" || embedded || inbox || inboxRestart) return;
     const child = spawn(ko, ["api", "--stream", `${panePath()}/messages`], { stdio: ["pipe", "pipe", "ignore"], env, cwd });
     inbox = child;
     own(child, "bridge", () => { void stop(child); });
@@ -359,7 +362,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     on(event, listener) { if (event === "close") openInbox(); events.on(event, listener); },
     status(status) {
       if (closed) return Promise.reject(new Error("webview is closed"));
-      if (transport.kind === "browser") return Promise.resolve();
+      if (transport.kind === "browser" || embedded) return Promise.resolve();
       try {
         const body = { ...status, type: "set", id: "" } satisfies RootSet;
         return command(ko, ["api", "-X", "POST", "--input", "-", `${panePath()}/status`], ["pipe", "ignore", "pipe"], timeoutMs, JSON.stringify(body));

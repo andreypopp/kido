@@ -16,6 +16,7 @@ if (import.meta.main) {
       const decision = await authorize(process.cwd(), {
         stateHome: XDG_STATE_HOME || (HOME ? join(HOME, ".local/state") : ""),
         rootBirthNs: KOAPP_ROOT_BIRTH_NS,
+        platform: process.platform,
         interactive: isatty(0) && isatty(1),
         async ask(prompt) {
           writeFileSync(1, Buffer.from(prompt));
@@ -23,6 +24,7 @@ if (import.meta.main) {
           const n = readSync(0, bytes);
           if (n <= 128 && bytes[n - 1] === 10) return bytes.toString("utf8", 0, n - 1);
         },
+        notify(text) { writeFileSync(1, text + "\n"); },
         async handoff(approved) {
           const record = Buffer.from(JSON.stringify(approved) + "\n");
           if (record.length > 65536) throw new Error("Approval too large");

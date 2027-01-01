@@ -211,9 +211,8 @@ Storage errors and deadlines are never a reason for a requery.
 - A `LIMIT` in a derived table can make another valid cut. Compare the
   outer result. If it differs, use SQLite.
 
-These stay on SQLite: recursive CTEs, columns outside `GROUP BY` that are
-not in an aggregate, and `group_concat` or JSON aggregates without a
-total order. So do volatile functions.
+These stay on SQLite: recursive CTEs, and columns outside `GROUP BY` that
+are not in an aggregate. So do volatile functions.
 
 ## Order of the stages
 

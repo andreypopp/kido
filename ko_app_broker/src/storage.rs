@@ -299,7 +299,6 @@ fn verify_directory(path: &Path, directory: &File) -> io::Result<()> {
     let entry = path.symlink_metadata()?;
     if !entry.is_dir()
         || entry.uid() != ko_sys::sock::uid()
-        || entry.mode() & 0o7022 != 0
         || !same_identity(&entry, &directory.metadata()?)
     {
         return Err(invalid("invalid .koapp directory"));
@@ -591,6 +590,8 @@ mod injected {
         /// `SQLITE_FULL` after a rollback.
         FullRolledBack,
         Io,
+        /// The `COMMIT` is done, and then `SQLITE_FULL`.
+        FullCommitted,
     }
 
     static COMMITS: Mutex<BTreeMap<PathBuf, Commit>> = Mutex::new(BTreeMap::new());
@@ -612,9 +613,12 @@ mod injected {
         if matches!(commit, Commit::FullRolledBack) {
             db.execute_batch("ROLLBACK").unwrap();
         }
+        if matches!(commit, Commit::FullCommitted) {
+            db.execute_batch("COMMIT").unwrap();
+        }
         let code = match commit {
             Commit::Io => ffi::SQLITE_IOERR_WRITE,
-            Commit::FullOpen | Commit::FullRolledBack => ffi::SQLITE_FULL,
+            Commit::FullOpen | Commit::FullRolledBack | Commit::FullCommitted => ffi::SQLITE_FULL,
         };
         Some(Err(Error::SqliteFailure(ffi::Error::new(code), None)))
     }
@@ -679,7 +683,7 @@ fn configure(db: &mut rusqlite::Connection, entropy: File) -> rusqlite::Result<(
 fn configure_expressions(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
-    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, crate::ivm_plan::MAX_TEXT as i32)?;
     db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     db.execute_batch("PRAGMA trusted_schema=OFF;")?;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;

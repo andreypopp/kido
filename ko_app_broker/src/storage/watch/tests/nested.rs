@@ -64,7 +64,6 @@ fn common_table_expressions() {
 fn nested_queries_that_sqlite_keeps() {
     check(
         &[
-            "SELECT t.id i_id FROM (SELECT id FROM item ORDER BY id LIMIT 2) t ORDER BY t.id",
             // The collation of a column holds for the query around.
             "SELECT t.x FROM (SELECT name COLLATE NOCASE x FROM customer) t WHERE t.x = 'ANN' ORDER BY 1",
             // The affinity of a CAST.

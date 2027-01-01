@@ -254,7 +254,7 @@ function snapshot(schema: unknown): unknown {
   try {
     // The byte limit of a definition is for data-client.ts.
     const unlimited = { bytes: Infinity, values: Infinity };
-    return decodeJson(encodeJson(schema, unlimited), unlimited);
+    return decodeJson(encodeJson(schema, "table schema", unlimited), unlimited);
   } catch {
     explain(schema, [], 0);
     throw new TypeError("Table: the schema must be plain JSON data.");
@@ -305,7 +305,7 @@ export function compareIndex(a: Index, b: Index): number {
   return compareText(a.where, b.where);
 }
 
-export function tableIndexes(lists: IndexLists, table: TableSchema): Index[] {
+export function tableIndexes(lists: IndexLists, table: Pick<TableSchema, "properties">): Index[] {
   const all = (["indexes", "unique"] as const).flatMap(list => {
     const entries: unknown = lists[list] ?? [];
     if (!Array.isArray(entries)) throw new TypeError(`Option "${list}" must be a list of indexes.`);

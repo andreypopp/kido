@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs, {
   chmodSync, fstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
@@ -18,8 +19,8 @@ function fixture(t: TestContext) {
   const store = join(stateHome, "koapp", "trust");
   const prompts: string[] = [];
   const terminal = {
-    stateHome, interactive: true, rootBirthNs: String(statSync(root, { bigint: true }).birthtimeNs),
-    handoff: t.mock.fn(async () => {}),
+    stateHome, interactive: true, platform: "darwin" as NodeJS.Platform, rootBirthNs: String(statSync(root, { bigint: true }).birthtimeNs),
+    handoff: t.mock.fn(async () => {}), notify: t.mock.fn((_text: string) => {}),
   };
   const run = (...answers: string[]) => authorize(root, {
     ...terminal,
@@ -29,55 +30,148 @@ function fixture(t: TestContext) {
 }
 
 const cancel = { type: "cancelled" };
+const unsaved = [["The answer could not be saved. It counts for this start only."]];
+const notices = (notify: { mock: { calls: { arguments: unknown[] }[] } }) => notify.mock.calls.map(c => c.arguments);
+const identity = (path: string) => {
+  const stat = statSync(path, { bigint: true });
+  return { root: path, device: String(stat.dev), inode: String(stat.ino) };
+};
 
-test("cancel, incomplete consent and Once leave no state or project files", async t => {
+function external(t: TestContext) {
+  const f = fixture(t);
+  mkdirSync(f.app);
+  const target = f.root + "-services";
+  mkdirSync(target);
+  symlinkSync(target, f.services);
+  return { ...f, target };
+}
+
+// Changes what lstat and fstat report for one directory.
+function report(t: TestContext, path: string, change: (stat: fs.BigIntStats) => void) {
+  const { ino } = statSync(path, { bigint: true });
+  for (const name of ["lstatSync", "fstatSync"] as const) {
+    const original: any = fs[name];
+    t.mock.method(fs, name, (...args: unknown[]) => {
+      const stat = original(...args);
+      if (stat?.ino === ino) change(stat);
+      return stat;
+    });
+  }
+}
+
+test("only y or yes is consent; all else cancels and leaves no state or project files", async t => {
   const { base, root, terminal, run } = fixture(t);
-  for (const answer of ["", " ", "yes", "a\no", "cancel"]) assert.deepEqual(await run(answer), cancel);
+  for (const answer of ["", " ", "n", "no", "o", "a", "once", "always", "y ", "a\ny", "cancel"]) {
+    assert.deepEqual(await run(answer), cancel);
+  }
   assert.deepEqual(await run(), cancel);
   assert.deepEqual(await authorize(root, { ...terminal, async ask() { throw new Error("EOF"); } }), cancel);
   assert.equal(terminal.handoff.mock.callCount(), 0);
-  assert.equal((await run("Once")).type, "approved");
-  assert.equal(terminal.handoff.mock.callCount(), 1);
-  assert.deepEqual(await run(), cancel);
-  assert.deepEqual(readdirSync(root), []);
   assert.deepEqual(readdirSync(base), ["project"]);
+  for (const answer of ["y", "Y", "yes", "YES"]) {
+    rmSync(join(base, "state"), { recursive: true, force: true });
+    assert.equal((await run(answer)).type, "approved");
+  }
+  assert.equal(terminal.handoff.mock.callCount(), 4);
+  assert.deepEqual(readdirSync(root), []);
 });
 
-test("Always remembers the canonical directory, not its name or its contents", async t => {
+test("yes remembers the canonical directory, not its name or its contents", async t => {
   const { base, root, terminal, store, run, prompts } = fixture(t);
   const alias = join(base, "alias");
   symlinkSync(root, alias);
   let shown = "";
-  const approved = await authorize(alias, { ...terminal, async ask(prompt) { shown = prompt; return "Always"; } });
-  assert.ok(shown.includes(root));
-  const stat = statSync(root, { bigint: true });
-  assert.deepEqual(approved, { type: "approved", root, device: String(stat.dev), inode: String(stat.ino) });
+  const approved = await authorize(alias, { ...terminal, async ask(prompt) { shown = prompt; return "y"; } });
+  assert.equal(shown,
+    `Trust this directory? "${root}"\n` +
+    "Its services run as programs with your user rights, also after they change.\n" +
+    "Yes is remembered for this directory.\n[y] Yes, [n] No (default): ");
+  assert.deepEqual(approved, { type: "approved", ...identity(root) });
   assert.equal(statSync(store).mode & 0o777, 0o700);
   assert.equal(statSync(join(store, readdirSync(store)[0])).mode & 0o777, 0o600);
   writeFileSync(join(root, "changed.ts"), "throw Error()");
   assert.deepEqual(await run(), approved);
   assert.deepEqual(prompts, []);
-  assert.deepEqual(await authorize(root, { ...terminal, interactive: false, async ask() { return "o"; } }), cancel);
+  assert.deepEqual(await authorize(root, { ...terminal, interactive: false, async ask() { return "y"; } }), cancel);
   renameSync(root, join(base, "old"));
   mkdirSync(root);
-  assert.deepEqual(await run(), cancel);
-  assert.equal(prompts.length, 1);
+  const rootBirthNs = String(statSync(root, { bigint: true }).birthtimeNs);
+  const asked: string[] = [];
+  assert.deepEqual(await authorize(root, {
+    ...terminal, rootBirthNs, async ask(prompt) { asked.push(prompt); return "n"; },
+  }), cancel);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /Yes is remembered for this directory/);
   assert.equal(approved.type, "approved");
   assert.throws(() => checkProject(approved), /changed/);
 });
 
-test("without a verified creation time, Once works but Always cannot save or reuse trust", async t => {
-  const { root, terminal, run, base } = fixture(t);
-  const edge = { ...terminal, rootBirthNs: undefined };
-  let shown = "";
-  assert.deepEqual(await authorize(root, { ...edge, async ask(prompt) { shown = prompt; return "a"; } }), cancel);
-  assert.match(shown, /Always is unavailable/);
+test("the same inode with another creation time asks again", async t => {
+  const { root, terminal, run, prompts } = fixture(t);
+  assert.equal((await run("y")).type, "approved");
+  report(t, root, stat => { stat.birthtimeNs += 1n; });
+  const rootBirthNs = String(BigInt(terminal.rootBirthNs) + 1n);
+  assert.deepEqual(await authorize(root, {
+    ...terminal, rootBirthNs, async ask(prompt) { prompts.push(prompt); return "n"; },
+  }), cancel);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /Yes is remembered for this directory/);
+});
+
+test("a redirected database refuses before the yes is saved", async t => {
+  const { base, app, run } = fixture(t);
+  mkdirSync(app);
+  symlinkSync(join(base, "missing"), join(app, "db"));
+  await assert.rejects(run("y"), /Unsafe .koapp\/db/);
   assert.deepEqual(readdirSync(base), ["project"]);
-  assert.equal((await run("always")).type, "approved");
-  for (const rootBirthNs of [undefined, "0", "invalid", String(BigInt(terminal.rootBirthNs) + 1n)]) {
-    assert.deepEqual(await authorize(root, { ...terminal, rootBirthNs, async ask() { return ""; } }), cancel);
+});
+
+test("a record in the stored form grants the project without a question", async t => {
+  const { root, stateHome, store, prompts, run, terminal } = fixture(t);
+  const { device, inode } = identity(root);
+  const name = `{"root":${JSON.stringify(root)},"device":"${device}","inode":"${inode}"}`;
+  for (const dir of [stateHome, join(stateHome, "koapp"), store]) mkdirSync(dir, { mode: 0o700 });
+  writeFileSync(join(store, createHash("sha256").update(name).digest("hex")),
+    `${name.slice(0, -1)},"birth":"${terminal.rootBirthNs}"}`, { mode: 0o600 });
+  assert.equal((await run()).type, "approved");
+  assert.deepEqual(prompts, []);
+});
+
+test("Linux takes the creation time of Node alone, and a sent one must still agree", async t => {
+  const { terminal, root, prompts } = fixture(t);
+  const ask = async (prompt: string) => { prompts.push(prompt); return "y"; };
+  const linux = { ...terminal, platform: "linux" as const, ask };
+  for (const rootBirthNs of ["0", String(BigInt(terminal.rootBirthNs) + 1n)]) {
+    await authorize(root, { ...linux, rootBirthNs });
   }
-  assert.equal((await authorize(root, { ...edge, async ask() { return "o"; } })).type, "approved");
+  assert.equal(prompts.length, 2);
+  await authorize(root, { ...linux, rootBirthNs: undefined });
+  await authorize(root, { ...linux, rootBirthNs: undefined });
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[2], /Yes is remembered/);
+});
+
+test("a project with a world-writable .koapp is accepted", async t => {
+  const { run, app } = fixture(t);
+  mkdirSync(app);
+  chmodSync(app, 0o777);
+  assert.equal((await run("y")).type, "approved");
+});
+
+test("without a verified creation time, yes counts for this start only", async t => {
+  const { terminal, root, base, prompts } = fixture(t);
+  for (const rootBirthNs of [undefined, "0", "invalid", String(BigInt(terminal.rootBirthNs) + 1n)]) {
+    const edge = { ...terminal, rootBirthNs, async ask(prompt: string) { prompts.push(prompt); return "y"; } };
+    assert.equal((await authorize(root, edge)).type, "approved");
+  }
+  assert.equal(prompts.length, 4);
+  assert.equal(prompts[0],
+    `Trust this directory? "${root}"\n` +
+    "Its services run as programs with your user rights, also after they change.\n" +
+    "Yes counts for this start only: the creation time of the directory cannot be verified.\n" +
+    "[y] Yes, [n] No (default): ");
+  assert.deepEqual(readdirSync(base), ["project"]);
+  assert.deepEqual(notices(terminal.notify), []);
 });
 
 test("a changed alias or replaced directory invalidates consent", async t => {
@@ -95,14 +189,14 @@ test("a changed alias or replaced directory invalidates consent", async t => {
           renameSync(root, join(base, "old"));
           mkdirSync(root);
         }
-        return "always";
+        return "y";
       },
     }), /Project directory changed/);
   }
   assert.ok(!readdirSync(base).includes("state"));
 });
 
-test("the prompt quotes hostile directory names and names each consequence", async t => {
+test("the prompt quotes hostile directory names", async t => {
   const { base, root, terminal } = fixture(t);
   const hostile = join(base, 'a"\n\x1b[2J\u009b\u202e');
   renameSync(root, hostile);
@@ -110,21 +204,22 @@ test("the prompt quotes hostile directory names and names each consequence", asy
   await authorize(hostile, { ...terminal, async ask(prompt) { shown = prompt; return ""; } });
   assert.ok(shown.includes('a\\"\\n\\u001b[2J\\u009b\\u202e'));
   assert.doesNotMatch(shown, /[^ -~\n]/);
-  assert.match(shown, /your user.*future edits.*Pages, apps and agents.*unrestricted read and write.*transactions.*tools/s);
 });
 
 test("a malformed, shared or redirected record cannot grant trust", async t => {
-  const { run, store, base } = fixture(t);
-  assert.equal((await run("a")).type, "approved");
+  const { run, store, base, terminal } = fixture(t);
+  assert.equal((await run("y")).type, "approved");
   const record = join(store, readdirSync(store)[0]);
   const bytes = readFileSync(record);
   writeFileSync(record, Buffer.alloc(bytes.length));
   assert.deepEqual(await run(), cancel);
-  assert.equal((await run("a")).type, "approved");
+  assert.equal((await run("y")).type, "approved");
   assert.deepEqual(readFileSync(record), bytes);
+  assert.deepEqual(notices(terminal.notify), []);
   chmodSync(record, 0o644);
   assert.deepEqual(await run(), cancel);
-  await assert.rejects(run("a"), /select Once/);
+  assert.equal((await run("y")).type, "approved");
+  assert.deepEqual(notices(terminal.notify), unsaved);
   chmodSync(record, 0o600);
   const copy = join(base, "copy");
   linkSync(record, copy);
@@ -132,37 +227,57 @@ test("a malformed, shared or redirected record cannot grant trust", async t => {
   unlinkSync(record);
   symlinkSync(copy, record);
   assert.deepEqual(await run(), cancel);
-  await assert.rejects(run("a"), /select Once/);
-  assert.equal((await run("o")).type, "approved");
+  terminal.notify.mock.resetCalls();
+  assert.equal((await run("y")).type, "approved");
+  assert.deepEqual(notices(terminal.notify), unsaved);
 });
 
-test("the state path cannot cross the project, a writable parent or a symlink", async t => {
+test("the state path cannot cross the project, a writable private directory or a symlink", async t => {
   const { base, run, root, store, stateHome, terminal } = fixture(t);
-  assert.equal((await run("a")).type, "approved");
+  assert.equal((await run("y")).type, "approved");
+  chmodSync(stateHome, 0o777);
+  assert.equal((await run()).type, "approved");
   for (const path of [store, join(stateHome, "koapp"), stateHome]) {
-    chmodSync(path, 0o777);
-    assert.deepEqual(await run(), cancel);
-    chmodSync(path, 0o700);
+    if (path !== stateHome) {
+      chmodSync(path, 0o777);
+      assert.deepEqual(await run(), cancel);
+      chmodSync(path, 0o700);
+    }
     const moved = join(root, "moved");
     renameSync(path, moved);
     symlinkSync(moved, path);
     assert.deepEqual(await run(), cancel);
-    await assert.rejects(run("a"), /select Once/);
+    terminal.notify.mock.resetCalls();
+    assert.equal((await run("y")).type, "approved");
+    assert.deepEqual(notices(terminal.notify), unsaved);
     unlinkSync(path);
     renameSync(moved, path);
   }
   renameSync(stateHome, join(base, "old"));
   for (const stateHome of [root, join(root, "state"), "relative"]) {
-    const edge = { ...terminal, stateHome, async ask() { return "a"; } };
-    await assert.rejects(authorize(root, edge), /select Once/);
-    assert.equal((await authorize(root, { ...edge, async ask() { return "o"; } })).type, "approved");
+    terminal.notify.mock.resetCalls();
+    const edge = { ...terminal, stateHome, async ask() { return "y"; } };
+    assert.equal((await authorize(root, edge)).type, "approved");
+    assert.deepEqual(notices(terminal.notify), unsaved);
   }
   assert.deepEqual(readdirSync(root), []);
 });
 
+test("a changed creation time during the question refuses, and does not continue unsaved", async t => {
+  const { root, terminal } = fixture(t);
+  let changed = false;
+  report(t, root, stat => { if (changed) stat.birthtimeNs += 1n; });
+  await assert.rejects(authorize(root, {
+    ...terminal,
+    async ask() { changed = true; return "y"; },
+  }), /Project directory changed/);
+  assert.equal(terminal.handoff.mock.callCount(), 0);
+  assert.deepEqual(notices(terminal.notify), []);
+});
+
 test("remembered projects still reject redirected data and dangling services", async t => {
   const { base, app, services, run } = fixture(t);
-  const approved = await run("a");
+  const approved = await run("y");
   assert.equal(approved.type, "approved");
   symlinkSync(base, app);
   await assert.rejects(run(), /local .koapp/);
@@ -195,66 +310,46 @@ test("a load checks each entry and import, including a retargeted symlink", asyn
   writeFileSync(file, "");
   writeFileSync(join(sibling, "local.ts"), "");
   symlinkSync(file, entry);
-  const project = await run("o");
+  const project = await run("y");
   assert.equal(project.type, "approved");
   assert.equal(servicePath(project, entry), file);
   assert.equal(servicePath(project, services), services);
   unlinkSync(entry);
   symlinkSync(join(sibling, "local.ts"), entry);
-  assert.throws(() => servicePath(project, entry), /outside/);
-  assert.throws(() => servicePath(project, join(sibling, "local.ts")), /outside/);
+  assert.equal(servicePath(project, entry), join(sibling, "local.ts"));
   renameSync(services, join(root, "old"));
   symlinkSync(sibling, services);
   assert.throws(() => servicePath(project, file), /changed/);
 });
 
-test("only fresh consent permits the external services subtree, even with Always", async t => {
-  const { root, app, services, prompts, run } = fixture(t);
-  mkdirSync(app);
-  const target = root + "-services\n";
-  mkdirSync(target);
-  symlinkSync(target, services);
+test("one question covers an external services directory, also after its target changes", async t => {
+  const { root, services, store, prompts, run, target } = external(t);
   const file = join(target, "entry.ts");
   writeFileSync(file, "");
-  assert.deepEqual(await run("a", "a"), cancel);
-  assert.equal(prompts.length, 2);
-  assert.ok(prompts[1].includes(JSON.stringify(target)));
-  const approved = await run("a", "once");
+  const approved = await run("y");
+  assert.equal(prompts.length, 1);
   assert.equal(approved.type, "approved");
-  assert.equal(approved.external?.root, target);
+  assert.deepEqual(approved.external, identity(target));
   assert.equal(servicePath(approved, join(services, "entry.ts")), file);
-  assert.deepEqual(await run(), cancel);
-  assert.deepEqual(await run("o"), approved);
-  assert.equal(prompts.length, 6);
-  mkdirSync(target + "other");
-  assert.throws(() => servicePath(approved, target + "other"), /outside/);
-  renameSync(target, target + "old");
-  mkdirSync(target);
-  assert.throws(() => checkProject(approved), /changed/);
+  assert.equal(readdirSync(store).length, 1);
+  assert.deepEqual(await run(), approved);
+  const next = root + "-next";
+  mkdirSync(next);
   unlinkSync(services);
+  symlinkSync(next, services);
   assert.throws(() => checkProject(approved), /changed/);
+  assert.deepEqual(await run(), { ...approved, external: identity(next) });
+  assert.equal(prompts.length, 1);
 });
 
-test("external consent cannot follow a move during the prompt", async t => {
-  const { app, services, base, run, root, terminal } = fixture(t);
-  assert.equal((await run("a")).type, "approved");
+test("a database redirected during the question refuses", async t => {
+  const { app, base, root, terminal } = fixture(t);
   mkdirSync(app);
-  symlinkSync(base, services);
-  await assert.rejects(authorize(root, {
-    ...terminal,
-    async ask() {
-      unlinkSync(services);
-      symlinkSync(root, services);
-      return "once";
-    },
-  }), /Service directory changed/);
-  unlinkSync(services);
-  symlinkSync(base, services);
   await assert.rejects(authorize(root, {
     ...terminal,
     async ask() {
       symlinkSync(base, join(app, "db-wal"));
-      return "once";
+      return "y";
     },
   }), /Unsafe .koapp\/db-wal/);
 });
@@ -270,11 +365,9 @@ test("the external directory stays open from consent until the handoff rejects a
   const original = statSync(target, { bigint: true });
   await assert.rejects(authorize(root, {
     ...terminal, rootBirthNs: undefined,
-    async ask() {
-      pin = opened.mock.calls.find(call => call.arguments[0] === target)?.result;
-      return "once";
-    },
+    async ask() { return "y"; },
     async handoff(project) {
+      pin = opened.mock.calls.find(call => call.arguments[0] === target)?.result;
       assert.ok(pin !== undefined);
       assert.equal(project.external?.inode, String(original.ino));
       renameSync(target, target + "-old");

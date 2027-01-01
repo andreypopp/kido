@@ -4,7 +4,10 @@ use std::rc::Rc;
 use crate::ivm::{Batch, Error, Join, OuterJoin, OuterKind};
 use crate::ivm_plan::{Column, JoinKind};
 
-use super::{Filters, Row, Value, sort::Rows, spend, step::Ledger, text_len};
+use super::{
+    Computation, Filters, Input, Row, Value, charge, sort::Rows, spend, step::Ledger,
+    step::source_row, text_len,
+};
 
 type Tuple = Rc<[Option<Row>]>;
 const KEYED_BYTES: usize = 512;
@@ -46,6 +49,16 @@ enum Index {
     /// An inner join, or a LEFT JOIN without a condition.
     Join(Join<Value, Tuple, Row>),
     Outer(OuterJoin<Value, Tuple, Row>),
+    Each(Box<Each>),
+}
+
+/// `json_each` or `json_tree` of the rows before it. It keeps no rows.
+#[derive(Debug)]
+pub(super) struct Each {
+    /// The program of the arguments, with the guards of its columns.
+    pub(super) program: Computation<Column>,
+    /// What runs on each element.
+    pub(super) input: Input,
 }
 
 #[derive(Debug)]
@@ -57,6 +70,19 @@ pub(super) struct Stage {
 }
 
 impl Stage {
+    pub(super) fn each(kind: JoinKind, condition: Filters, each: Each) -> Self {
+        Self {
+            kind,
+            key: None,
+            condition,
+            index: Index::Each(Box::new(each)),
+        }
+    }
+
+    pub(super) fn is_each(&self) -> bool {
+        matches!(self.index, Index::Each(_))
+    }
+
     pub(super) fn kind(&self) -> JoinKind {
         self.kind
     }
@@ -100,6 +126,8 @@ fn sides<K: Ord + Clone>(
     stage_key: Option<(Column, usize)>,
     preserved: (bool, bool),
     slot: usize,
+    // The places in a tuple whose rows no cache holds.
+    elements: &[usize],
     current: &Batch<Tuple>,
     source: &Batch<Row>,
     ledger: &mut Ledger,
@@ -119,7 +147,12 @@ fn sides<K: Ord + Clone>(
                 &mut ledger.scratch,
                 KEYED_BYTES.saturating_add(tuple_text(row).saturating_mul(TEXT_WORK_FACTOR)),
             )?;
-            let bytes = retains(&key).map_or(0, |index| tuple.saturating_add(index));
+            let mut bytes = retains(&key).map_or(0, |index| tuple.saturating_add(index));
+            if bytes > 0 {
+                for element in elements.iter().filter_map(|&at| row.get(at)?.as_ref()) {
+                    bytes = charge(element.iter(), bytes, 1)?;
+                }
+            }
             if bytes > 0 {
                 ledger.retained.record(weight, bytes)?;
             }
@@ -153,6 +186,11 @@ pub(super) fn step(
     ledger: &mut Ledger,
     output_width: usize,
 ) -> Result<Batch<Tuple>, Error> {
+    let elements: Vec<usize> = (1..)
+        .zip(stages.iter())
+        .filter(|(_, stage)| stage.is_each())
+        .map(|(at, _)| at)
+        .collect();
     let mut inputs = inputs.into_iter();
     let seed = inputs.next().ok_or(Error::InvalidValue)?;
     let mut current = Batch::new();
@@ -162,7 +200,12 @@ pub(super) fn step(
         current.add(Rc::from([Some(row.clone())]), weight)?;
     }
     let last = stages.len().checked_sub(1).ok_or(Error::InvalidValue)?;
-    for (slot, (stage, source)) in stages.iter_mut().zip(inputs).enumerate() {
+    for (slot, stage) in stages.iter_mut().enumerate() {
+        let source = if stage.is_each() {
+            Batch::new()
+        } else {
+            inputs.next().ok_or(Error::InvalidValue)?
+        };
         let factor = if slot == last {
             TEXT_WORK_FACTOR.saturating_add(output_width)
         } else {
@@ -204,6 +247,7 @@ pub(super) fn step(
                     stage.key,
                     preserved,
                     slot,
+                    &elements,
                     &current,
                     &source,
                     ledger,
@@ -230,11 +274,42 @@ pub(super) fn step(
                     }
                 }
             }
+            Index::Each(each) => {
+                for (left, weight) in current.iter() {
+                    let args = each
+                        .program
+                        .args
+                        .iter()
+                        .map(|&column| Rows::Chain(left).get(column))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let elements = ledger.expand(each.program.program, &args)?;
+                    let mut matched = false;
+                    for (ordinal, mut cells) in (0..).zip(elements) {
+                        ledger.clock.tick()?;
+                        cells.push(Value::Integer(ordinal));
+                        let Some(row) = source_row(&mut each.input, cells.into(), ledger)? else {
+                            continue;
+                        };
+                        debit(ledger, Some(left), Some(&row))?;
+                        if holds(ledger, left, &row)? {
+                            for (seen, value) in each.program.seen.iter_mut().zip(row.iter()) {
+                                seen.see(value)?;
+                            }
+                            matched = true;
+                            append(Some(left), Some(row), weight)?;
+                        }
+                    }
+                    if !matched && stage.kind == JoinKind::Left {
+                        append(Some(left), None, weight)?;
+                    }
+                }
+            }
             Index::Outer(index) => {
                 let (left, right) = sides(
                     stage.key,
                     preserved,
                     slot,
+                    &elements,
                     &current,
                     &source,
                     ledger,

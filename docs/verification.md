@@ -243,11 +243,10 @@ data stream in Playwright's WebKit, which has 6 connections for each
 host: 4 app streams, 100 watches and writes beside a transaction, over
 loopback. It prints the times.
 
-The two dashboard WebKit checks are optional. They need Playwright's
-WebKit browser. Run `node webview/app/dashboard/check.mjs` for the
-presentation. For the built page, run `make -C webview/app dashboard`
-first. See [Dashboard presentation](design-node-app.md#dashboard-presentation)
-for the packages and the built-page check.
+`node webview/app/dashboard/check.mjs` is an optional check of the
+dashboard's presentation in Playwright's WebKit. See
+[Dashboard presentation](design-node-app.md#dashboard-presentation)
+for the packages.
 
 ## The e2e suite
 
@@ -280,6 +279,15 @@ or need a key passphrase, and an `ssh` wrapper on the client's PATH
 that adds `-F`. They never read the user's `~/.ssh`. CI sets the
 variable on both runners; its step "Set up localhost SSH" starts sshd
 and authorizes a key for localhost.
+
+**The pages of the planner.** One test of `dashboard.rs` drives the real
+apps of `website/shots/dashboard/planner` in Playwright's WebKit against a
+real dashboard, and presses their buttons. It needs the packages of `koa/`
+and the browser (`koa/node_modules/.bin/playwright install webkit`). CI
+installs no browser, so the test is skipped there; everywhere else a
+missing browser is a failure. `dashboard_shows_apps_in_frames` has the
+same needs. It shows apps in the real page of the dashboard, through a
+bridge that permits six open requests, as Kido.app does.
 
 The container test (`container.rs`) runs only with
 `KO_E2E_CONTAINER=1`, on a Mac where Apple's `container system

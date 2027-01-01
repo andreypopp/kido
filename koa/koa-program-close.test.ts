@@ -9,28 +9,10 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { gatedCommand, pollUntil } from './koa-agent-fixture.ts';
-import { share } from './koa-build-fixture.ts';
 import { postTool, realFixture, type After } from './koa-program-fixture.ts';
 import { sessionWithTopic } from './testdata/row-assertions.ts';
 import { finished, A } from './testdata/topic-program.ts';
-import { ko, koApi, options, startKo, userEnv } from './testdata/private-ko.ts';
-
-// Makes a pane whose program is koa, and prints the address that koa opens.
-const launcher = (dir: string, pane: object) => `
-import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-const env = Object.entries(process.env).filter(([name]) => !name.startsWith('KO_')).map(([name, value]) => name + '=' + value);
-const argv = ['/bin/sh', '-c', 'cd "$0" && exec "$@"', process.cwd(), '/usr/bin/env', ...env, process.execPath, ${JSON.stringify(join(share, 'server.js'))}, ...process.argv.slice(2)];
-const { stdout, stderr } = spawnSync(${JSON.stringify(ko)}, ['api', '/panes', '--input', '-'], { encoding: 'utf8', input: JSON.stringify({ cwd: process.cwd(), ...${JSON.stringify(pane)}, command: { type: 'argv', argv } }) });
-process.stderr.write(stderr);
-writeFileSync(${JSON.stringify(join(dir, 'pane.json'))}, stdout);
-const timer = setInterval(() => {
-  let urls = '';
-  try { urls = readFileSync(process.env.OPEN_LOG, 'utf8'); } catch {}
-  if (urls.includes('\\n')) { clearInterval(timer); process.stdout.write(urls); }
-}, 20);
-process.stdin.resume();
-`;
+import { ko, koApi, launcher, options, startKo, userEnv } from './testdata/private-ko.ts';
 
 async function withJob(t: After, runtime?: string, extensions?: Record<string, string>) {
   const cleanup: (() => unknown)[] = [];

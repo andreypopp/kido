@@ -1,9 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::ivm::{Batch, Error, RealSum, average, average_real};
-use crate::ivm_plan::Extreme;
+use crate::ivm_plan::{Extreme, MAX_TEXT};
 
+use super::list::{self, Changes, Members};
+use super::window::{FLUSH_ROWS, heavy};
 use super::{Delta, Real, Row, Value, text_len};
 
 const VALUE_BYTES: usize = 192;
@@ -32,6 +34,8 @@ pub(super) enum Aggregate {
     Distinct,
     /// A sum of computed values: that of integers until a real comes.
     Mixed(Finish),
+    /// The joined texts of the list at this position.
+    List(usize),
 }
 
 impl Aggregate {
@@ -100,7 +104,8 @@ impl WideTotals {
     }
 
     fn add(&mut self, kinds: &[Aggregate], values: &[Value], weight: i64) -> Result<(), Error> {
-        if values.len() != self.metrics.len() {
+        // The values of the lists follow those of the metrics.
+        if values.len() < self.metrics.len() {
             return Err(Error::InvalidValue);
         }
         let real_weight = weight;
@@ -211,7 +216,9 @@ impl WideTotals {
                             Finish::Sum | Finish::Total => total,
                         })?)
                     }
-                    Aggregate::Extreme(_) | Aggregate::Distinct => counted(index, *kind),
+                    Aggregate::Extreme(_) | Aggregate::Distinct | Aggregate::List(_) => {
+                        counted(index, *kind)
+                    }
                 };
                 // Only COUNT reads the count of values. Without it, a changed count
                 // alone changes no output of an average or a total.
@@ -219,7 +226,8 @@ impl WideTotals {
                     Aggregate::Sum(Finish::Average | Finish::Total)
                     | Aggregate::RealSum(Finish::Average | Finish::Total)
                     | Aggregate::Mixed(Finish::Average | Finish::Total)
-                    | Aggregate::Distinct => 0,
+                    | Aggregate::Distinct
+                    | Aggregate::List(_) => 0,
                     _ => values,
                 };
                 Ok((values, value))
@@ -288,35 +296,58 @@ fn extreme(
 #[derive(Debug)]
 struct Group {
     totals: WideTotals,
-    emitted: Totals,
+    /// The totals of the output, `None` before a seed computed it.
+    emitted: Option<Totals>,
     values: Vec<Values>,
+    lists: Vec<Members>,
 }
 
 #[derive(Debug)]
 pub(super) struct Groups {
     global: bool,
     kinds: Vec<Aggregate>,
+    lists: Vec<list::Spec>,
     groups: BTreeMap<Row, Group>,
+    /// The members of all lists.
+    members: usize,
+    /// The groups whose output a seed has not computed.
+    pending: BTreeSet<Row>,
 }
 
 impl Groups {
-    pub(super) fn new(global: bool, kinds: Vec<Aggregate>) -> Self {
+    pub(super) fn new(global: bool, kinds: Vec<Aggregate>, lists: Vec<list::Spec>) -> Self {
         Self {
             global,
             kinds,
+            lists,
             groups: BTreeMap::new(),
+            members: 0,
+            pending: BTreeSet::new(),
         }
     }
 
+    fn group(&self) -> Group {
+        Group {
+            totals: WideTotals::new(&self.kinds),
+            emitted: None,
+            values: vec![Values::new(); self.kinds.len()],
+            lists: self.lists.iter().map(|_| Members::default()).collect(),
+        }
+    }
+
+    /// Takes the change of the input. A seed with lists only keeps the rows:
+    /// [`Groups::flush`] gives their output, so it joins the texts once.
     pub(super) fn step(
         &mut self,
         delta: &Batch<(Row, Vec<Value>)>,
+        seed: bool,
         retained: &mut Delta,
         (used, limit): (usize, usize),
     ) -> Result<Batch<(Row, Totals)>, Error> {
-        let width = self.kinds.len();
+        let later = seed && !self.lists.is_empty();
         let mut updates = BTreeMap::new();
         let mut changed = BTreeMap::<(&Row, usize), BTreeMap<&Value, i64>>::new();
+        let mut listed = BTreeMap::<(&Row, usize), Changes>::new();
         let global = Rc::from([]);
         if self.global && !self.groups.contains_key(&global) {
             updates.insert(&global, WideTotals::new(&self.kinds));
@@ -332,7 +363,11 @@ impl Groups {
                 })
                 .add(&self.kinds, values, weight)?;
             for (index, (kind, value)) in self.kinds.iter().zip(values).enumerate() {
-                if kind.counts_values() && *value != Value::Null {
+                if let &Aggregate::List(at) = kind {
+                    let spec = self.lists.get(at).ok_or(Error::InvalidValue)?;
+                    let changes = listed.entry((key, at)).or_default();
+                    list::collect(spec, changes, value, values, weight)?;
+                } else if kind.counts_values() && *value != Value::Null {
                     let count = changed
                         .entry((key, index))
                         .or_default()
@@ -359,6 +394,25 @@ impl Groups {
                 }
             }
         }
+        // The members of the lists that change, before and after.
+        let (mut rebuilt, mut members) = (0usize, self.members);
+        for (&(key, at), changes) in &listed {
+            let spec = self.lists.get(at).ok_or(Error::InvalidValue)?;
+            let empty = Members::default();
+            let old = self
+                .groups
+                .get(key)
+                .and_then(|group| group.lists.get(at))
+                .unwrap_or(&empty);
+            let after = old.after(spec, changes)?;
+            if !changes.is_empty() {
+                rebuilt = rebuilt.saturating_add(after);
+                members = members.saturating_sub(old.len()).saturating_add(after);
+            }
+        }
+        if !later && heavy(rebuilt, members) {
+            return Err(Error::WorkLimit);
+        }
         for (key, next) in &mut updates {
             next.reset_empty();
             if let Some(group) = self.groups.get(*key) {
@@ -369,39 +423,66 @@ impl Groups {
             }
         }
         retained.apply(used, limit)?;
+        for ((key, at), changes) in listed {
+            if !self.groups.contains_key(key) {
+                let group = self.group();
+                self.groups.insert(key.clone(), group);
+            }
+            let members = self
+                .groups
+                .get_mut(key)
+                .and_then(|group| group.lists.get_mut(at))
+                .ok_or(Error::InvalidGroupKey)?;
+            members.apply(changes, &mut |weight, bytes| retained.record(weight, bytes))?;
+        }
+        self.members = members;
         let mut output = Batch::new();
         let mut staged = Vec::new();
         for (key, next) in updates {
-            let old = self.groups.get(key).map(|group| group.emitted.clone());
-            let totals = next.totals(&self.kinds, |index, kind| {
-                let (old, next) = (self.values(key, index), changed.get(&(key, index)));
-                match kind {
-                    Aggregate::Extreme(end) => extreme(old, next, end),
-                    _ => distinct(old, next),
-                }
-            })?;
-            let present = self.global || totals.count != 0;
-            let new = present.then_some(totals);
-            if old != new {
+            let group = self.groups.get(key);
+            let old = group.and_then(|group| group.emitted.as_ref());
+            let present = self.global || next.count != 0;
+            if !present && group.is_some_and(|group| group.lists.iter().any(|l| l.len() > 0)) {
+                return Err(Error::Underflow);
+            }
+            let new = if present && !later {
+                Some(self.totals(key, &next, &changed, retained)?)
+            } else {
+                None
+            };
+            if old != new.as_ref() {
                 if let Some(old) = old {
-                    output.add((key.clone(), old), -1)?;
+                    output.add((key.clone(), old.clone()), -1)?;
                 }
                 if let Some(new) = &new {
                     output.add((key.clone(), new.clone()), 1)?;
                 }
             }
-            staged.push((key, new.map(|new| (next, new))));
+            if new.is_none()
+                && let Some(old) = old
+            {
+                self.release(old, retained)?;
+            }
+            staged.push((key, present.then_some((next, new))));
         }
         let mut gone = Vec::new();
         for (key, next) in staged {
             if let Some((totals, emitted)) = next {
-                let group = self.groups.entry(key.clone()).or_insert_with(|| Group {
-                    totals: WideTotals::new(&self.kinds),
-                    emitted: emitted.clone(),
-                    values: vec![Values::new(); width],
-                });
+                if later {
+                    self.pending.insert(key.clone());
+                } else {
+                    self.pending.remove(key);
+                }
+                if !self.groups.contains_key(key) {
+                    let group = self.group();
+                    self.groups.insert(key.clone(), group);
+                }
+                let group = self.groups.get_mut(key).ok_or(Error::InvalidGroupKey)?;
                 group.totals = totals;
-                group.emitted = emitted;
+                // An equal result keeps its text, which the output row has too.
+                if group.emitted != emitted {
+                    group.emitted = emitted;
+                }
             } else {
                 gone.push(key);
             }
@@ -422,13 +503,132 @@ impl Groups {
         }
         for key in gone {
             self.groups.remove(key);
+            self.pending.remove(key);
         }
         Ok(output)
     }
 
+    /// The totals of a group after a change. The members of its lists are
+    /// already the new ones.
+    fn totals(
+        &self,
+        key: &Row,
+        next: &WideTotals,
+        changed: &BTreeMap<(&Row, usize), BTreeMap<&Value, i64>>,
+        retained: &mut Delta,
+    ) -> Result<Totals, Error> {
+        let group = self.groups.get(key);
+        let old = group.and_then(|group| group.emitted.as_ref());
+        let mut failed = None;
+        let totals = next.totals(&self.kinds, |index, kind| {
+            let values = || (self.values(key, index), changed.get(&(key, index)));
+            match kind {
+                Aggregate::Extreme(end) => extreme(values().0, values().1, end),
+                Aggregate::List(at) => {
+                    let before = old
+                        .and_then(|old| old.metrics.get(index))
+                        .and_then(|metric| metric.1.as_ref());
+                    let spec = self.lists.get(at)?;
+                    let text = match group.and_then(|group| group.lists.get(at)) {
+                        Some(members) => members.text(spec.kind),
+                        None => Members::default().text(spec.kind),
+                    };
+                    let text = match text {
+                        Ok(text) => text,
+                        Err(error) => {
+                            failed = Some(error);
+                            return None;
+                        }
+                    };
+                    if before == Some(&text) {
+                        return Some(text);
+                    }
+                    let released = before.map_or(Ok(()), |before| {
+                        retained.record(-1, list::text_bytes(before))
+                    });
+                    let recorded =
+                        released.and_then(|()| retained.record(1, list::text_bytes(&text)));
+                    failed = recorded.err();
+                    Some(text)
+                }
+                _ => distinct(values().0, values().1),
+            }
+        });
+        match failed {
+            Some(error) => Err(error),
+            None => totals,
+        }
+    }
+
+    /// Takes back the charge of the texts of an output that goes.
+    fn release(&self, old: &Totals, retained: &mut Delta) -> Result<(), Error> {
+        for (kind, (_, value)) in self.kinds.iter().zip(&old.metrics) {
+            if matches!(kind, Aggregate::List(_))
+                && let Some(value) = value
+            {
+                retained.record(-1, list::text_bytes(value))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Computes the next groups of a seed.
+    pub(super) fn flush(&mut self, retained: &mut Delta) -> Result<Batch<(Row, Totals)>, Error> {
+        let mut output = Batch::new();
+        let (mut rows, mut bytes) = (0usize, 0usize);
+        while rows < FLUSH_ROWS && bytes < MAX_TEXT {
+            let Some(key) = self.pending.pop_first() else {
+                break;
+            };
+            let group = self.groups.get(&key).ok_or(Error::InvalidGroupKey)?;
+            let listed = group.lists.iter().map(Members::len).sum();
+            // Each change of such a group ends a step.
+            if heavy(listed, self.members) {
+                return Err(Error::WorkLimit);
+            }
+            let totals = self.totals(&key, &group.totals, &BTreeMap::new(), retained)?;
+            bytes = totals
+                .metrics
+                .iter()
+                .filter_map(|metric| metric.1.as_ref())
+                .fold(bytes, |sum, value| sum.saturating_add(text_len(value)));
+            rows = rows.saturating_add(1);
+            output.add((key.clone(), totals.clone()), 1)?;
+            self.groups
+                .get_mut(&key)
+                .ok_or(Error::InvalidGroupKey)?
+                .emitted = Some(totals);
+        }
+        Ok(output)
+    }
+
+    /// What a metric gives from its totals.
+    pub(super) fn value(&self, index: usize, count: i64, value: &Option<Value>) -> Value {
+        match self.kinds.get(index) {
+            Some(Aggregate::Count) => Value::Integer(count),
+            _ => value.clone().unwrap_or(Value::Null),
+        }
+    }
+
+    /// The bytes of the joined texts, which an output copies and compares.
+    pub(super) fn list_bytes(&self, totals: &Totals) -> usize {
+        self.kinds
+            .iter()
+            .zip(&totals.metrics)
+            .filter(|(kind, _)| matches!(kind, Aggregate::List(_)))
+            .filter_map(|(_, metric)| metric.1.as_ref())
+            .fold(0, |sum, value| sum.saturating_add(text_len(value)))
+    }
+
     /// Every group with the totals of its last output.
     pub(super) fn emitted(&self) -> impl Iterator<Item = (&Row, &Totals)> {
-        self.groups.iter().map(|(key, group)| (key, &group.emitted))
+        self.groups
+            .iter()
+            .filter_map(|(key, group)| Some((key, group.emitted.as_ref()?)))
     }
 
     fn values(&self, key: &Row, index: usize) -> Option<&Values> {
@@ -452,7 +652,7 @@ mod tests {
         groups: &mut Groups,
         delta: &Batch<(Row, Vec<Value>)>,
     ) -> Result<Batch<(Row, Totals)>, Error> {
-        groups.step(delta, &mut Delta::default(), (1 << 20, 1 << 21))
+        groups.step(delta, false, &mut Delta::default(), (1 << 20, 1 << 21))
     }
 
     #[test]
@@ -460,6 +660,7 @@ mod tests {
         let mut groups = Groups::new(
             false,
             vec![Aggregate::Sum(Finish::Sum), Aggregate::Sum(Finish::Sum)],
+            Vec::new(),
         );
         let row = (key(1), vec![Value::Integer(i64::MAX), Value::Null]);
         step(&mut groups, &batch([(row.clone(), 1)])).unwrap();
@@ -476,7 +677,7 @@ mod tests {
     // Consistent input leaves an exact zero, so this retracts a different value.
     #[test]
     fn a_real_sum_without_values_keeps_no_residue() {
-        let mut groups = Groups::new(true, vec![Aggregate::RealSum(Finish::Sum)]);
+        let mut groups = Groups::new(true, vec![Aggregate::RealSum(Finish::Sum)], Vec::new());
         let row = |x| (Rc::from([]), vec![Value::Real(Real::new(x).unwrap())]);
         step(&mut groups, &batch([(row(1.0), 1)])).unwrap();
         step(&mut groups, &batch([(row(2.0), -1)])).unwrap();
@@ -490,7 +691,7 @@ mod tests {
 
     #[test]
     fn a_real_sum_is_charged_while_its_group_is_retained() {
-        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Sum)]);
+        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Sum)], Vec::new());
         let row = |x| (key(1), vec![Value::Real(Real::new(x).unwrap())]);
         let bytes = |values: &[f64]| {
             let mut sum = RealSum::default();
@@ -504,7 +705,7 @@ mod tests {
         assert!(heap > 0);
         let mut step = |delta, used, limit| {
             let mut retained = Delta::default();
-            let result = groups.step(&delta, &mut retained, (used, limit));
+            let result = groups.step(&delta, false, &mut retained, (used, limit));
             (
                 result.map(|_| (retained.remove, retained.add)),
                 groups.groups.len(),
@@ -523,7 +724,7 @@ mod tests {
     #[test]
     fn a_real_sum_refuses_values_that_could_overflow_in_sqlite() {
         assert_eq!(REAL_SUM_LIMIT, 2f64.powi(960));
-        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Sum)]);
+        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Sum)], Vec::new());
         let row = |n, x| (key(n), vec![Value::Real(Real::new(x).unwrap())]);
         let below = REAL_SUM_LIMIT.next_down();
         step(
@@ -572,7 +773,7 @@ mod tests {
 
     #[test]
     fn averages_and_totals_change_only_with_their_values() {
-        let mut groups = Groups::new(true, folds());
+        let mut groups = Groups::new(true, folds(), Vec::new());
         let row = |n: Option<i32>| {
             let integer = n.map_or(Value::Null, |n| Value::Integer(n.into()));
             let number = n.map_or(Value::Null, |n| Value::Real(Real::new(n.into()).unwrap()));
@@ -631,7 +832,7 @@ mod tests {
                 Value::Real(Real::new(n as f64).unwrap())
             }),
         ] {
-            let mut groups = Groups::new(false, vec![kind]);
+            let mut groups = Groups::new(false, vec![kind], Vec::new());
             let row = |n| (key(1), vec![value(n)]);
             step(&mut groups, &batch([(row(4), 1)])).unwrap();
             let result = step(&mut groups, &batch([(row(0), 1)])).unwrap();
@@ -642,7 +843,7 @@ mod tests {
 
     #[test]
     fn a_tiny_negative_average_is_a_positive_zero() {
-        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Average)]);
+        let mut groups = Groups::new(false, vec![Aggregate::RealSum(Finish::Average)], Vec::new());
         let row = |x| (key(1), vec![Value::Real(Real::new(x).unwrap())]);
         let tiny = batch([(row(-f64::from_bits(1)), 1), (row(0.0), 1)]);
         let result = step(&mut groups, &tiny).unwrap();
@@ -662,7 +863,7 @@ mod tests {
                 Aggregate::Sum(Finish::Average),
                 Aggregate::Sum(Finish::Total),
             ];
-            let mut groups = Groups::new(true, kinds);
+            let mut groups = Groups::new(true, kinds, Vec::new());
             let rows = (0..=round % 40)
                 .map(|n| {
                     state ^= state << 13;
@@ -693,7 +894,7 @@ mod tests {
     #[test]
     fn extremes_follow_retractions_and_refuse_retained_growth_before_insertion() {
         let ends = [Extreme::Min, Extreme::Max].map(Aggregate::Extreme);
-        let mut groups = Groups::new(true, ends.to_vec());
+        let mut groups = Groups::new(true, ends.to_vec(), Vec::new());
         let row = |n| (Rc::from([]), vec![Value::Integer(n), Value::Integer(n)]);
         let totals = |count, min, max| Totals {
             count,
@@ -722,7 +923,12 @@ mod tests {
                 .count(),
             2
         );
-        let full = groups.step(&batch([(row(3), 1)]), &mut Delta::default(), (100, 100));
+        let full = groups.step(
+            &batch([(row(3), 1)]),
+            false,
+            &mut Delta::default(),
+            (100, 100),
+        );
         assert_eq!(full, Err(Error::WorkLimit));
         assert_eq!(
             groups.values(&Rc::from([]), 0).map(|values| values.len()),

@@ -1,5 +1,5 @@
 import { Console } from "node:console";
-import { closeSync, constants, openSync, writeFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, open, rename } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Writable } from "node:stream";
@@ -13,7 +13,7 @@ export const queueBytes = 1024 * 1024;
 export const textBytes = 16 * 1024;
 const tailBytes = 256 * 1024;
 const shownEntries = 200;
-const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = constants;
+const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_TRUNC, O_WRONLY } = constants;
 
 /** The path is not one we read or write. */
 class Refused extends Error {}
@@ -307,8 +307,13 @@ export function serviceConsole(write: (level: Level, text: string) => void) {
 /** Keeps the data of the project out of git. A file which exists stays as it is. */
 export function ignoreData(project: Approved) {
   try {
-    const fd = openSync(join(project.root, ".koapp/.gitignore"), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW);
-    try { writeFileSync(fd, "/db\n/db-wal\n/db-shm\n/logs/\n"); }
+    const path = join(project.root, ".koapp/.gitignore");
+    const old = "/db\n/db-wal\n/db-shm\n/logs/\n";
+    // Only a file with the text of an earlier koapp gets the new line.
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    const replace = !!stat?.isFile() && stat.size === old.length && readFileSync(path, "utf8") === old;
+    const fd = openSync(path, O_WRONLY | O_NOFOLLOW | (replace ? O_TRUNC : O_CREAT | O_EXCL));
+    try { writeFileSync(fd, `${old}/backups/\n`); }
     finally { closeSync(fd); }
   } catch {}
 }

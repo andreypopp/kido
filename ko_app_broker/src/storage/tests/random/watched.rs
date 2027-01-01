@@ -2,12 +2,14 @@
 //! statement written by hand.
 
 use super::compound::Compound;
+use super::concat::Concat;
 use super::expr::ExprQuery;
 use super::nested::Nested;
 use super::query::{Expected, Query, Reason};
 use super::reduce;
 use super::single::Single;
 use super::ties::Asked;
+use super::unnest::Unnest;
 use super::using::Using;
 use super::window::Windows;
 use super::written::{UNDECIDED, Written};
@@ -23,6 +25,8 @@ pub(super) enum Watched {
     Compound(Box<Compound>),
     Single(Box<Single>),
     Windows(Box<Windows>),
+    Unnest(Box<Unnest>),
+    Concat(Box<Concat>),
 }
 
 impl Watched {
@@ -35,6 +39,8 @@ impl Watched {
 
     pub(super) fn statement(&self) -> Statement {
         match self {
+            Watched::Concat(query) => query.statement(),
+            Watched::Unnest(query) => query.statement(),
             Watched::Tree(query) => query.statement(),
             Watched::Expr(query) => query.statement(),
             Watched::Written(query) => query.statement(),
@@ -49,6 +55,8 @@ impl Watched {
     /// The statement without the window, with the sort values at the end.
     pub(super) fn full(&self) -> Statement {
         match self {
+            Watched::Concat(query) => query.full(),
+            Watched::Unnest(query) => query.full(),
             Watched::Tree(query) => query.full(),
             Watched::Expr(query) => query.full(),
             Watched::Written(query) => query.full(),
@@ -63,6 +71,8 @@ impl Watched {
     /// `full` with the hidden values, in the one order of the rows.
     pub(super) fn identity(&self) -> Statement {
         match self {
+            Watched::Concat(query) => query.full(),
+            Watched::Unnest(query) => query.identity(),
             Watched::Tree(query) => query.identity(),
             Watched::Expr(query) => query.identity(),
             Watched::Written(query) => query.full(),
@@ -77,6 +87,8 @@ impl Watched {
     /// The number of hidden values of `identity`.
     pub(super) fn hidden_count(&self) -> usize {
         match self {
+            Watched::Concat(_) => 0,
+            Watched::Unnest(query) => query.hidden_count(),
             Watched::Tree(query) => query.hidden_count(),
             Watched::Expr(query) => query.hidden().len(),
             Watched::Written(_) => 0,
@@ -87,9 +99,24 @@ impl Watched {
         }
     }
 
+    /// How many of the first hidden values can change while their row stays.
+    pub(super) fn moving_count(&self) -> usize {
+        match self {
+            Watched::Nested(query) => query.moving().len(),
+            _ => 0,
+        }
+    }
+
+    /// Whether a source has a LIMIT.
+    pub(super) fn limited(&self) -> bool {
+        matches!(self, Watched::Nested(query) if query.probe().is_some())
+    }
+
     /// The number of sort values.
     pub(super) fn sorted(&self) -> usize {
         match self {
+            Watched::Concat(_) => 0,
+            Watched::Unnest(query) => query.sorted(),
             Watched::Tree(query) => query.order.len(),
             Watched::Expr(query) => query.order.len(),
             Watched::Written(query) => query.sorted(),
@@ -103,6 +130,8 @@ impl Watched {
 
     pub(super) fn window(&self) -> (usize, Option<usize>) {
         match self {
+            Watched::Concat(_) => (0, None),
+            Watched::Unnest(query) => query.window(),
             Watched::Tree(query) => {
                 let number = |operand: &super::query::Operand| match operand.value {
                     Scalar::Integer(value) => usize::try_from(value).unwrap(),
@@ -129,6 +158,8 @@ impl Watched {
 
     pub(super) fn total(&self) -> bool {
         match self {
+            Watched::Concat(_) => false,
+            Watched::Unnest(_) => false,
             Watched::Tree(query) => query.total(),
             Watched::Expr(query) => query.total(),
             Watched::Written(_) => true,
@@ -144,9 +175,19 @@ impl Watched {
     /// Whether a window order can have ties that SQLite numbers on its own.
     pub(super) fn tied(&self) -> bool {
         match self {
+            // Members that tie in an aggregate can have any order in SQLite.
+            Watched::Concat(_) => true,
             Watched::Written(query) => query.tied.is_some(),
+            Watched::Nested(query) => query.limited(),
             Watched::Windows(query) => query.tied(),
             _ => false,
+        }
+    }
+
+    pub(super) fn probe(&self) -> Option<Statement> {
+        match self {
+            Watched::Nested(query) => query.probe(),
+            _ => None,
         }
     }
 
@@ -167,10 +208,12 @@ impl Watched {
     /// `nul` says that a text of the case can have a NUL.
     pub(super) fn either(&self, nul: bool) -> bool {
         match self {
+            Watched::Concat(query) => query.either(),
             // The order of texts with a NUL differs, and the plan is left.
             Watched::Expr(query) => nul && query.order.iter().any(|o| o.nocase),
             Watched::Written(query) => query.either(),
             Watched::Single(query) => query.either(),
+            Watched::Unnest(query) => query.either(),
             Watched::Tree(_)
             | Watched::Nested(_)
             | Watched::Using(_)
@@ -181,6 +224,8 @@ impl Watched {
 
     pub(super) fn expected(&self) -> Expected {
         match self {
+            Watched::Concat(query) => query.expected(),
+            Watched::Unnest(query) => query.expected(),
             Watched::Tree(query) => query.expected(),
             Watched::Expr(query) => query.expected(),
             Watched::Written(query) => query.expected(),
@@ -195,6 +240,8 @@ impl Watched {
     /// The outputs of which SQL does not decide the value, on SQLite.
     pub(super) fn skipped(&self) -> u64 {
         match self {
+            Watched::Concat(_) => 0,
+            Watched::Unnest(_) => 0,
             Watched::Written(query) => query.skipped,
             Watched::Expr(query) => query.undecided_outputs(),
             Watched::Nested(query) => query.undecided_outputs(),
@@ -216,6 +263,8 @@ impl Watched {
 
     pub(super) fn reads(&self) -> Vec<usize> {
         match self {
+            Watched::Concat(query) => query.reads(),
+            Watched::Unnest(query) => query.reads(),
             Watched::Tree(query) => query.reads(),
             Watched::Expr(query) => query.reads(),
             Watched::Written(query) => query.reads(),
@@ -229,6 +278,11 @@ impl Watched {
 
     pub(super) fn simpler(&self) -> Vec<Watched> {
         match self {
+            Watched::Concat(query) => query
+                .simpler()
+                .into_iter()
+                .map(|q| Watched::Concat(Box::new(q)))
+                .collect(),
             Watched::Tree(query) => reduce::simpler(query)
                 .into_iter()
                 .map(|q| Watched::Tree(Box::new(q)))
@@ -239,6 +293,11 @@ impl Watched {
                 .map(|q| Watched::Expr(Box::new(q)))
                 .collect(),
             Watched::Written(_) => Vec::new(),
+            Watched::Unnest(query) => query
+                .simpler()
+                .into_iter()
+                .map(|q| Watched::Unnest(Box::new(q)))
+                .collect(),
             Watched::Compound(query) => query
                 .simpler()
                 .into_iter()

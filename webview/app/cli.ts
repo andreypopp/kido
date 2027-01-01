@@ -77,8 +77,8 @@ function parseArgs([command, page, ...options]: string[]) {
   if (pageOnly) {
     const end = args.indexOf("--");
     const host = args.some((arg, i) => (end < 0 || i < end) && arg.startsWith("--ko-host="));
-    if (watch || prepared || plugins.length || vars || hostFiles.length || external.length || host) throw new UsageError(usage);
-    return { command: "run", app: { root, entry, pageOnly }, args, watch: false } as const;
+    if (prepared && !watch || plugins.length || vars || hostFiles.length || external.length || host) throw new UsageError(usage);
+    return { command: "run", app: { root, entry, pageOnly }, args, watch, prepared } as const;
   }
   const html = join(pageDir, `${basename(entry, extname(entry))}.html`);
   if (!vars && (hostFiles.length || ownFlag)) throw new UsageError(usage);

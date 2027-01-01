@@ -32,6 +32,7 @@ use crate::storage::{
 
 mod compare;
 mod compound;
+mod concat;
 mod count;
 mod data;
 mod expr;
@@ -44,6 +45,7 @@ mod reduce;
 mod single;
 mod sums;
 mod ties;
+mod unnest;
 mod using;
 mod watched;
 mod window;
@@ -73,6 +75,14 @@ const SINGLE: u64 = 1 << 39;
 const WINDOW: u64 = 1 << 40;
 /// Window functions over rows that are tied at the open.
 const TIES: u64 = 1 << 41;
+/// Queries in FROM with LIMIT.
+const LIMITED: u64 = 1 << 42;
+/// Expression queries with values from queries over lists of the row.
+const LISTS: u64 = 1 << 43;
+/// Queries with lists of earlier sources in FROM.
+const UNNEST: u64 = 1 << 44;
+/// `group_concat` and the JSON aggregates.
+const CONCAT: u64 = 1 << 45;
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,32 +243,48 @@ fn out_of_order(setup: &mut Vec<Statement>, rng: &mut Rng) {
 }
 
 fn expression_case(seed: u64, rng: &mut Rng) -> Case {
-    let query = if seed >= TIES {
+    let limited = (LIMITED..LISTS).contains(&seed);
+    let query = if seed >= CONCAT {
+        rng.1 = IDS;
+        Watched::Concat(Box::new(concat::generate(rng)))
+    } else if seed >= UNNEST {
+        rng.1 = IDS;
+        let query = unnest::generate(rng);
+        rng.2 = if query.mixed {
+            Domain::MixedLists
+        } else {
+            Domain::Lists
+        };
+        Watched::Unnest(Box::new(query))
+    } else if limited {
+        rng.1 = IDS;
+        Watched::Nested(Box::new(nested::generate_limited(rng)))
+    } else if (TIES..LIMITED).contains(&seed) {
         rng.1 = IDS;
         Watched::Windows(Box::new(window::generate_tied(rng)))
-    } else if seed >= WINDOW {
+    } else if (WINDOW..TIES).contains(&seed) {
         rng.1 = IDS;
         Watched::Windows(Box::new(window::generate(rng)))
-    } else if seed >= SINGLE {
+    } else if (SINGLE..WINDOW).contains(&seed) {
         rng.1 = IDS;
         Watched::Single(Box::new(single::generate(rng)))
-    } else if seed >= COMPOUND {
+    } else if (COMPOUND..SINGLE).contains(&seed) {
         rng.1 = IDS;
         Watched::Compound(Box::new(compound::generate(rng)))
-    } else if seed >= USING {
+    } else if (USING..COMPOUND).contains(&seed) {
         rng.1 = IDS;
         Watched::Using(Box::new(using::generate(rng)))
-    } else if seed >= NESTED {
+    } else if (NESTED..USING).contains(&seed) {
         // Few rows, for subqueries of each row.
         rng.1 = IDS;
         Watched::Nested(Box::new(nested::generate(rng)))
-    } else if seed >= WRITTEN {
+    } else if (WRITTEN..NESTED).contains(&seed) {
         let count = written::WRITTEN.len() as u64;
         let at = usize::try_from((seed - WRITTEN) % count).unwrap();
         rng.2 = written::WRITTEN[at].domain;
         Watched::Written(written::WRITTEN[at])
     } else {
-        let query = expr::generate::generate(rng);
+        let query = expr::generate::generate(rng, seed >= LISTS);
         // Joins without a condition stay cheap with few rows.
         if query.joins.len() > 1 {
             rng.1 = IDS;
@@ -269,7 +295,7 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     let mut setup = model.seed(rng);
     // Tables that are empty at the start.
     let reversed = matches!(&query, Watched::Written(query) if query.reversed);
-    if rng.chance(12) && seed < TIES && !reversed {
+    if rng.chance(12) && !(TIES..LIMITED).contains(&seed) && !reversed {
         (model, setup) = (Model::default(), Vec::new());
     }
     // The first comparison drops a plan that is wrong, so it must see no row.
@@ -290,6 +316,11 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     if matches!(query, Watched::Single(_)) && rng.chance(35) {
         (model, setup) = (Model::default(), Vec::new());
     }
+    // A list in a call of a window keeps no plan over rows, so only empty tables
+    // at the open show a wrong one.
+    if matches!(&query, Watched::Concat(query) if query.starts_empty()) {
+        (model, setup) = (Model::default(), Vec::new());
+    }
     if matches!(&query, Watched::Written(query) if query.starts_empty()) {
         (model, setup) = (Model::default(), Vec::new());
     }
@@ -306,7 +337,7 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
     }
     // SQLite reads tied rows as they were inserted, which is not the order of
     // their ids here.
-    if matches!(query, Watched::Windows(_)) && (seed >= TIES || rng.chance(50)) {
+    if limited || matches!(query, Watched::Windows(_)) && (seed >= TIES || rng.chance(50)) {
         out_of_order(&mut setup, rng);
     }
     // Rowid order against id order.
@@ -332,6 +363,11 @@ fn expression_case(seed: u64, rng: &mut Rng) -> Case {
         if let Some(table) = turns.filter(|_| at == count / 2) {
             // The value that the turning columns of both profiles test.
             commits.push(model.turn(table, nested::TURN));
+        }
+        // The rows that LIMIT takes go often, so that others come.
+        if limited && at % 2 == 1 {
+            let table = used[rng.below(used.len())];
+            commits.extend(model.cut(rng, table, &read));
         }
         let table = used[rng.below(used.len())];
         let column = read.get(rng.below(read.len().max(1))).copied();
@@ -719,6 +755,29 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         client.sqlite = plan == WatchPlan::Sqlite;
         decided_plan(query, plan)?;
         rows_match(&client, &full, query)?;
+        let stats = registry.stats();
+        let failed = stats.value_errors + stats.work_errors + stats.no_memory + stats.timeouts;
+        // A tie at a cut alone may not lose the plan.
+        if plan == WatchPlan::Sqlite && full.has_ties && failed == 0 && query.limited() {
+            let planned = db
+                .store
+                .transaction(GUARD, |tx| {
+                    let compiled = crate::storage::sql::compiled(tx);
+                    let context = crate::storage::sql::QueryContext::reading(tx, &compiled)?;
+                    crate::storage::watch::planned_limit(&context, &statement)
+                })
+                .map_err(invalid)?;
+            match planned {
+                Some(true) => {
+                    return Err(failure(
+                        Kind::Watch,
+                        "a tie at a cut: a plan, and the view opens on SQLite",
+                    ));
+                }
+                Some(false) => heavy::seen(|seen| seen.unwritten = true),
+                None => {}
+            }
+        }
         // The third profile takes each plan.
         let first = if limited || either || unsure {
             if limited {
@@ -730,6 +789,30 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
         };
         if plan != first && registry.stats().timeouts > 0 {
             return Ok(End::TimedOut);
+        }
+        // A form with a value of a list must have its plan. SQLite drops the
+        // query of a condition that a constant decides, and the program is
+        // refused for its count of SELECTs.
+        let decided = ["IN ())", "TRUE OR ", "FALSE AND "];
+        if !decided.iter().any(|text| statement.sql.contains(text))
+            && first == WatchPlan::Incremental
+            && plan == WatchPlan::Sqlite
+            && registry.stats().value_errors == 0
+            && matches!(query, Watched::Expr(expr) if expr.features().contains(&Feature::List))
+        {
+            return Err(failure(Kind::Watch, "no plan for a value of a list"));
+        }
+        // A list in FROM must have its plan, but for a guard.
+        let stats = registry.stats();
+        if matches!(query, Watched::Unnest(_))
+            && want == WatchPlan::Incremental
+            && plan == WatchPlan::Sqlite
+            && !(either && stats.value_errors > 0)
+        {
+            return Err(failure(
+                Kind::Watch,
+                format!("no plan for a list: {stats:?}"),
+            ));
         }
         if plan != first {
             unplanned(expected, plan, true, registry.stats().value_errors > 0);
@@ -1001,6 +1084,15 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
                 heavy::seen(|seen| seen.changed = true);
             }
         }
+        if matches!(query, Watched::Unnest(_))
+            && want == WatchPlan::Incremental
+            && (plan != wanted || plan == WatchPlan::Sqlite && stats.value_errors == 0)
+        {
+            return Err(here(failure(
+                Kind::Watch,
+                format!("no plan for a list: {stats:?}"),
+            )));
+        }
         if plan != wanted {
             let failed = stats.value_errors > before.value_errors;
             unplanned(expected, plan, false, failed);
@@ -1205,6 +1297,7 @@ fn check(
                 .filter(|_| path == Path::Images)
                 .map(|[small, big]| if large(seed) { big } else { small });
             heavy::SEEN.set(heavy::Seen::default());
+            nested::forget();
             let counted = counted.filter(|_| case.heavy.is_none());
             let result = attempt(&case, counted);
             if path == Path::Images && seed >= EXPRESSIONS {
@@ -1242,6 +1335,20 @@ fn check(
                 }
                 if seen.tie_open && !seen.opened {
                     kinds.insert("ties at the open, no plan".to_owned());
+                }
+                if seed >= LIMITED {
+                    if seen.opened {
+                        kinds.insert("limited: plan at the open".to_owned());
+                    }
+                    if seen.tie_open || seen.tie_later {
+                        kinds.insert("limited: tie at a cut".to_owned());
+                    }
+                    if seen.unwritten {
+                        kinds.insert("limited: tie at a cut, text not written".to_owned());
+                    }
+                    if seen.refill {
+                        kinds.insert("limited: refill".to_owned());
+                    }
                 }
                 if seen.tie_open {
                     kinds.insert("ties at the open".to_owned());
@@ -1368,7 +1475,11 @@ fn random_expression_watches_match_sqlite() {
     // All written statements take too long in debug: every 40th, from the
     // seeds of `KO_IVM_SEEDS` all of them.
     let written = (WRITTEN..WRITTEN + written::WRITTEN.len() as u64).step_by(40);
-    for seed in (EXPRESSIONS..EXPRESSIONS + 4).chain(written) {
+    let expressions = (EXPRESSIONS..EXPRESSIONS + 4)
+        .chain(LISTS..LISTS + 4)
+        .chain(UNNEST..UNNEST + 8)
+        .chain(CONCAT..CONCAT + 16);
+    for seed in expressions.chain(written) {
         let (counts, reports) = check(seed..seed + 1, false, None);
         assert!(reports.is_empty(), "{counts:?}\n{}", reports.join("\n"));
     }

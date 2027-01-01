@@ -10,7 +10,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 type Binding = { database: string; name: string };
 type Pending = Binding & { version: 1; state: "pending"; secret: string };
 type Saved = Binding & { version: 1; state: "saved"; secret: string; service: Service };
-type DirectoryPolicy = "private" | "ancestor" | "sticky-ancestor";
+type DirectoryPolicy = "private" | "ancestor";
 type Directory = { path: string; info: BigIntStats; policy: DirectoryPolicy };
 
 function unsafe(): never {
@@ -33,8 +33,7 @@ function same(a: BigIntStats, b: BigIntStats): boolean {
 function safeDir(info: BigIntStats, uid: bigint, policy: DirectoryPolicy): boolean {
   return info.isDirectory() && (policy === "private"
     ? info.uid === uid && (info.mode & 0o7777n) === 0o700n
-    : (info.uid === 0n || info.uid === uid) && ((info.mode & 0o022n) === 0n
-      || (policy === "sticky-ancestor" && info.uid === 0n && (info.mode & 0o1000n) !== 0n)));
+    : info.uid === 0n || info.uid === uid);
 }
 
 async function check(dirs: Directory[], uid: bigint): Promise<void> {
@@ -60,7 +59,7 @@ async function store(stateHome: string, uid: bigint): Promise<Directory[]> {
   let path: string = sep;
   for (const part of ["", ...end.slice(1).split(sep)]) {
     path = join(path, part);
-    const policy = path === root || path === end ? "private" : path === stateHome ? "ancestor" : "sticky-ancestor";
+    const policy = path === root || path === end ? "private" : "ancestor";
     let info = await stat(path);
     if (!info) {
       await check(dirs, uid);

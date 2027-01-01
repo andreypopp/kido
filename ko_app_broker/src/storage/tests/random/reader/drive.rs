@@ -78,6 +78,7 @@ fn check_readers(seeds: std::ops::Range<u64>) -> (Seen, Vec<String>) {
         seen.incremental += u64::from(matches!(case.query.expected(), Expected::Incremental));
         for path in [Path::Images, Path::Probes] {
             case.path = path;
+            super::super::nested::forget();
             let result = catch_unwind(AssertUnwindSafe(|| drive(seed, &case, &mut seen)));
             let failure = match result {
                 Ok(Ok(_)) => continue,

@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { createRequire, isBuiltin, SourceMap } from "node:module";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -44,6 +44,29 @@ const loaders = {
   ".ts": "ts", ".cts": "ts", ".mts": "ts", ".tsx": "tsx",
   ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "jsx", ".json": "json",
 } as const;
+
+export type Entry = { path: string; target: string; version: string };
+
+/** Adds the service files of `directory` by their target. Returns the target of the directory. */
+export function serviceFiles(project: Approved, directory: string, found: Map<string, Entry>,
+  failed: (path: string, error: unknown) => void): string {
+  const target = servicePath(project, directory);
+  const items = readdirSync(target, { withFileTypes: true });
+  for (const item of items.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1)) {
+    if (item.name.startsWith(".") || !/\.[cm]?[jt]s$/.test(item.name) || /\.d\.[cm]?ts$/.test(item.name)) continue;
+    if (!item.isFile() && !item.isSymbolicLink()) continue;
+    const path = join(directory, item.name);
+    try {
+      const version = fingerprint(path);
+      const file = servicePath(project, path);
+      if (!lstatSync(file)?.isFile() || fingerprint(path) !== version || servicePath(project, path) !== file) {
+        throw new Error("Expected a stable, regular service file.");
+      }
+      if (!found.has(file)) found.set(file, { path, target: file, version });
+    } catch (error) { failed(path, error); }
+  }
+  return target;
+}
 
 export class ServiceInputs {
   #project: Approved;
@@ -96,8 +119,7 @@ export class ServiceInputs {
 
   #watchManifests(path: string) {
     const { root, external } = this.#project;
-    const tree = contains(root, path) ? root : external?.root;
-    if (!tree || !contains(tree, path)) return;
+    const tree = [root, external?.root].find(tree => tree !== undefined && contains(tree, path)) ?? sep;
     for (let dir = dirname(path); contains(tree, dir); dir = dirname(dir)) {
       const manifest = join(dir, "package.json");
       if (!this.#files.has(manifest)) this.#files.set(manifest, { kind: "watch", version: fingerprint(manifest) });

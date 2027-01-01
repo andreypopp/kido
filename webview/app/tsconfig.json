@@ -11,5 +11,5 @@
     "types": ["node"]
   },
   "include": ["*.ts", "dashboard-services/**/*.ts", "tools/**/*.ts"],
-  "exclude": ["capture-overlay.ts"]
+  "exclude": ["capture-overlay.ts", "base.test.ts"]
 }

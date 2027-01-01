@@ -151,8 +151,8 @@ function validator(schema: JsonSchema, label: string) {
 export const tool = ((definition: Tool<Schema<JsonObject>, Schema<Json>>) => {
   const { description, input, output, run } = definition;
   if (typeof description !== "string") throw new Error("Expected a tool description.");
-  const inputText = encodeJson(input);
-  const outputText = encodeJson(output);
+  const inputText = encodeJson(input, "tool input schema");
+  const outputText = encodeJson(output, "tool output schema");
   const inputSchema = freezeJson(decodeJson(inputText));
   const outputSchema = freezeJson(decodeJson(outputText));
   const checkInput = validator(inputSchema, "tool arguments");
@@ -166,8 +166,8 @@ export const tool = ((definition: Tool<Schema<JsonObject>, Schema<Json>>) => {
       return checkInput(args) as JsonObject;
     },
     encodeResult(value) {
-      const decoded = checkOutput(decodeJson(encodeJson(value)));
-      return { text: encodeJson(decoded), decoded };
+      const decoded = checkOutput(decodeJson(encodeJson(value, "tool result")));
+      return { text: encodeJson(decoded, "tool result"), decoded };
     },
   };
   const checked = Object.freeze({

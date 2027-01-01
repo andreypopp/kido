@@ -3,6 +3,7 @@
 - [Setup](#setup)
 - [What an app is](#what-an-app-is)
 - [A walkthrough](#a-walkthrough)
+- [The look of an app](#the-look-of-an-app)
 - [Server functions](#server-functions)
 - [The lifecycle](#the-lifecycle)
 - [The sidebar](#the-sidebar)
@@ -33,7 +34,8 @@ as `build.ts` and `examples/shelf/`, are beside it.
 
 In a checkout of the [repository](https://github.com/andreypopp/kido),
 `koapp` is `webview/app/bin/koapp`, after one `npm ci` in
-`webview/app`.
+`webview/app`. `koapp dashboard` also needs `make build` and
+`make -C webview/app dashboard`.
 
 ## What an app is
 
@@ -49,10 +51,29 @@ An app is a directory with these files:
   page's name: `page.html` for `page.ts`. It contains the two
   comments `<!-- style -->` and `<!-- script -->`; the build puts the
   styles and the script there. Without the file, the build uses a
-  default document with one element, `<div id="root">` (`defaultHtml`
-  in `build.ts`). The page imports its CSS: `import "./page.css"`.
+  default document with one element, `<div id="root">`, and
+  [Kido's look](#the-look-of-an-app), so a page needs no CSS. A page
+  imports CSS of its own: `import "./page.css"`.
 
 No configuration file exists, and an app needs no `package.json`.
+
+**The title and the description.** Give each app a title and a short
+description. The dashboard shows them. An app which is one file states
+them in the file:
+
+```ts
+export const app = { title: "Todos", description: "Things to do, with due dates" };
+```
+
+Both keys are optional, and their values must be literal strings.
+`koapp` reads them without a run of the file. An app which is a
+directory with `page.ts` has `app.json` instead:
+
+```json
+{ "name": "Todos", "description": "Things to do, with due dates" }
+```
+
+`koapp check` reports a wrong key or value.
 
 The page imports the functions of a server module and calls them:
 
@@ -100,8 +121,7 @@ This section makes an app from nothing. Each step was checked with
 
 ```ts
 // hello/page.ts
-const root = document.querySelector<HTMLDivElement>("#root")!;
-root.textContent = "Hello from the page";
+document.body.innerHTML = `<main><h1>Hello</h1><p>Hello from the page</p></main>`;
 ```
 
 Start it in watch mode:
@@ -131,8 +151,8 @@ Call it from the page:
 // hello/page.ts
 import { greet } from "./clock.ts";
 
-const root = document.querySelector<HTMLDivElement>("#root")!;
-root.textContent = (await greet("page")).text;
+document.body.innerHTML = `<main><h1>Hello</h1><p></p></main>`;
+document.querySelector("p")!.textContent = (await greet("page")).text;
 ```
 
 When you save, the watch restarts the server, because the server
@@ -163,15 +183,15 @@ the stream:
 // hello/page.ts
 import { greet, ticks } from "./clock.ts";
 
-const root = document.querySelector<HTMLDivElement>("#root")!;
-root.textContent = (await greet("page")).text;
+document.body.innerHTML = `<main><h1>Hello</h1><p></p></main>`;
+document.querySelector("p")!.textContent = (await greet("page")).text;
 
 const stop = new AbortController();
 const clock = document.createElement("p");
 const button = document.createElement("button");
 button.textContent = "Stop";
 button.onclick = () => stop.abort();
-root.after(clock, button);
+document.querySelector("main")!.append(clock, button);
 for await (const { time } of ticks(1000, stop.signal)) clock.textContent = time;
 clock.textContent += " (stopped)";
 ```
@@ -205,15 +225,91 @@ hello --owner Ada
 
 The last line needs `~/.local/bin` on `PATH`.
 
+## The look of an app
+
+An app with no HTML file of its own gets Kido's look: the colours and the
+font size of the user's Kido.app theme, light and dark, and in a browser
+the system colours. Write plain HTML and no CSS:
+
+```ts
+// notes/page.ts
+document.body.innerHTML = `
+  <main>
+    <h1>Notes</h1>
+    <form>
+      <label>Title<input name="title" required></label>
+      <button>Add</button>
+      <button type="button">Clear</button>
+    </form>
+    <p role="alert"></p>
+    <h2>Today</h2>
+    <ul role="list" data-empty="No notes yet.">
+      <li><span>Buy coffee beans</span><time>10:30</time></li>
+    </ul>
+  </main>`;
+```
+
+- Put the page in `<main>`: it has the side margin and a maximum width.
+  Start with one `<h1>`: it is the title line.
+- Use `<h2>` for a part, `<p>` for text, `<small>` or `<time>` for
+  secondary text, `<s>` for something done.
+- For a list of rows, write `<ul role="list">`. In a row, the first
+  element takes the room and the next elements stand at the end. A list
+  whose items start with `<label>` (a checkbox and a text) is a list of
+  rows without the attribute. Another `<ul>` or `<ol>` is a text list.
+- `data-empty="No items yet."` on an element shows the text while the
+  element is empty: no child, and no space or line break either.
+- In a form, write `<label>Name<input></label>`: the text stands above
+  the field. The submit button is the main button; the other buttons are
+  quiet.
+- For numbers in a table, add `data-num` to the cell. A `<dl>` is two
+  columns: the name, then the value.
+- For an error, use `<p role="alert">`. It takes no room while it is
+  empty.
+
+### Your own CSS
+
+Your CSS always wins over a rule of the look, also with a plain element
+selector and without `!important`, because all its rules are in the layer
+`ko-base`. Import a CSS file, or use a `style` attribute. Set the background
+of the page on `:root`: on `body` it ends where the text ends.
+
+Use these variables, so that your colours follow the theme. To change one
+for the whole page, set it on `:root`:
+
+| Variable | Use |
+| --- | --- |
+| `--bg`, `--fg` | The background and the text. |
+| `--secondary` | Secondary text. |
+| `--faint-text` | Fainter text, such as a placeholder. |
+| `--line-color` | Lines and edges. |
+| `--accent` | A filled button, a mark, the focus. |
+| `--action` | Text that you can click. |
+| `--error` | Text of an error. |
+| `--code` | The font of code. |
+| `--side` | The side margin of the page. |
+
+A plain block element directly in `body`, such as `<h1>`, `<p>` or
+`<form>`, gets the side margin too. A `div`, a `canvas` or the root element
+of a framework in `body` gets no margin, so an app that fills its pane has
+nothing to undo. With React, render a `<main>` into `#root`.
+
+### No look
+
+An app with its own HTML file (`page.html` for `page.ts`) gets none of
+this: no rules and none of these variables. The page still gets the
+`--ko-*` variables of the theme in Kido.app. `base.css`, beside this guide,
+is the complete look.
+
 ## Write a dashboard service
 
 A service is a file in `.koapp/services` with one default export:
 
 ```ts
 // .koapp/services/todo.ts
-import { arr, bool, id, obj, service, str, tool, type Static } from "ko:app/data";
+import { arr, bool, obj, service, str, table, tool, type Static } from "ko:app/data";
 
-const todo = obj({ id: id("Todo"), title: str({ minLength: 1 }), done: bool() });
+const todo = table("Todo", { title: str({ minLength: 1 }), done: bool() }, { indexes: [["done"]] });
 type Todo = Static<typeof todo>;
 
 const list = tool({
@@ -228,16 +324,32 @@ const list = tool({
 export default service("todo", {
   title: "Todo",
   description: "List todo items.",
-  tables: { Todo: { schema: todo, indexes: [["done"]] } },
+  tables: [todo],
   tools: { list },
 });
 ```
 
-- The key in `tables` is the table name in `id("Todo")`. SQL uses
-  `"service.table"` with that name, in any case of its letters. A table
-  without indexes can be only its schema.
+- `table(name, fields, options)` makes a table. It adds the field `id`,
+  the row id of the table, so do not write it. The options are `title`,
+  `description`, `indexes` and `unique`.
+- The table is also the schema of its rows. Use it in a tool, in `arr()`,
+  in `nullable()` and in `Static`. A changed copy of it, such as
+  `{ ...todo }`, is only a schema: `service()` refuses it.
+- SQL uses `"service.table"` with the name of the table, in any case of
+  its letters. Another table refers to a row with `id("Todo")`.
+- An index is a list of field names, each with an optional ` desc`:
+  `["customerId", "dueAt desc"]`. `{ on: ["dueAt"], where: "done = 0" }`
+  is an index of some rows. `unique` takes the same entries.
 - `indexes` and `unique` are the complete set of the table. A table
   without them loses its earlier indexes.
+- You can change a tool at any time: its arguments, its result and its
+  description. The tools in the file replace the earlier tools of the
+  service, and a tool that you remove goes away. A caller that still sends
+  the old arguments gets an error of the kind `invalid`.
+- A change of the fields of a table that exists needs `koapp migrate`
+  ([Change the fields of a table](#change-the-fields-of-a-table)). Until
+  then the service does not start, and its error names the table and the
+  field.
 - `start(service, signal)` is optional. It runs after the tables exist
   and before other code can call the tools. It has 60 seconds. For longer
   work, begin the work, do not await it, and return a function that ends
@@ -247,19 +359,20 @@ export default service("todo", {
   the service cannot start again until you start the dashboard again.
 - Catch the errors of work that goes on. An uncaught one stops all
   services of the dashboard.
-- The Services view shows each error with its stack, and the output of
-  `console` with its time and level. The same text is in
+- The dashboard shows each error, and the output of `console` with its
+  time, in the details of the service. The same text is in
   `.koapp/logs/services.log`. Output of `process.stdout.write` and of
   child processes goes nowhere.
 - The dashboard creates `.koapp/.gitignore` for the database and the logs
   if there is none. Commit `.koapp/services` and `.koapp/apps`.
 - If a tool throws, its caller gets an error with the same message and the
-  kind `failed`. The stack is only in the Services view. Changes that the
+  kind `failed`. The stack is only in the log of the service. Changes that the
   tool committed before stay saved. If the SQL of the tool fails in a
   transaction of the caller, the message is only `A statement in the
   transaction failed.` The error of the SQL is in the log of the service of
   the tool.
-- `opt()` accepts a missing key, not null. A tool drops a null under an
+- `opt()` accepts a missing key or `undefined`, not null: a call and a
+  result leave out a key that is `undefined`. A tool drops a null under an
   `opt()` key from its arguments and its result, so a row of a table with
   an optional field is a valid result. In other code the row has null. For
   a table field that can be empty, `nullable()` says it better.
@@ -268,6 +381,73 @@ export default service("todo", {
   `tx.client<typeof todo>("todo")`, after
   `import type todo from "./todo.ts"`. If two services use each other's
   tools, TypeScript needs the return type of one `run`.
+
+### Trust a project
+
+The first `koapp dashboard` in a directory asks if you trust it, because
+its services run as programs with your user rights. Answer `y` or `yes`.
+All other answers cancel the start. The answer is remembered, also for
+later changes of the files. The dashboard asks again if the directory
+moves or is replaced. The answer also covers services that link to files
+out of the project.
+
+To take the trust back, stop the dashboard and run this in the project:
+
+```sh
+grep -lF "\"root\":\"$(pwd -P)\"" ~/.local/state/koapp/trust/* | xargs rm -v
+```
+
+The command prints the file that it deletes. If it does not print one, it
+did not find the project, for example because the path contains a quote.
+Then delete the directory `~/.local/state/koapp/trust`. This takes back
+the trust of all projects. If `XDG_STATE_HOME` is set, use it in place
+of `~/.local/state`.
+
+### Open an app from the dashboard
+
+The dashboard starts with its home: a tile for each `page.ts` in a
+directory of `.koapp/apps` and for each `.ts` file there. A click or
+Return opens the app in the dashboard. Its top line has the name of the
+project, which goes home.
+
+- In Kido.app, the sidebar also lists the apps, under the row of the
+  dashboard. Open that row to see them. A click there opens the app.
+- An app that you opened stays loaded, with what you typed and where you
+  scrolled. It runs until the dashboard ends or until you undock it.
+  There is no limit, and each app is a process, so many open apps use
+  much memory.
+- Undock is the small symbol after the app's name. It shows while the
+  pointer is in the page. It moves the app to a floating window. The page
+  starts again there, so text that you typed is lost. A click on the tile
+  then goes to that window. Close the window, and the app opens in the
+  dashboard again.
+- Command-click or Command-Return opens the app in a new tab.
+- The app watches its files, as with `--ko-watch`. It reloads after an
+  edit of the page, of its modules or of a service whose types it
+  imports. A build error shows in the page.
+- If an app does not start, its tile and the app's page say why. Use
+  "Start again" there.
+
+An app in the dashboard shares its page with the other apps:
+
+- `localStorage` is the same for all of them. Use the app's name in the
+  keys.
+- All open apps together have five requests at a time, without the
+  streams of `ko:app`. Do not keep a call open: use a stream.
+- `document.title` does not show, and the app has no selection in the
+  sidebar, no context menu of Kido.app, no WebSocket and no voice. All
+  work after Undock.
+- `location` is the one of the dashboard. Use `url()` and the functions of
+  `ko:app`, not addresses that start with `/`.
+
+### Services in the dashboard
+
+One line under the apps says how many services run. Click it to see
+them. A service that failed also has its own row above that line. Click a
+service to see its error or its tools and tables, and its output.
+
+With the keyboard: type to filter the apps, use the arrow keys to move
+through the tiles and the services, and Return to open one.
 
 ### Use the data from a terminal
 
@@ -283,6 +463,9 @@ koapp call todo.add '{"title":"Buy paint"}'
 koapp query 'SELECT id, title FROM "todo.Todo" WHERE done = $1' false
 koapp watch 'SELECT id, title FROM "todo.Todo" WHERE done = 0'
 ```
+
+`koapp migrate` changes stored tables:
+[Change the fields of a table](#change-the-fields-of-a-table).
 
 - **`koapp search [TEXT]`** prints one JSON object for each tool and table
   that matches, with its `kind`. Without a text it prints all. A tool has
@@ -348,7 +531,12 @@ import type todo from "../services/todo.ts";
 
 const todos = client<typeof todo>("todo");
 const rows = await todos.list();
-document.querySelector("#root")!.textContent = rows.map(row => row.title).join(", ");
+document.body.innerHTML = `<main><h1>Today</h1><ul role="list" data-empty="Nothing to do."></ul></main>`;
+document.querySelector("ul")!.append(...rows.map(row => {
+  const item = document.createElement("li");
+  item.textContent = row.title;
+  return item;
+}));
 ```
 
 - Use `search`, `describe` and `call` for tools whose names you get at
@@ -385,12 +573,16 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
 A table takes `arr()`, `obj()` and `map()` fields, nested and optional:
 
 ```ts
-const todo = obj({ id: id("Todo"), tags: arr(str()), address: opt(obj({ city: str(), zip: str() })) });
-await service.define("Todo", todo);
+const todo = table("Todo", { tags: arr(str()), address: opt(obj({ city: str(), zip: str() })) });
+// In start(service), with `tables: [todo]`:
 await service.execute('INSERT INTO "todo.Todo" (tags, address) VALUES ($1, $2)',
   [["home"], { city: "Bern", zip: "3000" }]);
 const { rows } = await service.execute(
   `SELECT tags, address FROM "todo.Todo" WHERE address ->> 'city' = $1`, ["Bern"]);
+// All todos with one tag:
+await service.execute(
+  `SELECT * FROM "todo.Todo" t WHERE EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value = $1)`,
+  ["home"]);
 ```
 
 - The column holds JSON text. A parameter that is a list or a plain object
@@ -400,6 +592,8 @@ const { rows } = await service.execute(
   as `todo.Todo.tags[0]: expected a string, got a number`.
   Also in a part without a schema, a number beyond binary64 such as
   `1e400` and an escaped lone surrogate are refused.
+  An `int()` part refuses an integer outside the safe range, as an `int()`
+  column does.
 - For TypeScript a value of an `interface` is no parameter; use a `type`
   or `Static<typeof schema>`.
 - SQL compares, sorts and groups the text as written. Equal values are
@@ -414,6 +608,8 @@ const { rows } = await service.execute(
   `json(address)`, `address -> 'x'`, `max(tags)` and
   `coalesce(tags, '[]')` give JSON text. `json_object('a', address)` embeds
   a string; write `json(address)` in it to embed the object.
+  A list from a subquery is text there too: write
+  `json_object('items', json((SELECT json_group_array(…) …)))`.
 - A definition has at most 1 MiB, a schema at most 64 levels and a value
   at most 127 levels.
 
@@ -438,6 +634,97 @@ An error has a `kind` (the type `ErrorKind`). For a call of a tool:
   a write only because of this kind.
 - `unknown_outcome`: the reply was lost. Do not assume that the call had
   no effect. The runtime does not repeat it.
+
+## Change the fields of a table
+
+A service whose table differs from the stored one does not start. It
+waits, and the other services run. To change the table:
+
+1. Change the fields in the service file and save it. The service fails
+   with a text that names the table and the field. Give the new field a
+   value in each `INSERT` of the service's own code too, else its tool
+   fails after the migration with `NOT NULL constraint failed`.
+2. Write the SQL that fills the new table from the old one, as
+   `todo.sql`. The old table has its usual name. The new one is
+   `new."todo.Todo"`, and only tables of `new` can be written.
+
+   ```sql
+   INSERT INTO new."todo.Todo" (id, title, priority)
+   SELECT id, title, 2 FROM "todo.Todo";
+   ```
+
+3. `koapp migrate todo.sql --check` does the complete migration and then
+   takes it back.
+4. `koapp migrate todo.sql` commits it. The services start again by
+   themselves, and pages get the new rows.
+
+```text
+koapp migrate [FILE.sql | -] [--drop NAME]... [--empty NAME]... [--check] [--no-backup]
+```
+
+Run it in a pane of the ko session of the dashboard, in the project. It
+runs the code of each service file to read the definitions, not their
+`start()`. All changed tables of all services go in one command. It is one
+transaction: after a failure all is as before. Other writes wait while it
+runs, and all live queries run again after it. The SQL, with the table
+names in it, is read as written: nothing remembers earlier migrations.
+
+Name the columns in each `INSERT`: the columns of a table are in the order
+of their names, not of the file.
+
+- **Add a column:** give its value in the `SELECT`, as above. An `opt()`
+  or `nullable()` field can stay out of the list.
+- **Remove a column:** leave it out of both lists.
+- **Rename a column:**
+  `INSERT INTO new."todo.Todo" (id, name) SELECT id, title FROM "todo.Todo"`.
+- **Another type or rule:** convert in the `SELECT`, for example
+  `iif(done, 'done', 'open')`, `CAST(count AS TEXT)` or `ifnull(note, '')`.
+  Each new row is checked against the new schema.
+- **Split a table:** declare the new table and insert into it, and into the
+  old one only if its columns change.
+- **Rename a table:** ids start with the name of their table, so change
+  the prefix, here `todo_` to `task_`, also in the columns of other tables
+  that refer to these rows. The old table stays until you `--drop` it:
+
+  ```sql
+  INSERT INTO new."todo.Task" (id, title)
+  SELECT 'task_' || substr(id, 6), title FROM "todo.Todo";
+  ```
+
+  Then `koapp migrate task.sql --drop todo.Todo`.
+
+  For a rename and a split, the service has already made the new table,
+  empty. The command fills it. If the service has put rows into it, the
+  command refuses.
+
+- **Drop a table:** remove it from the service file, then
+  `koapp migrate --drop todo.Todo`. A table that no file declares stays
+  with its rows, and can be read, until you drop it.
+
+Copy each row with its `id`, so that the references to it stay. A changed
+table that had rows and keeps none of their ids is refused, so that a
+forgotten `INSERT` or `id` loses nothing. If that is what you want, add
+`--empty todo.Todo`. `WHERE` can leave rows out; the output says how many
+rows are not copied, and how many are added.
+
+Before the change, `migrate` copies the database to `.koapp/backups/` and
+prints its path. The last five copies stay. `--no-backup` skips the copy,
+which needs as much free space as the database has. To go back, put the
+earlier service files back, stop the dashboard with Control-D in its pane,
+and run in the project:
+
+```sh
+rm -f .koapp/db .koapp/db-wal .koapp/db-shm
+cp .koapp/backups/NAME.sqlite .koapp/db && chmod 600 .koapp/db
+```
+
+All writes made after the migration are lost then.
+
+Before you remove or rename a column or a table, find its users: search
+`.koapp` for the name of the table, and for the name of its service, as in
+`client<typeof todo>("todo")` and the calls of its tools. After the change
+run `koapp check` for each app. Queries of other programs and agents are
+not in these files.
 
 ## Server functions
 
@@ -687,6 +974,15 @@ parsed arguments (`Args`). The rules that a user of the app sees:
   are a fault of the app: it exits with 1 at the start.
 - For a rule between options that a specification cannot give, throw
   `UsageError` from the callback: the app exits with 124.
+
+**The title.** The pane and its tab show `document.title` and follow
+its changes. Until the page sets one, they show the app's name: `name`
+in `app.json` or `title` in `export const app`, else the name of the
+directory or the file. When an app
+that started from a shell ends, the shell gets its title back. An app
+that sets the title of its pane itself uses `title: false` in the
+specification. The runtime also leaves the title alone after the app
+calls `view.status(…)`.
 
 **Commands.** A specification can have `commands`: words that do
 their work in the terminal, without a page.

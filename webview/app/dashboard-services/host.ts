@@ -1,14 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { addAbortListener } from "node:events";
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import type { SourceMap } from "node:module";
 import { join } from "node:path";
 import { checkProject, servicePath, type Approved } from "../dashboard-trust.ts";
+import { checkInstallation } from "../installation.ts";
 import type { Connect } from "../tools/client.ts";
 import { interruptible } from "../tools/interruptible.ts";
 import { nodeGuard } from "../tools/node-guard.ts";
 import { runDefinition, type Cleanup } from "../tools/service.ts";
-import { evaluate, fingerprint, ServiceInputs } from "./compiler.ts";
+import { evaluate, fingerprint, serviceFiles, ServiceInputs, type Entry } from "./compiler.ts";
 import { errorText, mapped, redact } from "./errors.ts";
 import { ignoreData, logFile, serviceConsole, serviceLog, type Level } from "./log.ts";
 
@@ -27,11 +28,6 @@ type Edge = {
   progressMs?: number;
   /** Milliseconds on a clock which only goes forward. */
   now?(): number;
-};
-type Entry = {
-  path: string;
-  target: string;
-  version: string;
 };
 type Generation = {
   entry: Entry;
@@ -57,6 +53,13 @@ type Generation = {
   /** When it starts again. Set after its cleanup. */
   due?: number;
 };
+
+/** `runDefinition` labels the error of `define`, and its cause has the kind. */
+function defineConflict(error: unknown): boolean {
+  // A service can throw a value whose properties throw.
+  try { return (error as { cause?: { kind?: unknown } } | undefined)?.cause?.kind === "conflict"; }
+  catch { return false; }
+}
 
 async function bounded<T>(run: () => T, ms: number, phase: string, signal?: AbortSignal): Promise<Awaited<T>> {
   signal?.throwIfAborted();
@@ -86,6 +89,8 @@ export function serviceHost(project: Approved, edge: Edge) {
   const now = edge.now ?? (() => performance.now());
   /** By target: the next wait. It outlives the generations of one file. */
   const waits = new Map<string, number>();
+  /** By target: the logged conflict of a table definition. A restart does not log it again. */
+  const conflicts = new Map<string, string>();
   const secrets = new Set(edge.secrets);
   ignoreData(project);
   const log = serviceLog(project, secrets);
@@ -138,21 +143,7 @@ export function serviceHost(project: Approved, edge: Edge) {
     const found = new Map<string, Entry>();
     check();
     if (!lstatSync(directory, { throwIfNoEntry: false })) return found;
-    const target = servicePath(project, directory);
-    const items = readdirSync(target, { withFileTypes: true });
-    for (const item of items.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1)) {
-      if (item.name.startsWith(".") || !/\.[cm]?[jt]s$/.test(item.name) || /\.d\.[cm]?ts$/.test(item.name)) continue;
-      if (!item.isFile() && !item.isSymbolicLink()) continue;
-      const path = join(directory, item.name);
-      try {
-        const version = fingerprint(path);
-        const file = servicePath(project, path);
-        if (!lstatSync(file)?.isFile() || fingerprint(path) !== version || servicePath(project, path) !== file) {
-          throw new Error("Expected a stable, regular service file.");
-        }
-        if (!found.has(file)) found.set(file, { path, target: file, version });
-      } catch (error) { failures.set(path, failure(path, error)); }
-    }
+    const target = serviceFiles(project, directory, found, (path, error) => { failures.set(path, failure(path, error)); });
     check();
     if (servicePath(project, directory) !== target) throw new Error("Service directory changed during discovery.");
     return found;
@@ -269,6 +260,7 @@ export function serviceHost(project: Approved, edge: Edge) {
 
     try {
       check();
+      checkInstallation();
       gen.step = "Build";
       const { script, map } = await bounded(() => inputs.compile(signal), deadline, "build", signal);
       gen.map = map;
@@ -302,6 +294,7 @@ export function serviceHost(project: Approved, edge: Edge) {
       connection = service.signal;
       await runDefinition(definition, service, signal, { step, start });
       signal.throwIfAborted();
+      conflicts.delete(entry.target);
       const ready = now();
       gen.ready = true;
       note("info", gen, "ready");
@@ -322,7 +315,14 @@ export function serviceHost(project: Approved, edge: Edge) {
         if (connection?.aborted) gen.failure = lost(gen, connection);
         else {
           gen.failure = failure(entry.path, error, gen);
-          note("error", gen, described(gen.failure));
+          // A tool or start() can throw a conflict too; only a table is what a migration changes.
+          const conflict = !!gen.step?.startsWith("Define table ") && defineConflict(error);
+          if (!conflict || conflicts.get(entry.target) !== gen.failure.error) note("error", gen, described(gen.failure));
+          if (conflict && connection) {
+            conflicts.set(entry.target, gen.failure.error);
+            hold(gen, connection);
+            return true;
+          }
           if (gen.step === "Connect") gen.retry = true;
         }
       }
@@ -330,6 +330,19 @@ export function serviceHost(project: Approved, edge: Edge) {
     } finally {
       gen.step = undefined;
     }
+  }
+
+  /**
+   * The service does not fit its stored tables. It stays connected and not ready, so the broker
+   * can end the connection after a migration. That starts it again.
+   */
+  function hold(gen: Generation, connection: AbortSignal) {
+    addAbortListener(connection, () => {
+      if (gen.scope.signal.aborted || stop.signal.aborted) return;
+      gen.retry = true;
+      waits.delete(gen.entry.target);
+      track(clean(gen).then(() => schedule(gen), error => quarantine(gen, error)));
+    });
   }
 
   function launch(entry: Entry, previous?: ServiceInputs) {
@@ -350,7 +363,7 @@ export function serviceHost(project: Approved, edge: Edge) {
       const { path } = gen.entry;
       if (gen.failure) rows.set(path, gen.failure);
       else if (gen.step !== undefined && now() - gen.since >= progressMs) {
-        // The step names a table, so it can hold any text.
+        // The step names a table, and a name can hold a secret.
         rows.set(path, { kind: "starting", path, step: errorText(gen.step, { root: project.root, secrets }).error });
       }
     }
@@ -384,6 +397,7 @@ export function serviceHost(project: Approved, edge: Edge) {
       }
       if (changed && !stop.signal.aborted) {
         waits.delete(path);
+        conflicts.delete(path);
       }
       if ((changed || gen.due !== undefined && now() >= gen.due) && !stop.signal.aborted) {
         previous.set(path, gen.inputs);

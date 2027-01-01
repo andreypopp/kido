@@ -175,7 +175,11 @@ fn read_output(output: &UnixStream, bytes: &mut Vec<u8>) -> io::Result<bool> {
     loop {
         match fd::read(output.as_fd(), &mut chunk) {
             Ok(0) => return Ok(true),
-            Ok(n) => super::append(bytes, chunk.get(..n).ok_or(io::ErrorKind::InvalidData)?)?,
+            Ok(n) => super::append(
+                bytes,
+                chunk.get(..n).ok_or(io::ErrorKind::InvalidData)?,
+                crate::ipc::RECORD_LIMIT,
+            )?,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
             Err(error) => return Err(error),
         }

@@ -7,16 +7,16 @@ import { github, url } from './site';
 // page, or `omitted`. `lift` drops the section's own heading and moves
 // its subsections one level up, for a section that fills its page.
 const pages = {
-  'koapp-getting-started': [{ id: 'what-an-app-is' }, { id: 'a-walkthrough' }],
+  'koapp-getting-started': [{ id: 'what-an-app-is' }, { id: 'a-walkthrough' }, { id: 'the-look-of-an-app' }],
   'koapp-server-functions': [{ id: 'server-functions', lift: true }],
   'koapp-lifecycle': [{ id: 'the-lifecycle', lift: true }],
   'koapp-kido-app': [{ id: 'context-menus' }, { id: 'the-sidebar' }, { id: 'voice' }],
   'koapp-commands': [{ id: 'running-checking-and-building', lift: true }, { id: 'files-and-packages' }],
 } as const satisfies Record<string, readonly { id: string; lift?: true }[]>;
-// The site has its own text for these. "Services and tools" (src/pages/docs/koapp-services.md)
-// and "Data in pages" (src/pages/docs/koapp-data-pages.md) are the text for the two sections
-// on dashboard services.
-const omitted = ['setup', 'write-a-dashboard-service', 'call-dashboard-services-from-a-page'];
+// The site has its own text for these. "Services and tools" (src/pages/docs/koapp-services.md),
+// "Data in pages" (koapp-data-pages.md) and "Tables" (koapp-tables.md) are the text for the
+// three sections on dashboard services.
+const omitted = ['setup', 'write-a-dashboard-service', 'call-dashboard-services-from-a-page', 'change-the-fields-of-a-table'];
 
 // A reference of the guide to a design document, as a section of the site.
 const designs: Record<string, string> = {

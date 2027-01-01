@@ -107,7 +107,7 @@ impl Head {
         header(&self.headers, name)
     }
 
-    pub fn framing(&self) -> Framing {
+    pub fn framing(&self, limit: usize) -> Framing {
         if self.header("transfer-encoding").is_some() {
             return Framing::Chunked;
         }
@@ -126,15 +126,11 @@ impl Head {
             return Framing::Invalid;
         }
         match first.parse::<usize>() {
-            Ok(length) if length <= MAX_BODY => Framing::Length(length),
+            Ok(length) if length <= limit => Framing::Length(length),
             Ok(length) => Framing::Oversized(length),
             Err(_) => Framing::Invalid,
         }
     }
-}
-
-pub fn oversized(seen: usize) -> bool {
-    seen > MAX_BODY
 }
 
 macro_rules! statuses {

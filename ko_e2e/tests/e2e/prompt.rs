@@ -651,3 +651,181 @@ fn a_multi_line_prompt_reaches_the_agent_as_one_paste() {
         "the two lines were one input, so both echoes show before either output: {screen}"
     );
 }
+
+#[test]
+fn a_prompt_with_images_goes_only_to_a_koa_stream_that_takes_them() {
+    let s = start(&[]);
+    let from = s.token_pane("exec cat");
+    let pane = pane_in(&s, &from, program(AGENT_LOOP, pi_vars("seeing")));
+    rooted(&s, &pane);
+    let pi = pane_in(
+        &s,
+        &from,
+        program(
+            "printf '\\033]7501;state=idle:app=pi\\007'; exec cat",
+            json!({}),
+        ),
+    );
+    rooted(&s, &pi);
+    let dial = |query: &str| {
+        s.dial_ws(
+            &format!("/panes/{pane}/messages{query}"),
+            Some(as_pane(&s, &pane)),
+            101,
+        )
+        .unwrap()
+    };
+    // Nine bytes of head and zeros in threes, so the base64 is easy to write.
+    let mut picture = b"\x89PNG\r\n\x1a\n\0".to_vec();
+    picture.resize(9 + 1_500_000, 0);
+    let shot = s.dir.join("shot.png");
+    fs::write(&shot, picture).unwrap();
+    let shot = shot.display().to_string();
+    let image = json!({"name": "shot.png", "data": "iVBORw0KGgo="});
+    let body = |id: &str, target: &str, images: Value| json!({"from": from, "id": id, "target": {"pane": target, "record": ""}, "text": "see", "images": images});
+    let post = |path: &str, body: &Value| {
+        let (status, reply) = s.exchange("POST", path, &s.headers(), body.to_string().as_bytes());
+        (status, serde_json::from_slice::<Value>(&reply).unwrap())
+    };
+
+    let mut stream = dial("?images=true");
+    let (env, argv) = ko_command(
+        &s,
+        Some(&from),
+        &["prompt", "--target", &pane, "--image", &shot],
+    );
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let scratch = &s.scratch;
+    let (sent, message) = thread::scope(|scope| {
+        let sending = scope.spawn(|| run_ko(scratch, &env, &argv, ""));
+        let message = received(&mut stream);
+        ack(&mut stream, message["id"].as_str().unwrap());
+        (sending.join().unwrap(), message)
+    });
+    assert_eq!((code(&sent), sent.stderr.as_str()), (0, ""));
+    assert_eq!(
+        (&message["kind"], &message["text"], &message["images"]),
+        (
+            &json!("user"),
+            &json!(""),
+            &json!([{"name": "shot.png", "data": format!("iVBORw0KGgoA{}", "AAAA".repeat(500_000))}])
+        )
+    );
+
+    let repeated = body("prompt-image-1", &pane, json!([image]));
+    let waiting = s.send_request(
+        "POST",
+        "/prompt/images",
+        &s.headers(),
+        repeated.to_string().as_bytes(),
+    );
+    assert_eq!(received(&mut stream)["id"], "prompt-image-1");
+    ack(&mut stream, "prompt-image-1");
+    assert_eq!(answer(&s, waiting).0, 200);
+    assert_eq!(
+        post("/prompt/images", &repeated),
+        (
+            200,
+            json!({"via": {"type": "message", "state": "acked", "seq": 2, "duplicate": true}})
+        )
+    );
+
+    let refused = |path: &str, body: &Value, status: u16, message: &str| {
+        let (got, reply) = post(path, body);
+        assert_eq!((got, reply["message"].as_str().unwrap()), (status, message));
+    };
+    let one = |id: &str| body(id, &pane, json!([image]));
+    refused(
+        "/prompt",
+        &one("prompt-image-2"),
+        400,
+        "send images to /prompt/images",
+    );
+    refused(
+        "/prompt/images",
+        &body("prompt-image-3", &pane, json!([])),
+        400,
+        "no images given; send a prompt without images to /prompt",
+    );
+    refused(
+        "/prompt/images",
+        &body("prompt-image-4", &pi, json!([image])),
+        409,
+        &format!("{pi} is not a koa agent, so it takes no images"),
+    );
+    let mut huge = one("prompt-image-5");
+    huge["text"] = json!("x".repeat(8 << 20));
+    refused(
+        "/prompt/images",
+        &huge,
+        400,
+        &format!(
+            "the body is {} bytes; the limit is 8388608 bytes",
+            huge.to_string().len()
+        ),
+    );
+    let cli = |file: &str, bytes: &[u8]| {
+        let path = s.dir.join(file);
+        fs::write(&path, bytes).unwrap();
+        let path = path.display().to_string();
+        let run = s.ko_as(Some(&from), &["prompt", "--image", &path], "see");
+        (code(&run), run.stderr)
+    };
+    assert_eq!(
+        cli("notes.txt", b"text"),
+        (
+            1,
+            "ko prompt: image notes.txt is not a PNG, JPEG, GIF or WebP file\n".to_owned()
+        )
+    );
+    assert_eq!(
+        cli("large.png", &vec![0; 7 << 20]),
+        (
+            1,
+            format!(
+                "ko prompt: {} is 7340032 bytes; the limit is 5242880 bytes\n",
+                s.dir.join("large.png").display()
+            )
+        )
+    );
+    let dir = s.dir.display().to_string();
+    let run = s.ko_as(Some(&from), &["prompt", "--image", &dir], "see");
+    assert_eq!(
+        (code(&run), run.stderr),
+        (1, format!("ko prompt: {dir} is not a regular file\n"))
+    );
+
+    drop(stream);
+    s.wait_row(&pane, "its stream to close", |row| {
+        row.get("inbox").is_none()
+    });
+    refused(
+        "/prompt/images",
+        &one("prompt-image-6"),
+        409,
+        &format!("{pane} is not receiving messages now; send the images again later"),
+    );
+    let mut old = dial("");
+    refused(
+        "/prompt/images",
+        &one("prompt-image-7"),
+        409,
+        &format!("the koa of {pane} takes no images; restart it with a newer koa"),
+    );
+    let after = json!({"from": from, "id": "prompt-after-1", "target": {"pane": pane, "record": ""}, "text": "after"});
+    let waiting = s.send_request(
+        "POST",
+        "/prompt",
+        &s.headers(),
+        after.to_string().as_bytes(),
+    );
+    let message = received(&mut old);
+    assert_eq!(
+        (&message["id"], &message["seq"]),
+        (&json!("prompt-after-1"), &json!(3)),
+        "nothing was queued for a refusal"
+    );
+    ack(&mut old, "prompt-after-1");
+    assert_eq!(answer(&s, waiting).0, 200);
+    assert!(!flat(&s, &pane).contains("got:"), "nothing was pasted");
+}

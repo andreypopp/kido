@@ -7,16 +7,34 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use ko_sys::pid::{Pid, signal_descendant};
+use ko_sys::pid::{Exit, Pid, signal_descendant};
 use ko_sys::signal::Signal;
 use ko_sys::sock::peer_pid;
 use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
 use crate::harness::{
-    Dir, Headers, Server, Steady, Ws, chunk, ko, poll, poll_detailed, poll_for, quote, start,
-    start_in, start_with, text_of, which,
+    Child, Dir, HEAVY, Headers, Server, Steady, Ws, chunk, ko, poll, poll_detailed, poll_for,
+    quote, start, start_in, start_with, test_env, text_of, which,
 };
+
+/// The `bin/koapp` of an installed tree, which the dashboard tests then test.
+fn installed_koapp() -> Option<PathBuf> {
+    std::env::var_os("KO_E2E_KOAPP").map(PathBuf::from)
+}
+
+fn koapp() -> PathBuf {
+    installed_koapp()
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp"))
+}
+
+fn checkout_only() -> bool {
+    let installed = installed_koapp().is_some();
+    if installed {
+        eprintln!("skipped: the test needs the checkout, and KO_E2E_KOAPP is set");
+    }
+    installed
+}
 
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
     vec![
@@ -50,8 +68,24 @@ fn session_lock(instance: &Instance, session: &Value) -> PathBuf {
     ))
 }
 
+// The dashboard remembers a yes only for a directory that has a creation time.
+fn remembers(project: &Path) -> bool {
+    fs::metadata(project)
+        .unwrap()
+        .created()
+        .is_ok_and(|birth| birth > std::time::UNIX_EPOCH)
+}
+
+fn yes(s: &Server, pane: &str) {
+    s.screen_has(pane, "[y] Yes");
+    s.text(pane, "y\n");
+}
+
 #[test]
-fn dashboard_terminal_consent_and_external_grant() {
+fn dashboard_terminal_consent_and_external_services() {
+    if checkout_only() {
+        return;
+    }
     let s = start(&[]);
     let project = s.scratch.join("project");
     fs::create_dir(&project).unwrap();
@@ -71,14 +105,14 @@ fn dashboard_terminal_consent_and_external_grant() {
     };
     let noncanonical = shell(r#"stty -icanon && exec "$@""#);
     s.screen_has(&noncanonical, "dashboard-refused:permission denied");
-    for answer in ["\n", "o\x04"] {
+    for answer in ["\n", "y\x04"] {
         let pane = launch(admission(&node, &gate()));
-        s.screen_has(&pane, "[o] Once");
+        s.screen_has(&pane, "[y] Yes");
         s.text(&pane, answer);
         s.screen_has(&pane, "dashboard-cancelled");
     }
     let oversized = shell(r#""$@"; IFS= read -r line; printf 'NEXT=<%s>\n' "$line""#);
-    s.screen_has(&oversized, "[o] Once");
+    s.screen_has(&oversized, "[y] Yes");
     s.text(&oversized, &format!("{}suffix\nnext\n", "x".repeat(128)));
     s.screen_has(&oversized, "dashboard-cancelled");
     s.screen_has(&oversized, "NEXT=<next>");
@@ -97,41 +131,39 @@ fn dashboard_terminal_consent_and_external_grant() {
     )
     .unwrap();
     let wrong = launch(admission(Path::new("/bin/sh"), &driver));
-    s.screen_has(&wrong, "[o] Once");
-    s.text(&wrong, "o\n");
+    yes(&s, &wrong);
     s.screen_has(&wrong, "dashboard-refused:invalid data");
 
     fs::create_dir(project.join(".koapp")).unwrap();
     symlink(&external, project.join(".koapp/services")).unwrap();
-    let reliable = fs::metadata(&project)
-        .unwrap()
-        .created()
-        .is_ok_and(|birth| birth > std::time::UNIX_EPOCH);
+    let granted = |pane: &str, target: &Path| {
+        s.screen_has(
+            pane,
+            &format!(
+                "dashboard-external:{}",
+                target.canonicalize().unwrap().display()
+            ),
+        );
+    };
     let pane = launch(admission(&node, &gate()));
-    if reliable {
-        s.screen_has(&pane, "[a] Always");
-        s.text(&pane, "a\n");
-    } else {
-        s.screen_has(&pane, "Always is unavailable");
-        s.text(&pane, "o\n");
-    }
-    s.screen_has(&pane, "Its modules and future edits");
-    s.text(&pane, "o\n");
-    s.screen_has(
-        &pane,
-        &format!(
-            "dashboard-external:{}",
-            external.canonicalize().unwrap().display()
-        ),
-    );
-    let reopened = launch(admission(&node, &gate()));
-    if !reliable {
-        s.screen_has(&reopened, "[o] Once");
-        s.text(&reopened, "o\n");
-    }
-    s.screen_has(&reopened, "Its modules and future edits");
-    s.text(&reopened, "\n");
-    s.screen_has(&reopened, "dashboard-cancelled");
+    yes(&s, &pane);
+    granted(&pane, &external);
+    let again = |target: &Path| {
+        let pane = launch(admission(&node, &gate()));
+        if !remembers(&project) {
+            yes(&s, &pane);
+        }
+        granted(&pane, target);
+        if remembers(&project) {
+            assert!(!s.screen(&pane).contains("[y] Yes"));
+        }
+    };
+    again(&external);
+    let moved = s.scratch.join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::remove_file(project.join(".koapp/services")).unwrap();
+    symlink(&moved, project.join(".koapp/services")).unwrap();
+    again(&moved);
     fs::remove_file(lock_file(&s)).unwrap();
 }
 
@@ -181,8 +213,7 @@ impl PageStream {
 }
 
 fn dashboard_args() -> Vec<PathBuf> {
-    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp");
-    vec![launcher, "dashboard".into()]
+    vec![koapp(), "dashboard".into()]
 }
 
 fn dashboard_pane(
@@ -223,18 +254,21 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     let fake = fake_bin.join("node");
     fs::write(&fake, "#!/bin/sh\n: > path-node-ran\nexit 1\n").unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-    let path = format!(
-        "{}:{}:{}:/usr/bin:/bin",
-        fake_bin.display(),
+    let mut path = format!(
+        "{}:{}:/usr/bin:/bin",
         ko().canonicalize().unwrap().parent().unwrap().display(),
         node.canonicalize().unwrap().parent().unwrap().display()
     );
+    // An installed koapp takes node from PATH, and refuses one of the project.
+    if installed_koapp().is_none() {
+        path = format!("{}:{path}", fake_bin.display());
+    }
     let mut s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
     let instance = instance(&s);
     let initial = dashboard_pane(&s, &project, None, dashboard_args());
     let cancelled = initial["pane"].as_str().unwrap();
     let session = &initial["session"];
-    s.screen_has(cancelled, "[o] Once");
+    s.screen_has(cancelled, "[y] Yes");
     s.text(cancelled, "\n");
     s.screen_has(cancelled, "DASHBOARD-DONE-1");
     assert_eq!(s.row(cancelled)["surface"]["webview"], Value::Null);
@@ -268,13 +302,17 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     }));
     let welcome = client.welcome();
     let headers = s.client_headers(welcome["client"].as_str().unwrap());
-    let enter = |s: &Server, pane: &str| {
-        s.screen_has(pane, "[o] Once");
-        s.text(pane, "o\n");
+    let enter = |s: &Server, pane: &str, asks: bool| {
+        if asks {
+            yes(s, pane);
+        }
         s.wait_row(pane, "dashboard document and serve stream", |row| {
             let view = &row["surface"]["webview"];
             view["page"]["path"] == "/" && view["serving"] == true
         });
+        if !asks {
+            assert!(!s.screen(pane).contains("Trust this directory?"));
+        }
         let (status, body) = s.exchange("GET", &format!("/panes/{pane}/webview/"), &headers, b"");
         assert_eq!(status, 200);
         let html = String::from_utf8(body).unwrap();
@@ -310,7 +348,8 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
         assert_eq!(status, 200);
         assert!(String::from_utf8(body).unwrap().contains(marker));
     };
-    let build = enter(&s, owner);
+    let build = enter(&s, owner, true);
+    let asks_again = !remembers(&project);
     let storage = project.join(".koapp");
     assert!(storage.join("db").is_file());
     assert_eq!(
@@ -328,9 +367,13 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     let competing = dashboard_pane(&s, &project, None, dashboard_args());
     assert_ne!(competing["session"], *session);
     let other = competing["pane"].as_str().unwrap();
-    s.screen_has(other, "[o] Once");
-    s.text(other, "o\n");
+    if asks_again {
+        yes(&s, other);
+    }
     s.screen_has(other, "DASHBOARD-DONE-1=1");
+    if !asks_again {
+        assert!(!s.screen(other).contains("Trust this directory?"));
+    }
     assert_eq!(s.row(other)["surface"]["webview"], Value::Null);
     let other_lock = session_lock(&instance, &competing["session"]);
     fs::File::open(&other_lock).unwrap().try_lock().unwrap();
@@ -343,8 +386,10 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     assert_eq!(
         inventory["apps"],
         json!([
-            {"id":"todo","kind":"directory","name":"Todo list","description":"Real project app"},
-            {"id":"todo.ts","kind":"file","name":"todo","description":""}
+            {"id":"todo","kind":"directory","name":"Todo list","description":"Real project app",
+             "record":"app/602fae580f5863abfb31bf356decfdc7","title":"Todo list"},
+            {"id":"todo.ts","kind":"file","name":"todo","description":"",
+             "record":"app/4af47f090ec1d1720d8551ea1d33d296","title":"todo"}
         ])
     );
     assert_eq!(inventory["services"]["kind"], "connecting");
@@ -464,14 +509,14 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     assert_eq!(s.rows().len(), 1);
     assert_eq!(rpc_status(&s, owner, &build, "dashboard/open", br#"{"call":"55555555-5555-5555-5555-555555555555","args":[{"type":"text/plain","size":1}],"uploads":[0]}"#), 400);
     assert_eq!(
-        rpc_status(&s, owner, &build, "dashboard/open", br#"["unknown"]"#),
+        rpc_status(&s, owner, &build, "dashboard/open", br#"["unknown","tab"]"#),
         500
     );
     fs::remove_file(&single).unwrap();
     fs::create_dir(&single).unwrap();
     fs::write(single.join("page.ts"), single_source).unwrap();
     assert_eq!(
-        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo.ts"]"#),
+        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo.ts","tab"]"#),
         500
     );
     assert_eq!(s.doc()["layout"], before);
@@ -479,8 +524,8 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     fs::write(&single, single_source).unwrap();
 
     assert_eq!(
-        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo.ts"]"#),
-        204
+        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo.ts","tab"]"#),
+        200
     );
     let child = s
         .rows()
@@ -504,13 +549,13 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
 
     s.text(owner, "again\n");
     s.screen_has(owner, "DASHBOARD-AGAIN");
-    let reused = enter(&s, owner);
+    let reused = enter(&s, owner, asks_again);
     assert_ne!(reused, build);
     let restarted = ready(&reused, "Tasks");
     assert_eq!(restarted["id"], restored["id"]);
     assert_ne!(restarted["key"], restored["key"]);
     assert_eq!(
-        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo"]"#),
+        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo","tab"]"#),
         409
     );
     assert_eq!(
@@ -531,16 +576,16 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
 
     let next = dashboard_pane(&s, &project, Some(session), dashboard_args());
     let next_owner = next["pane"].as_str().unwrap();
-    let next_build = enter(&s, next_owner);
+    let next_build = enter(&s, next_owner, asks_again);
     assert_eq!(
         rpc_status(
             &s,
             next_owner,
             &next_build,
             "dashboard/open",
-            br#"["todo"]"#
+            br#"["todo","tab"]"#
         ),
-        204
+        200
     );
     let retained = s
         .rows()
@@ -591,9 +636,9 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
             next_owner,
             &next_build,
             "dashboard/open",
-            br#"["todo"]"#
+            br#"["todo","tab"]"#
         ),
-        204
+        200
     );
     app(&s, retained, "DASHBOARD_DIRECTORY_APP");
     fs::File::open(&storage).unwrap().try_lock().unwrap();
@@ -601,7 +646,7 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     saved_owner(destination);
     s.text(next_owner, "again\n");
     s.screen_has(next_owner, "DASHBOARD-AGAIN");
-    let recovered = enter(&s, next_owner);
+    let recovered = enter(&s, next_owner, asks_again);
     assert_ne!(recovered, next_build);
     assert_eq!(
         rpc_status(&s, next_owner, &recovered, "@stop-build", b""),
@@ -628,6 +673,9 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
 
 #[test]
 fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
+    if checkout_only() {
+        return;
+    }
     let node = which("node").expect("dashboard needs Node 24 or later");
     let path = format!(
         "{}:{}:/usr/bin:/bin",
@@ -639,11 +687,9 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     let project = s.scratch.join("project");
     let apps = project.join(".koapp/apps");
     fs::create_dir_all(&apps).unwrap();
-    fs::write(
-        apps.join("notes.ts"),
-        "document.body.textContent = 'notes';",
-    )
-    .unwrap();
+    for app in ["notes.ts", "later.ts"] {
+        fs::write(apps.join(app), "document.body.textContent = 'notes';").unwrap();
+    }
     let wrapper = s.scratch.join("ko");
     let blocked = s.scratch.join("post-blocked");
     let release = crate::runtime::fifo(&s.scratch, "release-post");
@@ -676,15 +722,20 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     }));
     let welcome = client.welcome();
     let headers = s.client_headers(welcome["client"].as_str().unwrap());
-    let enter = || {
-        s.screen_has(owner, "[o] Once");
-        assert!(!socket.exists());
-        s.text(owner, "o\n");
+    let enter = |asks: bool| {
+        if asks {
+            s.screen_has(owner, "[y] Yes");
+            assert!(!socket.exists());
+            s.text(owner, "y\n");
+        }
         s.wait_row(owner, "dashboard document and serve stream", |row| {
             let view = &row["surface"]["webview"];
             view["page"]["path"] == "/" && view["serving"] == true
         });
         assert!(socket.exists());
+        if !asks {
+            assert!(!s.screen(owner).contains("Trust this directory?"));
+        }
     };
     let peer = |label: &str| {
         let file = s.scratch.join(label);
@@ -705,7 +756,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     };
     let (a_pane, a_token) = peer("peer-a");
     let (b_pane, b_token) = peer("peer-b");
-    enter();
+    enter(true);
     let connect = || {
         let stream = UnixStream::connect(&socket).unwrap();
         stream
@@ -825,10 +876,10 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     let rows = list(&mut b, 3);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["connection"], second["connection"]);
-    assert_eq!(
-        call(&mut connect(), hello(&a_pane, &a_token))["type"],
-        "welcome"
-    );
+    // The broker refuses the pane until its observer has seen the move back.
+    poll("the moved pane is a member again", || {
+        call(&mut connect(), hello(&a_pane, &a_token))["type"] == "welcome"
+    });
 
     let (status, html) = s.exchange("GET", &format!("/panes/{owner}/webview/"), &headers, b"");
     assert_eq!(status, 200);
@@ -851,7 +902,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
             body,
         )
     };
-    let mut opening = rpc("dashboard/open", br#"["notes.ts"]"#);
+    let mut opening = rpc("dashboard/open", br#"["notes.ts","tab"]"#);
     poll("dashboard launch reached its POST gate", || {
         blocked.is_file()
     });
@@ -870,7 +921,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
         assert_eq!(row["title"], "During launch");
     }
     crate::runtime::release(&s.scratch, &release, "go");
-    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 204);
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 200);
     let services = project.join(".koapp/services");
     fs::create_dir(&services).unwrap();
     fs::write(
@@ -936,13 +987,13 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row["name"] == "notes"));
     fs::remove_file(&blocked).unwrap();
-    let mut opening = rpc("dashboard/open", br#"["notes.ts"]"#);
+    let mut opening = rpc("dashboard/open", br#"["later.ts","tab"]"#);
     poll(
         "dashboard can launch an app after service host loss",
         || blocked.is_file(),
     );
     crate::runtime::release(&s.scratch, &release, "go");
-    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 204);
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 200);
     stalled_host.set_nonblocking(false).unwrap();
     stalled_host
         .set_read_timeout(Some(Duration::from_secs(11)))
@@ -967,7 +1018,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     assert_eq!(b.read_line(&mut String::new()).unwrap(), 0);
     assert_eq!(fresh.read_line(&mut String::new()).unwrap(), 0);
     s.text(owner, "again\n");
-    enter();
+    enter(!remembers(&project));
     let mut restarted = connect();
     assert_eq!(call(&mut restarted, pinned)["database"], *database);
     assert_eq!(call(&mut restarted, auth(1))["service"], *service);
@@ -1053,8 +1104,7 @@ fn dashboard_data_survives_parked_next_and_retires_only_the_moved_peer() {
     }));
     let welcome = client.welcome();
     let mut headers = s.client_headers(welcome["client"].as_str().unwrap());
-    s.screen_has(owner, "[o] Once");
-    s.text(owner, "o\n");
+    yes(&s, owner);
     s.wait_row(owner, "dashboard serve stream", |row| {
         let view = &row["surface"]["webview"];
         view["page"]["path"] == "/" && view["serving"] == true
@@ -1159,6 +1209,9 @@ fn dashboard_data_survives_parked_next_and_retires_only_the_moved_peer() {
 
 #[test]
 fn dashboard_storage_failures_do_not_leave_locks_or_a_webview() {
+    if checkout_only() {
+        return;
+    }
     let s = start(&[]);
     let node = which("node").expect("dashboard needs Node 24 or later");
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -1209,8 +1262,7 @@ process.exit(9);
         };
         let made = dashboard_pane(&s, &project, None, args);
         let pane = made["pane"].as_str().unwrap();
-        s.screen_has(pane, "[o] Once");
-        s.text(pane, "o\n");
+        yes(&s, pane);
         s.screen_has(pane, "DASHBOARD-DONE-1=1");
         assert_eq!(s.row(pane)["surface"]["webview"], Value::Null);
         if matches!(case, "init" | "replace") {
@@ -1238,6 +1290,9 @@ process.exit(9);
 
 #[test]
 fn dashboard_restore_opens_a_shell_and_refuses_page_admission_in_fallback_cwd() {
+    if checkout_only() {
+        return;
+    }
     let mut s = start(&[]);
     let project = s.scratch.join("project");
     fs::create_dir(&project).unwrap();
@@ -1257,8 +1312,7 @@ fn dashboard_restore_opens_a_shell_and_refuses_page_admission_in_fallback_cwd() 
     );
     let pane = made["pane"].as_str().unwrap();
     let session = made["session"].as_str().unwrap();
-    s.screen_has(pane, "[o] Once");
-    s.text(pane, "o\n");
+    yes(&s, pane);
     s.screen_has(pane, "dashboard-approved");
     assert!(!project.join(".koapp").exists());
     let flag = s.scratch.join("started");
@@ -1345,7 +1399,16 @@ impl<'a> HostedDashboard<'a> {
     }
 
     fn start_in_session(server: &'a Server, project: &Path, session: Option<&Value>) -> Self {
-        let made = dashboard_pane(server, project, session, dashboard_args());
+        Self::start_with_args(server, project, session, dashboard_args())
+    }
+
+    fn start_with_args(
+        server: &'a Server,
+        project: &Path,
+        session: Option<&Value>,
+        args: Vec<PathBuf>,
+    ) -> Self {
+        let made = dashboard_pane(server, project, session, args);
         let owner = made["pane"].as_str().unwrap();
         let lock = session_lock(&instance(server), &made["session"]);
         let mut client = server.ws("/client");
@@ -1355,8 +1418,15 @@ impl<'a> HostedDashboard<'a> {
         }));
         let welcome = client.welcome();
         let mut headers = server.client_headers(welcome["client"].as_str().unwrap());
-        server.screen_has(owner, "[o] Once");
-        server.text(owner, "o\n");
+        // A trusted project is not asked again.
+        let mut asks = false;
+        poll("the trust question or the dashboard", || {
+            asks = server.screen(owner).contains("[y] Yes");
+            asks || server.row(owner)["surface"]["webview"]["serving"] == true
+        });
+        if asks {
+            yes(server, owner);
+        }
         server.wait_row(owner, "dashboard document and serve stream", |row| {
             let view = &row["surface"]["webview"];
             view["page"]["path"] == "/" && view["serving"] == true
@@ -1416,6 +1486,9 @@ const KOA_WAIT: (Duration, Duration) = (Duration::from_secs(60), Duration::from_
 
 #[test]
 fn dashboard_data_is_there_for_koa_in_the_same_session() {
+    if checkout_only() {
+        return;
+    }
     let s = hosted_dashboard_server();
     let project = s.scratch.join("project");
     let services = project.join(".koapp/services");
@@ -1454,6 +1527,17 @@ fn dashboard_data_is_there_for_koa_in_the_same_session() {
     });
     s.text(pane, "go\n");
     screen("KOA-DONE=0");
+    let (status, body) = s.exchange(
+        "POST",
+        &format!("{}@rpc/dashboard/tables", dashboard.base),
+        &dashboard.headers,
+        b"[]",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!([{"service":"sales","name":"Order"}])
+    );
     dashboard.stop();
 }
 
@@ -1467,8 +1551,8 @@ fn dashboard_storage_cleans_up_after_a_killed_broker() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { id, obj, service, str } from "ko:app/data";
-        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, async start(self) {
+        import { service, str, table } from "ko:app/data";
+        export default service("ledger", { tables: [table("entry", { note: str() })], async start(self) {
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           await self.execute(insert, ["committed"]);
           void self.transact(async tx => {
@@ -1531,7 +1615,7 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
         import assert from "node:assert/strict";
         import { writeFileSync } from "node:fs";
         import { setTimeout as delay } from "node:timers/promises";
-        import { id, obj, service, str, type RunningService } from "ko:app/data";
+        import { service, str, table, type RunningService } from "ko:app/data";
         async function run(self: RunningService) {
           while ((await self.listServices()).filter(row => row.ready).length < 2) await delay(10);
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
@@ -1561,7 +1645,7 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
           };
           return check();
         }
-        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, start(self) {
+        export default service("ledger", { tables: [table("entry", { note: str() })], start(self) {
           void run(self).then(rows => writeFileSync("done", JSON.stringify(rows)),
             error => writeFileSync("done", String(error.stack)));
         } });
@@ -1577,8 +1661,13 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
         r#"[{"note":"after"}]"#
     );
     // The author of clerk.bad finds the reason in its log, once for each of the three calls.
-    let log = fs::read_to_string(project.join(".koapp/logs/services.log")).unwrap();
+    let path = project.join(".koapp/logs/services.log");
     let entry = r#"error clerk.ts clerk  Tool "bad": no such table: missing"#;
+    // The host writes the log after it answers the call.
+    poll("the three errors in the log", || {
+        fs::read_to_string(&path).is_ok_and(|log| log.matches(entry).count() >= 3)
+    });
+    let log = fs::read_to_string(&path).unwrap();
     assert_eq!(log.matches(entry).count(), 3, "{log}");
     assert_eq!(log.matches(r#"Tool "bad""#).count(), 3, "{log}");
     assert!(log.contains(".koapp/services/clerk.ts:4:"), "{log}");
@@ -1595,7 +1684,7 @@ fn dashboard_concurrent_requests_wait_in_the_service() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { id, obj, service, str, type RunningService } from "ko:app/data";
+        import { service, str, table, type RunningService } from "ko:app/data";
         function work(ledger: RunningService) {
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           const count = `SELECT count(*) AS n FROM "ledger.entry"`;
@@ -1611,7 +1700,7 @@ fn dashboard_concurrent_requests_wait_in_the_service() {
           void run().then(rows => writeFileSync("done", JSON.stringify(rows)),
             error => writeFileSync("done", String(error.stack)));
         }
-        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, start: work });
+        export default service("ledger", { tables: [table("entry", { note: str() })], start: work });
     "#,
     )
     .unwrap();
@@ -1803,6 +1892,469 @@ fn dashboard_hosted_tool_calls_across_connections_and_reload() {
     dashboard.stop();
 }
 
+/// A shell pane of the session which runs command lines in the project.
+fn session_shell<'a>(
+    s: &'a Server,
+    session: &Value,
+    project: &'a Path,
+) -> impl Fn(&str) -> (bool, String) + 'a {
+    let shell = crate::panes::post(
+        s,
+        None,
+        "/panes",
+        &json!({"session": session, "cwd": project,
+            "command":{"type":"argv", "argv":["/bin/sh", "-c", "while IFS= read -r line; do eval \"$line\"; done"]},
+            "env":[{"name":"XDG_STATE_HOME", "value": s.dir.canonicalize().unwrap()}]}),
+    );
+    let shell = shell["pane"].as_str().unwrap().to_owned();
+    let step = std::cell::Cell::new(0);
+    move |line: &str| {
+        step.set(step.get() + 1);
+        let out = project.join(format!("out-{}", step.get()));
+        let done = project.join(format!("done-{}", step.get()));
+        s.text(
+            &shell,
+            &format!(
+                "{{ {line}; }} >'{}' 2>&1; echo $? >'{done}.tmp'; mv '{done}.tmp' '{done}'\n",
+                out.display(),
+                done = done.display(),
+            ),
+        );
+        poll(line, || done.exists());
+        (
+            fs::read_to_string(done).unwrap() == "0\n",
+            fs::read_to_string(out).unwrap(),
+        )
+    }
+}
+
+/// A shell pane of the session which runs `koapp` with the given arguments.
+fn koapp_shell<'a>(
+    s: &'a Server,
+    session: &Value,
+    project: &'a Path,
+) -> impl Fn(&str) -> (bool, String) + 'a {
+    let shell = session_shell(s, session, project);
+    let launcher = dashboard_args().remove(0);
+    move |args: &str| shell(&format!("'{}' {args}", launcher.display()))
+}
+
+#[test]
+fn dashboard_edits_of_a_service_file_replace_its_tool_contracts() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    let shop = services.join("shop.ts");
+    let edit = |version: &str, column: &str, tools: &str| {
+        let replacement = project.join("replacement.ts");
+        let source = format!(
+            r#"import {{ int, obj, service, str, table, tool }} from "ko:app/data";
+export default service("shop", {{ title: "{version}", tables: [table("item", {{ note: {column} }})], tools: {{ {tools} }} }});
+"#
+        );
+        fs::write(&replacement, source).unwrap();
+        fs::rename(replacement, &shop).unwrap();
+    };
+    let add = |input: &str, output: &str, run: &str| {
+        format!(
+            r#"add: tool({{ description: "Add.", input: obj({input}), output: {output}, run: args => {run} }}),"#
+        )
+    };
+    let gone = r#"gone: tool({ description: "Gone.", input: obj({}), output: str(), run: () => "gone" }),"#;
+    let fresh = r#"fresh: tool({ description: "Fresh.", input: obj({}), output: str(), run: () => "fresh" }),"#;
+    edit(
+        "v1",
+        "str()",
+        &(add("{ note: str() }", "str()", "args.note") + gone),
+    );
+
+    let mut dashboard = HostedDashboard::start(&s, &project);
+    let row = |dashboard: &HostedDashboard, what: &str, wanted: &dyn Fn(&Value) -> bool| {
+        let mut found = Value::Null;
+        poll_detailed(
+            what,
+            (Duration::from_secs(5), Duration::from_millis(50)),
+            || {
+                let feed = dashboard.services();
+                match feed.iter().find(|row| wanted(row)) {
+                    Some(row) => {
+                        found = row.clone();
+                        Ok(())
+                    }
+                    None => Err(format!(": {feed:?}")),
+                }
+            },
+        );
+        found
+    };
+    let ready = |dashboard: &HostedDashboard, version: &str| {
+        row(dashboard, version, &|row| {
+            row["kind"] == "ready" && row["title"] == version
+        });
+    };
+    ready(&dashboard, "v1");
+
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let tools = || -> Vec<String> {
+        let (ok, out) = koapp("search shop.");
+        assert!(ok, "{out}");
+        out.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|item| item["kind"] == "tool")
+            .map(|item| item["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let contract = || -> Value {
+        let (ok, out) = koapp("describe shop.add");
+        assert!(ok, "{out}");
+        serde_json::from_str(&out).unwrap()
+    };
+    assert_eq!(tools(), ["shop.add", "shop.gone"]);
+
+    edit(
+        "v2",
+        "str()",
+        &(add("{ text: str() }", "int()", "args.text.length") + fresh),
+    );
+    ready(&dashboard, "v2");
+    assert_eq!(tools(), ["shop.add", "shop.fresh"]);
+    let second = contract();
+    assert_eq!(second["input"]["required"], json!(["text"]), "{second}");
+    assert_eq!(second["output"]["type"], "integer", "{second}");
+    assert_eq!(
+        koapp(r#"call shop.add '{"text":"abc"}'"#),
+        (true, "3\n".into())
+    );
+    let (ok, out) = koapp(r#"call shop.add '{"note":"abc"}'"#);
+    assert!(
+        !ok && out.contains("at /text: missing") && out.contains("The tool did not run."),
+        "{out}"
+    );
+    let (ok, out) = koapp("call shop.gone '{}'");
+    assert!(!ok && out.contains("not available"), "{out}");
+
+    let session = dashboard.session.clone();
+    dashboard.stop();
+    edit(
+        "v3",
+        "str()",
+        &add("{ count: int() }", "str()", "`${args.count}`"),
+    );
+    dashboard = HostedDashboard::start_in_session(&s, &project, Some(&session));
+    ready(&dashboard, "v3");
+    assert_eq!(tools(), ["shop.add"]);
+    assert_eq!(contract()["input"]["required"], json!(["count"]));
+    assert_eq!(
+        koapp(r#"call shop.add '{"count":7}'"#),
+        (true, "\"7\"\n".into())
+    );
+
+    edit("v4", "str()", "");
+    ready(&dashboard, "v4");
+    assert_eq!(tools(), Vec::<String>::new());
+
+    edit("v5", "int()", "");
+    let failed = row(&dashboard, "the changed column", &|row| {
+        row["kind"] == "failed"
+    });
+    let error = failed["error"].as_str().unwrap();
+    assert!(
+        error.starts_with(r#"Table "item": table "shop.item" exists: "#) && error.contains("note"),
+        "{error}"
+    );
+    let log = fs::read_to_string(project.join(".koapp/logs/services.log")).unwrap();
+    assert!(log.contains(error), "{log}");
+    dashboard.stop();
+}
+
+#[test]
+fn dashboard_migrates_the_tables_of_a_changed_service() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    let apps = project.join(".koapp/apps");
+    fs::create_dir_all(&services).unwrap();
+    fs::create_dir_all(&apps).unwrap();
+    let todo = |tables: &str| {
+        let replacement = project.join("replacement.ts");
+        let source = format!(
+            r#"import {{ int, service, str, table }} from "ko:app/data";
+export default service("todo", {{ tables: [{tables}] }});
+"#
+        );
+        fs::write(&replacement, source).unwrap();
+        fs::rename(replacement, services.join("todo.ts")).unwrap();
+    };
+    todo(r#"table("Todo", { title: str() }), table("Old", { note: str() })"#);
+    fs::write(
+        services.join("sales.ts"),
+        include_str!("dashboard_fixtures/sales.ts"),
+    )
+    .unwrap();
+    fs::write(
+        apps.join("list.ts"),
+        "import { watch } from 'ko:app/data'; document.body.onclick = () => { void watch; };",
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    let ready = |name: &str| {
+        poll(name, || {
+            dashboard
+                .services()
+                .iter()
+                .any(|row| row["name"] == name && row["kind"] == "ready")
+        });
+    };
+    ready("todo");
+    ready("sales");
+
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let (ok, out) = koapp(
+        r#"query 'INSERT INTO "todo.Todo" (id, title) VALUES ($1, $2), ($3, $4)' '"todo_00000000000000000001"' '"Paint"' '"todo_00000000000000000002"' '"Sand"'"#,
+    );
+    assert!(ok, "{out}");
+
+    let mut opening = s.send_request(
+        "POST",
+        &format!("{}@rpc/dashboard/open", dashboard.base),
+        &dashboard.headers,
+        br#"["list.ts","tab"]"#,
+    );
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 200);
+    let child = s
+        .rows()
+        .into_iter()
+        .find(|row| row["parent"] == dashboard.owner)
+        .unwrap();
+    let pane = child["id"].as_str().unwrap();
+    s.wait_row(pane, "private app document", |row| {
+        row["surface"]["serving"] == true
+    });
+    let base = format!("/panes/{pane}/webview/");
+    let mut headers: Headers = dashboard
+        .headers
+        .iter()
+        .filter(|(name, _)| name != "X-App-Build" && name != "Content-Type")
+        .cloned()
+        .collect();
+    let (status, html) = s.exchange("GET", &base, &headers, b"");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(html).unwrap();
+    let field = |name: &str| {
+        html.split_once(&format!("const {name} = \""))
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let (build, owner) = (field("__APP_BUILD__"), field("__APP_TOOLS_OWNER__"));
+    headers.push(("Origin".into(), format!("ko://{pane}")));
+    let target = format!("{base}@rpc/@tools?o={owner}&b={build}");
+    let mut stream = s.send_request("GET", &target, &headers, b"");
+    let mut buffer = Vec::new();
+    let head = s.read_head(&mut stream, &mut buffer);
+    assert_eq!(head.status, 200);
+    let mut events = PageStream {
+        stream,
+        raw: buffer.split_off(head.size),
+        text: String::new(),
+        records: Vec::new(),
+    };
+    events.read(|record| record.get("watches").is_some());
+    headers.extend([
+        ("X-App-Build".into(), build),
+        ("X-App-Tools-Owner".into(), owner),
+        ("Content-Type".into(), "application/json".into()),
+    ]);
+    let watch = json!([{"id":1,"lane":"data","op":{"type":"watch",
+        "statement":{"sql":"SELECT * FROM \"todo.Todo\" ORDER BY title", "params":[]}}}]);
+    let (status, _) = s.exchange(
+        "POST",
+        &format!("{base}@rpc/@tools"),
+        &headers,
+        watch.to_string().as_bytes(),
+    );
+    assert_eq!(status, 200);
+    let watch = events.read(|record| record["id"] == 1)["reply"].clone();
+    assert_eq!(watch["columns"], json!(["id", "title"]), "{watch}");
+
+    todo(r#"table("Todo", { title: str(), priority: int() })"#);
+    let mut error = String::new();
+    poll("the refused definition", || {
+        let rows = dashboard.services();
+        let failed = rows.iter().find(|row| row["kind"] == "failed");
+        failed.is_some_and(|row| {
+            error = row["error"].as_str().unwrap().to_owned();
+            true
+        })
+    });
+    eprintln!("failure row: {error}");
+    assert!(
+        error.contains("Write the SQL and run koapp migrate"),
+        "{error}"
+    );
+    ready("sales");
+
+    let count = |sql: &str| {
+        let (ok, out) = koapp(&format!("query '{sql}'"));
+        assert!(ok, "{out}");
+        out
+    };
+    let old = count(r#"SELECT * FROM "todo.Todo" ORDER BY title"#);
+    fs::write(
+        project.join("wrong.sql"),
+        r#"INSERT INTO new."todo.Todo" (id, title) SELECT id, title FROM "todo.Todo""#,
+    )
+    .unwrap();
+    fs::write(
+        project.join("right.sql"),
+        r#"INSERT INTO new."todo.Todo" (id, title, priority) SELECT id, title, 2 FROM "todo.Todo""#,
+    )
+    .unwrap();
+    let (ok, out) = koapp("migrate wrong.sql");
+    assert!(!ok && out.contains("todo.Todo.priority"), "{out}");
+    assert_eq!(count(r#"SELECT * FROM "todo.Todo" ORDER BY title"#), old);
+    let (ok, out) = koapp("migrate right.sql --check");
+    assert!(
+        ok && out.starts_with("Check only: nothing was changed.")
+            && out.contains("todo.Todo: 2 rows, 2 copied\n")
+            && !out.contains("Backup:"),
+        "{out}"
+    );
+    assert_eq!(count(r#"SELECT * FROM "todo.Todo" ORDER BY title"#), old);
+
+    let (ok, out) = koapp("migrate right.sql");
+    assert!(
+        ok && out.starts_with("todo.Todo: 2 rows, 2 copied\nBackup: "),
+        "{out}"
+    );
+    // A patch, or a reset: the page shows the new column without a reload.
+    loop {
+        let record = events.read(|record| record["watch"] == watch["watch"]);
+        let update = &record["update"];
+        if update["columns"] == json!(["id", "priority", "title"]) {
+            assert_eq!(update["items"].as_array().unwrap().len(), 2, "{update}");
+            break;
+        }
+    }
+    ready("todo");
+
+    let (ok, out) = koapp("migrate --drop todo.Old");
+    assert!(
+        ok && out.starts_with("todo.Old: dropped, 0 rows\n"),
+        "{out}"
+    );
+    let (ok, out) = koapp(r#"query 'SELECT * FROM "todo.Old"'"#);
+    assert!(!ok && out.contains("no such table"), "{out}");
+    ready("todo");
+
+    // The service starts by itself and makes `todo.Task`, empty, before the migration.
+    todo(r#"table("Task", { title: str(), priority: int() })"#);
+    poll("the new table", || {
+        koapp(r#"query 'SELECT * FROM "todo.Task"'"#).0
+    });
+    fs::write(
+        project.join("task.sql"),
+        r#"INSERT INTO new."todo.Task" (id, title, priority)
+SELECT 'task_' || substr(id, 6), title, priority FROM "todo.Todo""#,
+    )
+    .unwrap();
+    let (ok, out) = koapp("migrate task.sql --drop todo.Todo");
+    assert!(
+        ok && out.starts_with("todo.Task: new, 2 rows\ntodo.Todo: dropped, 2 rows\nBackup: "),
+        "{out}"
+    );
+    ready("todo");
+    s.delete(&format!("/panes/{pane}")).ok();
+    dashboard.stop();
+}
+
+#[test]
+fn dashboard_restores_a_backup_as_the_readme_says() {
+    let restore = include_str!("../../../webview/app/README.md")
+        .split("```sh\n")
+        .skip(1)
+        .map(|rest| rest.split_once("```").unwrap().0)
+        .find(|block| block.contains(".koapp/backups/NAME.sqlite"))
+        .unwrap();
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    let todo = |fields: &str| {
+        let replacement = project.join("replacement.ts");
+        let source = format!(
+            r#"import {{ int, service, str, table }} from "ko:app/data";
+export default service("todo", {{ tables: [table("Todo", {{ {fields} }})] }});
+"#
+        );
+        fs::write(&replacement, source).unwrap();
+        fs::rename(replacement, services.join("todo.ts")).unwrap();
+    };
+    let ready = |dashboard: &HostedDashboard| {
+        poll("todo", || {
+            dashboard
+                .services()
+                .iter()
+                .any(|row| row["name"] == "todo" && row["kind"] == "ready")
+        });
+    };
+    todo("title: str()");
+    let dashboard = HostedDashboard::start(&s, &project);
+    ready(&dashboard);
+    let shell = session_shell(&s, &dashboard.session, &project);
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let run = |args: &str| {
+        let (ok, out) = koapp(args);
+        assert!(ok, "{out}");
+        out
+    };
+    let all = r#"query 'SELECT * FROM "todo.Todo" ORDER BY id'"#;
+    run(
+        r#"query 'INSERT INTO "todo.Todo" (id, title) VALUES ($1, $2), ($3, $4)' '"todo_00000000000000000001"' '"Paint"' '"todo_00000000000000000002"' '"Sand"'"#,
+    );
+    let old = run(all);
+
+    todo("title: str(), priority: int()");
+    fs::write(
+        project.join("priority.sql"),
+        r#"INSERT INTO new."todo.Todo" (id, title, priority) SELECT id, title, 2 FROM "todo.Todo""#,
+    )
+    .unwrap();
+    let migrated = run("migrate priority.sql");
+    let backup = Path::new(
+        migrated
+            .lines()
+            .find_map(|line| line.strip_prefix("Backup: "))
+            .unwrap(),
+    );
+    let name = backup.file_stem().unwrap().to_str().unwrap();
+    ready(&dashboard);
+    run(
+        r#"query 'INSERT INTO "todo.Todo" (id, title, priority) VALUES ($1, $2, 1)' '"todo_00000000000000000003"' '"Later"'"#,
+    );
+
+    let session = dashboard.session.clone();
+    todo("title: str()");
+    // The request of Control-D in the page, then the wait for the end.
+    dashboard.stop();
+    for line in restore.replace("NAME", name).lines() {
+        let (ok, out) = shell(line);
+        assert!(ok, "{line}: {out}");
+    }
+    let dashboard = HostedDashboard::start_in_session(&s, &project, Some(&session));
+    ready(&dashboard);
+    assert_eq!(run(all), old);
+    run(
+        r#"query 'INSERT INTO "todo.Todo" (id, title) VALUES ($1, $2)' '"todo_00000000000000000004"' '"New"'"#,
+    );
+    assert_eq!(run(all).lines().count(), 3);
+    dashboard.stop();
+}
+
 #[test]
 fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let s = hosted_dashboard_server();
@@ -1851,9 +2403,9 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         "POST",
         &format!("{}@rpc/dashboard/open", dashboard.base),
         &dashboard.headers,
-        br#"["notes.ts"]"#,
+        br#"["notes.ts","tab"]"#,
     );
-    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 204);
+    assert_eq!(s.read_head(&mut opening, &mut Vec::new()).status, 200);
     let child = s
         .rows()
         .into_iter()
@@ -1893,6 +2445,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let open = |owner: &str| {
         let mut headers = client_headers.clone();
         headers.push(("Origin".into(), format!("ko://{pane}")));
+        let build = field(&document(), "__APP_BUILD__");
         let target = format!("{base}@rpc/@tools?o={owner}&b={build}");
         let mut stream = s.send_request("GET", &target, &headers, b"");
         let mut buffer = Vec::new();
@@ -2096,7 +2649,390 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         rpc(14, &owner, &build, missing).1,
         json!({"type":"failed","kind":"failed","message":"Todo item not found."})
     );
+    // The watch reloads the page, and its new data connection serves calls.
+    let source = fs::read_to_string(apps.join("notes.ts")).unwrap();
+    fs::write(apps.join("notes.ts"), source + "document.title = 'AGAIN';").unwrap();
+    let mut html = String::new();
+    poll_detailed(
+        "the edited page",
+        (WATCH, Duration::from_millis(50)),
+        || {
+            html = document();
+            if html.contains("AGAIN") {
+                Ok(())
+            } else {
+                Err(String::new())
+            }
+        },
+    );
+    let build = field(&html, "__APP_BUILD__");
+    let owner = field(&html, "__APP_TOOLS_OWNER__");
+    let events = open(&owner);
+    let mut headers = client_headers.clone();
+    headers.extend([
+        ("X-App-Build".into(), build.clone()),
+        ("X-App-Tools-Owner".into(), owner.clone()),
+        ("Content-Type".into(), "application/json".into()),
+        ("Origin".into(), format!("ko://{pane}")),
+    ]);
+    // `open` reads the stream of its own build.
+    let call = json!([{"id":1,"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"After reload\"}"}}]);
+    let (status, _) = s.exchange(
+        "POST",
+        &format!("{base}@rpc/@tools"),
+        &headers,
+        call.to_string().as_bytes(),
+    );
+    assert_eq!(status, 200);
+    let record = events.borrow_mut().read(|record| record["id"] == 1);
+    assert_eq!(record["reply"]["type"], "called", "{record}");
     s.delete(&format!("/panes/{pane}")).ok();
+    dashboard.stop();
+}
+
+/// The environment of a child which starts WebKit.
+fn browser_env(s: &Server) -> Vec<Vec<u8>> {
+    let mut env = test_env(&s.dir);
+    // The child has a private HOME, which has no browsers.
+    if std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
+        let cache = if cfg!(target_os = "macos") {
+            "Library/Caches/ms-playwright"
+        } else {
+            ".cache/ms-playwright"
+        };
+        let browsers = Path::new(&std::env::var_os("HOME").unwrap()).join(cache);
+        env.push(format!("PLAYWRIGHT_BROWSERS_PATH={}", browsers.display()).into_bytes());
+    }
+    env
+}
+
+/// The processes whose command line has `part`, with their parents.
+fn processes(part: &str) -> Vec<(i64, i64)> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains(part))
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let mut number = || words.next().unwrap().parse().unwrap();
+            (number(), number())
+        })
+        .collect()
+}
+
+#[test]
+fn dashboard_shows_apps_in_frames() {
+    if std::env::var_os("CI").is_some() {
+        eprintln!("skipped: CI installs no WebKit");
+        return;
+    }
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("frames-project");
+    let apps = project.join(".koapp/apps");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(apps.join("board")).unwrap();
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("contacts.ts"),
+        include_str!("../../../website/shots/dashboard/planner/.koapp/services/contacts.ts"),
+    )
+    .unwrap();
+    let watch = r#"
+        const list = document.querySelector("ul")!;
+        for await (const rows of watch<{ email: string }>(`SELECT email FROM "contacts.Contact" ORDER BY email`)) {
+          list.replaceChildren(...rows.map(row => {
+            const item = document.createElement("li");
+            item.textContent = row.email;
+            return item;
+          }));
+        }
+    "#;
+    let page = |title: &str| {
+        format!(
+            "import {{ watch }} from 'ko:app/data';\ndocument.body.innerHTML = '<h1>{title}</h1><input><ul></ul><div style=\"height:3000px\"></div>';\n{watch}"
+        )
+    };
+    fs::write(apps.join("list.ts"), page("PAGE-ONE")).unwrap();
+    fs::write(apps.join("zeta.ts"), page("ZETA")).unwrap();
+    fs::write(apps.join("m1.ts"), page("M1")).unwrap();
+    fs::write(
+        apps.join("board/page.ts"),
+        format!(
+            "import {{ greeting, quit }} from './greet.ts';\n{}\n",
+            page("Board").replacen(
+                "const list",
+                "const out = document.body.appendChild(document.createElement('p'));\nvoid greeting().then(text => out.textContent = text);\nconst again = document.body.appendChild(document.createElement('button'));\nagain.textContent = 'Again';\nagain.onclick = () => void greeting().then(text => out.textContent = 'again ' + text);\nconst stop = document.body.appendChild(document.createElement('button'));\nstop.textContent = 'Quit';\nstop.onclick = () => void quit();\nconst list",
+                1
+            )
+        ),
+    )
+    .unwrap();
+    let greet = |text: &str| {
+        format!(
+            "'use server';\nexport async function greeting() {{ return '{text}'; }}\nexport async function quit() {{ process.exit(1); }}\n"
+        )
+    };
+    fs::write(apps.join("board/greet.ts"), greet("GREETING-ONE")).unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("the service is ready", || {
+        dashboard
+            .services()
+            .iter()
+            .any(|row| row["name"] == "contacts" && row["kind"] == "ready")
+    });
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let add = |name: &str| {
+        let contact = json!({"name": name, "email": format!("{name}@example.com")});
+        let (ok, reply) = koapp(&format!("call contacts.add '{contact}'"));
+        assert!(ok, "{reply}");
+    };
+    add("ada");
+
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut headers = dashboard.headers.clone();
+    headers.retain(|(name, _)| name != "X-App-Build" && name != "Content-Type");
+    let input = json!({
+        "koa": tests.join("../koa"),
+        "socket": s.dir.join("socket"),
+        "headers": headers,
+        "pane": dashboard.owner,
+    })
+    .to_string();
+    let (out, errors) = (s.scratch.join("frames.out"), s.scratch.join("frames.err"));
+    let (stdout, stderr) = (
+        fs::File::create(&out).unwrap(),
+        fs::File::create(&errors).unwrap(),
+    );
+    let (stdin, mut answers) = std::io::pipe().unwrap();
+    let script = tests.join("tests/e2e/dashboard_fixtures/frames.mjs");
+    let mut pages = Child::spawn(
+        &which("node").unwrap(),
+        &[text_of(&script), &input],
+        &browser_env(&s),
+        &[(stdin.as_fd(), 0), (stdout.as_fd(), 1), (stderr.as_fd(), 2)],
+    );
+    drop(stdin);
+    let failure = || fs::read_to_string(&errors).unwrap();
+    let mut done = 0;
+    let mut step = |name: &str, pages: &mut Child| {
+        done += 1;
+        let line = format!("STEP {name}");
+        poll_for(
+            &line,
+            (Duration::from_secs(60), Duration::from_millis(20)),
+            || {
+                let found = fs::read_to_string(&out).unwrap().lines().nth(done - 1) == Some(&line);
+                assert!(
+                    found || pages.wait(Duration::ZERO).is_none(),
+                    "{}",
+                    failure()
+                );
+                found
+            },
+        );
+    };
+    let mut answer = || answers.write_all(b"ok\n").unwrap();
+    let floats = || {
+        s.doc()["layout"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|session| session["floats"].as_array().into_iter().flatten())
+            .map(|float| float["pane"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let running = format!("cli.ts run {}/", apps.canonicalize().unwrap().display());
+
+    step("grace", &mut pages);
+    add("grace");
+    answer();
+    step("linus", &mut pages);
+    add("linus");
+    answer();
+    step("edit-page", &mut pages);
+    fs::write(apps.join("list.ts"), page("PAGE-TWO")).unwrap();
+    answer();
+    step("edit-server", &mut pages);
+    fs::write(apps.join("board/greet.ts"), greet("GREETING-TWO")).unwrap();
+    answer();
+    step("margaret", &mut pages);
+    add("margaret");
+    answer();
+    let tabs = || {
+        s.doc()["layout"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|session| session["windows"].as_array().unwrap())
+            .map(|window| {
+                (
+                    window["tree"].clone(),
+                    window["cols"].clone(),
+                    window["rows"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    step("undocking", &mut pages);
+    let before = tabs();
+    answer();
+    step("undocked", &mut pages);
+    // No other window has the pane, and the dashboard's has its size.
+    assert_eq!(tabs(), before);
+    let floated = floats();
+    assert_eq!(floated.len(), 1, "{floated:?}");
+    assert_eq!(s.row(&floated[0])["parent"], dashboard.owner.as_str());
+    s.wait_row(&floated[0], "the float has the app's title", |row| {
+        row["title"] == "list" || row["status"]["title"] == "list"
+    });
+    answer();
+    step("alan", &mut pages);
+    add("alan");
+    answer();
+    step("close", &mut pages);
+    s.delete(&format!("/panes/{}", floated[0])).ok();
+    answer();
+    step("bob", &mut pages);
+    add("bob");
+    answer();
+    step("down", &mut pages);
+    add("carol");
+    fs::write(apps.join("m1.ts"), page("M1-TWO")).unwrap();
+    answer();
+    step("stop", &mut pages);
+    // Each app which a frame showed.
+    assert_eq!(processes(&running).len(), 4);
+    dashboard.stop();
+    poll("no app of a frame lives", || processes(&running).is_empty());
+    answer();
+    let exit = pages.wait(Duration::from_secs(30));
+    assert_eq!(exit, Some(Exit::Exited(0)), "{}", failure());
+
+    // A killed host: its apps end by themselves.
+    let dashboard = HostedDashboard::start(&s, &project);
+    let (status, value) = dashboard.open("list.ts", "frame");
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(processes(&running).len(), 1);
+    let socket = dashboard.lock.with_extension("sock");
+    let peer = UnixStream::connect(&socket).unwrap();
+    let broker = peer_pid(peer.as_fd()).unwrap().unwrap();
+    let hosts: Vec<_> = processes("dashboard-host.ts")
+        .into_iter()
+        .filter(|&(_, parent)| parent == i64::from(broker.get()))
+        .collect();
+    assert_eq!(hosts.len(), 1);
+    signal_descendant(s.child.pid(), Pid::new(hosts[0].0).unwrap(), Signal::Kill).unwrap();
+    poll("no app of a killed host lives", || {
+        processes(&running).is_empty()
+    });
+    poll("the dashboard ends", || {
+        fs::File::open(&dashboard.lock).unwrap().try_lock().is_ok()
+    });
+    fs::remove_file(&dashboard.lock).unwrap();
+}
+
+// The pages of the planner app, as a person uses them, in WebKit.
+#[test]
+fn dashboard_planner_pages_add_and_show_rows_in_webkit() {
+    if checkout_only() {
+        return;
+    }
+    if std::env::var_os("CI").is_some() {
+        eprintln!("skipped: CI installs no WebKit");
+        return;
+    }
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    macro_rules! planner {
+        ($($file:literal),*) => {
+            [$(($file, include_str!(concat!(
+                "../../../website/shots/dashboard/planner/.koapp/", $file
+            )))),*]
+        };
+    }
+    for (file, source) in planner!(
+        "apps/calendar.ts",
+        "apps/contacts.ts",
+        "apps/todos.ts",
+        "services/calendar.ts",
+        "services/contacts.ts",
+        "services/todo.ts"
+    ) {
+        let path = project.join(".koapp").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("the services of the planner are ready", || {
+        let rows = dashboard.services();
+        ["calendar", "contacts", "todo"].iter().all(|name| {
+            rows.iter()
+                .any(|row| row["name"] == *name && row["kind"] == "ready")
+        })
+    });
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let add = |name: &str, email: &str| {
+        let contact = json!({"name": name, "email": email});
+        let (ok, reply) = koapp(&format!("call contacts.add '{contact}'"));
+        assert!(ok, "{reply}");
+    };
+    add("Ada", "ada@example.com");
+    let panes = ["todos", "calendar", "contacts"].map(|name| {
+        let pane = dashboard.launched(&format!("{name}.ts"), "tab");
+        s.wait_row(&pane, "the app document", |row| {
+            row["surface"]["serving"] == true
+        });
+        (name, pane)
+    });
+
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut headers = dashboard.headers.clone();
+    headers.retain(|(name, _)| name != "X-App-Build" && name != "Content-Type");
+    let input = json!({
+        "koa": tests.join("../koa"),
+        "socket": s.dir.join("socket"),
+        "headers": headers,
+        "panes": panes.iter().cloned().collect::<std::collections::HashMap<_, _>>(),
+    })
+    .to_string();
+    let env = browser_env(&s);
+    let (out, errors) = (s.scratch.join("pages.out"), s.scratch.join("pages.err"));
+    let (stdout, stderr) = (
+        fs::File::create(&out).unwrap(),
+        fs::File::create(&errors).unwrap(),
+    );
+    let script = tests.join("tests/e2e/dashboard_fixtures/planner-pages.mjs");
+    let mut pages = Child::spawn(
+        &which("node").unwrap(),
+        &[text_of(&script), &input],
+        &env,
+        &[(stdout.as_fd(), 1), (stderr.as_fd(), 2)],
+    );
+    let failure = || fs::read_to_string(&errors).unwrap();
+    poll_for(
+        "the contacts page",
+        (Duration::from_secs(70), Duration::from_millis(20)),
+        || {
+            let open = fs::read_to_string(&out).unwrap().contains("CONTACTS-OPEN");
+            assert!(
+                open || pages.wait(Duration::ZERO).is_none(),
+                "{}",
+                failure()
+            );
+            open
+        },
+    );
+    add("Grace", "grace@example.com");
+    let exit = pages.wait(Duration::from_secs(30));
+    assert_eq!(exit, Some(Exit::Exited(0)), "{}", failure());
+    for (_, pane) in panes {
+        s.delete(&format!("/panes/{pane}")).ok();
+    }
     dashboard.stop();
 }
 
@@ -2295,7 +3231,612 @@ fn dashboard_services_view_reads_the_output_of_a_service() {
     assert!(entries(r#"{"name":"other"}"#).is_empty());
     assert_eq!(
         fs::read_to_string(project.join(".koapp/.gitignore")).unwrap(),
-        "/db\n/db-wal\n/db-shm\n/logs/\n"
+        "/db\n/db-wal\n/db-shm\n/logs/\n/backups/\n"
     );
     dashboard.stop();
+}
+
+impl HostedDashboard<'_> {
+    fn open(&self, id: &str, place: &str) -> (u16, Value) {
+        let (status, body) = self.server.exchange(
+            "POST",
+            &format!("{}@rpc/dashboard/open", self.base),
+            &self.headers,
+            json!([id, place]).to_string().as_bytes(),
+        );
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    fn launched(&self, id: &str, place: &str) -> String {
+        let (status, value) = self.open(id, place);
+        assert_eq!(status, 200, "{value}");
+        value["pane"].as_str().unwrap().to_owned()
+    }
+}
+
+/// The tiled leaves of each window, left to right, with their sizes.
+fn tiled(s: &Server) -> Vec<Vec<(String, u64, u64)>> {
+    fn leaves(node: &Value, into: &mut Vec<(String, u64, u64)>) {
+        match node {
+            Value::Object(map) => match map.get("pane").and_then(Value::as_str) {
+                Some(pane) => into.push((
+                    pane.to_owned(),
+                    map["cols"].as_u64().unwrap(),
+                    map["rows"].as_u64().unwrap(),
+                )),
+                None => map.values().for_each(|node| leaves(node, into)),
+            },
+            Value::Array(nodes) => nodes.iter().for_each(|node| leaves(node, into)),
+            _ => {}
+        }
+    }
+    s.doc()["layout"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|session| session["windows"].as_array().unwrap())
+        .map(|window| {
+            let mut found = Vec::new();
+            leaves(&window["tree"], &mut found);
+            found
+        })
+        .collect()
+}
+
+#[test]
+fn dashboard_records_its_apps() {
+    let server = hosted_dashboard_server();
+    let s = &server;
+    let scratch = Dir::new("ko-dash-records-");
+    let project = scratch.join("records-project");
+    let apps = project.join(".koapp/apps");
+    let gate = scratch.join("gate");
+    fs::create_dir_all(&apps).unwrap();
+    // An app with server code, which runs `start` before it serves.
+    let served = |name: &str, start: &str| {
+        let dir = apps.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("page.ts"),
+            "import { ping } from './s.ts';\nvoid ping();\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("s.ts"),
+            format!("'use server';\n{start}\nexport async function ping() {{}}\n"),
+        )
+        .unwrap();
+    };
+    let broken = "process.stderr.write('boom');\nprocess.exit(1);";
+    fs::write(apps.join("alpha.ts"), "document.body.textContent = 'A';").unwrap();
+    served("broken", broken);
+    served("other", broken);
+    served(
+        "slow",
+        &format!(
+            "import {{ existsSync }} from 'node:fs';\nwhile (!existsSync({})) await new Promise(done => setTimeout(done, 20));",
+            json!(gate)
+        ),
+    );
+    let shell = || {
+        [
+            "/bin/sh",
+            "-c",
+            r#"printf '\033]0;SHELL-TITLE\007\033]133;A\007\033]133;C;cmdline_url=the-command\007'; exec "$@""#,
+            "sh",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(dashboard_args())
+        .collect()
+    };
+    let dashboard = HostedDashboard::start_with_args(s, &project, None, shell());
+    let owner = dashboard.owner.clone();
+    let title = "records-project: dashboard";
+    // The records of the apps, in their order, and the root's state.
+    let wait = |what: &str, root: &str, wanted: &[(&str, &str, Value, Value)]| {
+        s.wait_row(&owner, what, |row| {
+            let all = row["status"]["program_status"]["records"]
+                .as_array()
+                .unwrap();
+            let found: Vec<_> = all
+                .iter()
+                .filter(|record| record["id"] != "")
+                .map(|record| {
+                    assert_eq!(record["selectable"], true, "{record}");
+                    (
+                        record["title"].as_str().unwrap(),
+                        record["state"].as_str().unwrap(),
+                        record["label"].clone(),
+                        record["msg"].clone(),
+                    )
+                })
+                .collect();
+            found == wanted
+                && all
+                    .iter()
+                    .any(|record| record["id"] == "" && record["state"] == root)
+                && row["status"]["title"] == title
+                && row["title"] == title
+        });
+    };
+    let none = Value::Null;
+    let idle = |name| (name, "idle", none.clone(), none.clone());
+    let failed = |name| (name, "error", none.clone(), json!("boom"));
+    wait(
+        "a record for each app",
+        "idle",
+        &[idle("alpha"), idle("broken"), idle("other"), idle("slow")],
+    );
+
+    let mut slow = s.send_request(
+        "POST",
+        &format!("{}@rpc/dashboard/open", dashboard.base),
+        &dashboard.headers,
+        json!(["slow", "frame"]).to_string().as_bytes(),
+    );
+    wait(
+        "an app which starts",
+        "working",
+        &[
+            idle("alpha"),
+            idle("broken"),
+            idle("other"),
+            ("slow", "working", none.clone(), none.clone()),
+        ],
+    );
+    fs::write(&gate, "").unwrap();
+    assert_eq!(s.read_head(&mut slow, &mut Vec::new()).status, 200);
+    wait(
+        "an app in a frame",
+        "idle",
+        &[idle("alpha"), idle("broken"), idle("other"), idle("slow")],
+    );
+
+    assert_eq!(dashboard.open("broken", "frame").0, 500);
+    wait(
+        "a failed app",
+        "error",
+        &[idle("alpha"), failed("broken"), idle("other"), idle("slow")],
+    );
+    assert_eq!(dashboard.open("other", "frame").0, 500);
+    wait(
+        "a second failed app",
+        "error",
+        &[
+            idle("alpha"),
+            failed("broken"),
+            failed("other"),
+            idle("slow"),
+        ],
+    );
+    served("broken", "");
+    served("other", "");
+    for name in ["broken", "other"] {
+        let (status, value) = dashboard.open(name, "frame");
+        assert_eq!(status, 200, "{value}");
+    }
+    wait(
+        "the apps work again",
+        "idle",
+        &[idle("alpha"), idle("broken"), idle("other"), idle("slow")],
+    );
+
+    let float = dashboard.launched("alpha.ts", "float");
+    wait(
+        "an undocked app",
+        "idle",
+        &[
+            ("alpha", "idle", json!("Undocked"), none.clone()),
+            idle("broken"),
+            idle("other"),
+            idle("slow"),
+        ],
+    );
+    s.delete(&format!("/panes/{float}")).ok();
+    wait(
+        "the float is gone",
+        "idle",
+        &[idle("alpha"), idle("broken"), idle("other"), idle("slow")],
+    );
+
+    fs::write(apps.join("new.ts"), "").unwrap();
+    fs::write(apps.join("slow/app.json"), r#"{"name":"Slowest"}"#).unwrap();
+    fs::remove_file(apps.join("alpha.ts")).unwrap();
+    wait(
+        "an app added, renamed and removed",
+        "idle",
+        &[idle("Slowest"), idle("broken"), idle("new"), idle("other")],
+    );
+
+    let lock = dashboard.lock.clone();
+    let mut stop = s.send_request(
+        "POST",
+        &format!("{}@rpc/@stop-build", dashboard.base),
+        &dashboard.headers,
+        b"",
+    );
+    assert_eq!(s.read_head(&mut stop, &mut Vec::new()).status, 204);
+    s.screen_has(&owner, "DASHBOARD-DONE-1=0");
+    s.wait_row(&owner, "no record after a clean end", |row| {
+        row["status"]["program_status"]["records"] == json!([])
+    });
+    fs::remove_file(lock).unwrap();
+    s.delete(&format!("/panes/{owner}")).ok();
+
+    // A killed host leaves no record.
+    served("broken", broken);
+    let dashboard = HostedDashboard::start_with_args(s, &project, None, shell());
+    let owner = dashboard.owner.clone();
+    assert_eq!(dashboard.open("broken", "frame").0, 500);
+    s.wait_row(&owner, "the record of a failure", |row| {
+        row["status"]["program_status"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["state"] == "error")
+    });
+    let peer = UnixStream::connect(dashboard.lock.with_extension("sock")).unwrap();
+    let broker = peer_pid(peer.as_fd()).unwrap().unwrap();
+    let hosts: Vec<_> = processes("dashboard-host.ts")
+        .into_iter()
+        .filter(|&(_, parent)| parent == i64::from(broker.get()))
+        .collect();
+    assert_eq!(hosts.len(), 1);
+    signal_descendant(s.child.pid(), Pid::new(hosts[0].0).unwrap(), Signal::Kill).unwrap();
+    s.wait_row(&owner, "no record of a killed host", |row| {
+        row["status"]["program_status"]["records"] == json!([])
+    });
+    poll("the dashboard ends", || {
+        fs::File::open(&dashboard.lock).unwrap().try_lock().is_ok()
+    });
+    fs::remove_file(&dashboard.lock).unwrap();
+}
+
+#[test]
+fn dashboard_app_titles() {
+    let server = hosted_dashboard_server();
+    let s = &server;
+    let scratch = Dir::new("ko-dash-title-");
+    let project = scratch.join("title-project");
+    let apps = project.join(".koapp/apps");
+    fs::create_dir_all(apps.join("todo")).unwrap();
+    fs::write(
+        apps.join("todo/page.ts"),
+        "document.body.textContent = 'APP';",
+    )
+    .unwrap();
+    fs::write(apps.join("todo/app.json"), r#"{"name":"Todo list"}"#).unwrap();
+    let shell = [
+        "/bin/sh",
+        "-c",
+        r#"printf '\033]0;SHELL-TITLE\007\033]133;A\007\033]133;C;cmdline_url=the-command\007'; exec "$@""#,
+        "sh",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .chain(dashboard_args())
+    .collect();
+    let dashboard = HostedDashboard::start_with_args(s, &project, None, shell);
+    let owner = dashboard.owner.as_str();
+    let title = |pane: &str, wanted: &str| {
+        s.wait_row(pane, wanted, |row| row["title"] == wanted);
+    };
+    let status_title = |pane: &str, wanted: &str| {
+        s.wait_row(pane, wanted, |row| row["status"]["title"] == wanted);
+    };
+    // The row of a shell shows the title of a record, not the OSC title.
+    let shown = |pane: &str, wanted: &str| {
+        title(pane, wanted);
+        status_title(pane, wanted);
+    };
+    let gone = |pane: &str| {
+        title(pane, "SHELL-TITLE");
+        status_title(pane, "the-command");
+    };
+    shown(owner, "title-project: dashboard");
+
+    let app = dashboard.launched("todo", "tab");
+    status_title(&app, "Todo list");
+    let page = format!("/panes/{app}/webview/");
+    let mut headers = dashboard.headers[..dashboard.headers.len() - 2].to_vec();
+    let (status, body) = s.exchange("GET", &page, &headers, b"");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(body).unwrap();
+    let build = html
+        .split_once("const __APP_BUILD__ = \"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    headers.push(("X-App-Build".into(), build.into()));
+    headers.push(("Content-Type".into(), "application/json".into()));
+    let sent = headers.clone();
+    let report = |text: &str| {
+        let mut reply = s.send_request(
+            "POST",
+            &format!("{page}@rpc/@title"),
+            &sent,
+            json!(text).to_string().as_bytes(),
+        );
+        assert_eq!(s.read_head(&mut reply, &mut Vec::new()).status, 204);
+    };
+    report("Groceries");
+    status_title(&app, "Groceries");
+    report("Two\u{1b}]0;lines\n  and\u{202e} marks");
+    status_title(&app, "Two ]0;lines and marks");
+    report("");
+    status_title(&app, "Todo list");
+    s.delete(&format!("/panes/{app}")).ok();
+
+    let mut stop = s.send_request(
+        "POST",
+        &format!("{}@rpc/@stop-build", dashboard.base),
+        &dashboard.headers,
+        b"",
+    );
+    assert_eq!(s.read_head(&mut stop, &mut Vec::new()).status, 204);
+    s.screen_has(owner, "DASHBOARD-DONE-1=0");
+    gone(owner);
+
+    let notes = project.join("notes.ts");
+    fs::write(&notes, "document.body.textContent = 'NOTES';").unwrap();
+    let koapp = koapp();
+    let run = r#"trap : INT; printf '\033]0;SHELL-TITLE\007\033]133;A\007\033]133;C;cmdline_url=the-command\007'; "$@"; exec cat"#;
+    let terminal = crate::panes::new_pane(
+        s,
+        &json!({"cwd": project, "command": {"type":"argv", "argv":
+            ["/bin/sh", "-c", run, "sh", text_of(&koapp), "run", text_of(&notes)]}}),
+    );
+    shown(&terminal, "notes");
+    s.text(&terminal, "\u{3}");
+    gone(&terminal);
+
+    // A restart in place takes the shell's title along: its server part titles the pane, which must
+    // not come back as the shell's title.
+    let diary = project.join("diary");
+    fs::create_dir_all(&diary).unwrap();
+    fs::write(
+        diary.join("page.ts"),
+        "import { word } from './server.ts'; void word();",
+    )
+    .unwrap();
+    let module = "'use server';\nexport async function word() { return 1; }\n";
+    fs::write(diary.join("server.ts"), module).unwrap();
+    let terminal = crate::panes::new_pane(
+        s,
+        &json!({"cwd": project, "command": {"type":"argv", "argv":
+            ["/bin/sh", "-c", run, "sh", text_of(&koapp), "run", text_of(&diary.join("page.ts")), "--ko-watch"]}}),
+    );
+    shown(&terminal, "diary");
+    let restarted = format!("{module}process.stdout.write('\\x1b]0;RESTARTED\\x07');\n");
+    fs::write(diary.join("server.ts"), restarted).unwrap();
+    poll_detailed(
+        "the restarted server part",
+        (WATCH, Duration::from_millis(50)),
+        || {
+            let row = s.row(&terminal);
+            (row["title"] == "RESTARTED")
+                .then_some(())
+                .ok_or_else(|| format!(": {row}"))
+        },
+    );
+    let page = format!("/panes/{terminal}/webview/");
+    headers.truncate(headers.len() - 2);
+    // The new server part answers 503 until it takes pages.
+    let mut html = String::new();
+    poll_detailed(
+        "the page of the restarted server part",
+        (WATCH, Duration::from_millis(50)),
+        || match s.exchange("GET", &page, &headers, b"") {
+            (200, body) => {
+                html = String::from_utf8(body).unwrap();
+                Ok(())
+            }
+            (503, _) => Err(": 503".into()),
+            (status, _) => panic!("{status}"),
+        },
+    );
+    let build = html
+        .split_once("const __APP_BUILD__ = \"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    headers.push(("X-App-Build".into(), build.into()));
+    headers.push(("Content-Type".into(), "application/json".into()));
+    let mut reply = s.send_request(
+        "POST",
+        &format!("{page}@rpc/@title"),
+        &headers,
+        b"\"Diary\"",
+    );
+    assert_eq!(s.read_head(&mut reply, &mut Vec::new()).status, 204);
+    shown(&terminal, "Diary");
+    s.text(&terminal, "\u{3}");
+    gone(&terminal);
+    fs::remove_file(&dashboard.lock).unwrap();
+}
+
+/// Only for a real rebuild or server restart, which took 6-11 s on a loaded host.
+const WATCH: Duration = Duration::from_secs(20);
+
+#[test]
+fn dashboard_apps_watch_their_files() {
+    let server = hosted_dashboard_server();
+    let s = &server;
+    let scratch = Dir::new("ko-dash-watch-");
+    let project = scratch.join("watch-project");
+    let apps = project.join(".koapp/apps");
+    let notes = apps.join("notes");
+    fs::create_dir_all(&notes).unwrap();
+    let page = |text: &str| {
+        format!(
+            "import {{ word }} from './server.ts'; void word(); document.body.textContent = '{text}';"
+        )
+    };
+    let module = |text: &str| {
+        format!("'use server';\nexport async function word() {{ return '{text}'; }}\n")
+    };
+    fs::write(notes.join("page.ts"), page("PAGE-ONE")).unwrap();
+    fs::write(notes.join("server.ts"), module("SERVER-ONE")).unwrap();
+    fs::write(apps.join("syntax.ts"), "export const = ;").unwrap();
+    let dashboard = HostedDashboard::start(s, &project);
+    let owner = dashboard.owner.as_str();
+    let pane = dashboard.launched("notes", "tab");
+    let place = tiled(s);
+    let client: Headers = dashboard.headers[..dashboard.headers.len() - 2].to_vec();
+    let base = |pane: &str| format!("/panes/{pane}/webview/");
+    // The polls of the document cross restarts of the app.
+    let document = |pane: &str| {
+        let (status, body) = s.exchange_unless_cut("GET", &base(pane), &client, b"")?;
+        (status == 200).then(|| String::from_utf8(body).unwrap())
+    };
+    let shows = |pane: &str, text: &str| {
+        let mut html = String::new();
+        poll_detailed(
+            &format!("{text} in the page"),
+            (WATCH, Duration::from_millis(50)),
+            || match document(pane) {
+                Some(found) if found.contains(text) => {
+                    html = found;
+                    Ok(())
+                }
+                _ => Err(String::new()),
+            },
+        );
+        html
+    };
+    let build = |html: &str| {
+        html.split_once("const __APP_BUILD__ = \"")
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let post = |html: &str, name: &str, body: Value| {
+        let mut headers = client.clone();
+        headers.push(("X-App-Build".into(), build(html)));
+        headers.push(("Content-Type".into(), "application/json".into()));
+        let mut reply = s.send_request(
+            "POST",
+            &format!("{}@rpc/{name}", base(&pane)),
+            &headers,
+            body.to_string().as_bytes(),
+        );
+        let mut buffer = Vec::new();
+        let head = s.read_head(&mut reply, &mut buffer);
+        (head.status, reply, buffer.split_off(head.size))
+    };
+    let word = |html: &str, wanted: &str| {
+        let (status, mut reply, mut body) = post(html, "server/word", json!([]));
+        assert_eq!(status, 200);
+        while !String::from_utf8_lossy(&body).contains(wanted) {
+            let mut part = [0; 1024];
+            let count = reply.read(&mut part).unwrap();
+            assert!(count > 0, "{}", String::from_utf8_lossy(&body));
+            body.extend_from_slice(&part[..count]);
+        }
+    };
+    s.wait_row(&pane, "the app's name", |row| {
+        row["status"]["title"] == "notes"
+    });
+    let first = shows(&pane, "PAGE-ONE");
+    word(&first, "SERVER-ONE");
+    assert_eq!(post(&first, "@title", json!("Mine")).0, 204);
+    s.wait_row(&pane, "the page's title", |row| {
+        row["status"]["title"] == "Mine"
+    });
+
+    fs::write(notes.join("page.ts"), page("PAGE-TWO")).unwrap();
+    shows(&pane, "PAGE-TWO");
+    fs::write(notes.join("server.ts"), module("SERVER-TWO")).unwrap();
+    // The server part starts again in the same process, with a new build.
+    let mut restarted = String::new();
+    poll_detailed(
+        "the new server part",
+        (WATCH, Duration::from_millis(50)),
+        || match document(&pane) {
+            Some(html) if html.contains("PAGE-TWO") => {
+                let (status, _, body) = post(&html, "server/word", json!([]));
+                let body = String::from_utf8_lossy(&body).into_owned();
+                if status == 200 && body.contains("SERVER-TWO") {
+                    restarted = html;
+                    Ok(())
+                } else {
+                    Err(format!(": {status} {body}"))
+                }
+            }
+            _ => Err(String::new()),
+        },
+    );
+    assert_eq!(tiled(s), place);
+    assert_eq!(s.row(&pane)["status"]["title"], "Mine");
+
+    let mut headers = client.clone();
+    headers.push(("Origin".into(), format!("ko://{pane}")));
+    let mut stream = s.send_request(
+        "GET",
+        &format!("{}@rpc/@dev?b={}", base(&pane), build(&restarted)),
+        &headers,
+        b"",
+    );
+    let mut raw = Vec::new();
+    let head = s.read_head(&mut stream, &mut raw);
+    assert_eq!(head.status, 200);
+    // The reads below each wait for a rebuild.
+    stream.set_read_timeout(Some(WATCH)).unwrap();
+    raw.drain(..head.size);
+    let mut text = String::new();
+    let mut until = |wanted: &str| loop {
+        while let Some((used, bytes)) = chunk(&raw) {
+            text.push_str(std::str::from_utf8(bytes).unwrap());
+            raw.drain(..used);
+        }
+        if let Some(at) = text.find(wanted) {
+            text.drain(..at + wanted.len());
+            break;
+        }
+        let mut part = [0; 65536];
+        let count = stream.read(&mut part).unwrap();
+        assert!(count > 0, "the dev stream closed");
+        raw.extend_from_slice(&part[..count]);
+    };
+    fs::write(notes.join("page.ts"), "export const = ;").unwrap();
+    until("\"source\":\"build\"");
+    assert!(document(&pane).unwrap().contains("PAGE-TWO"));
+    fs::write(notes.join("page.ts"), page("PAGE-THREE")).unwrap();
+    until("event: reload");
+    assert!(document(&pane).unwrap().contains("PAGE-THREE"));
+    assert_eq!(tiled(s), place);
+
+    // A first build which fails serves the error.
+    let broken = dashboard.launched("syntax.ts", "tab");
+    shows(&broken, "data-koapp-errors");
+    fs::write(
+        apps.join("syntax.ts"),
+        "document.body.textContent = 'MENDED';",
+    )
+    .unwrap();
+    shows(&broken, "MENDED");
+
+    let mut stop = s.send_request(
+        "POST",
+        &format!("{}@rpc/@stop-build", dashboard.base),
+        &dashboard.headers,
+        b"",
+    );
+    assert_eq!(s.read_head(&mut stop, &mut Vec::new()).status, 204);
+    s.screen_has(owner, "DASHBOARD-DONE-1=0");
+    fs::write(
+        apps.join("syntax.ts"),
+        "document.body.textContent = 'AFTER';",
+    )
+    .unwrap();
+    shows(&broken, "AFTER");
+    fs::remove_file(&dashboard.lock).unwrap();
 }

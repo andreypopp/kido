@@ -5,11 +5,14 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type * as Esbuild from "esbuild";
 import type { BuildResult, Plugin } from "esbuild";
 import type * as Ast from "typescript/unstable/ast";
 import type * as Sync from "typescript/unstable/sync";
 import { documentHash, inlineDocument } from "../document.ts";
 import { controlD } from "./control-d.ts";
+import { entryMetadata } from "./metadata.ts";
+import { pageTitle } from "./page-title.ts";
 import type { Diagnostic } from "./dev-diagnostics.ts";
 import { cacheDirectory, checkDir, missing, type BuildFlags } from "./slot.ts";
 import { pageToolsMarker } from "./tools/page-entry.ts";
@@ -20,7 +23,8 @@ export type ServerModule = { id: string; path: string; exports: ServerExport[] }
 
 const types = fileURLToPath(new URL("./types.ts", import.meta.url));
 
-function openCompiler(API: typeof Sync.API, options: ConstructorParameters<typeof Sync.API>[0]) {
+type CompilerOptions = NonNullable<ConstructorParameters<typeof Sync.API>[0]>;
+export function openCompiler<Api extends { close(): unknown }>(API: new (options: CompilerOptions) => Api, options: CompilerOptions) {
   const platformPackage = import.meta.resolve(`@typescript/typescript-${process.platform}-${process.arch}/package.json`);
   const binary = fileURLToPath(new URL("lib/tsc", platformPackage));
   const cache = cacheDirectory();
@@ -35,8 +39,9 @@ function openCompiler(API: typeof Sync.API, options: ConstructorParameters<typeo
     return {
       api,
       stderr() { return existsSync(log) ? readFileSync(log, "utf8").trim() : ""; },
+      /** With the async API, gives the promise of the end. */
       close() {
-        try { api.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+        try { return api.close() as ReturnType<Api["close"]>; } finally { rmSync(dir, { recursive: true, force: true }); }
       },
     };
   } catch (error) {
@@ -248,7 +253,10 @@ const pageToolsServer = join(runtime, "tools/page-server.ts");
 const pageToolsTypes = join(runtime, "tools/page-types.d.ts");
 const runtimeModules = new Set([app, server, lifecycle, types, join(runtime, "voice.ts")]);
 const quote = JSON.stringify;
-const defaultHtml = '<!doctype html><html><head><meta charset="utf-8"><!-- style --></head><body><div id="root"></div><!-- script --></body></html>';
+const baseStyle = join(runtime, "base.css");
+// The base has its own element: an @import or @charset of the app's style must stay first in its element.
+export const defaultDocument = (body = '<div id="root"></div>') =>
+  `<!doctype html><html><head><meta charset="utf-8"><style>${readFileSync(baseStyle, "utf8")}</style><!-- style --></head><body>${body}<!-- script --></body></html>`;
 
 const defaults = { target: "ES2024", strict: true, jsx: "react-jsx", allowImportingTsExtensions: true, erasableSyntaxOnly: true };
 const moduleOptions = { module: "ESNext", moduleResolution: "bundler" };
@@ -266,14 +274,16 @@ function appConfig(root: string, api: Sync.API, track?: Set<string>) {
     ...moduleOptions, paths }, declarations: parsed?.fileNames.filter(isDeclaration) ?? [] };
 }
 
-export const buildSources = [import.meta.filename, join(runtime, "control-d.ts"), join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
-  fileURLToPath(new URL("../document.ts", import.meta.url)), join(runtime, "tools/page-entry.ts")];
+export const buildSources = [import.meta.filename, join(runtime, "control-d.ts"), join(runtime, "page-title.ts"), join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
+  fileURLToPath(new URL("../document.ts", import.meta.url)), join(runtime, "tools/page-entry.ts"), baseStyle,
+  join(runtime, "metadata.ts"), join(runtime, "title.ts"), join(runtime, "schema.ts"), join(runtime, "types.ts"), join(runtime, "client.ts")];
 
 export type AppInput = Extract<BuildFlags, { pageOnly?: false }> & { root: string; entry: string; html?: string };
 export type PageOnlyInput = Extract<BuildFlags, { pageOnly: true }> & { root: string; entry: string; html?: never };
 type SourceOptions = { runtime: "source"; dir: string; inputs: Set<string> };
-export type AppOptions = (AppInput & ({ runtime: "bundled" } | { runtime: "external"; dir: string } | SourceOptions)) | (PageOnlyInput & SourceOptions);
-type AppGraph = { pageTools: boolean; modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
+type ExternalOptions = { runtime: "external"; dir: string; inputs: Set<string> };
+export type AppOptions = (AppInput & ({ runtime: "bundled" } | ExternalOptions | SourceOptions)) | (PageOnlyInput & (ExternalOptions | SourceOptions));
+type AppGraph = { title?: string; metadata?: Awaited<ReturnType<typeof entryMetadata>>; appSources: string[]; pageTools: boolean; modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
 type AppBuild = AppGraph & { script: string; style: string; code: string; serverMap: string; dir: string };
 
 async function updateFile(path: string, text: string) {
@@ -282,26 +292,29 @@ async function updateFile(path: string, text: string) {
   }) !== text) await writeFile(path, text);
 }
 
-export async function buildApp(o: AppOptions): Promise<AppBuild> {
-  if (o.pageOnly && (o.runtime !== "source" || o.plugins || o.shared || o.external)) {
-    throw new Error("Page-only builds require a source run without plugins, shared mode, or externals");
+export async function buildApp(o: AppOptions, esbuild?: Pick<typeof Esbuild, "build">): Promise<AppBuild> {
+  if (o.pageOnly && (o.plugins || o.shared || o.external)) {
+    throw new Error("Page-only builds take no plugins, shared mode, or externals");
   }
-  const [{ build: bundle }, typescript, ast] = await Promise.all([import("esbuild"), import("typescript/unstable/sync"), import("typescript/unstable/ast")]);
+  const [{ build: bundle }, typescript, ast] = await Promise.all([esbuild ?? import("esbuild"), import("typescript/unstable/sync"), import("typescript/unstable/ast")]);
   const { root } = o;
   const plugins: Plugin[] = [];
   for (const path of o.plugins ?? []) plugins.push((await import(pathToFileURL(path).href)).default);
   const entry = resolve(root, o.entry);
-  const source = o.runtime === "source" ? o : undefined;
   const dir = o.runtime === "bundled" ? checkDir(o) : o.dir;
-  const tracked = source?.inputs;
+  const tracked = o.runtime === "bundled" ? undefined : o.inputs;
   const output = o.runtime === "external" ? join(dir, "app") : dir;
   await mkdir(dir, { recursive: true });
   const tsconfig = join(dir, `graph-${randomUUID()}.json`);
+  const listing = join(dir, `sources-${randomUUID()}.json`);
   const compiler = openCompiler(typescript.API, { cwd: root, fs: tracked && { readFile(path) {
-    if (path !== tsconfig && !/\.[cm]?[jt]sx?$/.test(path) && existsSync(path)) tracked.add(path);
+    if (path !== tsconfig && path !== listing && !/\.[cm]?[jt]sx?$/.test(path) && existsSync(path)) tracked.add(path);
     return undefined;
   } } });
   const { api } = compiler;
+  // The read of the title has its own compiler, which starts beside the bundles.
+  const reading = o.runtime === "bundled" ? undefined : entryMetadata(entry);
+  reading?.catch(() => {});
   try {
     const config = appConfig(root, api, tracked);
     const { declarations, compilerOptions, extends: base } = config;
@@ -331,7 +344,9 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
       return `[${quote(id)}]: { ${maps.join(", ")} }`;
     });
     const modulesObject = `{ ${registry.join(", ")} }`;
-    const install = o.runtime === "source" ? 'type: "source"' : 'type: "bundle", name: __APP_NAME__';
+    const metadata = await reading;
+    const title = metadata?.title;
+    const install = o.runtime === "source" ? `type: "source", title: ${quote(title ?? null)}` : 'type: "bundle", name: __APP_NAME__';
     if (serviceName) imports.push(`import { pageTools as tools } from ${quote(pageToolsServer)};`);
     const factory = serviceName ? `(env, signal) => tools(env, ${quote(serviceName)}, signal)` : "undefined";
     const contents = [...imports, o.runtime === "external" ? `export const modules = ${modulesObject}; export const server = __APP_SERVER__; export const pageTools = ${factory};`
@@ -358,7 +373,20 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     }
     const serverInputs: AppGraph["serverInputs"] = inputs(node).map(path => ({ path, kind: sources.has(path) ? "app" : "runtime" }));
     if (serverInputs.some(({ path }) => path === entry)) throw new Error(`Server graph imports the browser entry: ${entry}`);
-    return { pageTools, modules, browserInputs: inputs(browser), serverInputs, config, text: [...text].sort(), dir, script: browser.outputFiles.find(file => file.path.endsWith(".js"))!.text,
+    // A type-only import is in no bundle, so a watch takes the app's sources from the project.
+    const appSources: string[] = [];
+    if (o.runtime === "external") {
+      // Names need no standard library, and its parse costs most of a rebuild.
+      await writeFile(listing, quote({ extends: base, compilerOptions: { ...compilerOptions, noLib: true, types: [], paths: { ...compilerOptions.paths, "ko:app": [app], "ko:app/data": [pageToolsTypes] } },
+        files: [entry, ...declarations], include: [], exclude: [] }));
+      const snapshot = api.updateSnapshot({ openProjects: [listing] });
+      try {
+        const inside = (dir: string, path: string) => !relative(dir, path).startsWith(`..${sep}`);
+        appSources.push(...snapshot.getProject(listing)!.program.getSourceFileNames()
+          .filter(path => !path.includes("/node_modules/") && (inside(root, path) || !inside(dirname(runtime), path))));
+      } finally { snapshot.dispose(); await rm(listing, { force: true }); }
+    }
+    return { title, metadata, appSources, pageTools, modules, browserInputs: inputs(browser), serverInputs, config, text: [...text].sort(), dir, script: browser.outputFiles.find(file => file.path.endsWith(".js"))!.text,
       style: browser.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? "",
       code: node.outputFiles.find(file => file.path.endsWith(".js"))!.text,
       serverMap: node.outputFiles.find(file => file.path.endsWith(".js.map"))!.text };
@@ -373,22 +401,25 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
 
 export const schemaPath = (root: string) => join(root, "openapi.json");
 
-// The key has its own script, so it works also when the script of the app fails.
+// The key and the title have their own script, so they work also when the script of the app fails.
+// The dashboard has the scope `build`, and its host gives it its title.
 export function appDocument(source: string, style: string, script: string, build: string, stopScope?: "build"): string {
-  return inlineDocument(source.replace("<!-- script -->", key => `<script>(${controlD.toString()})(${quote(build)}${stopScope ? `,${quote(stopScope)}` : ""});</script>${key}`),
+  const own = stopScope ? `(${controlD.toString()})(${quote(build)},${quote(stopScope)});`
+    : `(${controlD.toString()})(${quote(build)});(${pageTitle.toString()})(${quote(build)});`;
+  return inlineDocument(source.replace("<!-- script -->", key => `<script>${own}</script>${key}`),
     style, `const __APP_BUILD__ = ${quote(build)};\n${script}`);
 }
 
 export async function assemble(o: AppOptions, { script, style, code, serverMap, dir, pageTools }: AppBuild) {
-  const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultHtml;
+  const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultDocument();
   const path = schemaPath(o.root);
   const schema = await readFile(path, "utf8").catch(missing);
-  const parts = [script, style, code, source, controlD.toString()];
+  const parts = [script, style, code, source, controlD.toString(), pageTitle.toString()];
   let declaration = "";
   if (schema !== undefined) {
     const version: unknown = JSON.parse(schema)?.info?.version;
     if (typeof version !== "string") throw new Error(`Missing or invalid info.version in ${path}`);
-    if (o.runtime === "source") o.inputs.add(path);
+    if (o.runtime !== "bundled") o.inputs.add(path);
     parts.push(schema);
     declaration = `const __APP_SCHEMA__ = ${quote(version)};\n`;
   }
@@ -508,9 +539,12 @@ export async function appSchema(o: AppOptions, { modules, serverInputs }: AppGra
 }
 
 export async function checkApp(o: AppOptions, graph: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {
+  const { problem } = graph.metadata ?? await entryMetadata(resolve(o.root, o.entry));
+  const metadata: Diagnostic[] = problem ? [{ location: relative(o.root, problem.path)
+    + (problem.line === undefined ? "" : `(${problem.line},${problem.column})`), message: problem.message }] : [];
   // A type import of the old name is in no build graph.
-  return (await typeCheck(o, graph, signal)).map(found =>
-    found.message.startsWith("Cannot find module 'ko:app/tools'") ? { ...found, message: renamed } : found);
+  return metadata.concat((await typeCheck(o, graph, signal)).map(found =>
+    found.message.startsWith("Cannot find module 'ko:app/tools'") ? { ...found, message: renamed } : found));
 }
 
 async function typeCheck(o: AppOptions, { modules, browserInputs, serverInputs, config, text }: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {

@@ -18,7 +18,7 @@
   ["outcome", true, {"type":"returned"}],
   ["event", true, {"type":"invoke","invocation":"0123456789abcdef0123456789abcdef","caller":{"id":"7fb96693-d270-4b6a-9c70-39d56576c92b","name":"app:org.example"},"name":"Get","args":"{}"}],
   ["event", true, {"type":"interrupt","invocation":"0123456789abcdef0123456789abcdef"}],
-  ["operation", false, {"type":"register","tools":[]}],
+  ["operation", true, {"type":"register","tools":[]}],
   ["operation", false, {"type":"register","tools":[{"name":"Get","description":"","input":"{}","output":"true"},{"name":"Get","description":"","input":"{}","output":"true"}]}],
   ["operation", false, {"type":"register","tools":[{"name":"Get","description":"","input":"{\"type\":1,\"\\u0074ype\":2}","output":"true"}]}],
   ["operation", false, {"type":"register","tools":[{"name":"Get","description":"","input":"{\"x\":{\"y\":0,\"y\":1},\"x\":null}","output":"true"}]}],

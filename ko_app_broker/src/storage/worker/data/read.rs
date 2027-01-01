@@ -108,7 +108,7 @@ impl Readers {
         wake: Arc<Wake>,
         storage: Sender<ToStorage>,
     ) -> Self {
-        let maximum = thread::available_parallelism().map_or(4, |count| count.get().max(4));
+        let maximum = thread::available_parallelism().map_or(6, |count| count.get().max(6));
         #[cfg(test)]
         injected::keep(&files);
         #[cfg(test)]

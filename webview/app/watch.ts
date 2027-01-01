@@ -14,7 +14,8 @@ export function failedInputs(root: string, failures: BuildFailure["errors"]) {
 }
 
 export async function inputsChanged(files: string[], baseline: number, missing: boolean): Promise<boolean> {
-  return (await Promise.all(files.map(path => stat(path).then(info => Math.max(info.mtimeMs, info.ctimeMs) > baseline, () => missing)))).includes(true);
+  // Each write and rename sets the ctime, and an mtime can be in the future.
+  return (await Promise.all(files.map(path => stat(path).then(info => info.ctimeMs > baseline, () => missing)))).includes(true);
 }
 
 export function watchApp(rebuild: (generation: number) => Promise<void>, report: (error: unknown) => void) {

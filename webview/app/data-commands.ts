@@ -4,6 +4,9 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { checkSql, MAX_JSON_BYTES, MAX_SQL_BYTES, parseJsonObject, usageError, UsageError, type DataCommand, type DataCommandName } from "./args.ts";
 import { diffLines, diffRows } from "./row-diff.ts";
 import type { JsonObject } from "./tools/definitions.ts";
+import { servicePort } from "./tools/client.ts";
+import { requestData } from "./tools/data-access.ts";
+import { MAX_FRAME_BYTES } from "./tools/wire.ts";
 import { onlyReads, SqlResultError, UnsafeIntegerError, type SqlRow } from "./tools/data-values.ts";
 import { isToolName } from "./tools/invoke-wire.ts";
 import { paneClient } from "./tools/pane-client.ts";
@@ -53,6 +56,8 @@ async function readInput(name: DataCommandName, limit: number, signal: AbortSign
 
 const kindOf = (error: unknown) => error instanceof Error && "kind" in error ? error.kind : undefined;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+const SEE = "See it with: koapp describe NAME";
+const UNKNOWN_MIGRATION = `The outcome is unknown: the migration can have run. ${SEE}`;
 
 function errorText(command: DataCommand, error: unknown): string {
   const { name } = command;
@@ -66,6 +71,7 @@ function errorText(command: DataCommand, error: unknown): string {
   if (kind === "unknown_outcome" && (name === "query" || name === "call")) {
     return `The outcome is unknown: the ${name === "query" ? "statement" : "tool"} can have run and saved changes. ${CHECK} ${name === "query" ? "run it" : "call it"} again.`;
   }
+  if (name === "migrate" && kind === "unknown_outcome") return UNKNOWN_MIGRATION;
   if (name === "call" && kind === "failed") return `${message}\nThe tool can have run and saved changes. ${CHECK} call it again.`;
   if (name === "call" && kind === "invalid") return `${message}\nThe tool did not run.`;
   return message;
@@ -131,7 +137,7 @@ async function call({ service, signal, print }: Run, tool: string, args: JsonObj
   await print(`${JSON.stringify(await service.call(tool, args, { signal }))}\n`);
 }
 
-function execute(run: Run, command: DataCommand) {
+function execute(run: Run, command: Exclude<DataCommand, { name: "migrate" }>) {
   switch (command.name) {
     case "watch": return watch(run, command);
     case "search": return search(run, command.text);
@@ -146,7 +152,12 @@ export async function runDataCommand(command: DataCommand): Promise<never> {
   const { name } = command;
   const stop = new AbortController(), life = new AbortController();
   let closed = false, sent = false;
-  const interrupted = () => !closed && sent ? `Stopped. The ${name === "query" ? "statement" : "tool"} can have run and saved changes. ${CHECK} ${name === "query" ? "run it" : "call it"} again.` : "";
+  const interrupted = () => {
+    if (closed || !sent) return "";
+    // The broker rolls back a large copy for longer than this command waits.
+    if (name === "migrate") return `Stopped before the broker answered. ${UNKNOWN_MIGRATION}`;
+    return `Stopped. The ${name === "query" ? "statement" : "tool"} can have run and saved changes. ${CHECK} ${name === "query" ? "run it" : "call it"} again.`;
+  };
   const status = () => closed || name === "watch" ? 0 : 1;
   let failure: Error | undefined;
   // EIO is a terminal which is gone.
@@ -190,18 +201,45 @@ export async function runDataCommand(command: DataCommand): Promise<never> {
     } else if (command.name === "call" && command.args === "-") {
       command = { ...command, args: parseJsonObject(await readInput(name, MAX_JSON_BYTES, stop.signal)) };
     }
+    let migration;
+    if (command.name === "migrate") {
+      const { prepareMigration } = await import("./migrate.ts");
+      const { file } = command;
+      const sql = file === "-" ? await readInput(name, MAX_FRAME_BYTES, stop.signal) : undefined;
+      migration = await prepareMigration(process.cwd(), command, sql, stop.signal);
+    }
     const { facts, stateHome } = hostFacts(process.env);
     client = paneClient(facts, { stateHome, name: "koapp:cli", title: "koapp command", description: "Use the dashboard from a command.", signal: life.signal });
     const service = await client.get(stop.signal);
     sent = name === "query" || name === "call";
-    await execute({ service, signal: stop.signal,
-      print: line => write(process.stdout, line), note: line => write(process.stderr, `${line}\n`) }, command);
+    if (migration) {
+      const op = migration.request();
+      sent = true;
+      const port = servicePort(service);
+      const done = await requestData({ signal: port.signal, request: (op, signal) => port.data(op, signal) }, op, { signal: stop.signal })
+        .catch(error => {
+          if (kindOf(error) === "cancelled") throw new Error("Stopped. Nothing was changed.");
+          throw port.signal.aborted ? new Error(UNKNOWN_MIGRATION) : error;
+        });
+      sent = false;
+      // A Control-C after the commit still shows what was done, so `write` is not for this.
+      const failed = await new Promise<Error | null | undefined>(written => { process.stdout.write(migration.report(done), written); });
+      if (failed) {
+        code = 1;
+        const saved = done.type === "migrated" && done.backup !== undefined ? ` Backup: ${done.backup}` : "";
+        text = `Cannot write to stdout: ${failed.message}. ${command.name === "migrate" && command.check
+          ? "Nothing was changed." : `The migration is committed.${saved}`}`;
+      }
+    } else if (command.name !== "migrate") {
+      await execute({ service, signal: stop.signal,
+        print: line => write(process.stdout, line), note: line => write(process.stderr, `${line}\n`) }, command);
+    }
   } catch (error) {
     if (failure) {
       code = 1;
       text = `Cannot write to stdout: ${failure.message}.${command.name === "query" ? ` The statement ran.${onlyReads(command.sql) ? "" : " Do not run it again only for the output."}`
         : name === "call" ? " The tool ran. Do not call it again only for the output." : ""}`;
-    } else if (stop.signal.aborted) [code, text] = [status(), interrupted()];
+    } else if (stop.signal.aborted && !(name === "migrate" && sent && !(error instanceof Error && error.name === "AbortError"))) [code, text] = [status(), interrupted()];
     else [code, text] = [error instanceof UsageError ? 124 : 1, errorText(command, error)];
   }
   if (client) await Promise.race([client.close(), new Promise<void>(done => setTimeout(done, CLOSE_MS).unref())]);

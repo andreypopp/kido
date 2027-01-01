@@ -17,8 +17,8 @@ root.innerHTML = `
       <input id="files" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple>
     </label>
     <p id="status" role="status"></p>
-    <ul id="uploads" aria-label="Uploads"></ul>
-    <ul id="images" aria-label="Images"></ul>
+    <ul id="uploads" role="list" aria-label="Uploads"></ul>
+    <ul id="images" role="list" aria-label="Images"></ul>
   </main>`;
 const files = root.querySelector<HTMLInputElement>("#files")!;
 const drop = root.querySelector<HTMLLabelElement>("#drop")!;

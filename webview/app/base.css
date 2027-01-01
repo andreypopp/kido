@@ -1,0 +1,95 @@
+/* The look of a koapp app that has no HTML page of its own. Each rule has no specificity and is in one layer: any CSS of the app wins. */
+@layer ko-base {
+  :root {
+    color-scheme: light dark;
+    --px: calc(var(--ko-font-size, 13px) / 13);
+    --bg: var(--ko-bg, Canvas);
+    --fg: var(--ko-fg, CanvasText);
+    --secondary: color-mix(in srgb, var(--fg) 65%, var(--bg));
+    --faint-text: color-mix(in srgb, var(--fg) 45%, var(--bg));
+    --line-color: color-mix(in srgb, var(--fg) 18%, var(--bg));
+    --accent: var(--ko-color-4, light-dark(#014ca6, #2466b5));
+    --action: light-dark(var(--accent), color-mix(in srgb, var(--accent) 70%, var(--fg)));
+    --error: var(--ko-color-1, light-dark(#a4002e, #d4003c));
+    --code: var(--ko-font-family, ui-monospace, Menlo, monospace);
+    --side: calc(var(--px) * 24);
+    accent-color: var(--accent);
+    background: var(--bg);
+    color: var(--fg);
+    font: var(--ko-font-size, 13px)/calc(18 / 13) system-ui, sans-serif;
+  }
+  @media (width < 560px) { :root { --side: calc(var(--px) * 20); } }
+  :where(body) { margin: 0; overflow-wrap: anywhere; }
+  @container style(--ko-appearance: dark) { :where(body) { color-scheme: dark; } }
+  @container style(--ko-appearance: light) { :where(body) { color-scheme: light; } }
+  :where(main) { box-sizing: border-box; max-width: calc(var(--px) * 720); padding: 0 var(--side) var(--side); }
+  :where(body > canvas) { display: block; }
+
+  :where(h1, h2, h3) { margin: calc(var(--px) * 16) 0 calc(var(--px) * 4); font-weight: 600; }
+  :where(h1) { margin: 0; overflow: hidden; font-size: calc(var(--px) * 15); line-height: var(--ko-header-height, 40px); text-overflow: ellipsis; white-space: nowrap; }
+  :where(h2) { font-size: calc(var(--px) * 14); }
+  :where(h3) { font-size: calc(var(--px) * 12); }
+  :where(h1) + :where(h2, h3) { margin-top: 0; }
+  :where(p, ul, ol, dl, table, pre, blockquote, form, fieldset, details) { margin: 0 0 calc(var(--px) * 8); }
+  :where(small) { color: var(--secondary); font-size: calc(var(--px) * 11); }
+  :where(time, s, del) { color: var(--secondary); font-variant-numeric: tabular-nums; }
+  :where(strong, b) { font-weight: 600; }
+  :where(a) { color: var(--action); text-decoration: underline 1px color-mix(in srgb, var(--action) 45%, transparent); text-underline-offset: calc(var(--px) * 3); }
+  :where(a:hover) { text-decoration-color: var(--action); }
+  :where(code, kbd, samp, pre) { font: calc(var(--px) * 11) var(--code); }
+  :where(pre) { padding-inline-start: calc(var(--px) * 16); overflow: auto; line-height: calc(var(--px) * 19); }
+  :where(blockquote) { padding-inline-start: calc(var(--px) * 12 - 2px); border-inline-start: 2px solid var(--line-color); color: var(--secondary); }
+  :where(hr) { margin: calc(var(--px) * 8) 0; border: 0; border-top: 1px solid var(--line-color); }
+  :where(img, video) { max-width: 100%; height: auto; }
+  :where([role=alert]) { color: var(--error); }
+  :where([role=alert]:empty) { display: none; }
+  :where([data-empty]:empty)::after { content: attr(data-empty); color: var(--secondary); }
+
+  :where(ul, ol) { padding-inline-start: calc(var(--px) * 17); }
+  :where(li)::marker { color: var(--secondary); }
+  :where(ul, ol):where([role=list], :has(> li > label:first-child)) { padding: 0; list-style: none; }
+  :where(ul, ol):where([role=list], :has(> li > label:first-child)) > :where(li) { display: flex; align-items: center; gap: calc(var(--px) * 8); min-height: calc(var(--px) * 28); }
+  :where(ul, ol):where([role=list], :has(> li > label:first-child)) > :where(li) > :where(:first-child) { flex: 1; min-width: 0; }
+  :where(ul, ol):where([data-empty]:empty) { padding: 0; }
+  :where(dl) { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: calc(var(--px) * 2) calc(var(--px) * 12); }
+  :where(dt) { color: var(--secondary); }
+  :where(dd) { margin: 0; }
+  :where(table) { border-collapse: collapse; }
+  :where(th, td) { padding: calc(var(--px) * 2) calc(var(--px) * 16) calc(var(--px) * 2) 0; font-variant-numeric: tabular-nums; text-align: start; vertical-align: top; }
+  :where(th) { color: var(--secondary); font-weight: 400; }
+  :where(th, td):where(:last-child) { padding-inline-end: 0; }
+  :where([data-num]) { text-align: end; }
+
+  :where(form, fieldset) { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--px) * 8) calc(var(--px) * 12); }
+  :where(fieldset) { min-width: 0; padding: 0; border: 0; }
+  :where(legend) { padding: 0; font-weight: 600; }
+  :where(label) { display: flex; align-items: center; gap: calc(var(--px) * 8); }
+  :where(label:has(input:not([type=checkbox], [type=radio]), select, textarea)) { flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: calc(var(--px) * 2); color: var(--secondary); font-size: calc(var(--px) * 12); }
+  :where(summary) { color: var(--secondary); }
+  :where(dialog) { box-sizing: border-box; max-width: calc(100vw - 2 * var(--side)); padding: calc(var(--px) * 12); border: 1px solid color-mix(in srgb, var(--fg) 30%, var(--bg)); border-radius: calc(var(--px) * 8); background: var(--bg); color: var(--fg); box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+  :where(dialog)::backdrop { background: color-mix(in srgb, var(--bg) 45%, transparent); }
+
+  :where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+  :where(input, select, textarea) { box-sizing: border-box; width: 100%; min-width: 0; padding: 0 0 calc(var(--px) * 2); border: 0; border-radius: 0; outline: 0; background: transparent; box-shadow: 0 1px var(--line-color); color: var(--fg); font: inherit; font-size: var(--ko-font-size, 13px); }
+  :where(input, select, textarea):where(:focus) { box-shadow: 0 1px var(--accent); }
+  :where(input, select, textarea):where(:user-invalid) { box-shadow: 0 1px var(--error); }
+  :where(form, fieldset) > :where(input, select, textarea) { flex: 1 1 12em; }
+  :where(select) { min-height: calc(var(--px) * 20); padding-bottom: calc(var(--px) * 2 - 1px); border-bottom: 1px solid var(--line-color); box-shadow: none; }
+  :where(select:focus) { border-color: var(--accent); box-shadow: none; }
+  :where(textarea) { resize: vertical; }
+  ::placeholder { color: var(--faint-text); }
+  :where(button, [type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=submit], [type=button], [type=reset]) { flex: none; width: auto; padding: 0; box-shadow: none; }
+  :where(button, [type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=submit], [type=button], [type=reset]):where(:focus-visible) { outline: 2px solid var(--accent); box-shadow: none; }
+  :where([type=checkbox], [type=radio]) { appearance: none; width: calc(var(--px) * 12); height: calc(var(--px) * 12); margin: 0; border: 1px solid var(--faint-text); border-radius: calc(var(--px) * 3); vertical-align: -1px; }
+  :where([type=radio]) { border-radius: 50%; }
+  :where([type=color]) { width: calc(var(--px) * 28); height: calc(var(--px) * 22); }
+  :where([type=checkbox], [type=radio]):where(:checked) { border-color: var(--accent); background: var(--accent); }
+  :where([type=radio]:checked) { box-shadow: inset 0 0 0 calc(var(--px) * 2) var(--bg); }
+  :where([type=checkbox]:checked)::after { content: "✓"; display: block; color: #fff; font: calc(var(--px) * 10)/calc(var(--px) * 10) system-ui; text-align: center; }
+  :where(button, [type=submit], [type=button], [type=reset]) { border: 0; background: transparent; color: var(--action); font: inherit; white-space: nowrap; }
+  :where(button, [type=button], [type=reset]):where(:hover) { text-decoration: underline 1px; text-underline-offset: calc(var(--px) * 3); }
+  :where([type=submit], form button:not([type])) { height: calc(var(--px) * 22); padding: 0 calc(var(--px) * 8); border-radius: calc(var(--px) * 6); background: var(--accent); color: #fff; font-size: calc(var(--px) * 12); text-decoration: none; }
+  :where(:disabled) { opacity: .45; }
+
+  :where(body) > :where(h1, h2, h3, p, ul, ol, dl, form, table, pre, blockquote, details, fieldset, hr) { margin-inline: var(--side); }
+}

@@ -5,7 +5,7 @@
 
 use std::cmp::Ordering;
 
-use super::multi_group::{Aggregate, Totals};
+use super::multi_group::Totals;
 use super::sort::{Sort, SortKey};
 use super::{
     Aggregation, Aggregator, Atom, Consumer, Failure, Field, Live, Operator, Predicate, Row, Test,
@@ -132,7 +132,7 @@ impl Live {
         else {
             return Ok(None);
         };
-        let Aggregator::Multi { metrics, state } = aggregator else {
+        let Aggregator::Multi { metrics, state, .. } = aggregator else {
             return Ok(None);
         };
         // Hidden terms do not decide what SQLite can have.
@@ -178,14 +178,7 @@ impl Live {
                 Field::Count => Some(Value::Integer(*count)),
                 Field::Metric(index) => {
                     let (count, value) = values.get(index)?;
-                    Some(match metrics.get(index)?.1 {
-                        Aggregate::Count => Value::Integer(*count),
-                        Aggregate::Sum(_)
-                        | Aggregate::RealSum(_)
-                        | Aggregate::Mixed(_)
-                        | Aggregate::Extreme(_)
-                        | Aggregate::Distinct => value.clone().unwrap_or(Value::Null),
-                    })
+                    Some(state.value(index, *count, value))
                 }
             };
             let Some(truth) = having.iter().try_fold(Truth::Yes, |result, term| {

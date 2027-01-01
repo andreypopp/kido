@@ -7,8 +7,10 @@ import { fileBlob, openFile, FileError } from './koa-file.ts';
 import { ATTACHMENT_LIMITS, type Attachment } from './koa-records.ts';
 import type { Upload } from '../webview/app/types.ts';
 import type { ImageContent } from '@earendil-works/pi-ai';
+import type { JsonValue } from '@earendil-works/chord/json';
+import { imageExtensions, imageInfo } from './koa-image.ts';
 
-type Entry = { type: 'uploading'; path: string; size: number } | { type: 'ready' | 'drafted' | 'queued' | 'used'; info: Attachment };   // drafted: a stored draft names it
+type Entry = { type: 'uploading'; path: string; size: number } | { type: 'ready' | 'drafted' | 'delivered' | 'queued' | 'used'; info: Attachment };   // drafted: a stored draft names it. delivered: of a prompt from another program that the session has not accepted
 
 // The directory of the uploads of pi's koa. The text of an imported message names them.
 export const ATTACHMENTS = 'attachments';
@@ -16,6 +18,20 @@ export const isAttachmentPath = (path: string): boolean => {
   const entry = dirname(path);
   return isAbsolute(path) && isMintId(basename(entry)) && basename(dirname(entry)) === ATTACHMENTS;
 };
+
+// What a prompt carries of its prepared files.
+export const inputFiles = ({ images, files }: { images: ImageContent[]; files: Attachment[] }): { images: ImageContent[]; attachments?: JsonValue } =>
+  ({ images, ...(files.length ? { attachments: JSON.parse(JSON.stringify(files)) } : {}) });
+
+const fileName = (given: string | undefined, fallback: string): string => {
+  const name = given?.replace(/[\/\\\p{Cc}]/gu, '_');
+  return !name || name === '.' || name === '..' ? fallback : name;
+};
+
+async function write(path: string, source: (options?: { signal: AbortSignal }) => AsyncGenerator<Uint8Array>, signal: AbortSignal) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  await pipeline(source, createWriteStream(path, { mode: 0o600, flags: 'wx' }), { signal });
+}
 
 export function attachments(dir: () => string) {
   const entries = new Map<string, Entry>(), lifetime = new AbortController();
@@ -38,13 +54,11 @@ export function attachments(dir: () => string) {
       const pending = [...entries.values()].filter(entry => entry.type === 'uploading' || entry.type === 'ready' || entry.type === 'drafted' && here(entry));
       if (pending.length >= ATTACHMENT_LIMITS.files) throw Error('too many');
       if (pending.reduce((total, item) => total + data(item).size, upload.size) > ATTACHMENT_LIMITS.pendingBytes) throw Error('over ' + ATTACHMENT_LIMITS.pendingBytes / 1048576 + ' MB pending');
-      const id = mintId(), given = upload.name?.replace(/[\/\\\p{Cc}]/gu, '_');
-      const name = !given || given === '.' || given === '..' ? 'attachment' : given;
+      const id = mintId(), name = fileName(upload.name, 'attachment');
       const path = join(dir(), id, name);
       entries.set(id, { type: 'uploading', path, size: upload.size });
       try {
-        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-        await pipeline(async function* ({ signal: reading } = { signal }) {
+        await write(path, async function* ({ signal: reading } = { signal }) {
           const reader = upload.stream().getReader();
           const cancel = () => { void reader.cancel().catch(() => {}); };
           reading.addEventListener('abort', cancel, { once: true });
@@ -59,7 +73,7 @@ export function attachments(dir: () => string) {
             reading.removeEventListener('abort', cancel);
             cancel(); reader.releaseLock();
           }
-        }, createWriteStream(path, { mode: 0o600, flags: 'wx' }), { signal });
+        }, signal);
         const file = await openFile(path);
         try {
           signal.throwIfAborted();
@@ -71,16 +85,37 @@ export function attachments(dir: () => string) {
         } finally { await file.file.close(); }
       } catch (error) { discard(id); throw error; }
     },
+    // The files of a prompt from another program are no part of what waits in the composer, so no limit of it, reset() or close() touches them.
+    async deliver(images: readonly { name?: string; data: string }[]): Promise<{ ids: string[]; accept(): void; discard(): void }> {
+      const written = new Map<string, string>();
+      const drop = () => { for (const [id, path] of written) { entries.delete(id); rmSync(dirname(path), { recursive: true, force: true }); } };
+      try {
+        for (const image of images) {
+          const bytes = Buffer.from(image.data, 'base64'), found = imageInfo(bytes), extension = found && imageExtensions[found.mimeType];
+          if (!extension) throw Error(`${image.name ?? 'The image'}: koa does not support this form of image (an animated PNG, for example)`);
+          const id = mintId(), name = fileName(image.name, 'image.' + extension), path = join(dir(), id, name);
+          written.set(id, path);
+          await write(path, async function* () { yield bytes; }, lifetime.signal);
+          const file = await openFile(path);
+          try { entries.set(id, { type: 'delivered', info: info(id, { name, path }, file) }); }
+          finally { await file.file.close(); }
+        }
+      } catch (error) { drop(); throw error; }
+      const ids = [...written.keys()];
+      return { ids, accept() { for (const id of ids) { const entry = entries.get(id); if (entry?.type === 'delivered') entry.type = 'queued'; } }, discard: drop };
+    },
     remove(id: string): void {
       const entry = entries.get(id);
       if (!entry) throw Error('Attachment not found');
-      if (entry.type === 'queued' || entry.type === 'used') throw Error('This attachment was sent');
+      if (entry.type === 'delivered' || entry.type === 'queued' || entry.type === 'used') throw Error('This attachment was sent');
       discard(id);
     },
-    file(id: string): Promise<File> {
+    // A file that was sent before a /reload is only on the disk, and a read does not add it to the table.
+    async file(id: string): Promise<File> {
       const entry = entries.get(id);
-      if (!entry || entry.type === 'uploading') throw Error('Attachment not found');
-      return fileBlob(entry.info.path, entry.info.name);
+      const found = !entry ? (await this.find([id]))[0] : entry.type === 'uploading' ? undefined : entry.info;
+      if (!found) throw Error('Attachment not found');
+      return fileBlob(found.path, found.name);
     },
     async prepare(ids: readonly string[]) {
       if (ids.length > ATTACHMENT_LIMITS.files || new Set(ids).size !== ids.length) throw Error('too many or duplicate attachments');
@@ -103,7 +138,7 @@ export function attachments(dir: () => string) {
       return { images, paths, files };
     },
     consume(ids: readonly string[], type: 'queued' | 'used') { for (const id of ids) { const entry = entries.get(id); if (entry && entry.type !== 'uploading' && entry.type !== 'used') entries.set(id, { type, info: entry.info }); } },
-    restore(files: readonly Attachment[]) { for (const file of files) { const entry = entries.get(file.id); if (entry ? entry.type === 'queued' : existsSync(file.path)) entries.set(file.id, { type: 'ready', info: file }); } },
+    restore(files: readonly Attachment[]) { for (const file of files) { const entry = entries.get(file.id); if (entry ? entry.type === 'queued' || entry.type === 'delivered' : existsSync(file.path)) entries.set(file.id, { type: 'ready', info: file }); } },
     reset() { for (const [id, entry] of entries) if (entry.type === 'queued') entries.delete(id); },
     // Uploads of a koa before this one, which the table does not have yet.
     async find(ids: readonly string[]): Promise<Attachment[]> {

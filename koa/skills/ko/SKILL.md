@@ -26,7 +26,7 @@ ko api-schema | jq '.components.schemas.PutLayout'
 `ko api-schema --client` describes the model and the edits of ko's client
 core, which `ko api` does not use.
 
-`ko page` looks at and debugs the web page of a pane; the ko-app skill
+`ko page` looks at and debugs the web page of a pane; the koapp skill
 tells how, and how to write and run an app.
 
 ## Rules

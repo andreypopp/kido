@@ -16,7 +16,7 @@ export KO_VT := $(word 2,$(shell git ls-files -s third_party/ghostty))
 # The Linux architectures that build-linux, check-static and install handle: the host's alone by
 # default; make build-linux LINUX_ARCHS="aarch64 x86_64" builds both.
 LINUX_ARCHS ?= $(patsubst arm64,aarch64,$(shell uname -m))
-.PHONY: build build-linux check-static build-fake-ko ko-client-xcframework build-bench test cargo fmt lint-rs lint probe bindgen fuzz miri nightly-has nightly-cargo verus e2e verify checks install ci-like release prompts schemas api-docs website
+.PHONY: build build-linux broker check-static build-fake-ko ko-client-xcframework build-bench test cargo fmt lint-rs lint probe bindgen fuzz miri nightly-has nightly-cargo verus e2e verify checks install ci-like release prompts schemas api-docs website
 
 # The installed layout is build/ko: bin/ko, bin/ko-pane and share/ko. rm -f first:
 # macOS kills (Killed: 9) a process whose executable was overwritten in place.
@@ -108,13 +108,31 @@ build-linux: build
 	  rm -rf $$dir; mkdir -p $$dir/bin $$dir/share/ko; \
 	  cp target/$$arch-unknown-linux-musl/release/ko target/$$arch-unknown-linux-musl/release/ko-pane $$dir/bin/; \
 	  cp -R $(addprefix $(KO)/share/ko/,$(SHARE)) $$dir/share/ko/; \
+	  $(MAKE) broker OS=linux CPU=$$arch; \
 	done
+
+# The stripped broker of an installed koapp, for one platform, under build/koapp/<os>/<arch>:
+# never under build/ko, which Kido.app bundles. A Linux broker is static, also from a Linux host.
+broker:
+	set -e; case '$(CPU)' in \
+	  arm64|aarch64) arch=aarch64 ;; \
+	  x64|x86_64) arch=x86_64 ;; \
+	  *) echo 'broker: CPU must be arm64 or x64' >&2; exit 1 ;; \
+	esac; \
+	case "$(OS)-$$arch" in \
+	  linux-*) target="--target $$arch-unknown-linux-musl"; out=target/$$arch-unknown-linux-musl/release ;; \
+	  darwin-aarch64) [ "$$(uname -sm)" = 'Darwin arm64' ] || \
+	    { echo 'broker: the darwin broker builds only on an arm64 Mac' >&2; exit 1; }; \
+	    target=; out=target/release ;; \
+	  *) echo 'broker: OS and CPU must be darwin-arm64, linux-arm64 or linux-x64' >&2; exit 1 ;; \
+	esac; \
+	$(CARGO) rustc --locked --release -p ko_app_broker --bin koapp-broker $$target -- -C strip=symbols; \
+	dir=build/koapp/$(OS)/$$arch; mkdir -p $$dir; rm -f $$dir/koapp-broker; cp $$out/koapp-broker $$dir/
 
 # Fails when a built Linux binary is not static.
 check-static:
 	set -e; for arch in $(LINUX_ARCHS); do \
-	  for bin in ko ko-pane; do \
-	    path=$(LINUX)/$$arch/bin/$$bin; \
+	  for path in $(LINUX)/$$arch/bin/ko $(LINUX)/$$arch/bin/ko-pane build/koapp/linux/$$arch/koapp-broker; do \
 	    out=$$(file -b $$path); \
 	    case "$$out" in *"statically linked"*|*"static-pie linked"*) ;; \
 	      *) echo "check-static: $$path is not static: $$out" >&2; exit 1 ;; esac; \

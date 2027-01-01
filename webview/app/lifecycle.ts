@@ -1,8 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { findCommand, parse, UsageError, usesBrowser, type Args, type ArgSpec, type Command } from "./args.ts";
+import { embed } from "./embed.ts";
 import { checkHost, host, remote, type Link, type Problem } from "./host.ts";
-import { appName, checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, toolEnvironment, type AppView, type RestartMode, type RpcTree } from "./server.ts";
+import { appName, appTitle, checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, toolEnvironment, watched, type AppView, type RestartMode, type RpcTree } from "./server.ts";
+import { viewTitle, type ViewTitle } from "./title.ts";
 
 export { UsageError, type Args, type ArgSpec, type Problem };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
@@ -45,6 +47,8 @@ type AppTree = RpcTree & {
   cwd: string;
   argv: string[];
   results: Lifecycle[];
+  title?: ViewTitle;
+  pageTitle?: string;
   pending?: Promise<void>;
   view?: Promise<AppView>;
   state: { type: "running" } | { type: "stopping" | "expired"; reason: StopReason };
@@ -98,7 +102,10 @@ function invoke(hook: (() => void) | undefined) {
 function fault(error: unknown): never {
   void stopListening?.();
   process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-  for (const tree of apps()) if (tree.binding.type === "own") for (const result of tree.results) invoke(result.fault);
+  for (const tree of apps()) if (tree.binding.type === "own") {
+    try { tree.title?.restore(text => { writeSync(1, text); }); } catch {}
+    for (const result of tree.results) invoke(result.fault);
+  }
   process.exit(1);
 }
 
@@ -118,6 +125,13 @@ function takeGeneration(env: NodeJS.ProcessEnv) {
   delete env.KO_APP_GENERATION;
   delete env.KO_APP_CWD;
   return validGeneration(id) ? id : undefined;
+}
+
+// The shell's title, which a restarted app must not read from its own pane.
+function takeShellTitle(env: NodeJS.ProcessEnv) {
+  const title = env.KO_APP_SHELL_TITLE;
+  delete env.KO_APP_SHELL_TITLE;
+  return title;
 }
 
 function takePort(env: NodeJS.ProcessEnv) {
@@ -231,6 +245,7 @@ async function fell(tree: AppTree, halt: Halt) {
   const { binding, results } = tree;
   const initialized = results.length;
   tree.admission.stop();
+  if (reason === "restart") embed?.restarting();
   stopIfLast();
   if (reason === "failed" && binding.type === "own") report(halt.message);
   const stoppedWatch = binding.type === "own" ? stopWatching() : undefined;
@@ -265,6 +280,10 @@ async function fell(tree: AppTree, halt: Halt) {
   }
   try { await view?.close(reason !== "restart"); }
   catch (error) { report(error); }
+  try { await tree.title?.end(); }
+  catch (error) { report(error); }
+  const shell = await tree.title?.shell();
+  if (answer && shell !== undefined) answer.env.KO_APP_SHELL_TITLE = shell;
   if (binding.type === "attached") {
     for (const result of expired() ? results : results.slice(initialized)) invoke(result.exit);
   }
@@ -279,6 +298,7 @@ async function fell(tree: AppTree, halt: Halt) {
     for (const result of results.slice(initialized)) invoke(result.exit);
     const args = [...replacement.command, ...ownArgs(binding, answer.args)];
     await drain();
+    if (embed) answer.env.KO_APP_EMBED = embed.path;
     try { process.execve!(args[0]!, args, answer.env); }
     catch (error) { await finish(tree, 1, message(error)); }
   } else if (replacement.type !== "own" && binding.type === "attached") {
@@ -306,6 +326,7 @@ async function inspect(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, 
   trees.add(tree);
   if (binding.type === "attached") binding.link.onEnd(() => { void release(tree); });
   takeGeneration(env);
+  takeShellTitle(env);
   const problems: Problem[] = [];
   const failed = (error: unknown) => { problems.push({ path: process.argv[1]!, message: message(error) }); };
   try {
@@ -328,10 +349,13 @@ async function inspect(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, 
 
 async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd: string, presentation: "app" | "placeholder" = "app") {
   const port = takePort(env);
+  const saved = takeShellTitle(env);
+  const restarted = env.KO_APP_CWD !== undefined;
   const tree: AppTree = { type: "app", binding, generation: takeGeneration(env), env, cwd, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
     bindCall(signal) { owners.set(signal, tree); },
     restarting: () => tree.state.type !== "running" && tree.state.reason === "restart",
-    end() { stop("user"); }, voices: new Set() };
+    end() { stop("user"); }, voices: new Set(),
+    titled(title) { tree.pageTitle = title; tree.title?.page(title); } };
   trees.add(tree);
   for (const other of trees) if (other.type === "check" && other.state.type === "holding") void release(other);
   const stop = (reason: "user" | "shutdown") => { void fell(tree, { reason }); };
@@ -349,7 +373,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
     if (presentation === "app") tree.argv = parsed.argv;
     const toolsEnv = toolEnvironment(env);
     const prepared = inits.map(({ spec, run }) => ({ run, taken: take(spec, env) }));
-    tree.view = serve({ target: binding.type === "attached" ? remote(binding.link) : binding.browser || !env.KO_PANE ? "browser" : "pane",
+    tree.view = serve({ target: binding.type === "attached" ? remote(binding.link) : embed?.remote ?? (binding.browser || !env.KO_PANE ? "browser" : "pane"),
       port, tree, env, cwd, toolsEnv });
     const view = await tree.view;
     if (binding.type === "own") {
@@ -363,6 +387,20 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       }
     }
     if (stopping()) return;
+    const write: Init["write"] = binding.type === "own" ? text => { process.stdout.write(text); } : data => binding.link.send({ type: "output", data });
+    const terminal = view.surface?.type === "terminal";
+    if (inits.every(({ spec }) => spec.title !== false) && !(terminal && binding.type === "own" && !process.stdout.isTTY)) {
+      const title = viewTitle({ view, name: appTitle(), env, write, saved, waits: restarted && watched() });
+      if (title) {
+        tree.title = title;
+        if (tree.pageTitle !== undefined) title.page(tree.pageTitle);
+        const status = view.status;
+        view.status = report => {
+          const work = title.release();
+          return work ? work.then(() => status(report)) : status(report);
+        };
+      }
+    }
     const stubCwd = binding.type === "attached" ? tree.cwd : undefined;
     const generation: Init["generation"] = {
       id: tree.generation,
@@ -384,7 +422,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
     const ctx: Omit<Init, "taken"> = { view, argv: parsed.argv, env, cwd, stop, generation,
       pid: binding.type === "own" ? process.pid : binding.pid,
       tty: binding.type === "own" ? !!process.stdout.isTTY : view.surface?.type === "terminal",
-      write: binding.type === "own" ? text => { process.stdout.write(text); } : data => binding.link.send({ type: "output", data }) };
+      write };
     for (const [i, init] of prepared.entries()) {
       tree.pending = Promise.resolve().then(async () => {
         const result = await init.run(parsed.args[i] as never, { ...ctx, taken: init.taken });
@@ -400,6 +438,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       try { await tree.pending; } finally { tree.pending = undefined; }
       if (stopping()) return;
     }
+    tree.title?.arm();
     tree.admission.ready();
   } catch (error) {
     if (!stopping()) await fell(tree, { reason: "failed", code: code(error), message: message(error) });
@@ -412,6 +451,7 @@ async function runCommand({ usage, help, run }: Command, args: string[], env: No
   try {
     takeGeneration(env);
     takePort(env);
+    takeShellTitle(env);
     for (const { spec } of inits) take(spec, env);
     if (args.includes("--help") || args.includes("-h")) process.stdout.write(`Usage: ${usage}\n${help}\n`);
     else status = await run(args, { env, cwd: process.cwd(), write: text => { process.stdout.write(text); } });

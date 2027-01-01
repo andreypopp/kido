@@ -10,6 +10,7 @@ mod capture;
 mod check;
 mod codec;
 mod explain;
+mod migrate;
 mod query;
 mod row_id;
 mod scalar;
@@ -28,7 +29,12 @@ pub use capture::{Changes, Image, Recorded, RowChange, TableChanges};
 #[cfg(test)]
 pub(in crate::storage) use capture::{begin_capture, finish_capture};
 pub(super) use check::register;
+#[cfg(test)]
+pub(in crate::storage) use migrate::planted;
+pub(super) use migrate::{Step, plan as migration_plan};
 pub(in crate::storage) use query::MAX_ROWS;
+#[cfg(test)]
+pub(in crate::storage) use query::MIGRATE_GUARD_OFF;
 pub use query::{Column, Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{Projection, QueryContext, QueryError, RowSink};
 #[cfg(test)]

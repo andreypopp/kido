@@ -16,14 +16,14 @@ use ko_sys::sock;
 use ko_sys::spawn::{self, Env};
 use ko_wire::ids::{Instance, PaneId, SessionId};
 use ko_wire::protocol::{
-    self, Close, CloseConfirm, Command, CreatePane, Cwd, NewWindow, Placement, SessionRef,
-    Variable, tools::ServiceRow,
+    self, CellPixels, Cells, Close, CloseConfirm, Command, CreatePane, Cwd, NewWindow, Placement,
+    SessionRef, Variable, tools::ServiceRow,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::admission::{self, Grant, Programs, Target};
 use crate::ipc::{RECORD_LIMIT, append_record, limited_record, record, until};
-use crate::lease::Lease;
+use crate::lease::{Lease, Room};
 use crate::services::Notice;
 use crate::storage::worker::{self, Dispatch, Link, Progress, Stopped};
 use crate::tools::{Ticket, Tools};
@@ -61,8 +61,19 @@ enum Reply<'a> {
         failures: &'a [Notice],
     },
     ServicesUnavailable {},
+    Tables {
+        tables: Vec<TableName>,
+    },
     Opened {
         placement: Placement,
+    },
+    Floated {
+        pane: PaneId,
+    },
+    /// The edit ran and gave no pane: the float can be there.
+    Unknown {},
+    Panes {
+        panes: Vec<PaneId>,
     },
     Error {},
 }
@@ -72,12 +83,96 @@ enum Reply<'a> {
 enum Request {
     Open { body: Box<NewWindow> },
     Services {},
+    Tables {},
+    Panes {},
+    Float { body: Box<NewWindow> },
+}
+
+/// A table of the database, by the name of its service and its own name.
+#[derive(Debug, Serialize)]
+struct TableName {
+    service: String,
+    name: String,
+}
+
+fn tables_record(tables: Option<Vec<TableName>>) -> io::Result<Queue> {
+    if let Some(tables) = tables
+        && let Some(record) = limited_record(&Reply::Tables { tables }, SERVICES_LIMIT)?
+    {
+        return Ok(record);
+    }
+    record(&Reply::Error {})
+}
+
+/// The `ko layout edit` edit which makes the float of an app.
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Edit {
+    AddFloat {
+        session: SessionId,
+        new: CreatePane,
+        x: u16,
+        y: u16,
+        cols: Cells,
+        rows: Cells,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cell_px: Option<CellPixels>,
+    },
+}
+
+/// Half of the dashboard's window in each direction, at least 80x24 but not larger than the
+/// window, in its centre. A dashboard which floats has no window.
+fn add_float(session: SessionId, new: CreatePane, room: Option<Room>) -> Edit {
+    let half = |whole: Cells, least: u16| {
+        let cells = whole.get().div_ceil(2).max(least).min(whole.get());
+        let start = whole.get().saturating_sub(cells) / 2;
+        (Cells::clamped(usize::from(cells)), start)
+    };
+    let ((cols, x), (rows, y)) = match room {
+        Some(room) => (half(room.cols, 80), half(room.rows, 24)),
+        None => ((Cells::clamped(80), 4), (Cells::clamped(24), 2)),
+    };
+    Edit::AddFloat {
+        session,
+        new,
+        x,
+        y,
+        cols,
+        rows,
+        cell_px: room.and_then(|room| room.cell_px),
+    }
+}
+
+/// The part of the answer of `ko layout edit` which names the new pane.
+#[derive(Debug, Serialize, Deserialize)]
+struct Made {
+    target: MadeTarget,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum MadeTarget {
+    Pane { pane: PaneId },
+}
+
+fn made_pane(answer: &[u8]) -> Option<PaneId> {
+    let Made {
+        target: MadeTarget::Pane { pane },
+    } = protocol::decode(answer).ok()?;
+    Some(pane)
 }
 
 #[derive(Debug)]
 struct CheckedOpen {
     body: NewWindow,
     session: SessionId,
+}
+
+/// Why a `ko` command gave no answer: it never ran, or its outcome is not known.
+#[derive(Debug)]
+enum Lost {
+    Unsent,
+    Unknown,
 }
 
 #[derive(Debug)]
@@ -98,8 +193,8 @@ fn service_record(rows: Vec<ServiceRow>, failures: &[Notice]) -> io::Result<Queu
     }
 }
 
-fn append(bytes: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
-    if bytes.len().saturating_add(chunk.len()) > RECORD_LIMIT {
+fn append(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> io::Result<()> {
+    if bytes.len().saturating_add(chunk.len()) > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
     bytes.extend_from_slice(chunk);
@@ -157,6 +252,8 @@ struct Supervisor<'a> {
     services: Host,
     proofs: Vec<(Ticket, proof::Pending)>,
     proved: Vec<(Ticket, Option<Instance>)>,
+    /// The panes that `open` created in this run.
+    opened: Vec<PaneId>,
 }
 
 impl Supervisor<'_> {
@@ -506,11 +603,13 @@ impl Supervisor<'_> {
         let components: Vec<_> = rel.components().collect();
         use std::path::Component::Normal;
         match (components.as_slice(), extra) {
-            ([Normal(file)], [flag])
-                if flag == "--ko-page-only"
+            ([Normal(file)], [page_only, watch])
+                if page_only == "--ko-page-only"
+                    && watch == "--ko-watch"
                     && file.as_bytes().ends_with(b".ts")
                     && !file.as_bytes().ends_with(b".d.ts") => {}
-            ([Normal(_), Normal(file)], []) if *file == "page.ts" => {}
+            ([Normal(_), Normal(file)], [watch]) if watch == "--ko-watch" && *file == "page.ts" => {
+            }
             _ => return Err(invalid.into()),
         }
         if entry.canonicalize()?.as_os_str() != entry.as_os_str() || !entry.metadata()?.is_file() {
@@ -525,39 +624,80 @@ impl Supervisor<'_> {
         open: CheckedOpen,
         deadline: Instant,
     ) -> io::Result<Option<Placement>> {
-        self.refresh()?;
         let CheckedOpen { body, session } = open;
-        let (input, reader) = UnixStream::pair()?;
-        let (output, writer) = UnixStream::pair()?;
-        input.set_nonblocking(true)?;
-        output.set_nonblocking(true)?;
         let bytes = protocol::json(&body).into_bytes();
         if bytes.is_empty() || bytes.len() >= RECORD_LIMIT {
             return Ok(None);
         }
-        let mut request = Queue::new(bytes);
+        let response = self.command(
+            peer,
+            &["api", "-X", "POST", "--input", "-", "/panes"],
+            Some(bytes),
+            RECORD_LIMIT,
+            deadline,
+        )?;
+        Ok(response.ok().and_then(|response| {
+            protocol::decode::<Placement>(&response)
+                .ok()
+                .filter(|placement| placement.session == session)
+        }))
+    }
+
+    /// Runs one `ko` command with the grant. It dispatches only while the lease holds: with an
+    /// input at the close of the input, else at the start.
+    fn command(
+        &mut self,
+        peer: &Peer,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        limit: usize,
+        deadline: Instant,
+    ) -> io::Result<Result<Vec<u8>, Lost>> {
+        let has_input = input.is_some();
+        if !has_input {
+            while !self.verified()? {
+                peer.quiet()?;
+                if Instant::now() >= deadline {
+                    return Ok(Err(Lost::Unsent));
+                }
+                self.wait(Some(deadline), &[peer.child])?;
+            }
+            if self.refresh()?.is_none() {
+                return Ok(Err(Lost::Unsent));
+            }
+        } else {
+            self.refresh()?;
+        }
+        let (input_end, reader) = UnixStream::pair()?;
+        let (output, writer) = UnixStream::pair()?;
+        input_end.set_nonblocking(true)?;
+        output.set_nonblocking(true)?;
+        let mut request = Queue::new(input.unwrap_or_default());
         let child = match spawn::grouped(
             self.ko,
-            &["api", "-X", "POST", "--input", "-", "/panes"],
+            args,
             &[(reader.as_fd(), 0), (writer.as_fd(), 1)],
             Env::Only(&self.grant.env()),
             None,
         ) {
             Ok(child) => child,
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(Err(Lost::Unsent)),
         };
         drop((reader, writer));
-        let write = self.grant.poll().watch(input.as_fd(), Interest::Write);
+        if !has_input {
+            input_end.shutdown(Shutdown::Write)?;
+        }
+        let write = self.grant.poll().watch(input_end.as_fd(), Interest::Write);
         let read = self.grant.poll().watch(output.as_fd(), Interest::Read);
-        let result = (|| -> io::Result<Option<Placement>> {
+        let result = (|| -> io::Result<Result<Vec<u8>, Lost>> {
             let mut response = Vec::new();
             let mut eof = false;
-            let mut dispatched = false;
+            let mut dispatched = !has_input;
             loop {
                 let ready = self.refresh()?.is_some();
                 peer.quiet()?;
                 if Instant::now() >= deadline {
-                    return Ok(None);
+                    return Ok(Err(Lost::Unknown));
                 }
                 self.grant
                     .poll()
@@ -565,10 +705,10 @@ impl Supervisor<'_> {
                 if ready
                     && !request.is_empty()
                     && request
-                        .flush_with(|bytes| sock::send(input.as_fd(), bytes))
+                        .flush_with(|bytes| sock::send(input_end.as_fd(), bytes))
                         .is_err()
                 {
-                    return Ok(None);
+                    return Ok(Err(Lost::Unknown));
                 }
                 if request.is_empty() && !dispatched {
                     self.grant.poll().interest(write, Interest::Idle);
@@ -576,10 +716,13 @@ impl Supervisor<'_> {
                         let ready = self.verified()?;
                         peer.quiet()?;
                         if Instant::now() >= deadline {
-                            return Ok(None);
+                            return Ok(Err(Lost::Unknown));
                         }
                         if ready {
-                            input.shutdown(Shutdown::Write)?;
+                            if self.refresh()?.is_none() {
+                                return Ok(Err(Lost::Unknown));
+                            }
+                            input_end.shutdown(Shutdown::Write)?;
                             dispatched = true;
                         }
                     }
@@ -595,26 +738,25 @@ impl Supervisor<'_> {
                             if append(
                                 &mut response,
                                 chunk.get(..n).ok_or(io::ErrorKind::InvalidData)?,
+                                limit,
                             )
                             .is_err()
                             {
-                                return Ok(None);
+                                return Ok(Err(Lost::Unknown));
                             }
                             continue;
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                        Err(_) => return Ok(None),
+                        Err(_) => return Ok(Err(Lost::Unknown)),
                     }
                 }
                 let exit = child.peek_exit()?;
                 if let Some(exit) = exit {
                     if exit != Exit::Exited(0) {
-                        return Ok(None);
+                        return Ok(Err(Lost::Unknown));
                     }
                     if dispatched && ready && eof {
-                        return Ok(protocol::decode::<Placement>(&response)
-                            .ok()
-                            .filter(|placement| placement.session == session));
+                        return Ok(Ok(response));
                     }
                 }
                 let children = [&child, peer.child];
@@ -625,7 +767,7 @@ impl Supervisor<'_> {
                 };
                 match self.wait(Some(deadline), children) {
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                        return Ok(None);
+                        return Ok(Err(Lost::Unknown));
                     }
                     other => other?,
                 }
@@ -640,9 +782,85 @@ impl Supervisor<'_> {
         self.grant.poll().unwatch(write);
         self.grant.poll().unwatch(read);
         let stopped = self.teardown(child, active, Duration::ZERO);
-        let placement = result?;
+        let response = result?;
         stopped?;
-        Ok(placement)
+        Ok(response)
+    }
+
+    /// The current lease, after the observer's waiting events.
+    fn leased(&mut self, peer: &Peer, deadline: Instant) -> io::Result<&Lease> {
+        self.grant.poll().turn(Mode::Peek, &mut self.events)?;
+        self.resume = self.pump()?;
+        while self.grant.refresh()?.is_none() {
+            peer.quiet()?;
+            self.wait(Some(deadline), &[peer.child])?;
+        }
+        self.grant
+            .refresh()?
+            .ok_or(io::ErrorKind::NotConnected.into())
+    }
+
+    fn float(
+        &mut self,
+        peer: &Peer,
+        open: CheckedOpen,
+        deadline: Instant,
+    ) -> io::Result<Result<PaneId, Lost>> {
+        let CheckedOpen { body, session } = open;
+        let room = self.leased(peer, deadline)?.room();
+        let edit = protocol::json(&add_float(session, body.pane, room));
+        let response = self.command(
+            peer,
+            &["layout", "edit", &edit],
+            None,
+            // The answer has the whole layout document.
+            SERVICES_LIMIT,
+            deadline,
+        )?;
+        // The exit status of `ko` does not tell a refusal from a lost answer.
+        Ok(response.and_then(|response| made_pane(&response).ok_or(Lost::Unknown)))
+    }
+
+    /// `None`: the broker has no list now.
+    fn tables(&mut self, peer: &Peer, deadline: Instant) -> io::Result<Option<Vec<TableName>>> {
+        let Some(receipt) = self.data.as_mut().and_then(data::Data::request_tables) else {
+            return Ok(None);
+        };
+        self.resume = true;
+        loop {
+            if let Some(tables) = self
+                .data
+                .as_mut()
+                .and_then(|data| data.take_tables(receipt))
+            {
+                return Ok(tables.ok().map(|tables| {
+                    tables
+                        .as_ref()
+                        .iter()
+                        .filter_map(|table| {
+                            let service = table.owner.name.as_ref();
+                            let name =
+                                table.name.as_ref().get(service.len().saturating_add(1)..)?;
+                            Some(TableName {
+                                service: service.to_owned(),
+                                name: name.to_owned(),
+                            })
+                        })
+                        .collect()
+                }));
+            }
+            peer.quiet()?;
+            match self.wait(Some(deadline), &[peer.child]) {
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    if let Some(data) = &mut self.data {
+                        data.cancel_tables(receipt)?;
+                        self.resume = true;
+                    }
+                    return Ok(None);
+                }
+                other => other?,
+            }
+        }
     }
 
     fn teardown(
@@ -750,6 +968,9 @@ impl Supervisor<'_> {
         let services = self.stop_services();
         let tools = self.stop_tools();
         let status = self.teardown(child, None, self.cleanup.saturating_sub(stopping.elapsed()));
+        if !matches!(status, Ok(Exit::Exited(0))) {
+            self.clear_records();
+        }
         if let Err(error) = result
             && !error.get_ref().is_some_and(|cause| cause.is::<HostEof>())
         {
@@ -762,6 +983,28 @@ impl Supervisor<'_> {
             return Err(io::Error::other("dashboard host failed"));
         }
         Ok(())
+    }
+
+    /// A host which did not exit cleanly leaves its status records, and the final ones of them
+    /// stay over the next prompt. A failure leaves them.
+    fn clear_records(&mut self) {
+        let path = format!("/panes/{}/status", self.grant.pane());
+        let Ok((mut input, reader)) = UnixStream::pair() else {
+            return;
+        };
+        if io::Write::write_all(&mut input, br#"{"type":"clear","id":""}"#).is_err() {
+            return;
+        }
+        drop(input);
+        if let Ok(child) = spawn::grouped(
+            self.ko,
+            &["api", "-X", "POST", "--input", "-", &path],
+            &[(reader.as_fd(), 0)],
+            Env::Only(&self.grant.env()),
+            None,
+        ) {
+            let _ = self.teardown(child, None, self.cleanup);
+        }
     }
 
     fn serve(&mut self, peer: &Peer, deadline: Instant) -> io::Result<()> {
@@ -790,10 +1033,43 @@ impl Supervisor<'_> {
                         Err(_) => None,
                     };
                     let reply = match placement {
-                        Some(placement) => Reply::Opened { placement },
+                        Some(placement) => {
+                            self.opened.push(placement.pane);
+                            Reply::Opened { placement }
+                        }
                         None => Reply::Error {},
                     };
                     self.send(peer, record(&reply)?, until(self.timeout)?)?;
+                }
+                Request::Panes {} => {
+                    let mut opened = std::mem::take(&mut self.opened);
+                    let lease = self.leased(peer, deadline)?;
+                    opened.retain(|id| !lease.gone(*id));
+                    self.opened = opened;
+                    let panes = self.opened.clone();
+                    self.send(peer, record(&Reply::Panes { panes })?, deadline)?;
+                }
+                Request::Float { body } => {
+                    let pane = match self.validate(*body, owner, session) {
+                        Ok(open) => self.float(peer, open, deadline)?,
+                        Err(_) => Err(Lost::Unsent),
+                    };
+                    let reply = match pane {
+                        Ok(pane) => {
+                            self.opened.push(pane);
+                            Reply::Floated { pane }
+                        }
+                        Err(Lost::Unsent) => Reply::Error {},
+                        Err(Lost::Unknown) => Reply::Unknown {},
+                    };
+                    self.send(peer, record(&reply)?, until(self.timeout)?)?;
+                }
+                Request::Tables {} => {
+                    // Below the page's limit of 3 s for a services read, which waits behind.
+                    let deadline = deadline.min(until(Duration::from_secs(2))?);
+                    let tables = self.tables(peer, deadline)?;
+                    // A read which used its whole time still gets the answer.
+                    self.send(peer, tables_record(tables)?, until(self.timeout)?)?;
                 }
                 Request::Services {} => {
                     let deadline = deadline.min(until(Duration::from_secs(3))?);
@@ -880,7 +1156,18 @@ pub fn run(
     }
     let home = PathBuf::from(std::env::var_os("HOME").ok_or(invalid)?);
     let state = admission::state_home()?;
-    let mut host_env = Vec::new();
+    // The app children get the user's environment, which the host itself does not.
+    let mut host_env: Vec<Vec<u8>> = std::env::vars_os()
+        .map(|(name, value)| {
+            [
+                b"KO_DASHBOARD_ENV_".as_slice(),
+                name.as_bytes(),
+                b"=",
+                value.as_bytes(),
+            ]
+            .concat()
+        })
+        .collect();
     for (name, value) in [
         (b"HOME=".as_slice(), home),
         (b"PATH=".as_slice(), ko_dir.to_owned()),
@@ -909,6 +1196,7 @@ pub fn run(
         services: Host::Off,
         proofs: Vec::new(),
         proved: Vec::new(),
+        opened: Vec::new(),
     };
     host_env.extend(supervisor.grant.env());
     let result = (|| {
@@ -968,6 +1256,9 @@ mod tests {
     use ko_sys::pid::Waited;
     use ko_wire::ids::Instance;
 
+    use crate::ipc::GUARD;
+    use crate::storage::data::DataLink;
+
     #[test]
     fn observer_wake_and_stale_catalog_do_not_strand_queued_work() {
         use crate::lease::tests::LAYOUT;
@@ -1006,6 +1297,7 @@ mod tests {
             services: Host::Off,
             proofs: Vec::new(),
             proved: Vec::new(),
+            opened: Vec::new(),
         };
         observer.write_all(b"{").unwrap();
         assert!(supervisor.refresh().unwrap().is_none());
@@ -1142,6 +1434,7 @@ mod tests {
             services: Host::Off,
             proofs: Vec::new(),
             proved: Vec::new(),
+            opened: Vec::new(),
         };
         let (stream, mut worker) = UnixStream::pair().unwrap();
         stream.set_nonblocking(true).unwrap();
@@ -1312,6 +1605,7 @@ mod tests {
                 services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
+                opened: Vec::new(),
                 resume: false,
                 data: None,
             };
@@ -1376,6 +1670,7 @@ mod tests {
                 services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
+                opened: Vec::new(),
                 resume: false,
                 data: None,
             };
@@ -1429,6 +1724,62 @@ mod tests {
     }
 
     #[test]
+    fn a_read_of_tables_without_an_answer_ends_at_its_deadline() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let (mut grant, _keep, _observer) = grant_fixture(&root);
+        let (link, _silent_worker) = UnixStream::pair().unwrap();
+        link.set_nonblocking(true).unwrap();
+        let data = data::Data::new(DataLink::fixture(link).unwrap(), &mut grant);
+        let mut supervisor = Supervisor {
+            grant,
+            ko: Path::new("/bin/false"),
+            node: "/bin/sh".into(),
+            host_dir: &root,
+            timeout: GUARD,
+            cleanup: GUARD,
+            events: Events::default(),
+            storage: None,
+            tools: None,
+            services: Host::Off,
+            proofs: Vec::new(),
+            proved: Vec::new(),
+            opened: Vec::new(),
+            resume: false,
+            data: Some(data),
+        };
+        let (host, private) = UnixStream::pair().unwrap();
+        host.set_nonblocking(true).unwrap();
+        let child = spawn::grouped(
+            Path::new("/bin/sh"),
+            &["-c", "read line <&3"],
+            &[(private.as_fd(), 3)],
+            Env::Only(&[]),
+            None,
+        )
+        .unwrap();
+        drop(private);
+        let watch = supervisor.grant.poll().watch(host.as_fd(), Interest::Read);
+        let peer = Peer {
+            stream: host,
+            child: &child,
+            watch,
+        };
+        let deadline = until(Duration::from_millis(20)).unwrap();
+        assert!(supervisor.tables(&peer, deadline).unwrap().is_none());
+        assert!(Instant::now() >= deadline);
+        supervisor.grant.poll().unwatch(watch);
+        peer.stream.shutdown(Shutdown::Both).unwrap();
+        supervisor.teardown(child, None, GUARD).unwrap();
+        supervisor.grant.stop().unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn storage_loss_stops_an_active_post_and_a_host_that_is_exiting() {
         let _signals = SIGNAL_TEST.lock().unwrap();
         let root = Path::new("/tmp")
@@ -1464,6 +1815,7 @@ mod tests {
                 services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
+                opened: Vec::new(),
                 resume: false,
                 data: None,
             };
@@ -1563,6 +1915,33 @@ printf 'closed' > '{}'
     }
 
     #[test]
+    fn a_float_takes_its_size_from_the_window_and_its_pane_from_a_large_answer() {
+        let placed = |room: Option<(u16, u16)>| {
+            let room = room.map(|(cols, rows)| Room {
+                cols: Cells::new(cols).unwrap(),
+                rows: Cells::new(rows).unwrap(),
+                cell_px: None,
+            });
+            let new = protocol::decode(b"{}").unwrap();
+            let Edit::AddFloat {
+                x, y, cols, rows, ..
+            } = add_float(SessionId::new(1), new, room);
+            (x, y, cols.get(), rows.get())
+        };
+        assert_eq!(placed(Some((300, 80))), (75, 20, 150, 40));
+        assert_eq!(placed(Some((100, 30))), (10, 3, 80, 24));
+        assert_eq!(placed(Some((60, 20))), (0, 0, 60, 20));
+        assert_eq!(placed(None), (4, 2, 80, 24));
+        let answer = format!(
+            r#"{{"snapshot":{{"revision":1,"padding":"{}"}},"target":{{"type":"pane","pane":"pane_7"}}}}"#,
+            "x".repeat(RECORD_LIMIT)
+        );
+        let mut bytes = Vec::new();
+        append(&mut bytes, answer.as_bytes(), SERVICES_LIMIT).unwrap();
+        assert_eq!(made_pane(&bytes), Some(PaneId::new(7)));
+    }
+
+    #[test]
     fn service_reply_uses_escaped_wire_size_and_refuses_oversize() {
         let row = ServiceRow::try_from(protocol::tools::ServiceRowFields {
             connection: "1".repeat(32).try_into().unwrap(),
@@ -1619,7 +1998,7 @@ printf 'closed' > '{}'
         fs::create_dir_all(&apps).unwrap();
         fs::write(&entry, "").unwrap();
         let valid = format!(
-            r#"{{"type":"open","body":{{"session":"session_1","parent":"pane_1","name":"App","cwd":"{}","command":{{"type":"page","argv":["/bin/sh","--require","{}","{}","run","{}","--ko-page-only"]}},"env":[{{"name":"NODE_OPTIONS","value":""}},{{"name":"NODE_PATH","value":""}}]}}}}"#,
+            r#"{{"type":"open","body":{{"session":"session_1","parent":"pane_1","name":"App","cwd":"{}","command":{{"type":"page","argv":["/bin/sh","--require","{}","{}","run","{}","--ko-page-only","--ko-watch"]}},"env":[{{"name":"NODE_OPTIONS","value":""}},{{"name":"NODE_PATH","value":""}}]}}}}"#,
             root.display(),
             root.join("start.cjs").display(),
             root.join("cli.ts").display(),
@@ -1628,6 +2007,9 @@ printf 'closed' > '{}'
         let bad = valid.replace("session_1", "session_2");
         let success = r#"{"type":"opened","placement":{"session":"session_1","window":"window_3","pane":"pane_4"}}"#;
         let failure = r#"{"type":"error"}"#;
+        let float = valid.replace(r#""type":"open""#, r#""type":"float""#);
+        let bad_float = float.replace("session_1", "session_2");
+        let unknown = r#"{"type":"unknown"}"#;
         let placement = r#"{"session":"session_1","window":"window_3","pane":"pane_4"}"#;
         let owner_dead =
             r#"{"type":"dead","pane":"pane_1","dead":{"at":1,"cause":{"type":"exited","code":0}}}"#;
@@ -1654,6 +2036,12 @@ printf 'closed' > '{}'
             (
                 format!("printf '%s\\n' '{valid}' >&3; {wait_for_ko}"),
                 "exec /usr/bin/tail -f /dev/null".into(),
+                None,
+                1,
+            ),
+            (
+                format!("exchange '{bad_float}' '{failure}'; exchange '{float}' '{unknown}'"),
+                "exit 1".into(),
                 None,
                 1,
             ),
@@ -1704,6 +2092,7 @@ printf 'closed' > '{}'
                 format!(
                     r#"#!/bin/sh
 printf 'post\n' >> '{once}'
+[ "$1" != layout ] || exit 1
 [ "$*" = 'api -X POST --input - /panes' ] && [ "$KO_PANE" = pane_1 ] &&
 [ "$KO_SOCKET" = /tmp/fake-ko/socket ] && [ "$KO_PANE_TOKEN" = 0123456789abcdef0123456789abcdef ] || exit 1
 IFS= read -r request
@@ -1750,6 +2139,7 @@ case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_
                 services: Host::Off,
                 proofs: Vec::new(),
                 proved: Vec::new(),
+                opened: Vec::new(),
                 resume: false,
             };
             assert_eq!(

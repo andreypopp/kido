@@ -1,17 +1,23 @@
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Socket } from "node:net";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { webview, type Webview } from "../index.ts";
 import type { components } from "../ko-api.d.ts";
+import { appEnvironment, frames, NotStarted } from "./dashboard-frames.ts";
 import { appView, wireId } from "./dashboard-launch.ts";
+import { appRecord, recordWriter } from "./dashboard-records.ts";
 import type { Approved } from "./dashboard-trust.ts";
-import type { AppList, DashboardSnapshot, LogEntry, LogTarget } from "./dashboard-types.ts";
+import type { AppList, AppState, DashboardApp, DashboardRow, DashboardSnapshot, DashboardTable, LaunchPlace, LogEntry, LogTarget, Opened, PlaceState } from "./dashboard-types.ts";
 import { readLog } from "./dashboard-services/log.ts";
 import { renderDashboard } from "./dashboard/document.ts";
+import { checkInstallation } from "./installation.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
+import { cleanTitle, viewTitle } from "./title.ts";
 import { isServiceRow } from "./tools/wire.ts";
 import { errorBytes, stackBytes, stackLines } from "./dashboard-services/errors.ts";
 
@@ -20,7 +26,11 @@ type Placement = components["schemas"]["Placement"];
 type Init = { type: "init"; project: Approved; owner: string; session: string; services: true };
 type Services = DashboardSnapshot["services"];
 type Pending = { kind: "open"; reply: ReturnType<typeof Promise.withResolvers<Placement>> }
-  | { kind: "services"; reply: ReturnType<typeof Promise.withResolvers<Services>> };
+  | { kind: "services"; reply: ReturnType<typeof Promise.withResolvers<Services>> }
+  | { kind: "tables"; reply: ReturnType<typeof Promise.withResolvers<DashboardTable[]>> }
+  | { kind: "panes"; reply: ReturnType<typeof Promise.withResolvers<string[]>> }
+  | { kind: "float"; reply: ReturnType<typeof Promise.withResolvers<string>> };
+type Canceled = Pick<AbortSignal, "throwIfAborted">;
 const limit = 65536;
 const servicesLimit = 4194304;
 
@@ -95,6 +105,11 @@ function serviceSnapshot(value: Record<string, unknown>): Services | undefined {
   return { kind: "live", rows };
 }
 
+function tableName(value: unknown): value is DashboardTable {
+  return record(value) && fields(value, "service", "name") && [value.service, value.name].every(name =>
+    typeof name === "string" && !!name && name.isWellFormed() && !controls.test(name));
+}
+
 export function supervisor(socket: Socket, owner: string, deadlines: { init: number; partial: number; open: number; services?: number } = { init: 3000, partial: 3000, open: 12000 }) {
   const life = new AbortController();
   const { promise: ready, resolve, reject } = Promise.withResolvers<Init>();
@@ -121,7 +136,7 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
   socket.on("data", (chunk: Buffer) => {
     if (life.signal.aborted) return;
     const lf = chunk.indexOf(10);
-    const frameLimit = pending?.kind === "services" ? servicesLimit : limit;
+    const frameLimit = pending?.kind === "services" || pending?.kind === "tables" ? servicesLimit : limit;
     if ((grant && !pending) || used + chunk.length > frameLimit || (lf !== -1 && lf !== chunk.length - 1)) { fail(); return; }
     chunk.copy(line, used);
     used += chunk.length;
@@ -152,35 +167,61 @@ export function supervisor(socket: Socket, owner: string, deadlines: { init: num
           pending.reply.resolve({ session: grant.session, window: placement.window, pane: placement.pane });
         } else if (value.type === "error" && fields(value, "type")) pending.reply.reject(refused);
         else { fail(); return; }
+      } else if (pending?.kind === "tables" && grant && record(value)) {
+        if (value.type === "tables" && fields(value, "type", "tables") && Array.isArray(value.tables) && value.tables.every(tableName)) {
+          pending.reply.resolve(value.tables);
+        } else if (value.type === "error" && fields(value, "type") && bytes.length < limit) {
+          pending.reply.reject(new Error("Cannot read the tables."));
+        } else { fail(); return; }
+      } else if (pending?.kind === "panes" && record(value) && value.type === "panes" && fields(value, "type", "panes")
+        && Array.isArray(value.panes) && value.panes.every(pane => wireId(pane, "pane_"))) {
+        pending.reply.resolve(value.panes);
+      } else if (pending?.kind === "float" && record(value)) {
+        if (value.type === "floated" && fields(value, "type", "pane") && wireId(value.pane, "pane_")) pending.reply.resolve(value.pane);
+        else if (value.type === "error" && fields(value, "type")) pending.reply.reject(refused);
+        else if (value.type === "unknown" && fields(value, "type")) pending.reply.reject(new NotStarted("The app can already be open in a window of its own."));
+        else { fail(); return; }
       } else { fail(); return; }
       clearTimeout(timeout);
       pending = undefined;
     } catch { fail(); }
   });
-  return {
-    ready, signal: life.signal, stop: fail,
-    async open(body: NewWindow, signal?: AbortSignal): Promise<Placement> {
+  // One exchange at a time on the socket, in the order of the calls.
+  let turn: Promise<unknown> = Promise.resolve();
+  function exchange(kind: Pending["kind"], request: object, deadline: number, signal?: Canceled) {
+    const done = turn.then(async () => {
       life.signal.throwIfAborted();
-      if (!grant || pending) throw refused;
-      const bytes = Buffer.from(JSON.stringify({ type: "open", body }) + "\n");
+      if (!grant) throw unavailable;
+      const bytes = Buffer.from(JSON.stringify(request) + "\n");
       if (bytes.length > limit) throw refused;
       signal?.throwIfAborted();
-      const reply = Promise.withResolvers<Placement>();
-      pending = { kind: "open", reply };
-      timeout = setTimeout(fail, deadlines.open);
+      const reply = Promise.withResolvers<never>();
+      if ((kind === "services" || kind === "tables") && line.length !== servicesLimit) line = Buffer.alloc(servicesLimit);
+      pending = { kind, reply } as unknown as Pending;
+      timeout = setTimeout(fail, deadline);
       socket.write(bytes, error => { if (error) fail(); });
       return reply.promise;
+    });
+    turn = done.catch(() => {});
+    return done;
+  }
+  return {
+    ready, signal: life.signal, stop: fail,
+    open(body: NewWindow, signal?: Canceled) {
+      return exchange("open", { type: "open", body }, deadlines.open, signal) as Promise<Placement>;
     },
-    async services(signal?: AbortSignal): Promise<Services> {
-      life.signal.throwIfAborted();
-      signal?.throwIfAborted();
-      if (!grant || pending) throw unavailable;
-      const reply = Promise.withResolvers<Services>();
-      if (line.length !== servicesLimit) line = Buffer.alloc(servicesLimit);
-      pending = { kind: "services", reply };
-      timeout = setTimeout(fail, deadlines.services ?? 5000);
-      socket.write('{"type":"services"}\n', error => { if (error) fail(); });
-      return reply.promise;
+    services(signal?: Canceled) {
+      return exchange("services", { type: "services" }, deadlines.services ?? 5000, signal) as Promise<Services>;
+    },
+    tables() {
+      return exchange("tables", { type: "tables" }, deadlines.services ?? 5000) as Promise<DashboardTable[]>;
+    },
+    panes(signal?: Canceled) {
+      return exchange("panes", { type: "panes" }, deadlines.open, signal) as Promise<string[]>;
+    },
+    /** Gives the pane of the new float. A `NotStarted` says that the float can be there. */
+    float(body: NewWindow, signal?: Canceled) {
+      return exchange("float", { type: "float", body }, deadlines.open, signal) as Promise<string>;
     },
   };
 }
@@ -190,47 +231,104 @@ function logTarget(value: unknown): value is LogTarget {
     || fields(value, "name") && typeof value.name === "string");
 }
 
-export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: DashboardSnapshot, inventory: Awaited<ReturnType<typeof appView>>,
-  entries: (target: LogTarget) => Promise<LogEntry[]> = async () => []) {
+/** A snapshot before its apps have the names of their records. */
+type HostSnapshot = Omit<DashboardSnapshot, "apps"> & { apps: readonly DashboardApp[] };
+
+export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: HostSnapshot, inventory: Awaited<ReturnType<typeof appView>>,
+  framed: Pick<ReturnType<typeof frames>, "show" | "stop" | "failed">,
+  entries: (target: LogTarget) => Promise<LogEntry[]> = async () => [],
+  /** Gets the state of each app when it can have changed. */
+  changed: (rows: DashboardRow[]) => void = () => {}) {
   let logRead: Promise<unknown> = Promise.resolve();
-  let opening: Promise<void> | undefined;
+  // One launch at a time, in the order of the calls. An equal call joins the one in work.
+  let turn: Promise<unknown> = Promise.resolve();
+  const launches = new Map<string, { done: Promise<Opened>; wanted: AbortSignal[] }>();
   let reading: { reply: Promise<Services>; subscribe(signal: AbortSignal): void } | undefined;
-  let listing: Promise<AppList> | undefined;
+  let tabling: Promise<DashboardTable[]> | undefined;
+  // The apps which this run opened in a pane, those which start, and why the last start of one failed.
+  const panes = new Map<string, string>();
+  const starting = new Set<string>();
+  const failures = new Map<string, string>();
+  const named = (apps: readonly DashboardApp[]) => apps.map(app => ({ ...app, record: appRecord(app.id), title: cleanTitle(app.name) }));
   // A page which loads again starts with the last good list.
-  let current = snapshot;
-  return {
-    snapshot: { values: 0, uploads: false, async run() { return current; } },
-    apps: { values: 0, uploads: false, run(): Promise<AppList> {
-      return listing ??= inventory.list()
-        .then(({ apps, issues }): AppList => {
-          current = { ...current, apps, issues };
-          return { apps, issues };
-        }, (error: Error): AppList => ({ error: error.message }))
-        .finally(() => { listing = undefined; });
-    } },
+  let current = { ...snapshot, apps: named(snapshot.apps) };
+  let listed: AppList = { apps: current.apps, issues: current.issues };
+  function state(id: string): AppState | undefined {
+    if (starting.has(id)) return { state: "starting" };
+    if (panes.has(id)) return { state: "undocked" };
+    const reason = failures.get(id) ?? framed.failed(id) ?? current.issues.find(issue => issue.id === id)?.message;
+    return reason === undefined ? undefined : { state: "failed", reason };
+  }
+  // The page does not show the name of a file first and then its title.
+  const first = Promise.withResolvers<void>();
+  const rows = (): DashboardRow[] => current.apps.map(app => ({ app, state: state(app.id) }));
+  async function start(id: string, place: LaunchPlace, signal: AbortSignal): Promise<Opened> {
+    failures.delete(id);
+    starting.add(id);
+    changed(rows());
+    try {
+      return await open(id, place, signal);
+    } catch (error) {
+      const reason = error instanceof NotStarted ? error.message : "Cannot open this app.";
+      failures.set(id, reason);
+      throw new Error(reason);
+    } finally {
+      starting.delete(id);
+      changed(rows());
+    }
+  }
+  async function refresh(): Promise<void> {
+    listed = await inventory.list().then(({ apps, issues }): AppList => {
+      current = { ...current, apps: named(apps), issues };
+      return { apps: current.apps, issues };
+    }, (error: Error): AppList => ({ error: error.message }));
+    first.resolve();
+    const live = panes.size ? await edge.panes(edge.signal) : [];
+    for (const [id, pane] of panes) if (!live.includes(pane)) panes.delete(id);
+    changed(rows());
+  }
+  async function open(id: string, place: LaunchPlace, signal: AbortSignal): Promise<Opened> {
+    const held = panes.get(id);
+    if (held !== undefined && (await edge.panes(signal)).includes(held)) return { pane: held };
+    panes.delete(id);
+    if (place === "frame") {
+      const frame = await framed.show(id, signal);
+      return { frame };
+    }
+    const pane = place === "tab" ? await inventory.open(id, signal) : await inventory.float(id, signal).catch(async error => {
+      // The float can be there: the frame's process would run the app twice.
+      if (error instanceof NotStarted) await framed.stop(id);
+      throw error;
+    });
+    panes.set(id, pane);
+    // The app does not run twice.
+    await framed.stop(id);
+    return { pane };
+  }
+  const places = (): PlaceState => ({ states: Object.fromEntries(rows().flatMap(row => row.state ? [[row.app.id, row.state]] : [])) });
+  const calls = {
+    snapshot: { values: 0, uploads: false, async run() { await first.promise; return { ...current, place: places() }; } },
+    apps: { values: 0, uploads: false, async run(): Promise<AppList> { return listed; } },
     services: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<Services> {
       signal.throwIfAborted();
       if (!reading) {
-        let subscribers: Map<AbortSignal, () => void> | undefined = new Map();
-        const reply = Promise.resolve(opening).catch(() => {}).then(() => {
-          const active = subscribers;
-          subscribers = undefined;
-          if (active?.size) {
-            for (const [signal, cancel] of active) signal.removeEventListener("abort", cancel);
-            return edge.services();
-          }
-          throw new Error("Service read canceled.");
-        }).catch((): Services => ({ kind: "disconnected", reason: "The service feed ended." }))
+        // A read which waits for its turn goes only if a caller still wants it.
+        const wanted = new Set<AbortSignal>();
+        const reply = edge.services({ throwIfAborted() {
+          if (!wanted.size) throw new Error("Service read canceled.");
+        } }).catch((): Services => ({ kind: "disconnected", reason: "The service feed ended." }))
           .finally(() => { reading = undefined; });
         reading = { reply, subscribe(signal) {
-          if (!subscribers || subscribers.has(signal)) return;
-          const cancel = () => { subscribers?.delete(signal); };
-          subscribers.set(signal, cancel);
-          signal.addEventListener("abort", cancel, { once: true });
+          wanted.add(signal);
+          signal.addEventListener("abort", () => { wanted.delete(signal); }, { once: true });
         } };
       }
       reading.subscribe(signal);
       return reading.reply;
+    } },
+    tables: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<DashboardTable[]> {
+      signal.throwIfAborted();
+      return tabling ??= edge.tables().finally(() => { tabling = undefined; });
     } },
     logs: { values: 1, uploads: false, async run(target: unknown, signal: AbortSignal): Promise<LogEntry[]> {
       if (!logTarget(target)) throw new Error("Cannot read the log.");
@@ -243,16 +341,37 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Da
       logRead = reply.catch(() => {});
       return reply.catch(() => { throw new Error("Cannot read the log."); });
     } },
-    open: { values: 1, uploads: false, async run(id: string, signal: AbortSignal) {
-      if (opening) throw new Error("An app is already opening.");
-      return opening = Promise.resolve(reading?.reply).then(async () => {
-        signal.throwIfAborted();
-        edge.signal.throwIfAborted();
-        await inventory.open(id, signal);
-      }).catch(() => { throw new Error("Cannot open this app."); })
-        .finally(() => { opening = undefined; });
+    open: { values: 2, uploads: false, async run(id: string, place: LaunchPlace, signal: AbortSignal): Promise<Opened> {
+      if (place !== "frame" && place !== "float" && place !== "tab") throw new Error("Cannot open this app.");
+      signal.throwIfAborted();
+      checkInstallation();
+      const key = JSON.stringify([id, place]);
+      let launch = launches.get(key);
+      if (!launch) {
+        const wanted: AbortSignal[] = [];
+        const done = turn.then(() => {
+          // A launch which no caller wants at its turn does not start. One which started belongs to
+          // the host: a page which loads again must not cut it in half.
+          if (wanted.every(signal => signal.aborted)) throw new Error("Cannot open this app.");
+          return start(id, place, edge.signal);
+        }).finally(() => { launches.delete(key); });
+        turn = done.catch(() => {});
+        launches.set(key, launch = { done, wanted });
+      }
+      launch.wanted.push(signal);
+      return launch.done;
     } },
+    place: { values: 0, uploads: false, async run() { return places(); } },
   } as const;
+  return { calls, refresh };
+}
+
+/** One write by `ko api` to the status of the dashboard's pane. */
+function report(ko: string, pane: string, env: NodeJS.ProcessEnv) {
+  return (body: object) => new Promise<void>((resolve, reject) => {
+    execFile(ko, ["api", "-X", "POST", "--input", "-", `/panes/${pane}/status`], { env, timeout: 2000 },
+      error => error ? reject(error) : resolve()).stdin!.end(JSON.stringify(body));
+  });
 }
 
 async function host() {
@@ -264,36 +383,63 @@ async function host() {
   const signals = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
   for (const signal of signals) process.on(signal, edge.stop);
   let view: Webview | null = null;
+  let framed: ReturnType<typeof frames> | undefined;
   let showing: Promise<void> | undefined;
+  let records: ReturnType<typeof recordWriter> | undefined;
+  let reading: NodeJS.Timeout | undefined;
+  let title: ReturnType<typeof viewTitle>;
+  // The terminal can be gone when the shell's title goes back.
+  process.stdout.on("error", () => {});
   try {
     const { project, owner, session } = await edge.ready;
     edge.signal.throwIfAborted();
     const build = randomUUID();
-    const asset = join(import.meta.dirname, "../../build/koapp/share/koapp-dashboard/index.html");
+    const packaged = join(import.meta.dirname, "dashboard/index.html");
+    const asset = existsSync(packaged) ? packaged : join(import.meta.dirname, "../../build/koapp/share/koapp-dashboard/index.html");
     const template = await readFile(asset, { encoding: "utf8", signal: edge.signal });
     const document = renderDashboard(template, build);
     edge.signal.throwIfAborted();
-    const inventory = await appView(project, { owner, session, postIfCurrent: edge.open });
+    const inventory = await appView(project, { owner, session, postIfCurrent: edge.open, floatIfCurrent: edge.float });
     const snapshot = {
       project: project.root, apps: inventory.apps, issues: inventory.issues,
       services: { kind: "connecting" },
-    } satisfies DashboardSnapshot;
+    } satisfies HostSnapshot;
     edge.signal.throwIfAborted();
     const admission = rpcAdmission();
     edge.signal.addEventListener("abort", admission.stop, { once: true });
-    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: dashboardCalls(edge, snapshot, inventory, target => readLog(project, target)) } },
+    const apps = framed = frames({ command: inventory.command, build,
+      env: appEnvironment(process.env, { KO_SOCKET, KO_PANE, KO_PANE_TOKEN, path: dirname(ko) }) });
+    const { calls, refresh } = dashboardCalls(edge, snapshot, inventory, apps, target => readLog(project, target), rows => records?.set(rows));
+    // The first read of the titles goes beside the start of the webview.
+    const first = refresh().catch(() => {});
+    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls } },
       build, undefined, { admission, bindCall() {}, restarting: () => false, end: edge.stop, voices: new Set(), stopScope: "build" });
     const server = createServer((request, response) => {
+      if (!edge.signal.aborted && apps.proxy(request, response)) return;
       response.setHeader("Cache-Control", "no-store");
       if (edge.signal.aborted) response.writeHead(503).end();
       else if (dispatch(request, response)) return;
       else if (request.url === "/" && request.method === "GET") response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(document);
       else response.writeHead(404).end();
     });
-    view = await webview(server, { target: "pane", ko, timeoutMs: 1000, env: { HOME, PATH: dirname(ko), KO_SOCKET, KO_PANE, KO_PANE_TOKEN } });
+    const env = { HOME, PATH: dirname(ko), KO_SOCKET, KO_PANE, KO_PANE_TOKEN };
+    view = await webview(server, { target: "pane", ko, timeoutMs: 1000, env });
     if (edge.signal.aborted) return;
     if (view?.surface?.type !== "terminal") throw new Error();
     admission.ready();
+    const name = `${basename(project.root)}: dashboard`;
+    title = viewTitle({ view, name, env, write: text => { process.stdout.write(text); } });
+    title?.arm();
+    // The rows of the records take a click only while the pane has an inbox.
+    view.on("close", edge.stop);
+    records = recordWriter(cleanTitle(name), report(ko, KO_PANE, env));
+    // The host keeps the records right without a page.
+    const read = async () => {
+      await refresh().catch(() => {});
+      if (!edge.signal.aborted) reading = setTimeout(() => { void read(); }, 2000);
+    };
+    // The records are written only after the titles are there.
+    void first.then(read);
     const show = () => {
       if (view?.supported && !showing && !edge.signal.aborted) {
         showing = view.show("/").catch(() => { process.exitCode = 1; edge.stop(); });
@@ -306,7 +452,10 @@ async function host() {
     if (!edge.signal.aborted) throw error;
   } finally {
     edge.stop();
-    try { await showing; await view?.close(); }
+    clearTimeout(reading);
+    const written = records?.stop();
+    // Together: the supervisor gives the host only its cleanup time to end.
+    try { await Promise.all([framed?.stopAll(), (async () => { await showing; await view?.close(); })()]); await written; await title?.end(); }
     finally {
       socket.destroy();
       for (const signal of signals) process.off(signal, edge.stop);
@@ -316,5 +465,5 @@ async function host() {
 
 if (import.meta.main) {
   try { await host(); }
-  catch { process.stderr.write("Cannot start the dashboard. Check the checkout build and terminal.\n"); process.exitCode = 1; }
+  catch { process.stderr.write("Cannot start the dashboard. Check the koapp installation or the checkout build, and the terminal.\n"); process.exitCode = 1; }
 }

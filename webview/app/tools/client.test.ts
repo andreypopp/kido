@@ -82,6 +82,10 @@ async function fixture(t: TestContext) {
         if (request?.(frame, peer)) return;
         const { id } = frame;
         switch (frame.type) {
+          case "invoke":
+            assert.equal(frame.op.type, "register");
+            peer.send({ type: "invoke", id, outcome: { type: "registered" } });
+            break;
           case "enroll":
             savedSecret ??= frame.secret;
             assert.equal(frame.secret, savedSecret);
@@ -690,8 +694,8 @@ test("serviceHost disposes a real client connection when start() fails", async t
     import { service } from "ko:app/data";
     export default service("example", { start() { throw new Error("Startup failed."); } });
   `);
-  const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
-    ask: async () => "once", handoff: async () => {} });
+  const project = await authorize(root, { stateHome: f.stateHome, interactive: true, platform: process.platform,
+    ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   let failures: string[] = [];
   const host = serviceHost(project, {
@@ -702,7 +706,7 @@ test("serviceHost disposes a real client connection when start() fails", async t
     await host.scan();
     await host.idle();
     assert.deepEqual(failures, ["start(): Startup failed."]);
-    assert.deepEqual(b.frames[0].map(frame => frame.type), ["host_hello", "enroll", "auth"]);
+    assert.deepEqual(b.frames[0].map(frame => frame.type), ["host_hello", "enroll", "auth", "invoke"]);
     await f.peers[0].closed;
   } finally { await host.close(); }
 });
@@ -858,8 +862,8 @@ test("compiled service routes coalesced and idle invokes, nested calls, and data
           async run(_, ctx) { return await ctx.call("example.wait", {}); } }),
     } });
   `);
-  const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
-    ask: async () => "once", handoff: async () => {} });
+  const project = await authorize(root, { stateHome: f.stateHome, interactive: true, platform: process.platform,
+    ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   const host = serviceHost(project, {
     tools: scope => hostTools(b.binding, scope),
@@ -2078,8 +2082,8 @@ test("a service whose cleanup closes a watch starts again after an edit and afte
   `;
   const path = join(directory, "watch.ts");
   writeFileSync(path, source("first"));
-  const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
-    ask: async () => "once", handoff: async () => {} });
+  const project = await authorize(root, { stateHome: f.stateHome, interactive: true, platform: process.platform,
+    ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   let failures: string[] = [];
   let time = 0;

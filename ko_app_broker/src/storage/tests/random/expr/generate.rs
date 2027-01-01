@@ -17,6 +17,7 @@ enum T {
 }
 
 mod assemble;
+mod lists;
 
 use super::rules::decided;
 mod forms;
@@ -31,6 +32,8 @@ struct Generator<'a> {
     groups: Option<Vec<(Expr, T)>>,
     /// No parameters: a group key must have the same text in every clause.
     fixed: bool,
+    /// Values are often queries over a list of the row.
+    lists: bool,
 }
 
 fn boxed(expr: Expr) -> Box<Expr> {
@@ -204,6 +207,9 @@ impl Generator<'_> {
             let inner = self.expr(t, depth + 1);
             return self.likely(inner);
         }
+        if self.lists && self.rng.chance(30) {
+            return self.list(t);
+        }
         if self.rng.chance(4) {
             return self.odd(t, depth + 1);
         }
@@ -229,6 +235,47 @@ impl Generator<'_> {
             T::Text => self.string(d),
             T::Bool => self.condition(d),
         }
+    }
+
+    /// A value of the row for a list. Over groups it is a key or a constant.
+    fn element(&mut self, t: T) -> Expr {
+        let Some(groups) = &self.groups else {
+            return self.leaf(t);
+        };
+        let keys: Vec<Expr> = groups
+            .iter()
+            .filter(|group| matches!(group.0, Expr::Column(_)))
+            .map(|group| group.0.clone())
+            .collect();
+        if !keys.is_empty() && self.rng.chance(80) {
+            return keys[self.rng.below(keys.len())].clone();
+        }
+        self.constant(t)
+    }
+
+    /// A query over a list of the row with a value of type `t`.
+    fn list(&mut self, t: T) -> Expr {
+        let templates: &[&'static str] = match t {
+            T::Int => &lists::INT,
+            T::Real | T::Num => &lists::NUMBER,
+            T::Text => &lists::TEXT,
+            T::Bool => &lists::BOOL,
+        };
+        let sql = self.pick(templates);
+        let mut args: Vec<Expr> = (0..3).map(|_| self.element(t)).collect();
+        // A limit or an offset.
+        let number = i64::try_from(self.rng.below(3)).unwrap();
+        args.push(Expr::Value(Operand {
+            value: Scalar::Integer(number),
+            bound: !self.fixed && self.rng.chance(50),
+        }));
+        // The rules read the columns of the tree, so it has no unused one.
+        for (at, arg) in args.iter_mut().enumerate() {
+            if !sql.contains(&format!("{{{at}}}")) {
+                *arg = lit(Scalar::Null);
+            }
+        }
+        Expr::List(sql, args)
     }
 
     fn case(&mut self, t: T, d: usize) -> Expr {

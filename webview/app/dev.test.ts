@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { join, relative } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { browserChild, buildId, scratch, sse } from "./app-fixture.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
 
@@ -14,6 +14,21 @@ async function diagnostics(stream: ReturnType<typeof sse>): Promise<Diagnostics 
   const match = /^event: errors\ndata: (.*)$/.exec(frame);
   assert.ok(match, frame);
   return match[1] ? JSON.parse(match[1]) : undefined;
+}
+
+// The stream stays open over several builds, so each frame has its own deadline and not the fetch.
+async function devStream(url: string, id: string) {
+  const head = new AbortController();
+  const waiting = setTimeout(() => head.abort(), 5000);
+  const raw = sse(await fetch(new URL(`/@rpc/@dev?b=${id}`, url), { signal: head.signal }));
+  clearTimeout(waiting);
+  const stream = { ...raw, async frame() {
+    const timer = setTimeout(() => { void raw.close(); }, 10_000);
+    try { return await raw.frame(); }
+    finally { clearTimeout(timer); }
+  } };
+  await diagnostics(stream);
+  return stream;
 }
 
 test("koapp run --ko-watch swaps documents, checks edits and restarts the server in place", async t => {
@@ -134,9 +149,11 @@ syncBuiltinESMExports();
   await rename(`${page}.tmp`, page);
   assert.match(await typeStream.text(), /event: reload/);
   const thirdBuild = await document("typed");
-  const syntaxStream = sse(await events(thirdBuild));
   await typeError;
-  const typeReport = await diagnostics(syntaxStream) ?? await diagnostics(syntaxStream);
+  const current = sse(await events(thirdBuild));
+  const typeReport = await diagnostics(current);
+  await current.close();
+  const syntaxStream = await devStream(origin, thirdBuild);
   assert.equal(typeReport?.source, "type check");
   assert.match(typeReport?.items[0]?.location ?? "", /^page\.ts\(1,\d+\)$/);
   assert.equal(typeReport?.items[0]?.code, 2304);
@@ -322,6 +339,7 @@ test("koapp run --ko-watch serves a first-build error until the app builds", asy
   const placeholder = await (await get(firstUrl)).text();
   assert.match(placeholder, /data-koapp-errors/);
   assert.doesNotMatch(placeholder, /id="root"/);
+  assert.match(placeholder, /<style>[^]*@layer ko-base/);
   const stream = sse(await get(`${firstUrl}@rpc/@dev?b=${buildId(placeholder)}`));
   assert.deepEqual(await diagnostics(stream), { source: "build", items: [{ location: "page.ts:1",
     message: 'Expected identifier but found "="', excerpt: "export const = ;" }] });
@@ -340,4 +358,281 @@ test("koapp run --ko-watch serves a first-build error until the app builds", asy
   await using broken = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
   assert.equal((await get(`${await broken.address()}@rpc/@stop`, { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": "any" } })).status, 204);
   assert.equal(await broken.closed, 0);
+});
+
+test("a page-only watch keeps its checks over a restart and reloads for a type-only input", async t => {
+  const dir = await mkdtemp("/tmp/koapp-single-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "page.ts"), types = join(dir, "types.ts"), marker = join(dir, "node-ran");
+  const source = (text: string, more = "") =>
+    `${more}import type { Note } from "./types.ts"; const note: Note = ${JSON.stringify(text)}; document.title = note;`;
+  await Promise.all([
+    writeFile(join(dir, "package.json"), "{}"),
+    writeFile(types, "export type Note = string;"),
+    writeFile(entry, "export const = ;"),
+    writeFile(join(dir, "page.html"), "COMPANION without markers"),
+    writeFile(join(dir, "rpc.ts"), `"use server"; import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran"); export async function read() { return 1; }`),
+  ]);
+  await using child = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-page-only", "--ko-watch"],
+    { cwd: dir, env: { XDG_CACHE_HOME: dir } });
+  const get = (url: string) => fetch(url, { signal: AbortSignal.timeout(5000) });
+  const firstUrl = await child.address();
+  const reopened = child.address();
+  await writeFile(entry, source("first"));
+  const url = await reopened;
+  const document = async () => (await get(url)).text();
+  const html = await document();
+  assert.notEqual(url, firstUrl);
+  assert.match(html, /"first"/);
+  assert.doesNotMatch(html, /COMPANION/);
+  let stream = await devStream(url, buildId(html));
+  await writeFile(entry, source("first", 'import "./rpc.ts"; '));
+  let refused = await diagnostics(stream);
+  while (refused?.source !== "build") refused = await diagnostics(stream);
+  assert.match(refused!.items[0]!.message, /Page-only runs cannot import server modules/);
+  assert.equal(await document(), html);
+  await writeFile(entry, source("second"));
+  let frame = await stream.frame();
+  while (frame !== "event: reload\ndata:") frame = await stream.frame();
+  await stream.close();
+  const second = await document();
+  assert.match(second, /"second"/);
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
+
+  stream = await devStream(url, buildId(second));
+  await writeFile(types, "export type Note = string; // edited");
+  frame = await stream.frame();
+  while (frame !== "event: reload\ndata:") frame = await stream.frame();
+  await stream.close();
+  assert.equal(buildId(await document()), buildId(second));
+});
+test("a watch build leaves the esbuild of the app running", async t => {
+  const cwd = await scratch(t);
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), "{}"),
+    writeFile(join(cwd, "server.ts"), `"use server";
+import { createRequire } from "node:module";
+const esbuild = createRequire(import.meta.url)(${JSON.stringify(join(import.meta.dirname, "node_modules/esbuild"))});
+let context: { rebuild(): Promise<{ outputFiles: { text: string }[] }> };
+export async function compile() {
+  context ??= await esbuild.context({ stdin: { contents: "export const n = 1" }, write: false });
+  return (await context.rebuild()).outputFiles[0].text;
+}
+`),
+    writeFile(join(cwd, "page.ts"), 'import { compile } from "./server.ts"; void compile(); document.title = "first";'),
+  ]);
+  await using child = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
+    { cwd, env: { XDG_CACHE_HOME: cwd } });
+  const url = await child.address();
+  const request = (path: string, init?: RequestInit) => fetch(new URL(path, url), { ...init, signal: AbortSignal.timeout(5000) });
+  const compile = async () => {
+    const build = buildId(await (await request("/")).text());
+    const reply = await request("/@rpc/server/compile", { method: "POST", headers: { "X-App-Build": build, "Content-Type": "application/json" }, body: "[]" });
+    return [reply.status, await reply.text()];
+  };
+  const [status, first] = await compile();
+  assert.equal(status, 200, String(first));
+  const stream = await request(`/@rpc/@dev?b=${buildId(await (await request("/")).text())}`);
+  await writeFile(join(cwd, "page.ts"), 'import { compile } from "./server.ts"; void compile(); document.title = "second";');
+  assert.match(await stream.text(), /event: reload/);
+  assert.deepEqual(await compile(), [200, first]);
+});
+
+test("a repeated watched start serves the published build and finds later edits", async t => {
+  const cwd = await scratch(t);
+  const page = join(cwd, "page.ts"), cache = join(cwd, "cache");
+  const source = (text: string) => `import { word } from "./server.ts"; document.title = ${JSON.stringify(text)} + await word();`;
+  const hook = join(cwd, "warm.mjs");
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), '{"type":"module"}'),
+    writeFile(page, source("first")),
+    writeFile(join(cwd, "openapi.json"), JSON.stringify({ info: { version: "a" } })),
+    writeFile(join(cwd, "server.ts"), '"use server"; export async function word() { return "served"; }'),
+    writeFile(hook, `import fs from "node:fs";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+registerHooks({ resolve(specifier, context, next) {
+  if (/esbuild/.test(specifier) && !process.env.FIXTURE_EDIT && !process.env.FIXTURE_DELETE) throw new Error("Warm start tried to load " + specifier);
+  if (/typescript/.test(specifier)) process.stdout.write("typescript loads\\n");
+  return next(specifier, context);
+} });
+const { watch } = fs;
+let edit = process.env.FIXTURE_EDIT, gone = process.env.FIXTURE_DELETE;
+const deleted = gone;
+fs.watch = (path, listener) => {
+  if (edit) fs.writeFileSync("page.ts", edit);
+  if (gone) fs.rmSync(gone);
+  edit = gone = undefined;
+  // macOS can report the removal late, which would hide a start that does not look for it.
+  return watch(path, (event, name) => { if (name !== deleted) listener(event, name); });
+};
+syncBuiltinESMExports();`),
+  ]);
+  // The stop of a watch waits for its publication, so the slot is complete after it.
+  const start = async (use: (child: ReturnType<typeof browserChild>, url: string) => Promise<void>, warm = true, env: NodeJS.ProcessEnv = {}) => {
+    await using child = browserChild(process.execPath,
+      [...warm ? ["--import", hook] : [], join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
+      { cwd, env: { XDG_CACHE_HOME: cache, ...env } });
+    const line = await child.stdout(/^(typescript loads$|http:)/);
+    assert.match(line, /^http:/);
+    await use(child, line);
+  };
+  const get = async (url: string) => (await fetch(url, { signal: AbortSignal.timeout(5000) })).text();
+  const served = async (child: ReturnType<typeof browserChild>, url: string, text: string) => {
+    const html = await get(url);
+    assert.ok(html.includes(`"${text}"`), text);
+    const reply = await fetch(new URL("/@rpc/server/word", url), { method: "POST", body: "[]", signal: AbortSignal.timeout(5000),
+      headers: { "Content-Type": "application/json", "X-App-Build": buildId(html) } });
+    assert.equal(await reply.json(), "served");
+    assert.deepEqual(child.errors, []);
+  };
+  const slotTrees = async () => {
+    const [slot, ...others] = (await readdir(join(cache, "koapp"))).filter(name => /^[0-9a-f]{64}$/.test(name));
+    assert.deepEqual(others, []);
+    return readdir(join(cache, "koapp", slot!, "trees"));
+  };
+
+  await start(async (child, url) => served(child, url, "first"), false);
+  const [published] = await slotTrees();
+  assert.ok(published);
+
+  await start(async (child, url) => {
+    await served(child, url, "first");
+  });
+  assert.deepEqual(await slotTrees(), [published]);
+
+  await writeFile(page, source("edited"));
+  await start(async (child, url) => served(child, url, "edited"), false);
+
+  // The edit comes after the check of the inputs and before the watch.
+  await start(async (child, url) => {
+    let html = await get(url);
+    if (!html.includes('"late"')) {
+      // A stream of an old build gets the reload also when the rebuild is over.
+      const stream = await fetch(new URL(`/@rpc/@dev?b=${buildId(html)}`, url), { signal: AbortSignal.timeout(5000) });
+      assert.match(await stream.text(), /event: reload/);
+    }
+    await served(child, url, "late");
+  }, true, { FIXTURE_EDIT: source("late") });
+
+  await start(async (child, url) => served(child, url, "late"));
+  assert.equal((await slotTrees()).length, 1);
+
+  await start(async (child, url) => {
+    const html = await get(url);
+    if (html.includes("const __APP_SCHEMA__")) {
+      const stream = await fetch(new URL(`/@rpc/@dev?b=${buildId(html)}`, url), { signal: AbortSignal.timeout(5000) });
+      assert.match(await stream.text(), /event: reload/);
+    }
+    assert.ok(!(await get(url)).includes("const __APP_SCHEMA__"));
+  }, true, { FIXTURE_DELETE: "openapi.json" });
+  assert.equal((await slotTrees()).length, 1);
+});
+
+test("a stop during onInit of a watched app publishes nothing", async t => {
+  const cwd = await scratch(t);
+  const cache = join(cwd, "cache");
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), '{"type":"module"}'),
+    writeFile(join(cwd, "page.ts"), 'import { word } from "./server.ts"; void word();'),
+    writeFile(join(cwd, "server.ts"), `"use server";
+import { onInit } from "ko:app";
+onInit(async () => {
+  const stopped = new Promise(resolve => process.once("SIGTERM", () => setImmediate(resolve)));
+  process.stdout.write("held\\n");
+  await stopped;
+  // A slow teardown: a publication which starts after the stop has time to write.
+  return { stop: () => new Promise<void>(resolve => setTimeout(resolve, 500)) };
+});
+export async function word() { return 1; }`),
+  ]);
+  {
+    await using child = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
+      { cwd, env: { XDG_CACHE_HOME: cache } });
+    await child.stdout(/^held$/);
+  }
+  const [slot] = (await readdir(join(cache, "koapp"))).filter(name => /^[0-9a-f]{64}$/.test(name));
+  const dir = join(cache, "koapp", slot!);
+  assert.deepEqual((await readdir(dir, { recursive: true })).filter(path => /^(\.build-|trees\/)/.test(path)), []);
+});
+
+// No event of page.ts arrives, as when the edit comes before the watch runs.
+const deafHook = `import childProcess from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const { watch } = fs;
+fs.watch = (path, listener) => watch(path, (event, name) => { if (name !== "page.ts") listener(event, name); });
+let { FIXTURE_LATE: late, FIXTURE_CHECKED: checked } = process.env;
+const timeout = globalThis.setTimeout;
+// The edit comes just before the first check of a start.
+globalThis.setTimeout = (run, ms, ...args) => timeout(ms === 1000 && late ? () => {
+  fs.writeFileSync("page.ts", late);
+  late = undefined;
+  run(...args);
+} : run, ms, ...args);
+const { spawn } = childProcess;
+childProcess.spawn = (file, args, options) => {
+  if (args[0] === "--build" && checked) {
+    fs.writeFileSync("page.ts", checked);
+    checked = undefined;
+  }
+  return spawn(file, args, options);
+};
+syncBuiltinESMExports();`;
+
+async function deafWatch(t: TestContext, first: string, env: Record<string, string>) {
+  const cwd = await scratch(t);
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), '{"type":"module"}'),
+    writeFile(join(cwd, "page.ts"), first),
+    writeFile(join(cwd, "deaf.mjs"), deafHook),
+  ]);
+  const start = (extra: Record<string, string>) => browserChild(process.execPath,
+    ["--import", "./deaf.mjs", join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
+    { cwd, env: { XDG_CACHE_HOME: cwd, ...extra } });
+  return { start, env };
+}
+
+const frames = async (url: string) => {
+  const get = () => fetch(url, { signal: AbortSignal.timeout(5000) }).then(reply => reply.text());
+  const html = await get();
+  const stream = sse(await fetch(new URL(`/@rpc/@dev?b=${buildId(html)}`, url), { signal: AbortSignal.timeout(5000) }));
+  return { html, stream, get };
+};
+
+for (const [name, first] of [["a reused build", 'document.title = "old";'], ["the placeholder", "export const = ;"]]) {
+  test(`a watch finds an edit which gave no event, after a start with ${name}`, async t => {
+    const { start } = await deafWatch(t, first!, {});
+    // The stop of a watch waits for its publication.
+    if (name === "a reused build") {
+      await using child = start({});
+      await child.address();
+    }
+    await using child = start({ FIXTURE_LATE: 'document.title = "new";' });
+    const url = await child.address();
+    if (name === "the placeholder") {
+      // The first good build restarts the app in place.
+      const restarted = await child.address();
+      assert.match(await (await fetch(restarted, { signal: AbortSignal.timeout(5000) })).text(), /"new"/);
+      return;
+    }
+    const { html, stream, get } = await frames(url);
+    if (!html.includes('"new"')) {
+      let frame = await stream.frame();
+      while (frame !== "event: reload\ndata:") frame = await stream.frame();
+      assert.match(await get(), /"new"/);
+    }
+    await stream.close();
+  });
+}
+
+test("a check which saw an edit before its event reports nothing of it", async t => {
+  const { start } = await deafWatch(t, 'document.title = "old";', {});
+  await using child = start({ FIXTURE_CHECKED: 'const wrong: number = "new"; document.title = wrong;' });
+  const { html, stream } = await frames(await child.address());
+  if (!html.includes('"new"')) {
+    let frame = await stream.frame();
+    while (frame === "event: errors\ndata: ") frame = await stream.frame();
+    assert.equal(frame, "event: reload\ndata:");
+  }
+  await stream.close();
 });

@@ -9,6 +9,9 @@ mod syntax;
 use crate::TableName;
 pub use predicate::{Atom, Comparison, Operand, Predicate, Test};
 
+/// The length of the longest text of SQLite.
+pub const MAX_TEXT: usize = 16 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceSpec {
     pub name: TableName,

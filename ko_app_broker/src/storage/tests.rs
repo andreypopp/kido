@@ -38,6 +38,11 @@ impl Project {
         Self(path)
     }
 
+    /// The project of another process, which also removes it: forget this one.
+    pub(super) fn adopted(root: &str) -> Self {
+        Self(PathBuf::from(root))
+    }
+
     pub(super) fn target(&self) -> Target {
         let metadata = self.0.metadata().unwrap();
         Target {
@@ -347,12 +352,7 @@ fn refuses_project_and_state_aliases_replacements_and_unsafe_directories() {
     assert!(Database::open(&original.target()).is_err());
     fs::remove_file(original.state()).unwrap();
     fs::create_dir(original.state()).unwrap();
-    fs::set_permissions(original.state(), fs::Permissions::from_mode(0o775)).unwrap();
-    assert_eq!(
-        Database::open(&original.target()).unwrap_err().to_string(),
-        "invalid .koapp directory"
-    );
-    fs::set_permissions(original.state(), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(original.state(), fs::Permissions::from_mode(0o7777)).unwrap();
     original.open().close().unwrap();
 }
 

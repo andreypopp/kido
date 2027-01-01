@@ -691,6 +691,25 @@ impl Param for Images {
     }
 }
 
+/// The body limit of a prompt with images.
+pub const PROMPT_IMAGES_BODY: usize = 8 << 20;
+
+impl Param for bool {
+    const EXAMPLE: &'static str = "true";
+
+    fn parse(value: &str) -> Result<bool, Invalid> {
+        value.parse().map_err(|_| Invalid::message("invalid flag"))
+    }
+
+    fn render(&self) -> String {
+        self.to_string()
+    }
+
+    fn schema(generator: &mut SchemaGenerator) -> Schema {
+        generator.subschema_for::<bool>()
+    }
+}
+
 routes! {
     /// The protocol and terminal revisions of this server.
     Version { method: GET, path: /version, reply: ServerVersion }
@@ -803,10 +822,12 @@ routes! {
     }
     /// The messages that other panes and the user send to a pane, one text message each, in the
     /// order of the pane's queue. The receiver answers each with an ack or a refuse. Only the pane
-    /// itself may open the stream, and a pane has one stream at most.
+    /// itself may open the stream, and a pane has one stream at most. images says that the program
+    /// that opens the stream takes prompts with images; without it a queued one is refused.
     Messages {
         method: WS,
         path: /panes/{id: PaneId}/messages,
+        query: { images: Option<bool> },
         caller: optional,
         send: StreamRequest,
         recv: Message,
@@ -981,6 +1002,16 @@ routes! {
         caller: optional,
         reply: Sent,
     }
+    /// Sends a prompt with at least one image to a koa agent whose stream takes images. It is
+    /// never pasted. The text may be empty and is at most 1 MiB.
+    SendPromptImages {
+        method: POST,
+        path: /prompt/images,
+        body: SendPrompt,
+        limit: PROMPT_IMAGES_BODY,
+        caller: optional,
+        reply: Sent,
+    }
 }
 
 #[cfg(test)]
@@ -1149,9 +1180,14 @@ mod tests {
                 history: ScreenRows::Full,
             },
             Route::PromptResolve { from: id },
-            Route::Messages { id },
+            Route::Messages { id, images: None },
+            Route::Messages {
+                id,
+                images: Some(true),
+            },
             Route::PostMessage { id },
             Route::SendPrompt {},
+            Route::SendPromptImages {},
             Route::View {
                 id,
                 history: History::All,
@@ -1258,7 +1294,7 @@ mod tests {
     fn a_body_is_decoded_for_the_route_that_takes_one_and_refused_for_the_others() {
         let delete = Route::DeleteVars { id: PaneId::new(1) };
         assert_eq!(
-            delete.clone().with_body(Some(br#"{"names":["a"]}"#)),
+            delete.clone().with_body(br#"{"names":["a"]}"#),
             Ok(Request::DeleteVars {
                 id: PaneId::new(1),
                 body: DeleteVars {
@@ -1268,19 +1304,15 @@ mod tests {
             })
         );
         assert_eq!(
-            delete.clone().with_body(Some(b"[[\"a\"],null]")),
+            delete.clone().with_body(b"[[\"a\"],null]"),
             Err(Invalid::message("a record must be a JSON object"))
-        );
-        assert_eq!(
-            delete.with_body(None),
-            Err(Invalid::message("body exceeds 1 MiB"))
         );
         let set = Route::SetVar {
             id: PaneId::new(1),
             name: VarName::new("a").unwrap(),
         };
         assert_eq!(
-            set.clone().with_body(Some(b"[1,{\"b\":2}]")),
+            set.clone().with_body(b"[1,{\"b\":2}]"),
             Ok(Request::SetVar {
                 id: PaneId::new(1),
                 name: VarName::new("a").unwrap(),
@@ -1288,14 +1320,10 @@ mod tests {
             })
         );
         assert_eq!(
-            set.with_body(None),
-            Err(Invalid::message("variable too large"))
-        );
-        assert_eq!(
-            Route::GetLayout {}.with_body(Some(b"")),
+            Route::GetLayout {}.with_body(b""),
             Ok(Request::GetLayout {})
         );
-        for body in [Some(&b"{}"[..]), Some(b"not json"), None] {
+        for body in [&b"{}"[..], b"not json"] {
             assert_eq!(
                 Route::GetLayout {}.with_body(body),
                 Err(Invalid::message("this route takes no body"))

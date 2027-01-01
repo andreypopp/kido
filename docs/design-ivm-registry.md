@@ -334,6 +334,9 @@ A nested query is a source of the query around it. It has its own scans,
 joins, filters and aggregate, and gives its changed rows to the join
 chain around it. No operator of the engine knows about subqueries.
 
+The queries over `json_each` and `json_tree` in
+[Expressions](#expressions) are no nested queries.
+
 | Form | How it joins |
 | --- | --- |
 | Query in `FROM` or `JOIN`, member of `WITH` | At its place, as a table. A member that is used twice becomes two sources. |
@@ -373,14 +376,16 @@ has the same tolerance as in a query without nesting.
 
 These forms use SQLite:
 
-- a query in `ON`, `LIMIT` in a query in `FROM`, `RECURSIVE`, and a member
-  that reads itself or a later one
+- a query in `ON`, `RECURSIVE`, and a member that reads itself or a later one
+- in a query in `FROM`, a `LIMIT` or `OFFSET` that is an expression, negative
+  or `NULL`, and one after an `ORDER BY` of a sum or an average of reals
 - a condition with the query around that is not such an equality, or that
   skips a level
 - `GROUP BY` or `HAVING` in a query in an expression, and an aggregate
   whose argument reads the query around, because SQLite can give this
   aggregate to that query
-- `IN` between other values than plain columns of one kind, or over a
+- `IN` between other values than plain columns of one kind or a text column
+  and an element of a list, or over a
   query with an aggregate, `DISTINCT` or `LIMIT`, and
   `x IN ((SELECT ...))`, which SQLite reads as a list with one value
 - in a query in an expression, `OFFSET`, a `LIMIT` other than 1, and no
@@ -400,6 +405,32 @@ These forms use SQLite:
   uses in its programs
 - more than 12 levels or 64 nested queries, with each member of `WITH`
   counted at each place that reads it
+
+### LIMIT in a query in `FROM`
+
+A query in `FROM` or `JOIN`, a member of `WITH` and a nested compound query
+can have `LIMIT` and `OFFSET`. `ivm_plan/execute/limit.rs` keeps all input
+rows of that `LIMIT` in order, as the outermost `LIMIT` does, and passes on
+only the changes of its window. A deleted row is thus replaced by the next one
+without a read of the table. A change behind the window costs no walk. A
+change in it or before it walks `OFFSET` and `LIMIT` rows. The latest-row form
+`(SELECT col ... ORDER BY ... LIMIT 1)` uses the same node, with one window
+for each key.
+
+The portions of a seed only store the rows. When all tables below the node are
+read, and before the rows of the next table, the seed gives the window in
+parts. A row that is in the window of the first portion only thus does not
+reach a join or a program, where a bad value would end the plan, and the rows
+around it are not first joined without their match. The windows of "Window
+functions" are computed at the same point.
+
+Rows that are tied at the edge go by the hidden terms of "Tied rows", so the
+choice is stable. Without `ORDER BY`, these terms alone are the order. The
+first comparison adds them to the `ORDER BY` of that query, as it does for
+windows, and the rows of this changed text never go to the client. Other tied
+rows can change the number of the rows around them, so the plan must have as
+many rows as the changed text, not as the statement. If SQL cannot name a term, the text stays as it is, and SQLite answers if a tie at the
+edge gives other rows.
 
 A seed reads the tables of the deepest queries first.
 
@@ -430,7 +461,7 @@ These forms use SQLite:
   or in any arm of a nested query. SQLite then shows the boolean as a number
 - a literal `NULL` in an arm of another operator than `UNION ALL`
 - a sum of reals, but for the output of `UNION ALL`
-- `COLLATE`, and `LIMIT` in a nested compound query
+- `COLLATE`
 - `ORDER BY` with an expression, with a name of a later arm, or with a
   column name without an alias if the first arm has several sources
 
@@ -464,12 +495,125 @@ These forms use SQLite:
 
 - a frame other than the default one or the whole partition, `FILTER`,
   `DISTINCT` and `COLLATE` in a window
-- other functions, for example `ntile`, `nth_value` and `group_concat`
+- other functions, for example `ntile`, `nth_value`, and `group_concat` or a JSON
+  aggregate with `OVER`
 - an offset of `lag` or `lead` that is not a constant and at least zero, and
   a default of another type than the value
 - a window name that occurs two times. SQLite takes the last one
 - a window in a query in an expression
 - a window function over reals that adds them, but for the output
+
+## Lists in FROM
+
+`json_each` and `json_tree` can be a source of `FROM` after another one:
+
+    SELECT j.value AS tag, count(*) AS n
+    FROM "todo.Todo" t, json_each(t.tags) j
+    GROUP BY j.value
+
+The join is a comma, `JOIN`, `CROSS JOIN` or `LEFT JOIN`, with or without
+`ON`. The arguments are expressions over the sources before it, also over an
+earlier list. Everything that a query can do with the rows of a join it can
+do with these rows, also in a query in `FROM`, a `WITH` member and an arm of a
+compound query.
+
+The rows of a list depend only on the row before it. So it is a stage of the
+join chain without an index and without memory of its own (`Each` in
+`execute/chain.rs`). A changed row goes through it with its old and its new
+list. SQLite reads the list on the private connection, in a program that
+gives many rows (`Scalars::rows`).
+
+The identity of a row is that of the rows before it and the place of the
+element in its list. An element that stays at its place keeps its key when
+another element changes. `id` of `json_each` does not have this property, but
+it has the same order, so the changed text for tied rows uses it.
+
+The columns of a list have no known kind and the BLOB affinity. SQLite
+converts nothing when it compares such a column with a TEXT column, so only
+an equal text matches. This makes `p.id = m.value` in `json_each(t.memberIds) m
+JOIN "team.Person" p ON p.id = m.value` a key of the join. The same holds for
+`p.id IN (SELECT m.value ...)`, for `m.value IN (SELECT p.id ...)` and for a
+query in an expression with `WHERE p.id = m.value`. SQLite computes the other
+comparisons, and `Affinity::Blob` keeps the difference to a value
+without affinity. The guards for computed values, such as 1 and 1.0 in one
+group key, hold for these columns.
+
+These forms use SQLite:
+
+- a list as the first source of `FROM`
+- a `RIGHT` or `FULL JOIN` or `USING` in the same query
+- `jsonb_each` and `jsonb_tree`
+- the hidden columns `json`, `root` and `rowid`, and in the arguments an
+  unqualified name of a column of the list
+- a list beside a table, in a query in an expression that reads the query
+  around it
+- an expression with an element and a JSON function that is not in the list
+  under [Expressions](#expressions), because SQLite could see that the
+  element was JSON
+- a compound query that puts a text column and an element in one column
+
+## Lists over groups
+
+`group_concat`, `string_agg`, `json_group_array` and `json_group_object` join
+the values of a group. The usual use is a row with its children:
+
+    SELECT t.id, (SELECT json_group_array(json_object('id', i.id, 'title', i.title)
+                         ORDER BY i.n)
+                  FROM "todo.Item" i WHERE i.todoId = t.id) AS items
+    FROM "todo.Todo" t
+
+They can be in each place where a plan can have another aggregate, with
+`ORDER BY`, `FILTER` and `DISTINCT` in the call.
+
+SQLite computes the text of each member in a program, and the engine only
+joins the texts (`execute/list.rs`). A group keeps its members in order and
+its joined text. A change of one member joins the text of its group again, and
+no other group does work. The first load joins the texts after it has all
+rows. A step or a first load that must join too many members stops by the
+rules of a large partition ([Window functions](#window-functions)), and SQLite
+answers. Each member counts with its texts as memory of the plan.
+
+SQL gives tied members, or all members of a call without `ORDER BY`, no order.
+The plan orders them by the primary keys of the joined rows, so the order is
+stable. The comparison of the first result adds the same terms to the `ORDER
+BY` of the call, as for [tied rows in a window](#ties-in-a-window). SQLite can
+show another order when it answers.
+
+**A list in a query in an expression is a text.** SQLite 3.55.0 drops the JSON
+subtype where a value leaves a query. Earlier versions kept it, thus also most
+`sqlite3` programs:
+
+| Expression | Result |
+| --- | --- |
+| `json_object('items', (SELECT json_group_array(n) ...))` | `{"items":"[1,2]"}` |
+| `json_object('items', json((SELECT json_group_array(n) ...)))` | `{"items":[1,2]}` |
+| `json_object('items', json_group_array(n))` | `{"items":[1,2]}` |
+
+Beside a window function a list in the output is a text too, because SQLite
+then computes the groups in an inner query: `json_array(json_group_array(n))`
+gives `["[1]"]` there. `HAVING` still sees JSON.
+
+The plan gives the same as SQLite for each. Without members,
+`json_group_array` gives `[]`, `json_group_object` gives `{}`, and the others
+give `NULL`. A `LEFT JOIN` without a match has one member, `[null]`.
+
+These forms use SQLite:
+
+- `jsonb_group_array` and `jsonb_group_object`
+- `DISTINCT` with an `ORDER BY` of another value than the argument
+- a JSON aggregate over an element of `json_each` or `json_tree` in `FROM`, if
+  SQLite could see that the element was JSON, as in `json_group_array(j.value)`
+- a list in a JSON function in the arguments or the `OVER` of a window
+  function. SQLite keeps the subtype there for only one of several windows
+- `group_concat` over a sum of reals
+- a list from a query in `FROM` in a JSON function, or a JSON function in a
+  query in `FROM` that a JSON aggregate reads
+- `json_object` around a query in an expression, in a `SELECT` without `FROM`
+
+These values discard the plan: with `DISTINCT`, an integer and a whole real
+that are equal, or a value that is JSON in one row and the same text in
+another, because SQLite keeps the text of one of them; a name in
+`json_group_object` with a NUL character; and a joined text over 16 MiB.
 
 ## Expressions
 
@@ -489,16 +633,62 @@ row that leaves. The result is the same, because each function of a
 program depends only on its arguments.
 
 `storage/sql/scalar.rs` runs the programs on a private connection in
-memory without tables. Each plan with programs has its own, about 100 KB
-to 200 KB, which counts as memory of the plan. Its errors in a value
+memory without tables, where only `json_each` and `json_tree` can be read,
+and only a program with such a query can call an aggregate. Each plan with
+programs has its own, about 100 KB to 200 KB, which counts as memory of the plan. Its errors in a value
 discard the plan. A failure of the connection itself ends the read with
 an error and is no reason to use SQLite.
 
+A query that reads only `json_each` or `json_tree` of the row around it is
+also a computed expression, alone, in `EXISTS` or in `IN`: `(SELECT count(*)
+FROM json_each(t.tags))`, `EXISTS (SELECT ... FROM json_each(t.tags) WHERE
+...)` and `x IN (SELECT ... FROM json_each(t.tags))`. It joins nothing and
+SQLite computes it with the row. It can have:
+
+- `WHERE`, `GROUP BY`, `HAVING`, `DISTINCT`, `ORDER BY`, `LIMIT` and `OFFSET`
+- the aggregates `count`, `sum`, `total`, `avg`, `min`, `max`,
+  `group_concat`, `string_agg`, `json_group_array` and `json_group_object`,
+  with `DISTINCT`, `FILTER` and `ORDER BY`
+- several lists of the row, with a comma, `JOIN`, `CROSS JOIN` or `LEFT
+  JOIN`. A list can read an element of an earlier one, as in
+  `json_each(t.items) a, json_each(a.value, '$.tags') b`
+
+Without `ORDER BY` the elements come in the order of the list, as in SQLite.
+A sum of reals is exact here, because each change of the row computes it
+again.
+
+The compiler (`ivm_plan/syntax/each.rs`) reads names as SQLite does: a name
+of a column of `json_each`, such as `id`, means that column, not a column of
+the row. These queries use SQLite:
+
+- an aggregate that reads columns of the row and none of a list, as in
+  `(SELECT max(t.n) FROM json_each(t.tags))`. SQLite gives it to the query
+  around
+- a query alone whose output is only a column of the row
+- another table, another query, a compound query, `WITH` or a window
+  function inside, and `USING`, `NATURAL`, `RIGHT` and `FULL`
+- in the arguments of `json_each`, the name of one of its columns without
+  its source, which SQLite reads as a column of that `json_each`, and with
+  several lists such a name in any place
+- a source around it with the name of a source inside, and an alias inside
+  or in the output that takes the name of an outer column. A whole term of
+  the inner `ORDER BY` can name an output of that query
+- `json_each` or `json_tree` as a name of a table, of a `WITH` member or of a
+  source around it
+- a query beside `x IN ()`, `TRUE OR` or `FALSE AND`, which SQLite removes
+  before it compiles the query
+
+An element of a list, as in `(SELECT value FROM json_each(t.tags) LIMIT 1)`,
+has an affinity, as a `CAST` has. The rules for a `CAST` hold for it: no plan
+as a group key inside a larger expression, or as an output column of a
+query in `FROM` or `WITH`. Aggregates have no affinity and no such limit.
+
 These forms use SQLite:
 
-- table functions, and the forms that [Nested queries](#nested-queries),
-  [Compound queries](#compound-queries) and
-  [Window functions](#window-functions) list
+- table functions other than those in
+  [Lists in FROM](#lists-in-from), and the forms that
+  [Nested queries](#nested-queries), [Compound queries](#compound-queries)
+  and [Window functions](#window-functions) list
 - the other aggregates, and `DISTINCT` in an aggregate other than `COUNT`
 - functions that read the clock or the time zone or give random values.
   The rows show the values of the last refresh, which only a change of a
@@ -506,9 +696,12 @@ These forms use SQLite:
 - `COLLATE` in an output of `DISTINCT`, a group key or the argument of an
   aggregate, and in `ORDER BY` other than `NOCASE` on a text column
 - a column that no group key decides
-- a group key that is a `CAST`, inside a larger expression
+- a group key that is a `CAST` or an element of a list, inside a larger
+  expression
 - an expression that has an aggregate or a computed group key and also
-  `COLLATE`, `subtype` or a function whose name starts with `json`.
+  `COLLATE`, `subtype` or a function whose name starts with `json`, other
+  than `json_each`, `json_tree`, `json_extract`, `json_type` and
+  `json_array_length`, which read a text and JSON in the same way.
   SQLite does not see the collation of the replaced value or whether it
   was JSON. Another expression of the query can have them. `->` and `->>`
   read a text and JSON in the same way, so they have a plan
@@ -569,7 +762,8 @@ ascending order:
 | Grouping | The group keys as written, not the columns that they decide |
 | `DISTINCT` | The selected columns |
 | Source that is a query | The hidden terms of that query, at each level |
-| `UNION ALL` | The number of the arm, then the hidden terms of this arm |
+| Projection of a source with `LIMIT` | The `ORDER BY` terms of that source, then the primary keys. The rows thus keep the order of the source, which SQLite usually shows too. |
+| `UNION ALL` | The number of the arm, then the hidden terms of this arm. In a nested query with `LIMIT`, the visible columns come first. |
 | `UNION`, `INTERSECT`, `EXCEPT` | The visible columns |
 
 A query in an expression adds no hidden term.

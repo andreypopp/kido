@@ -20,7 +20,7 @@ use super::frame::Output;
 use super::{Failure, Reply, TABLES_TOO_LARGE, ToolOp, invalid};
 
 /// Only cancel and stop end such a statement. A century, as the budget is not optional.
-const UNLIMITED: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+pub(super) const UNLIMITED: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
 pub(in crate::storage) enum Rejection {
     Job(Failure),
@@ -127,7 +127,7 @@ fn kind_of(error: Error) -> Rejection {
     }
 }
 
-fn definition_error(error: Error) -> Rejection {
+pub(super) fn definition_error(error: Error) -> Rejection {
     let kind = |kind: sql::Rejection| match kind {
         sql::Rejection::Invalid => Failure::Invalid,
         sql::Rejection::Conflict => Failure::Conflict,
@@ -176,7 +176,7 @@ pub(super) fn watch_error(error: WatchError) -> Rejection {
     })
 }
 
-fn finish<T>(
+pub(super) fn finish<T>(
     registry: &mut Registry,
     interrupted: bool,
     result: Result<T, TxnFailure<Rejection>>,
@@ -363,6 +363,9 @@ pub(super) fn execute(
                 batch,
             );
         }
+        op @ Operation::Migrate { .. } => {
+            return super::migrate::execute(database, registry, sequence, actor, op);
+        }
         op => op,
     };
     let Operation::Define { definition } = op else {
@@ -432,7 +435,7 @@ pub(super) fn tool(
     database: &mut Database,
     registry: &mut Registry,
     sequence: NonZeroU64,
-    actor: &Service,
+    actor: Option<&Service>,
     op: ToolOp,
 ) -> io::Result<Output> {
     let id = database.id();
@@ -448,11 +451,14 @@ pub(super) fn tool(
     };
     let schema = database.store.schema.transaction();
     let result = database.store.catalog_scoped(behavior, UNLIMITED, |tx| {
-        verify(tx, &schema, id, Some(actor))?;
+        verify(tx, &schema, id, actor)?;
         let deadline = crate::ipc::until(UNLIMITED).map_err(Rejection::Fatal)?;
         let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
             .map_err(verified)?
-            .map_err(refuse)?;
+            .map_err(|(kind, text)| match text {
+                Some(text) => Rejection::Statement(kind, text),
+                None => refuse(kind),
+            })?;
         Output::record(&Reply::ToolResult { sequence, outcome }).map_err(|_| refuse(Failure::Busy))
     });
     match finish(registry, database.store.cancel.interrupted(), result)? {
@@ -826,11 +832,11 @@ mod tests {
             assert_ne!(kept.title, title);
 
             let register = format!(
-                r#"{{"type":"register","tools":[{{"name":"Run{round}","description":"d","input":"true","output":"true"}}]}}"#
+                r#"{{"type":"register","tools":[{{"name":"Run{round}","description":"d","input":"true","output":"true"}}],"keep":[]}}"#
             );
             let register = |db: &mut Database, registry: &mut Registry| {
                 let op = protocol::decode(register.as_bytes()).unwrap();
-                reply(tool(db, registry, NonZeroU64::MIN, &actor, op).unwrap())
+                reply(tool(db, registry, NonZeroU64::MIN, Some(&actor), op).unwrap())
             };
             injected::set(&state, commit);
             busy(register(&mut db, &mut registry));
@@ -1484,10 +1490,10 @@ mod tests {
             .unwrap()
             .unwrap();
         let tools = protocol::decode(
-            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}]}"#,
+            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}],"keep":[]}"#,
         )
         .unwrap();
-        tool(&mut db, &mut registry, NonZeroU64::MIN, &actor, tools).unwrap();
+        tool(&mut db, &mut registry, NonZeroU64::MIN, Some(&actor), tools).unwrap();
         assert!(!registry.needs_refresh(peer, watch, Some(version)).unwrap());
         let Next::Current(current) = next(
             &mut db,
@@ -1638,10 +1644,10 @@ mod tests {
             .unwrap();
         assert_eq!(check(&mut db, &mut registry, 4, "authenticate"), unchanged);
         let tools = protocol::decode(
-            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}]}"#,
+            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}],"keep":[]}"#,
         )
         .unwrap();
-        tool(&mut db, &mut registry, sequence, &actor, tools).unwrap();
+        tool(&mut db, &mut registry, sequence, Some(&actor), tools).unwrap();
         assert_eq!(check(&mut db, &mut registry, 4, "register"), unchanged);
         assert_eq!(view(&registry), before);
 

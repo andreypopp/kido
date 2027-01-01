@@ -62,6 +62,9 @@ while IFS= read -r path; do
         adds=visual; name=${path#app/VisualTests/__Snapshots__/}; name=${name%%/*}
         visual_file "app/VisualTests/$name.swift" ;;
       swift) adds=visual; visual_file "$path" ;;
+      planner)
+        adds='build e2e'
+        if [[ $e2e != *" dashboard:: "* ]]; then e2e+="dashboard:: "; fi ;;
       website) adds=; echo '  no check covers it' ;;
       *)
         [[ " $adds " != *' e2e '* ]] || e2e_all=1
@@ -93,6 +96,7 @@ app/VisualTests/*.swift|swift
 app/VisualTests/*|visual
 app/App/* app/Resources/* app/Packages/*|app ko-test visual
 app/*|app ko-test
+website/shots/dashboard/planner/*|planner
 website/*|website
 scripts/* bench/*|build lint-sh lint-rs
 *|all

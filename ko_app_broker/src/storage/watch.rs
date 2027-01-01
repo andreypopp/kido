@@ -24,6 +24,8 @@ use super::sql::{
 mod dirty;
 mod fallback;
 mod incremental;
+#[cfg(test)]
+pub(in crate::storage) use incremental::planned_limit;
 mod index;
 mod near_tie;
 mod projected;

@@ -25,6 +25,7 @@ const unexpectedEnroll = async (): Promise<never> => assert.fail("unexpected enr
 
 test("durable pending precedes enrollment, and saved credentials bind database and exact name", async t => {
   const input = await scratch(t);
+  await chmod(input.stateHome, 0o777);
   const first = await credential({ ...input, enroll: async (actualName, actualSecret) => {
     assert.equal(actualName, name);
     assert.match(actualSecret, /^[0-9a-f]{64}$/);

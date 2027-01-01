@@ -73,6 +73,16 @@ fn a_refused_list_or_object_says_the_path_and_no_value() {
         ),
         (
             "address",
+            r#"{"city":"a","zip":"b","a b":9007199254740992}"#,
+            r#"["a b"]: is outside the safe integer range"#,
+        ),
+        (
+            "address",
+            r#"{"city":"a","zip":"b","a b":-1e20}"#,
+            r#"["a b"]: is outside the safe integer range"#,
+        ),
+        (
+            "address",
             r#"{"city":"a","city":"b","zip":"c"}"#,
             ".city: is twice in the object",
         ),
@@ -128,6 +138,8 @@ fn a_refused_list_or_object_says_the_path_and_no_value() {
             "{value}"
         );
     }
+    // Only an int() part has the safe range.
+    assert_eq!(put(&mut db, "scores", r#"{"a":1e20}"#), Ok(1));
     let deep = |levels: usize| format!(r#"{{"a":{}{}}}"#, "[".repeat(levels), "]".repeat(levels));
     assert_eq!(put(&mut db, "any", &deep(126)), Ok(1));
     assert_eq!(
@@ -186,7 +198,7 @@ fn a_nested_type_is_part_of_the_definition() {
     assert!(unchanged(&mut db, &titled));
     assert_eq!(
         try_define(&mut db, &service, &other(r#""zip":{"type":"string"}"#, r#""zip":{"type":"integer"}"#)),
-        Err(r#"SQL request conflicts with stored data: table "sales.todo" exists: field "address" has another type or constraint; a change of columns is not supported yet"#.into())
+        Err(r#"SQL request conflicts with stored data: table "sales.todo" exists: field "address" has another type or constraint. Write the SQL and run koapp migrate."#.into())
     );
     // More than 32 KiB, with quotes, which the SQL doubles.
     let values = vec![format!("\"{}\"", "'".repeat(100)); 4000].join(",");

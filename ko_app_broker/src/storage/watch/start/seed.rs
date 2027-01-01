@@ -53,7 +53,7 @@ pub(super) struct Pending {
     /// Without the window, if the statement has one.
     unwindowed: Option<String>,
     /// The changed text of the comparison, if the statement has one.
-    compared: Option<String>,
+    compared: Option<(String, bool)>,
     /// The number of rows of the answer.
     answered: usize,
     approximate: Vec<bool>,
@@ -113,7 +113,9 @@ impl Registry {
         };
         executable.set_last_key(last_key);
         let unwindowed = executable.unwindowed().map(str::to_owned);
-        let compared = executable.compared().map(str::to_owned);
+        let compared = executable
+            .compared()
+            .map(|(sql, limit)| (sql.to_owned(), limit));
         let approximate = executable.approximate().to_vec();
         let real_sums = executable.real_sums();
         let order = executable.seed_order();
@@ -244,7 +246,10 @@ impl Pending {
     /// check reads them in one stream.
     pub(super) fn check_statement(&self, statement: &Statement) -> Option<Statement> {
         Some(Statement {
-            sql: self.unwindowed.clone().or_else(|| self.compared.clone())?,
+            sql: self
+                .unwindowed
+                .clone()
+                .or_else(|| Some(self.compared.as_ref()?.0.clone()))?,
             params: statement.params.clone(),
         })
     }
@@ -369,12 +374,16 @@ impl Pending {
     }
 
     /// Whether the plan has work of its scans left.
-    pub(super) fn flushing(&self) -> bool {
-        matches!(&self.phase, Some(Phase::Scanning(seeding)) if seeding.pending())
+    pub(super) fn flushing(&self, next: Option<usize>) -> bool {
+        matches!(&self.phase, Some(Phase::Scanning(seeding)) if seeding.pending(next))
     }
 
     /// Does one part of that work.
-    pub(super) fn flush(&mut self, limit: Option<Duration>) -> Result<Progress, Ended> {
+    pub(super) fn flush(
+        &mut self,
+        next: Option<usize>,
+        limit: Option<Duration>,
+    ) -> Result<Progress, Ended> {
         if self.useless() {
             return Err(Ended::Again);
         }
@@ -382,7 +391,7 @@ impl Pending {
             return Err(Ended::Sqlite(Why::Unsupported));
         };
         seeding.set_deadline(limit.and_then(|limit| Instant::now().checked_add(limit)));
-        let seeding = seeding.flush().map_err(ended)?;
+        let seeding = seeding.flush(next).map_err(ended)?;
         self.phase = Some(Phase::Scanning(seeding));
         Ok(Progress::Continue)
     }
@@ -461,8 +470,11 @@ impl Pending {
         }
         let plan = match self.phase.take() {
             Some(Phase::Checking(mut plan, check)) => {
-                // Nor can it change the number of the rows.
-                if self.compared.is_some() && plan.live.rows().count() != self.answered {
+                // Only a LIMIT can change the number of the rows. The check
+                // has compared the number of rows of the changed text.
+                if self.compared.as_ref().is_some_and(|compared| !compared.1)
+                    && plan.live.rows().count() != self.answered
+                {
                     return Ok(Err(Ended::Sqlite(Why::Unsupported)));
                 }
                 if !check.agreed() {

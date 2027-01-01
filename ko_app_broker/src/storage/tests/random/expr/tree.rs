@@ -22,6 +22,8 @@ pub(in crate::storage::tests::random) enum Expr {
     Like(&'static str, Box<Expr>, Box<Expr>, Option<Box<Expr>>),
     Case(Option<Box<Expr>>, Vec<(Expr, Expr)>, Option<Box<Expr>>),
     Cast(Box<Expr>, &'static str),
+    /// A query over `json_each` of the row: its text, in which `{n}` is value n.
+    List(&'static str, Vec<Expr>),
     Call(&'static str, Vec<Expr>),
     Aggregate {
         name: &'static str,
@@ -74,7 +76,7 @@ impl Expr {
                 .chain(arms.iter().flat_map(|(when, then)| [when, then]))
                 .chain(last.as_deref())
                 .collect(),
-            Expr::Call(_, args) => args.iter().collect(),
+            Expr::Call(_, args) | Expr::List(_, args) => args.iter().collect(),
             Expr::Aggregate { arg, filter, .. } => {
                 [arg, filter].into_iter().flatten().map(|e| &**e).collect()
             }
@@ -99,7 +101,7 @@ impl Expr {
                 .chain(arms.iter_mut().flat_map(|(when, then)| [when, then]))
                 .chain(last.as_deref_mut())
                 .collect(),
-            Expr::Call(_, args) => args.iter_mut().collect(),
+            Expr::Call(_, args) | Expr::List(_, args) => args.iter_mut().collect(),
             Expr::Aggregate { arg, filter, .. } => [arg, filter]
                 .into_iter()
                 .flatten()
@@ -153,6 +155,7 @@ impl Expr {
         let feature = match self {
             Expr::Column(_) if condition => Some(Feature::Logic),
             Expr::Column(_) | Expr::Value(_) | Expr::Literal(_) => None,
+            Expr::List(..) => Some(Feature::List),
             e if is_call(e, &DATES) => Some(Feature::Date),
             e if is_call(e, &JSON) => Some(Feature::Json),
             Expr::Aggregate { distinct: true, .. } => Some(Feature::DistinctAggregate),
@@ -206,6 +209,15 @@ impl Expr {
         };
         results.iter().any(|e| real(e)) && results.iter().any(|e| integer(e))
     }
+}
+
+/// Whether the value has an affinity, as a column of `json_each` does.
+pub(super) fn typed(expr: &Expr) -> bool {
+    matches!(expr, Expr::Cast(..))
+        || matches!(expr, Expr::List(sql, _)
+            if ["(SELECT value FROM", "(SELECT key FROM", "(SELECT type FROM", "(SELECT y.value FROM"]
+                .iter()
+                .any(|start| sql.starts_with(start)))
 }
 
 pub(super) fn is_call(expr: &Expr, names: &[&str]) -> bool {

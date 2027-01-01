@@ -1,10 +1,10 @@
-import { arr, bool, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
+import { arr, bool, id, nullable, obj, opt, service, str, table, tool, type Static } from "ko:app/data";
 import type calendar from "./calendar.ts";
 
 const todoId = id("Todo");
 const title = str({ minLength: 1, pattern: "\\S" });
 const dueTo = nullable(str({ format: "date-time" }));
-const todo = obj({ id: todoId, title, dueTo, done: bool(), createdBy: str(), eventId: nullable(id("Event")) });
+const todo = table("Todo", { title, dueTo, done: bool(), createdBy: str(), eventId: nullable(id("Event")) });
 type Todo = Static<typeof todo>;
 
 const add = tool({
@@ -45,6 +45,6 @@ const complete = tool({
 export default service("todo", {
   title: "Todo",
   description: "Add, list, and complete todo items.",
-  tables: { Todo: todo },
+  tables: [todo],
   tools: { add, list, complete },
 });

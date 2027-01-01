@@ -4,10 +4,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { parseDataCommand, UsageError } from "./args.ts";
+import { migrationReport, prepareMigration } from "./migrate.ts";
 import type { Cell, Query } from "./tools/data-wire.ts";
 import { decodeFrame, encodeFrame, type Credential, type ErrorKind, type Reply, type Request } from "./tools/wire.ts";
 
@@ -94,6 +96,10 @@ esac
           else if (op.statement.sql === "lose") link.end();
           else if (op.statement.sql === "hang") arrived.held.resolve();
           else refuse("invalid", `near "${op.statement.sql}": syntax error`);
+        } else if (op.type === "migrate") {
+          if (op.sql === "lose") link.end();
+          else if (op.sql === "hang") arrived.held.resolve();
+          else reply({ type: "data", outcome: { type: "migrated", backup: "/p/db.sqlite", tables: [] } });
         } else if (op.type === "watch") {
           if (op.statement.sql === "write") refuse("invalid", "a watch can only read");
           else reset();
@@ -133,7 +139,7 @@ esac
   });
 
   function start(args: string[], overrides: NodeJS.ProcessEnv = {}, input?: string | Buffer, stdout: "pipe" | number = "pipe") {
-    const child = spawn(join(import.meta.dirname, "bin/koapp"), args, { env: { ...env, ...overrides }, stdio: ["pipe", stdout, "pipe"] });
+    const child = spawn(join(import.meta.dirname, "bin/koapp"), args, { cwd: overrides.PWD, env: { ...env, ...overrides }, stdio: ["pipe", stdout, "pipe"] });
     children.add(child);
     let out = "", err = "";
     let wake = Promise.withResolvers<void>();
@@ -188,6 +194,69 @@ test("the arguments of the commands", () => {
     ["query", ["x".repeat(64 * 1024 + 1)]]] as const) {
     assert.throws(() => parseDataCommand(name, args), UsageError, `${name} ${args.join(" ").slice(0, 40)}`);
   }
+});
+
+test("the arguments and the report of migrate", () => {
+  const plain = { name: "migrate", file: undefined, drop: [], empty: [], check: false, backup: true };
+  assert.deepEqual(parseDataCommand("migrate", []), plain);
+  assert.deepEqual(parseDataCommand("migrate", ["-", "--check", "--no-backup", "--drop", "todo.Old", "--drop=todo.Older", "--empty", "todo.Todo"]),
+    { ...plain, file: "-", check: true, backup: false, drop: ["todo.Old", "todo.Older"], empty: ["todo.Todo"] });
+  for (const args of [["a", "b"], ["--drop"], ["--drop", "--check"], ["--force"]]) {
+    assert.throws(() => parseDataCommand("migrate", args), UsageError, args.join(" "));
+  }
+  const report = migrationReport({ type: "migrated", backup: "/p/.koapp/backups/db.sqlite", tables: [
+    { name: "todo.Todo", old: "120", new: "100", kept: "100", kind: "rebuilt" }, { name: "todo.Split", old: "1", new: "3", kept: "1", kind: "rebuilt" },
+    { name: "todo.Tag", old: "0", new: "1", kept: "0", kind: "created" }, { name: "todo.Old", old: "12", new: "0", kept: "0", kind: "dropped" },
+  ] }, false);
+  assert.equal(report, "todo.Todo: 120 rows, 100 copied, 20 not copied\ntodo.Split: 1 row, 1 copied, 2 added\ntodo.Tag: new, 1 row\n"
+    + "todo.Old: dropped, 12 rows\nBackup: /p/.koapp/backups/db.sqlite\n");
+  assert.equal(migrationReport({ type: "migrated", tables: [] }, true), "Check only: nothing was changed. The migration would do this:\n");
+});
+
+const SERVICE = 'import { service, str, table } from "ko:app/data"; export default service("a", { tables: [table("T", { x: str() })] });';
+const migrateCommand = { name: "migrate", drop: [] as string[], empty: [] as string[], check: false, backup: true } as const;
+
+test("migrate refuses before the send what it cannot do", { timeout: 60_000 }, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), "koapp-migrate-")));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const signal = new AbortController().signal;
+  const command = { ...migrateCommand, drop: [], empty: [] };
+  const prepare = (sql = "", free?: () => number) => prepareMigration(root, command, sql, signal, free);
+  await assert.rejects(prepare(), /has \.koapp/);
+  const services = join(root, ".koapp/services");
+  await fs.mkdir(services, { recursive: true });
+  await fs.writeFile(join(root, ".koapp/db"), "x".repeat(1024));
+  await fs.writeFile(join(services, "a.ts"), SERVICE);
+  await assert.rejects(prepare("", () => 1023), /not enough free space for the backup: .*--no-backup/);
+  await assert.rejects(prepare("x".repeat(16 * 1024 * 1024)), /larger than one request can be/);
+  const ready = await prepare();
+  ready.request();
+  await fs.writeFile(join(services, "b.ts"), SERVICE.replace('"a"', '"b"'));
+  assert.throws(() => ready.request(), /b\.ts: the file is new/);
+  await fs.writeFile(join(services, "b.ts"), SERVICE);
+  await assert.rejects(prepare(), /b\.ts: Another file has the service "a" too/);
+  await fs.rm(join(services, "b.ts"));
+  const gone = await prepare();
+  await fs.rm(join(services, "a.ts"));
+  assert.throws(() => gone.request(), /a\.ts/);
+});
+
+test("migrate says what it knows after a Control-C, a lost connection and a closed stdout", { timeout: 60_000 }, async t => {
+  const b = await broker(t);
+  await fs.mkdir(join(b.root, ".koapp/services"), { recursive: true });
+  await fs.writeFile(join(b.root, ".koapp/services/a.ts"), SERVICE);
+  const args = ["migrate", "-", "--no-backup"], env = { PWD: b.root };
+  const running = b.start(args, env, "hang");
+  await b.arrived.held.promise;
+  running.child.kill("SIGINT");
+  assert.deepEqual(await running.done, { status: 1, out: "", err: "Stopped. Nothing was changed.\n" });
+  assert.deepEqual(await b.run(args, env, "lose"),
+    { status: 1, out: "", err: "The outcome is unknown: the migration can have run. See it with: koapp describe NAME\n" });
+  const closed = await fs.open(join(b.root, ".koapp/services/a.ts"), "r");
+  t.after(() => closed.close());
+  const unwritten = await b.run(args, env, "", closed.fd);
+  assert.equal(unwritten.status, 1);
+  assert.match(unwritten.err, /^Cannot write to stdout: .*\. The migration is committed\. Backup: \/p\/db\.sqlite\n$/);
 });
 
 test("query, search, describe and call print the results and say what a failure means", { timeout: 60_000 }, async t => {

@@ -20,12 +20,16 @@ use crate::ivm_plan::SourceSpec;
 use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 
 mod compound;
+mod concat;
 mod expressions;
 mod joins;
 mod json;
+mod limited;
+mod lists;
 mod nested;
 mod start;
 mod ties;
+mod unnest;
 
 const WAIT: Duration = Duration::from_secs(60);
 const CUSTOMER: &[u8] = br#"{"name":"customer","schema":{"type":"object","additionalProperties":false,
@@ -2076,8 +2080,8 @@ fn table_and_new_functions_use_the_sqlite_plan() {
     batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
     for sql in [
         "SELECT value FROM json_each('[2,1]') ORDER BY value",
-        r#"SELECT c.id, j.value FROM "sales.customer" c, json_each(json_array(c.region)) j ORDER BY c.id"#,
-        r#"SELECT id FROM "sales.customer" WHERE region IN (SELECT value FROM json_each('["North"]')) ORDER BY id"#,
+        r#"SELECT c.id, j.key FROM "sales.customer" c, jsonb_each(json_array(c.region)) j ORDER BY c.id"#,
+        r#"SELECT id FROM "sales.customer" WHERE (SELECT count(*) FROM jsonb_each('["North"]') WHERE value = region) > 0 ORDER BY id"#,
         r#"SELECT id, ntile(2) OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, random() AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, datetime('now') AS r FROM "sales.customer" ORDER BY id"#,

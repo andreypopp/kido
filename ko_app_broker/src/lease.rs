@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use ko_wire::ids::{Instance, PaneId, SessionId};
-use ko_wire::protocol::{ClientEvent, LayoutPanes, Surface};
+use ko_wire::protocol::{CellPixels, Cells, ClientEvent, LayoutPanes, Surface};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -11,8 +11,8 @@ enum Place {
     Page,
 }
 
-impl From<Surface> for Place {
-    fn from(surface: Surface) -> Self {
+impl From<&Surface> for Place {
+    fn from(surface: &Surface) -> Self {
         match surface {
             Surface::Terminal { webview: None } => Self::Free,
             Surface::Terminal { webview: Some(_) } => Self::Webview,
@@ -45,13 +45,25 @@ impl Pane {
     }
 }
 
+/// The size of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Room {
+    pub(crate) cols: Cells,
+    pub(crate) rows: Cells,
+    pub(crate) cell_px: Option<CellPixels>,
+}
+
 #[derive(Debug)]
 pub struct Lease {
     instance: Instance,
     session: SessionId,
     owner: PaneId,
+    /// The window in which the owner is tiled.
+    room: Option<Room>,
     panes: BTreeMap<PaneId, Pane>,
     sequence: u64,
+    /// Pane ids are never used again, so an absent pane up to this one is gone.
+    highest: PaneId,
 }
 
 impl Lease {
@@ -65,8 +77,20 @@ impl Lease {
         self.owner
     }
 
+    pub(crate) fn room(&self) -> Option<Room> {
+        self.room
+    }
+
     pub fn membership(&self, id: PaneId) -> Option<Membership> {
         self.panes.get(&id)?.membership
+    }
+
+    /// Whether the observer saw the pane and it is there no more.
+    pub(crate) fn gone(&self, id: PaneId) -> bool {
+        match self.panes.get(&id) {
+            Some(pane) => !pane.live,
+            None => id <= self.highest,
+        }
     }
 
     fn layout(&mut self, update: LayoutPanes) -> io::Result<()> {
@@ -78,14 +102,26 @@ impl Lease {
             }
         }
         let mut panes = BTreeMap::new();
+        self.room = None;
         for session in update.snapshot.layout.open_sessions() {
-            for id in session.panes() {
+            for window in &session.windows {
+                if window.panes().contains(&self.owner) {
+                    self.room = Some(Room {
+                        cols: window.cols,
+                        rows: window.rows,
+                        cell_px: window.cell_px,
+                    });
+                }
+            }
+            let tiled = session.windows.iter().flat_map(|window| window.panes());
+            let floats = session.floats.iter().map(|float| float.pane);
+            for id in tiled.chain(floats) {
                 let previous = self.panes.remove(&id);
                 let mut pane = match rows.remove(&id) {
                     Some(row) => Pane {
                         membership: previous.and_then(|p| p.membership),
                         session: session.id,
-                        place: row.surface.into(),
+                        place: (&row.surface).into(),
                         live: row.dead.is_none(),
                         host: row.runtime.is_none(),
                     },
@@ -98,6 +134,7 @@ impl Lease {
                 if panes.insert(id, pane).is_some() {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
+                self.highest = self.highest.max(id);
             }
         }
         if !rows.is_empty() {
@@ -123,6 +160,14 @@ impl Stream {
                 *self = Self::Welcomed(owner, welcome.instance);
                 return Ok(());
             }
+            // The answer of a ko before 0.7.11 to the `webview` of the broker's hello.
+            (Self::Starting(_), ClientEvent::Refused { message })
+                if message.contains("expected a boolean") =>
+            {
+                return Err(io::Error::other(
+                    "the running ko server is older than ko 0.7.11; restart it",
+                ));
+            }
             (Self::Welcomed(owner, instance), ClientEvent::Layout(update)) => {
                 let (session, _) = update
                     .snapshot
@@ -133,8 +178,10 @@ impl Stream {
                     instance,
                     session: session.id,
                     owner,
+                    room: None,
                     panes: BTreeMap::new(),
                     sequence: 0,
+                    highest: owner,
                 };
                 lease.layout(update)?;
                 lease
@@ -162,7 +209,7 @@ impl Stream {
                     }
                     ClientEvent::Surface { pane, surface } => {
                         if let Some(p) = lease.panes.get_mut(&pane) {
-                            p.place = surface.into();
+                            p.place = (&surface).into();
                         }
                     }
                     _ => {}
@@ -297,6 +344,21 @@ pub(crate) mod tests {
                 .is_err()
         );
         assert!(matches!(moved, Stream::Lost));
+    }
+
+    #[test]
+    fn a_pane_is_gone_only_after_the_observer_saw_it_go() {
+        let mut stream = start(1);
+        stream.apply(event(LAYOUT), false).unwrap();
+        let gone = |stream: &Stream, id| {
+            let Stream::Live(lease) = stream else {
+                unreachable!()
+            };
+            lease.gone(PaneId::new(id))
+        };
+        assert_eq!((gone(&stream, 2), gone(&stream, 3)), (false, false));
+        stream.apply(event(r#"{"type":"dead","pane":"pane_2","dead":{"at":2,"cause":{"type":"exited","code":0}}}"#), false).unwrap();
+        assert!(gone(&stream, 2));
     }
 
     #[test]

@@ -1,19 +1,40 @@
-import type { Schema } from "@earendil-works/pi-schema";
+import { obj, type Properties, type Schema, type StaticObject } from "@earendil-works/pi-schema";
+import { id } from "../row-id.ts";
 import { toolHandler, type CheckedTools, type JsonObject, type ServiceDefinition, type Tools } from "./definitions.ts";
-import { isInvokeOperation } from "./invoke-wire.ts";
+import { isInvokeOperation, MAX_DEFINITIONS } from "./invoke-wire.ts";
 import type { RunningService, Service } from "./service-types.ts";
+import { tableIndexes, type TableSchema } from "./table-schema.ts";
 import { isServiceName } from "./wire.ts";
 
-export type IndexEntry = readonly string[] | { readonly on: readonly string[]; readonly where: string };
-export type TableEntry = { readonly schema: Schema<JsonObject>; readonly indexes?: readonly IndexEntry[]; readonly unique?: readonly IndexEntry[] };
-export type Table = Schema<JsonObject> | TableEntry;
+export type IndexEntry<F extends string = string> = readonly F[] | { readonly on: readonly F[]; readonly where: string };
+export type TableOptions<F extends string = string> = {
+  readonly title?: string;
+  readonly description?: string;
+  readonly indexes?: readonly IndexEntry<F>[];
+  readonly unique?: readonly IndexEntry<F>[];
+};
+
+declare class RegisteredTable {
+  private readonly registeredTable: void;
+}
+export type Table<T = unknown> = Schema<T> & RegisteredTable;
+type Column<F> = "id" | Extract<keyof F, string>;
+// A distribution, so that an error of tsc prints the names and not an alias.
+type Ordered<F> = Column<F> extends infer C ? C extends string ? C | `${C} ${"asc" | "desc"}` : never : never;
+
 export type Cleanup = () => void | Promise<void>;
 export type Start = (service: RunningService, signal: AbortSignal) => void | Cleanup | Promise<void | Cleanup>;
+type TableDefinition = {
+  readonly name: string;
+  readonly schema: Schema<JsonObject>;
+  readonly indexes?: readonly IndexEntry[];
+  readonly unique?: readonly IndexEntry[];
+};
 type Definition = {
   readonly name: string;
   readonly title?: string;
   readonly description?: string;
-  readonly tables: readonly (readonly [string, Table])[];
+  readonly tables: readonly TableDefinition[];
   readonly tools: readonly (readonly [string, Tools[string]])[];
   readonly start?: Start;
 };
@@ -26,13 +47,42 @@ export function serviceDefinition(value: unknown): Definition | undefined {
 }
 
 const optionNames = ["title", "description", "tables", "tools", "start"];
-const tableOptions = ["schema", "indexes", "unique"];
+const tableOptionNames = ["title", "description", "indexes", "unique"];
 const isRecord = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+const tableDefinitions = new WeakMap<object, TableDefinition>();
+
+const copyEntries = (entries: readonly IndexEntry[] | undefined) => entries?.map((entry): IndexEntry => "on" in entry
+  ? { ...entry, on: [...entry.on] } : [...entry]);
+
+type RowTable<F extends Properties> = Table<StaticObject<{ readonly id: ReturnType<typeof id> } & F>>;
+
+export function table<const F extends Properties>(name: string, fields: F & { readonly [K in keyof F as K extends "id" ? K : never]: "table() adds the field id" },
+  options: TableOptions<Ordered<NoInfer<F>>> = {}): RowTable<F> {
+  const rowId = id(name);
+  const fail = (text: string): never => { throw new TypeError(`Table "${name}": ${text}`); };
+  if (!isRecord(fields)) fail("Expected the fields to be an object.");
+  if (Object.hasOwn(fields, "id")) fail('The field "id" is there already. Remove it.');
+  if (!isRecord(options)) fail("Expected the options to be an object.");
+  const unknown = Object.keys(options).find(key => !tableOptionNames.includes(key));
+  if (unknown !== undefined) fail(`Unknown option "${unknown}".`);
+  const { title, description, indexes, unique } = options;
+  if (title !== undefined && typeof title !== "string") fail("Expected title to be a string.");
+  if (description !== undefined && typeof description !== "string") fail("Expected description to be a string.");
+  const schema = obj({ id: rowId, ...(fields as Properties) },
+    { ...(title !== undefined && { title }), ...(description !== undefined && { description }) });
+  try { tableIndexes({ indexes, unique }, schema as unknown as Pick<TableSchema, "properties">); }
+  catch (error) { fail((error as Error).message); }
+  tableDefinitions.set(schema, {
+    name, schema: schema as Schema<JsonObject>, indexes: copyEntries(indexes), unique: copyEntries(unique),
+  });
+  return schema as unknown as RowTable<F>;
+}
 
 export function service<const N extends string, T extends Tools = {}>(name: N, options: {
   readonly title?: string;
   readonly description?: string;
-  readonly tables?: Readonly<Record<string, Table>>;
+  readonly tables?: readonly Table[];
   readonly tools?: T & CheckedTools<NoInfer<T>>;
   readonly start?: Start;
 } = {}): ServiceDefinition<N, T> {
@@ -44,13 +94,25 @@ export function service<const N extends string, T extends Tools = {}>(name: N, o
   const { title, description, tables, tools, start } = options;
   if (title !== undefined && typeof title !== "string") fail("Expected title to be a string.");
   if (description !== undefined && typeof description !== "string") fail("Expected description to be a string.");
-  if (tables !== undefined && !isRecord(tables)) fail("Expected tables to be an object.");
+  if (tables !== undefined && !Array.isArray(tables)) fail("Expected tables to be a list of table(name, fields, options).");
   if (tools !== undefined && !isRecord(tools)) fail("Expected tools to be an object.");
   if (start !== undefined && typeof start !== "function") fail("Expected start to be a function.");
+  const names = new Map<string, string>();
+  const entries = Array.from(tables ?? [], (value, at) => {
+    const entry = tableDefinitions.get(value as object)
+      ?? fail(`tables[${at}] is not a table. Make it with table(name, fields, options).`);
+    const lower = entry.name.toLowerCase();
+    const other = names.get(lower);
+    if (other !== undefined) {
+      fail(`Two tables have the name "${entry.name}".${other === entry.name ? "" : " Upper and lower case are the same."}`);
+    }
+    names.set(lower, entry.name);
+    return entry;
+  });
   const definition = Object.freeze({}) as ServiceDefinition<N, T>;
   definitions.set(definition, {
     name, title, description, start,
-    tables: Object.entries(tables ?? {}),
+    tables: entries,
     tools: Object.entries<Tools[string]>(tools ?? {}),
   });
   return definition;
@@ -82,33 +144,36 @@ export type Steps = {
 };
 
 export async function runDefinition(definition: Definition, service: Service, signal: AbortSignal, steps: Steps): Promise<void> {
-  for (const [name, table] of definition.tables) {
+  for (const { name, schema, indexes, unique } of definition.tables) {
     const label = `Table "${name}"`;
-    let entry: TableEntry = { schema: table as Schema<JsonObject> };
-    if (typeof table === "object" && table !== null && Object.hasOwn(table, "schema")) {
-      entry = table as TableEntry;
-      const unknown = Object.keys(entry).find(key => !tableOptions.includes(key));
-      if (unknown !== undefined) throw labelled(label, new Error(`Unknown option "${unknown}".`));
-    }
-    const { schema, indexes, unique } = entry;
     const options = { ...(indexes !== undefined && { indexes }), ...(unique !== undefined && { unique }) };
     const step = `Define table "${name}"${indexes !== undefined || unique !== undefined ? " and its indexes" : ""}`;
     await steps.step(step, () => service.define(name, schema, options as { signal?: AbortSignal })
-      .catch(error => { throw labelled(label, error); }));
+      .catch(error => {
+        const failure = labelled(label, error);
+        failure.message = failure.message.replace(`${label}: Table: `, `${label}: `);
+        throw failure;
+      }));
   }
+  const batch: unknown[] = [];
   for (const [name, value] of definition.tools) {
     try {
       const handler = toolHandler(value);
       if (!handler) throw new Error("Use tool() to define it.");
       const { description, input, output } = handler;
-      if (!isInvokeOperation({ type: "register", tools: [{ name, description, input, output }] })) {
+      const contract = { name, description, input, output };
+      if (!isInvokeOperation({ type: "register", tools: [contract] })) {
         throw new Error("Invalid tool name, description or schema.");
       }
+      batch.push(contract);
     } catch (error) { throw labelled(`Tool "${name}"`, error); }
   }
-  if (definition.tools.length) {
-    await steps.step("Register tools", () => service.register(Object.fromEntries(definition.tools) as {}));
-  }
+  const refuse = (text: string): never => { throw labelled("Tools", new Error(text)); };
+  if (batch.length > MAX_DEFINITIONS) refuse(`A service can have at most ${MAX_DEFINITIONS} tools.`);
+  // Each definition is valid alone, so only the size of the batch can refuse it.
+  if (!isInvokeOperation({ type: "register", tools: batch })) refuse("The definitions are larger than 1 MiB.");
+  await steps.step("Register tools", () => service.register(Object.fromEntries(definition.tools) as {})
+    .catch(error => { throw labelled("Tools", error); }));
   const { start } = definition;
   if (start) {
     const members = Object.keys(running) as (keyof typeof running)[];

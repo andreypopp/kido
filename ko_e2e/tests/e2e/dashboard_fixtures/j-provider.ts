@@ -1,5 +1,5 @@
 import { strictEqual } from 'node:assert';
-import { id, int, obj, service, str, tool, type RunningService } from 'ko:app/data';
+import { int, obj, service, str, table, tool, type RunningService } from 'ko:app/data';
 import type caller from './caller.ts';
 import { gate, mark } from '../j-gates.ts';
 
@@ -49,7 +49,7 @@ const hold = tool({
 
 export default service('provider', {
   title: generation,
-  tables: { progress: obj({ id: id('progress'), phase: str() }) },
+  tables: [table('progress', { phase: str() })],
   tools: { route, bad, hold },
   async start(service, signal) {
     self = service;

@@ -115,7 +115,8 @@ inner call would wait for a slot that its own ancestor holds.
 | Storage | Primary and transaction connections, `Registry`, all plans | Writes, `define`, catalog, transactions, plan steps, checkpoints |
 | Readers | One `query_only` connection each | Reads, requeries, seed scans |
 
-- The pool has as many readers as CPUs, at least four. They start on
+- The pool has as many readers as CPUs, at least six, so that one service
+  can run two watches. They start on
   demand and end after 60 s without work. More reads queue, and services
   take turns. The last free reader takes only a job of a service without
   a running read.
@@ -468,19 +469,6 @@ because it can contain a path.
 
 A full queue is not an error. A limit on an incremental plan is not an
 error; `WatchStats` counts it.
-
-## Build of the broker for Linux
-
-It is not part of this plan: it comes with the release packaging.
-`make build-linux` does not build `ko_app_broker`, whose SQLite needs a C
-compiler for the target. This worked on 2026-12-30 with the installed `zig`,
-for clippy, the build and the test build; no test ran on Linux. `cc` is a
-script that removes each `--target=` argument, which `zig` does not accept
-in this form, and then runs `zig cc -target aarch64-linux-musl "$@"`. `ar`
-is a script that runs `zig ar "$@"`. Give them to `make cargo` as
-`CC_aarch64_unknown_linux_musl` and `AR_aarch64_unknown_linux_musl`, with
-`ARGS='build -p ko_app_broker -p ko_sys --target
-aarch64-unknown-linux-musl'`.
 
 ## Order of work
 

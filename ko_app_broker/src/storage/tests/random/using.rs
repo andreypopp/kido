@@ -213,7 +213,13 @@ impl Using {
         };
         if kind != Text::Watch {
             let sorted = self.order.iter().enumerate();
-            outputs.extend(sorted.map(|(at, o)| format!("{} AS o{at}", o.0)));
+            outputs.extend(sorted.map(|(at, (term, _))| {
+                // A whole term of ORDER BY takes the name of an output first.
+                let alias = format!(" AS {term}");
+                let mut named = self.outputs.iter();
+                let value = named.find_map(|o| o.text.strip_suffix(&alias));
+                format!("{} AS o{at}", value.unwrap_or(term))
+            }));
             let kept = hidden.iter().enumerate();
             outputs.extend(kept.map(|(at, term)| format!("{term} AS h{at}")));
         }

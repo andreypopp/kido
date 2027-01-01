@@ -145,7 +145,7 @@ pub(super) fn commits() -> Vec<Vec<String>> {
 }
 
 pub(super) struct Watched {
-    who: u64,
+    pub(super) who: u64,
     pub(super) query: Statement,
     pub(super) client: Client,
 }

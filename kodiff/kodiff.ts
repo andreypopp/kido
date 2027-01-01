@@ -20,7 +20,7 @@ let closeUntil: number | undefined;
 const subscribers = new Set<() => void>();
 function broadcast() { for (const wake of subscribers) wake(); }
 
-onInit({ positionals: [{ name: "args", type: "rest", help: "[RANGE] [-- PATH...]" }] }, async (_, ctx) => {
+onInit({ title: false, positionals: [{ name: "args", type: "rest", help: "[RANGE] [-- PATH...]" }] }, async (_, ctx) => {
   const end = ctx.argv.indexOf("--");
   const ranges = end < 0 ? ctx.argv : ctx.argv.slice(0, end);
   if (ranges.length > 1) throw new UsageError("Expected at most one range");

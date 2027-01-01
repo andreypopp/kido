@@ -1041,10 +1041,10 @@ stamps the sender, enforces the scope and carries the bytes.
   the pane also ends the close, so a program that quits need not
   deliver its ack. A `DELETE` stays the forced close: it drops the
   queue.
-- **`user`.** Only the server writes this kind, for `POST /prompt`
+- **`user`.** Only the server writes this kind, for the prompt routes
   (section 11); no sender can post it. It carries the prompt as
-  `text` and the target's `record` (the empty id is the root), and
-  no `data`: the record is a fact of the pane's record set, which
+  `text` and `images` and the target's `record` (the empty id is the
+  root), and no `data`: the record is a fact of the pane's record set, which
   ko owns, while `data` is the harness's vocabulary, which the
   server never composes. The receiver delivers it to the agent of
   that record, or refuses it.
@@ -1055,7 +1055,9 @@ stamps the sender, enforces the scope and carries the bytes.
   cannot take the pane's messages. A dead pane's upgrade is `gone`.
   The row's `inbox` is true while the stream is open, with an `inbox`
   event on each change (section 6). A close, a ping timeout and the
-  pane's death close the stream.
+  pane's death close the stream. The query `images` says that the
+  program takes prompts with images; koa sets it. The server never
+  writes such a prompt to a stream without it (section 11).
 - A caller that acts as a pane sends only to a pane in its scope (the
   scope of the stop above); the user sends to any pane. A dead target
   is `gone` ("pane_N is dead"), an unknown one `not_found`. `data` is
@@ -1082,16 +1084,19 @@ stamps the sender, enforces the scope and carries the bytes.
   4096 settled ids. A repeat older than the ring is a new message.
   The ids go with the pane.
 - **The queue.** Each pane has one FIFO; `seq` counts its messages in
-  arrival order from 1. While the stream is open and fewer than 16
-  written messages wait for an ack, the server writes the head. A
+  arrival order from 1. While the stream is open, fewer than 16
+  written messages wait for an ack and they hold at most 32 MiB with
+  the next one, the server writes the head; a message is always
+  written when none waits. The bytes keep a receiver that does not
+  read under the 64 MiB output queue of its connection. A
   receiver that connects gets the queue in order, then the live sends.
   The receiver answers `ack` or `refuse` with the message's id; an
   answer for an id that was not written is ignored, and any other
   text message closes the stream as `invalid`. A stream that closes
   puts its written, unanswered messages back at the head in `seq`
   order, and the next stream gets them again: the receiver drops a
-  repeat by its id. The queue holds at most 64 MiB of `text` and
-  `data` and at most 65,536 messages; a send past either is
+  repeat by its id. The queue holds at most 64 MiB of `text`, `data`
+  and encoded `images` and at most 65,536 messages; a send past either is
   `refused`, "the pane's message queue is full". A pane's death or
   removal drops its queue, and no sender learns it.
 - **The reply.** A message that is written at once waits up to 2 s
@@ -1099,8 +1104,8 @@ stamps the sender, enforces the scope and carries the bytes.
   `refused`, the deadline is `delivered` (written, not yet acked; the
   sender resends with the same id to learn more). A stream that closes
   during the wait answers `queued`, and the pane's death `gone`. A
-  message that is not written at once (no stream, or 16 unanswered
-  ahead) answers `queued` at once. A reply connection that closes
+  message that is not written at once (no stream, or a full window of
+  unanswered messages, by count or bytes) answers `queued` at once. A reply connection that closes
   leaves the message where it is.
 
 The server sends no message of its own: a pane's death or removal
@@ -1319,6 +1324,35 @@ that delivers:
   picks the calling pane or a pane outside that scope, and never
   reads the focus.
 
+`POST /prompt/images` is the same request with at least one image in
+`images`; `send_prompt` serves both routes. An image has its bytes and
+an optional file name (`PromptImages` in `ko_wire/src/protocol.rs`).
+Decisions:
+
+- **Bytes, never a path.** A path would let a caller in a runtime or on
+  another machine make koa read a file of the host.
+- **A route of its own.** A server ignores a field that it does not
+  know, so on `/prompt` an older ko would deliver the text and drop
+  the images. It has no such route, answers `not_found` and delivers
+  nothing. For the same reason `/prompt` refuses `images`.
+- **The bytes give the format:** PNG, JPEG, WebP or GIF. There is no
+  MIME type to disagree with them. ko reads only the signature. koa
+  reads the header too and refuses a form that a model does not take,
+  such as an animated PNG; the sender then gets a refusal by the
+  receiver, and koa shows the reason.
+- **Limits:** 16 images, 5 MiB of decoded images together, 1 MiB of
+  `text` and a body of 8 MiB, on this route only. The server decodes a
+  body on its one loop, so a larger one would hold up every pane. An
+  error about a size gives the size and the limit, so that a caller
+  can scale down. `text` can be empty.
+- **Only to a program that takes images.** The target's pane must be a
+  koa agent with an open message stream that declared `images`
+  (section 7). Else the prompt is `refused`, and nothing is queued or
+  pasted. A repeat of a known `id` is answered from the original
+  first. A queued prompt with images that then meets a stream without
+  the declaration is settled as `refused` and not written, so a resend
+  of the id learns it, as it learns a refusal by the receiver.
+
 A body with a `topic` names a topic of a koa agent. Its target must
 be the root record of a live koa agent pane, else it is `invalid`; it
 is never pasted, so without a stream it is queued.
@@ -1349,7 +1383,9 @@ record in published order, titled with the record's title, else its id.
 `ko prompt` sends its own pane as `from` and an id that it mints,
 once. With `--target PANE[/RECORD]`, it sends that target; without
 that option, the server picks the one agent shown with the caller, as above. `--topic TOPIC`
-sends the body's `topic`. It exits with 0 sent (acked, delivered or queued), 1
+sends the body's `topic`. `--image FILE`, which can repeat, reads the
+file, sends it with its name to `/prompt/images` and permits an empty
+text. It exits with 0 sent (acked, delivered or queued), 1
 empty text or an error, 4 `no_agent`, 5 `multiple_agents`.
 
 ## 12. Flow of an app window
@@ -1716,7 +1752,7 @@ ssh foreground is refused (`refused`), so a drop never goes to a
 session that the user did not see (design-runtimes.md, "A drop"). `NAME` is a file name of at
 most 255 bytes with no leading dot, no slash and no control
 character. The body needs `Content-Length`; it may be larger than the
-1 MiB of other bodies, because it flows to the writer as it arrives,
+limit of other bodies (1 MiB, and 8 MiB for `/prompt/images`), because it flows to the writer as it arrives,
 and the server reads it only as fast as the writer takes it. The user
 may target any live pane, a pane caller only its own pane, and a
 runtime connection none. The server runs `ko drop` as an exec session of the

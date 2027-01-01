@@ -94,6 +94,7 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
         .iter()
         .map(|node| match node {
             &Node::Scan { source } => match plan.sources.get(source) {
+                Some(crate::ivm_plan::logical::Relation::Each { .. }) => unreachable!(),
                 Some(crate::ivm_plan::logical::Relation::Table(source)) => {
                     format!("scan t{} {:?}", source.schema, source.required)
                 }
@@ -139,10 +140,22 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
                 input,
                 keys,
                 metrics,
-            } => format!("aggregate n{input} {keys:?} {metrics:?}"),
+                lists,
+            } => {
+                let lists = if lists.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {lists:?}")
+                };
+                format!("aggregate n{input} {keys:?} {metrics:?}{lists}")
+            }
             Node::Map { input, columns } => format!("map n{input} {columns:?}"),
             Node::Distinct { input } => format!("distinct n{input}"),
-            Node::First { input, keys } => format!("first n{input} {keys:?}"),
+            Node::Limit {
+                input,
+                keys,
+                window,
+            } => format!("limit n{input} {keys:?} {window:?}"),
             Node::Window { input, window } => format!("window n{input} {window:?}"),
             Node::Compute { input, program } => {
                 let program = plan.programs.get(*program).unwrap();
@@ -540,4 +553,83 @@ fn a_compound_query_resolves_to_these_nodes() {
             arms.join("; ")
         )
     );
+}
+
+#[test]
+fn another_meaning_of_json_each_and_of_its_columns_refuses_a_plan() {
+    let each = "EXISTS (SELECT 1 FROM json_each(t.name) WHERE value = t.region)";
+    let table = "\"sales.customer\"";
+    assert!(
+        resolve(
+            &format!("SELECT id FROM {table} t WHERE {each}"),
+            &[],
+            &specs()
+        )
+        .is_some()
+    );
+    for sql in [
+        format!("WITH json_each AS (SELECT id FROM {table}) SELECT id FROM {table} t WHERE {each}"),
+        format!(
+            "SELECT json_each.id FROM {table} json_each WHERE EXISTS (SELECT 1 FROM json_each(name))"
+        ),
+        format!("SELECT id FROM (SELECT * FROM {table}) AS json_each, {table} t WHERE {each}"),
+    ] {
+        assert!(resolve(&sql, &[], &specs()).is_none(), "{sql}");
+    }
+    // A name of the row outside, which the arguments can read.
+    let sql =
+        format!("SELECT id FROM {table} value WHERE EXISTS (SELECT 1 FROM json_each(value.name))");
+    assert!(resolve(&sql, &[], &specs()).is_some());
+}
+
+#[test]
+fn a_query_over_json_each_has_the_limits_of_an_expression() {
+    let resolves = |term: String| {
+        let sql = format!("SELECT id FROM \"sales.customer\" t WHERE {term}");
+        resolve(&sql, &[], &specs()).is_some()
+    };
+    let each = |term: String| format!("EXISTS (SELECT 1 FROM json_each(t.name) WHERE {term})");
+    assert!(resolves(each("NOT NOT 1".into())));
+    assert!(!resolves(each(format!("{}1", "NOT ".repeat(400)))));
+    // The stack of the storage thread.
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    let nested = (0..300).fold("1".to_owned(), |term, _| each(term));
+    let resolved = thread.spawn(move || resolves(nested)).unwrap();
+    assert!(!resolved.join().unwrap());
+}
+
+#[test]
+fn a_value_of_a_list_is_of_its_own_query() {
+    let resolves = |term: &str| {
+        let sql = format!("SELECT id, {term} AS v FROM \"sales.customer\" t");
+        resolve(&sql, &[], &specs()).is_some()
+    };
+    for term in [
+        "(SELECT count(*) FROM json_each(t.name))",
+        "(SELECT sum(1) FROM json_each(t.name))",
+        "(SELECT max(value) FROM json_each(t.name))",
+        "(SELECT count(t.id || value) FROM json_each(t.name))",
+        "(SELECT count(t.id) FILTER (WHERE value = 1) FROM json_each(t.name))",
+        "(SELECT group_concat(t.id ORDER BY value) FROM json_each(t.name))",
+        "(SELECT max(t.id, t.region) FROM json_each(t.name))",
+        "(SELECT upper(t.id) FROM json_each(t.name))",
+        "(SELECT t.id || '' FROM json_each(t.name))",
+    ] {
+        assert!(resolves(term), "{term}");
+    }
+    for term in [
+        // SQLite gives these aggregates to the query around.
+        "(SELECT max(t.name) FROM json_each(t.name))",
+        "(SELECT count(t.id) FILTER (WHERE t.id <> '') FROM json_each(t.name))",
+        "(SELECT group_concat(t.id ORDER BY t.id) FROM json_each(t.name))",
+        "(SELECT 1 FROM json_each(t.name) HAVING min(t.id) > '')",
+        // The value would have the type of the column of the row.
+        "(SELECT t.id FROM json_each(t.name))",
+        "(SELECT ((t.id)) FROM json_each(t.name))",
+        "(SELECT likely(t.id COLLATE NOCASE) FROM json_each(t.name))",
+        "(SELECT value, key FROM json_each(t.name))",
+        "(SELECT * FROM json_each(t.name))",
+    ] {
+        assert!(!resolves(term), "{term}");
+    }
 }

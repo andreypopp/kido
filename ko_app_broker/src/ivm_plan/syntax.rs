@@ -1,6 +1,9 @@
 //! One query block as written. Names are not yet resolved.
 
+mod each;
 mod lex;
+
+pub(super) use each::EACH_COLUMNS;
 
 pub(super) use lex::{Span, Token, lex};
 
@@ -99,6 +102,8 @@ pub(super) enum Relation<'a> {
     /// A table or a CTE.
     Name(&'a str),
     Query(Box<Query<'a>>),
+    /// `json_each` or `json_tree` with its arguments.
+    Each(&'a str, Vec<Id>),
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +129,10 @@ pub(super) struct Join<'a> {
     pub using: Vec<&'a str>,
 }
 
+fn each_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("json_each") || name.eq_ignore_ascii_case("json_tree")
+}
+
 /// The position of a node in [`Query::nodes`].
 pub(super) type Id = usize;
 
@@ -147,6 +156,9 @@ pub(super) enum Kind<'a> {
         distinct: bool,
         star: bool,
         filter: bool,
+        /// Its place in [`Query::calls`], for an aggregate that can have an
+        /// ORDER BY. Its terms follow the arguments.
+        tail: Option<usize>,
     },
     Compare(Comparison),
     In {
@@ -168,6 +180,17 @@ pub(super) enum Kind<'a> {
     InQuery {
         negated: bool,
         at: usize,
+    },
+    /// A query that reads only `json_each` of the row around it, alone or with
+    /// `EXISTS` or `IN`, which is a computed value of that row. The arguments
+    /// are the left side of `IN`, if `left`, then each column of a query around
+    /// it and each literal in it.
+    Each {
+        /// The position of the names of its sources in [`Query::sources`].
+        at: usize,
+        left: bool,
+        /// Its value has an affinity, as that of a `CAST`.
+        typed: bool,
     },
     /// An operator that only SQLite computes.
     Other,
@@ -225,9 +248,22 @@ pub(super) struct Query<'a> {
     pub bounds: Option<Bounds<'a>>,
     /// The bytes of each bound, in the order of the text.
     pub bound_spans: Vec<Span>,
+    /// The byte after the terms of ORDER BY, or where they would be.
+    pub order_end: usize,
     pub nodes: Vec<Node<'a>>,
     /// The window of each [`Kind::Over`].
     pub windows: Vec<Window<'a>>,
+    /// The names of the sources of each [`Kind::Each`].
+    pub sources: Vec<Vec<&'a str>>,
+    pub calls: Vec<Arguments>,
+}
+
+/// The end of the arguments of a call.
+#[derive(Clone, Debug)]
+pub(super) struct Arguments {
+    pub order: Vec<Order>,
+    /// The byte of the closing parenthesis.
+    pub end: usize,
 }
 
 /// What `OVER` says. A frame that is not the default one has no plan.
@@ -329,6 +365,7 @@ enum List<'a> {
         name: &'a str,
         distinct: bool,
         star: bool,
+        tail: Option<usize>,
     },
 }
 
@@ -342,12 +379,39 @@ struct Parser<'a> {
     chains: Vec<(Id, Chain)>,
     subqueries: Vec<Query<'a>>,
     windows: Vec<Window<'a>>,
+    sources: Vec<Vec<&'a str>>,
+    calls: Vec<Arguments>,
+    /// The parser reads the ORDER BY of a call.
+    ordering: bool,
     /// How many queries are around the one that the parser reads.
     depth: usize,
+    /// The parser reads the query of a [`Kind::Each`].
+    in_each: bool,
+}
+
+/// Whether the name is that of an aggregate that joins the values of rows.
+fn listing(name: &str) -> bool {
+    [
+        "group_concat",
+        "string_agg",
+        "json_group_array",
+        "json_group_object",
+    ]
+    .iter()
+    .any(|other| name.eq_ignore_ascii_case(other))
 }
 
 /// How deep queries can nest, for the stack of the storage thread.
 pub(super) const MAX_QUERIES: usize = 12;
+
+/// Where a [`Kind::Each`] is.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    Scalar,
+    Exists,
+    /// After this value.
+    In(Id),
+}
 
 /// What the parser reads after an operand.
 enum Next {
@@ -611,6 +675,15 @@ impl<'a> Parser<'a> {
         }
         let exists = matches!(self.tokens.as_slice(), [(Token::Word(word), _), (Token::Open, _), ..]
             if word.eq_ignore_ascii_case("EXISTS"));
+        if exists && self.reads_each(2) {
+            self.next();
+            self.next();
+            return self.each(Form::Exists, start).map(Next::Operator);
+        }
+        if self.current() == Some(Token::Open) && self.reads_each(1) {
+            self.next();
+            return self.each(Form::Scalar, start).map(Next::Operator);
+        }
         if exists
             || matches!(self.tokens.as_slice(), [(Token::Open, _), (Token::Word(word), _), ..]
                 if word.eq_ignore_ascii_case("SELECT") || word.eq_ignore_ascii_case("WITH"))
@@ -675,7 +748,8 @@ impl<'a> Parser<'a> {
             let star = self.take(Token::Star);
             if star || self.current() == Some(Token::Close) {
                 self.take(Token::Close).then_some(())?;
-                return self.called(stack, name, distinct, star, Vec::new(), start);
+                let call = (name, distinct, star, None);
+                return self.called(stack, call, Vec::new(), start);
             }
             stack.push(list(List::Call { name, distinct }));
             return Some(Next::Operand);
@@ -698,13 +772,73 @@ impl<'a> Parser<'a> {
         self.push(kind, Vec::new(), start).map(Next::Operator)
     }
 
+    /// Whether the tokens after the first `skip` start `SELECT … FROM json_each(`.
+    fn reads_each(&self, skip: usize) -> bool {
+        let tokens = self.tokens.as_slice().get(skip..).unwrap_or_default();
+        let word = |token: Option<&(Token<'_>, Span)>, wanted: &str| matches!(token, Some((Token::Word(word), _)) if word.eq_ignore_ascii_case(wanted));
+        if !word(tokens.first(), "SELECT") {
+            return false;
+        }
+        let mut open = 0_usize;
+        for (at, (token, _)) in tokens.iter().enumerate() {
+            match token {
+                Token::Open => open = open.saturating_add(1),
+                Token::Close => match open.checked_sub(1) {
+                    Some(left) => open = left,
+                    None => return false,
+                },
+                Token::Word(from) if open == 0 && from.eq_ignore_ascii_case("FROM") => {
+                    let mut after = tokens.iter().skip(at.saturating_add(1));
+                    if matches!(after.next(), Some((Token::Word(name) | Token::Quoted(name), _)) if each_name(name))
+                        && matches!(after.next(), Some((Token::Open, _)))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Reads `SELECT … FROM json_each(…) …)`, a query alone or after `EXISTS` or
+    /// `IN`, as one node. Its expressions are part of the query around it.
+    /// `None` if a name in it could mean something else in the program that
+    /// computes the node.
+    fn each(&mut self, form: Form, start: usize) -> Option<Id> {
+        // One inside another has no plan, and would have no bound on the stack.
+        (!std::mem::replace(&mut self.in_each, true)).then_some(())?;
+        let query = self.query()?;
+        self.take(Token::Close).then_some(())?;
+        self.in_each = false;
+        let row = each::row(&query, form)?;
+        let left = match form {
+            Form::In(value) => Some(value),
+            Form::Exists | Form::Scalar => None,
+        };
+        let mut args: Vec<Id> = left.into_iter().collect();
+        for leaf in row.leaves {
+            args.push(self.nodes.len());
+            self.nodes.push(leaf);
+        }
+        let kind = Kind::Each {
+            at: self.sources.len(),
+            left: left.is_some(),
+            typed: row.typed,
+        };
+        self.sources.push(row.sources);
+        let id = self.push(kind, args, start)?;
+        let node = self.nodes.get_mut(id)?;
+        // The limit of a computed expression holds inside the query too.
+        node.height = node.height.max(row.height.checked_add(1)?);
+        (node.height <= MAX_HEIGHT).then_some(id)
+    }
+
     /// A call whose `)` is read.
     fn called(
         &mut self,
         stack: &mut Vec<Frame<'a>>,
-        name: &'a str,
-        distinct: bool,
-        star: bool,
+        (name, distinct, star, tail): (&'a str, bool, bool, Option<usize>),
         args: Vec<Id>,
         start: usize,
     ) -> Option<Next> {
@@ -716,6 +850,7 @@ impl<'a> Parser<'a> {
                     name,
                     distinct,
                     star,
+                    tail,
                 },
                 start,
                 args,
@@ -733,6 +868,7 @@ impl<'a> Parser<'a> {
             distinct,
             star,
             filter: false,
+            tail,
         };
         self.push(kind, args, start).map(Next::Operator)
     }
@@ -942,13 +1078,26 @@ impl<'a> Parser<'a> {
                 Kind::In { negated }
             }
             List::Call { name, distinct } => {
+                let mut order = Vec::new();
+                if self.in_each && self.is_keyword("ORDER") {
+                    self.ordered(&mut args, start)?;
+                } else if listing(name) {
+                    order = self.call_order()?;
+                    args.extend(order.iter().map(|order| order.expr));
+                }
+                let tail = (!self.in_each && listing(name)).then(|| {
+                    let end = self.start();
+                    self.calls.push(Arguments { order, end });
+                    self.calls.len().saturating_sub(1)
+                });
                 self.take(Token::Close).then_some(())?;
-                return self.called(stack, name, distinct, false, args, start);
+                return self.called(stack, (name, distinct, false, tail), args, start);
             }
             List::Filter {
                 name,
                 distinct,
                 star,
+                tail,
             } => {
                 self.take(Token::Close).then_some(())?;
                 if self.is_keyword("OVER") {
@@ -959,10 +1108,36 @@ impl<'a> Parser<'a> {
                     distinct,
                     star,
                     filter: true,
+                    tail,
                 }
             }
         };
         self.push(kind, args, start).map(Next::Operator)
+    }
+
+    /// Reads the ORDER BY of an aggregate. Its terms go into the last argument.
+    fn ordered(&mut self, args: &mut [Id], start: usize) -> Option<()> {
+        let order = self.call_order()?;
+        let last = args.last_mut()?;
+        let terms = std::iter::once(*last)
+            .chain(order.iter().map(|order| order.expr))
+            .collect();
+        *last = self.push(Kind::Other, terms, start)?;
+        Some(())
+    }
+
+    /// The terms of the ORDER BY of a call, if there is one. They are not
+    /// nested, for the depth of the stack.
+    fn call_order(&mut self) -> Option<Vec<Order>> {
+        if !self.is_keyword("ORDER") {
+            return Some(Vec::new());
+        }
+        (!std::mem::replace(&mut self.ordering, true)).then_some(())?;
+        let chains = std::mem::take(&mut self.chains);
+        let order = self.by("ORDER", Parser::order)?;
+        self.chains = chains;
+        self.ordering = false;
+        Some(order)
     }
 
     /// The operator at the current token, after `value`. The inner `None` is no
@@ -1047,6 +1222,10 @@ impl<'a> Parser<'a> {
             let value = self.close(stack, value, EQUALITY)?;
             self.take(Token::Open).then_some(())?;
             let start = self.begin(value)?;
+            if self.reads_each(0) {
+                let id = self.each(Form::In(value), start)?;
+                return Some(Some(Next::Operator(id)));
+            }
             if self.is_keyword("SELECT") || self.is_keyword("WITH") {
                 let query = self.query()?;
                 self.take(Token::Close).then_some(())?;
@@ -1118,21 +1297,43 @@ impl<'a> Parser<'a> {
     }
 
     fn table(&mut self) -> Option<Table<'a>> {
-        let relation = if self.take(Token::Open) {
+        let function = match self.tokens.as_slice() {
+            [
+                (Token::Word(name) | Token::Quoted(name), _),
+                (Token::Open, _),
+                ..,
+            ] if each_name(name) => Some(*name),
+            _ => None,
+        };
+        let relation = if let Some(function) = function {
+            self.next();
+            self.next();
+            let arguments = self.list(Parser::expr)?;
+            self.take(Token::Close).then_some(())?;
+            (arguments.len() <= 2).then_some(())?;
+            Relation::Each(function, arguments)
+        } else if self.take(Token::Open) {
             let query = self.query()?;
             self.take(Token::Close).then_some(())?;
             Relation::Query(Box::new(query))
         } else {
             Relation::Name(self.identifier(true)?)
         };
-        Some(Table {
-            relation,
-            alias: self.alias()?,
-        })
+        let alias = self.alias()?;
+        // Such a name would hide the function from a query in an expression.
+        if matches!(relation, Relation::Name(name) if each_name(name))
+            || alias.is_some_and(each_name)
+        {
+            return None;
+        }
+        Some(Table { relation, alias })
     }
 
     fn cte(&mut self) -> Option<Cte<'a>> {
         let name = self.identifier(true)?;
+        if each_name(name) {
+            return None;
+        }
         let columns = if self.take(Token::Open) {
             let columns = self.list(|p| p.identifier(false))?;
             self.take(Token::Close).then_some(())?;
@@ -1166,6 +1367,8 @@ impl<'a> Parser<'a> {
         let nodes = std::mem::take(&mut self.nodes);
         let subqueries = std::mem::take(&mut self.subqueries);
         let windows = std::mem::take(&mut self.windows);
+        let sources = std::mem::take(&mut self.sources);
+        let calls = std::mem::take(&mut self.calls);
         let chains = std::mem::take(&mut self.chains);
         let with = if self.keyword("WITH") {
             self.list(Parser::cte)?
@@ -1187,8 +1390,12 @@ impl<'a> Parser<'a> {
             let nodes = std::mem::take(&mut self.nodes);
             let subqueries = std::mem::take(&mut self.subqueries);
             let windows = std::mem::take(&mut self.windows);
+            let sources = std::mem::take(&mut self.sources);
+            let calls = std::mem::take(&mut self.calls);
             let chains = std::mem::take(&mut self.chains);
             let mut arm = self.select()?;
+            arm.calls = std::mem::replace(&mut self.calls, calls);
+            arm.sources = std::mem::replace(&mut self.sources, sources);
             arm.windows = std::mem::replace(&mut self.windows, windows);
             arm.later = true;
             arm.nodes = std::mem::replace(&mut self.nodes, nodes);
@@ -1197,17 +1404,25 @@ impl<'a> Parser<'a> {
             query.compound.push((kind, arm));
         }
         let order = self.by("ORDER", Parser::order)?;
+        let order_end = if order.is_empty() {
+            self.start()
+        } else {
+            self.end
+        };
         let mut bound_spans = Vec::new();
         let bounds = self.bounds(&mut bound_spans)?;
         self.chains = chains;
         self.depth = self.depth.checked_sub(1)?;
         query.with = with;
         query.order = order;
+        query.order_end = order_end;
         query.bounds = bounds;
         query.bound_spans = bound_spans;
         query.subqueries = std::mem::replace(&mut self.subqueries, subqueries);
         query.nodes = std::mem::replace(&mut self.nodes, nodes);
         query.windows = std::mem::replace(&mut self.windows, windows);
+        query.sources = std::mem::replace(&mut self.sources, sources);
+        query.calls = std::mem::replace(&mut self.calls, calls);
         Some(query)
     }
 
@@ -1241,8 +1456,11 @@ impl<'a> Parser<'a> {
             order: Vec::new(),
             bounds: None,
             bound_spans: Vec::new(),
+            order_end: 0,
             nodes: Vec::new(),
             windows: Vec::new(),
+            sources: Vec::new(),
+            calls: Vec::new(),
         })
     }
 
@@ -1360,6 +1578,68 @@ fn negate(literal: Literal<'_>) -> Option<Literal<'_>> {
     }
 }
 
+impl<'a> Parser<'a> {
+    fn new(tokens: Vec<(Token<'a>, Span)>) -> Self {
+        Self {
+            tokens: tokens.into_iter(),
+            end: 0,
+            nodes: Vec::new(),
+            chains: Vec::new(),
+            subqueries: Vec::new(),
+            windows: Vec::new(),
+            sources: Vec::new(),
+            calls: Vec::new(),
+            ordering: false,
+            depth: 0,
+            in_each: false,
+        }
+    }
+}
+
+/// Whether SQLite gives the node an affinity.
+fn affinity(nodes: &[Node<'_>], subqueries: &[Query<'_>], id: Id) -> Option<bool> {
+    let node = nodes.get(id)?;
+    let inner = |id: &Id| affinity(nodes, subqueries, *id);
+    Some(match node.kind {
+        // Alone, or under one of those below.
+        Kind::Column(_) | Kind::Cast => true,
+        Kind::Each { typed, .. } => typed,
+        Kind::Collate(_) => inner(node.args.first()?)?,
+        Kind::Call { name, .. }
+            if ["likely", "unlikely", "likelihood"]
+                .iter()
+                .any(|hint| name.eq_ignore_ascii_case(hint)) =>
+        {
+            inner(node.args.first()?)?
+        }
+        // A query takes that of its result. A value of a query around the
+        // aggregates of a query is one without a table.
+        Kind::Subquery(at) => {
+            let query = subqueries.get(at)?;
+            match query.items.as_slice() {
+                [Item::Term { expr, .. }] if query.from.is_none() => {
+                    affinity(&query.nodes, &query.subqueries, *expr)?
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    })
+}
+
+/// Whether SQLite gives the value of an expression of a program an affinity,
+/// which is lost when another program reads the value. Also true for a text
+/// that the parser does not read.
+pub(super) fn affine(text: &str) -> bool {
+    let read = || {
+        let mut p = Parser::new(lex(text)?);
+        let id = p.expr()?;
+        p.current().is_none().then_some(())?;
+        affinity(&p.nodes, &p.subqueries, id)
+    };
+    read().unwrap_or(true)
+}
+
 pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
     let tokens = lex(sql)?;
     // These names are those of the values that a program reads. A program
@@ -1374,15 +1654,7 @@ pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
     if tokens.iter().any(reserved) {
         return None;
     }
-    let mut p = Parser {
-        tokens: tokens.into_iter(),
-        end: 0,
-        nodes: Vec::new(),
-        chains: Vec::new(),
-        subqueries: Vec::new(),
-        windows: Vec::new(),
-        depth: 0,
-    };
+    let mut p = Parser::new(tokens);
     let query = p.query()?;
     p.take(Token::Semicolon);
     p.current().is_none().then_some(query)

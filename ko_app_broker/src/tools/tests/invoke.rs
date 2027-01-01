@@ -1,5 +1,6 @@
-use ko_wire::protocol::tools::invoke::{
-    Completion, Event, FailureKind, FailureText, InvocationId, Operation, Outcome,
+use ko_wire::protocol::tools::{
+    ToolName,
+    invoke::{Completion, Event, FailureKind, FailureText, InvocationId, Operation, Outcome},
 };
 
 use super::*;
@@ -60,24 +61,43 @@ fn connected(h: &mut Harness, name: &str, number: u8) -> (UnixStream, Metadata) 
 }
 
 fn stage_registration(h: &mut Harness, peer: &UnixStream, n: u32) -> Ticket {
-    use crate::storage::data::ToolOp;
+    stage_tool(h, peer, n, "run", "true").0
+}
 
-    let op = protocol::decode(br#"{"type":"register","tools":[{"name":"run","description":"Run a tool","input":"true","output":"true"}]}"#).unwrap();
-    invoke(peer, n, op);
+/// Also gives the names which the connection held before the batch.
+fn stage_tool(
+    h: &mut Harness,
+    peer: &UnixStream,
+    n: u32,
+    name: &str,
+    input: &str,
+) -> (Ticket, Vec<ToolName>) {
+    use crate::storage::data::ToolOp;
+    use ko_wire::protocol::tools::invoke::Definition;
+
+    let tools = vec![Definition {
+        name: name.to_owned().try_into().unwrap(),
+        description: "Run a tool".to_owned().try_into().unwrap(),
+        input: input.to_owned().try_into().unwrap(),
+        output: "true".to_owned().try_into().unwrap(),
+    }];
+    let tools = tools.try_into().unwrap();
+    invoke(peer, n, Operation::Register { tools });
     h.until(|tools| tools.peers.iter().any(Peer::data_ready));
     while h.tools.take_retired().is_some() {}
     let Stream::Live(lease) = &h.observer else {
         panic!("expected lease")
     };
     let call = h.tools.take_data(lease).unwrap();
-    let DataOp::Tool(ToolOp::Register { tools }) = call.op else {
+    let DataOp::Tool(ToolOp::Register { tools, .. }) = call.op else {
         panic!("expected registration")
     };
-    h.tools
+    let held = h
+        .tools
         .reserve_tool(call.peer, call.ticket, &tools)
         .unwrap()
         .unwrap();
-    call.ticket
+    (call.ticket, held)
 }
 
 fn confirm_registration(h: &mut Harness, ticket: Ticket) {
@@ -892,4 +912,36 @@ fn a_call_of_the_holder_passes_the_requests_before_it_at_the_memory_limit() {
     };
     blocked(&mut h, &b, 15, "a.run", child);
     assert!(matches!(h.reply(&a), Reply::Event { tx: Some(_), .. }));
+}
+
+#[test]
+fn a_call_in_progress_over_a_new_registration_ends_with_the_old_handlers_result() {
+    let mut h = Harness::new();
+    let (old, _) = connected(&mut h, "a", 1);
+    let (new, _) = connected(&mut h, "a", 1);
+    let (caller, meta) = connected(&mut h, "b", 2);
+    register(&mut h, &old);
+    ready(&mut h, &old, 3);
+    call(&caller, 4, "a.run");
+    let job = invocation(h.reply(&old), &meta.service);
+    let (ticket, held) = stage_tool(&mut h, &new, 2, "run", r#"{"type":"object"}"#);
+    assert_eq!(held, []);
+    confirm_registration(&mut h, ticket);
+    assert_eq!(h.reply(&new), response(2, Outcome::Registered {}));
+    let (ticket, held) = stage_tool(&mut h, &new, 3, "more", "true");
+    assert_eq!(held, [ToolName::try_from("a.run".to_owned()).unwrap()]);
+    confirm_registration(&mut h, ticket);
+    assert_eq!(h.reply(&new), response(3, Outcome::Registered {}));
+    ready(&mut h, &new, 4);
+    finish(&old, 4, job);
+    assert_eq!(h.reply(&old), response(4, Outcome::Returned {}));
+    assert_eq!(
+        h.reply(&caller),
+        response(
+            4,
+            Outcome::Called {
+                result: "42".to_owned().try_into().unwrap()
+            }
+        )
+    );
 }

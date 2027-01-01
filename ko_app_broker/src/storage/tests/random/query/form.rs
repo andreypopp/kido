@@ -21,6 +21,9 @@ pub(in crate::storage::tests::random) enum Shape {
     Using,
     Natural,
     OuterJoin,
+    /// A value of the row with an affinity, as an output of a derived table or
+    /// a CTE that the query compares with the other type.
+    Affinity,
 }
 
 impl Shape {
@@ -32,7 +35,11 @@ impl Shape {
             }
             Shape::DistinctAggregate => query.grouped(),
             // The joined table has the names that `*` would give twice.
-            Shape::JsonEach | Shape::Using | Shape::Natural | Shape::OuterJoin => !query.star(),
+            Shape::JsonEach
+            | Shape::Using
+            | Shape::Natural
+            | Shape::OuterJoin
+            | Shape::Affinity => !query.star(),
             Shape::Derived | Shape::Cte | Shape::Compound | Shape::Exists | Shape::InSelect => true,
         }
     }
@@ -45,7 +52,7 @@ impl Shape {
         )
     }
 
-    pub(super) const ALL: [Shape; 14] = [
+    pub(super) const ALL: [Shape; 15] = [
         Shape::Expression,
         Shape::Case,
         Shape::Date,
@@ -60,6 +67,7 @@ impl Shape {
         Shape::Using,
         Shape::Natural,
         Shape::OuterJoin,
+        Shape::Affinity,
     ];
 }
 
@@ -82,6 +90,8 @@ impl Form {
             // The first is `COUNT(DISTINCT)`.
             Shape::DistinctAggregate => self.variant.is_multiple_of(3),
             Shape::OuterJoin => STAGE >= 2,
+            // The second is `IN` over `json_each` in WHERE.
+            Shape::JsonEach => self.variant % 2 == 1,
             _ => false,
         }
     }
@@ -101,7 +111,34 @@ impl Text<'_> {
         Some((form.table, form.variant, form.number))
     }
 
+    /// The first input with the output `v` of an `Affinity` form, and the other
+    /// type to compare it with.
+    fn affinity(&self) -> Option<(String, String)> {
+        let (_, variant, n) = self.form(Shape::Affinity)?;
+        let (value, other) = match variant % 3 {
+            0 => (
+                "(SELECT CAST(count(*) AS TEXT) FROM json_each(json_array(t.i, t.io)))",
+                (n % 3).to_string(),
+            ),
+            1 => (
+                "(SELECT value FROM json_each(json_array(t.i)))",
+                "CAST(t0.i AS TEXT)".into(),
+            ),
+            _ => ("CAST(t.i AS TEXT)", (n % 3).to_string()),
+        };
+        let from = self.query.from;
+        Some((
+            format!("SELECT *, {value} AS v FROM \"s{from}.t\" AS t"),
+            other.replace("t0.", "a0."),
+        ))
+    }
+
     pub(super) fn with(&mut self) {
+        if let Some((inner, _)) = self.affinity()
+            && self.form(Shape::Affinity).is_some_and(|f| f.1 % 2 == 0)
+        {
+            write!(self.sql, "WITH c AS ({inner}) ").unwrap();
+        }
         if let Some((_, _, n)) = self.form(Shape::Cte) {
             let from = self.query.from;
             write!(
@@ -115,7 +152,13 @@ impl Text<'_> {
     /// The source of the first input.
     pub(super) fn source(&mut self) {
         let from = self.query.from;
-        if self.form(Shape::Cte).is_some() {
+        if let Some((inner, _)) = self.affinity() {
+            if self.form(Shape::Affinity).is_some_and(|f| f.1 % 2 == 0) {
+                self.sql.push('c');
+            } else {
+                write!(self.sql, "({inner})").unwrap();
+            }
+        } else if self.form(Shape::Cte).is_some() {
             self.sql.push('c');
         } else if let Some((_, variant, n)) = self.form(Shape::Derived) {
             let inner = match variant % 3 {
@@ -190,7 +233,9 @@ impl Text<'_> {
     }
 
     pub(super) fn condition(&self) -> Option<String> {
-        if let Some((table, variant, n)) = self.form(Shape::Exists) {
+        if let Some((_, other)) = self.affinity() {
+            Some(format!("a0.v = {other}"))
+        } else if let Some((table, variant, n)) = self.form(Shape::Exists) {
             let not = if variant % 2 == 0 { "" } else { "NOT " };
             Some(format!(
                 "{not}EXISTS (SELECT 1 FROM \"s{table}.t\" AS e WHERE e.k = a0.id AND e.i <> {n})"

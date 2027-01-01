@@ -67,6 +67,13 @@ function checkExternal(expected: Directory | undefined, target: Directory | unde
   }
 }
 
+/** For a command which runs the code of the project of its own directory, without a question. */
+export function approveProject(root: string): Approved {
+  const { id } = directory(root);
+  const external = externalServices(id, id.root);
+  return { type: "approved", ...id, ...(external && { external }) };
+}
+
 export function checkProject(project: Approved): void {
   checkExternal(project.external, externalServices(project));
 }
@@ -74,9 +81,6 @@ export function checkProject(project: Approved): void {
 export function servicePath(project: Approved, path: string): string {
   checkProject(project);
   const target = canonical(path);
-  if (!contains(project.root, target) && !(project.external && contains(project.external.root, target))) {
-    throw new TrustError("Service path is outside the approved directories");
-  }
   const stat = metadata(target);
   if (!stat?.isDirectory() && !stat?.isFile()) throw new TrustError("Invalid service path");
   return target;
@@ -99,10 +103,7 @@ function trust(stateHome: string, project: Directory, birth: bigint, action: "re
     const owner = Number(dir.uid);
     if (path === store || path === join(stateHome, "koapp")) {
       if (owner !== uid || (dir.mode & 0o777n) !== 0o700n) return false;
-    } else {
-      if (owner !== 0 && owner !== uid) return false;
-      if ((dir.mode & 0o022n) && !(owner === 0 && (dir.mode & 0o1000n) && path !== stateHome)) return false;
-    }
+    } else if (owner !== 0 && owner !== uid) return false;
   }
   const record = Buffer.from(JSON.stringify({ ...project, birth: String(birth) }));
   const file = join(store, createHash("sha256").update(JSON.stringify(project)).digest("hex"));
@@ -132,37 +133,44 @@ function display(path: string): string {
 export async function authorize(cwd: string, edge: {
   stateHome: string;
   rootBirthNs?: string;
+  platform: NodeJS.Platform;
   interactive: boolean;
   ask(prompt: string): Promise<string | undefined>;
+  notify(text: string): void;
   handoff(approved: Approved): Promise<void>;
 }): Promise<Approved | { type: "cancelled" }> {
   const cancel = { type: "cancelled" } as const;
   if (!edge.interactive) return cancel;
-  async function consent(prompt: string) {
-    try {
-      switch ((await edge.ask(prompt))?.toLowerCase()) {
-        case "o": case "once": return "once";
-        case "a": case "always": return "always";
-      }
-    } catch {}
-    return "cancel";
-  }
   const { id, birth } = directory(cwd);
-  const reliable = birth > 0n && edge.rootBirthNs === String(birth);
+  // The static Linux broker has no creation time to send: musl gives none.
+  const reliable = birth > 0n && (edge.rootBirthNs === undefined ? edge.platform === "linux" : edge.rootBirthNs === String(birth));
   let remembered = false;
   if (reliable) {
     try { remembered = trust(edge.stateHome, id, birth, "read"); } catch {}
   }
-  const choice = remembered ? "once" : await consent(
-    `Trust this directory? ${display(id.root)}\n` +
-    "Service modules run as your user. This includes future edits.\n" +
-    "Pages, apps and agents in this session have unrestricted read and write access to the data.\n" +
-    "They can run transactions and use tools.\n" +
-    (reliable ? "[o] Once, [a] Always, [c] Cancel (default): " :
-      "Always is unavailable. Cannot verify the directory creation time.\n[o] Once, [c] Cancel (default): "),
-  );
-  if (choice === "cancel" || (choice === "always" && !reliable)) return cancel;
+  if (!remembered) {
+    let answer: string | undefined;
+    try {
+      answer = (await edge.ask(
+        `Trust this directory? ${display(id.root)}\n` +
+        "Its services run as programs with your user rights, also after they change.\n" +
+        (reliable ? "Yes is remembered for this directory." :
+          "Yes counts for this start only: the creation time of the directory cannot be verified.") +
+        "\n[y] Yes, [n] No (default): ",
+      ))?.toLowerCase();
+    } catch {}
+    if (answer !== "y" && answer !== "yes") return cancel;
+  }
   const external = externalServices(id, cwd);
+  if (!remembered && reliable) {
+    const now = directory(cwd);
+    if (!same(now.id, id) || now.birth !== birth) {
+      throw new TrustError("Project directory changed. Start the dashboard again.");
+    }
+    let saved = false;
+    try { saved = trust(edge.stateHome, id, birth, "save"); } catch {}
+    if (!saved) edge.notify("The answer could not be saved. It counts for this start only.");
+  }
   let pin: number | undefined;
   try {
     if (external) {
@@ -172,17 +180,6 @@ export async function authorize(cwd: string, edge: {
         stat = fstatSync(pin, { bigint: true });
       } catch { throw new TrustError("Cannot open the external services directory safely"); }
       checkExternal(external, { root: external.root, device: String(stat.dev), inode: String(stat.ino) });
-      const answer = await consent(
-        `Services for ${display(id.root)} use a directory outside the project:\n${display(external.root)}\n` +
-        "Its modules and future edits run as your user.\n[o] Once, [c] Cancel (default): ",
-      );
-      if (answer !== "once") return cancel;
-      checkExternal(external, externalServices(id, cwd));
-    }
-    if (choice === "always") {
-      let saved = false;
-      try { saved = directory(cwd).birth === birth && trust(edge.stateHome, id, birth, "save"); } catch {}
-      if (!saved) throw new TrustError("Cannot save trust safely. Start the dashboard again and select Once.");
     }
     const approved: Approved = { type: "approved", ...id, ...(external && { external }) };
     await edge.handoff(approved);

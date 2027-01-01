@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { authorize } from "../dashboard-trust.ts";
 import { tool } from "../tools/definitions.ts";
-import { service } from "../tools/service.ts";
+import { service, table } from "../tools/service.ts";
 import { serviceHost, type Row } from "./host.ts";
 
 type Edge = Parameters<typeof serviceHost>[1];
@@ -34,8 +34,8 @@ async function fixture(t: TestContext, external = false) {
   mkdirSync(outside);
   if (external) symlinkSync(outside, dir);
   const project = await authorize(root, {
-    stateHome: join(scratch, "state"), interactive: true,
-    ask: async () => "once", handoff: async () => {},
+    stateHome: join(scratch, "state"), interactive: true, platform: process.platform,
+    ask: async () => "y", notify() {}, handoff: async () => {},
   });
   assert(project.type === "approved");
   const approved = project;
@@ -44,7 +44,7 @@ async function fixture(t: TestContext, external = false) {
     const made = serviceHost(approved, {
       timeoutMs: 30_000, ...options,
       tools: scope => ({
-        module: { service, tool, ...module(scope) },
+        module: { service, table, tool, ...module(scope) },
         connect: async (name, given) => await connect(name, scope, given) as Awaited<ReturnType<Connect>>,
       }),
       report(value) { rows = value; },
@@ -75,7 +75,10 @@ test("isolated services collaborate through an injected SDK and close before rep
       });
       onDispose(() => { events.push(`dispose:${name}`); });
       return fakeService({
-        register: async ({ schedule }: { schedule: unknown }) => { assert(schedule); calendarStarted.resolve(() => "scheduled"); },
+        register: async (tools: object) => {
+          assert.deepEqual(Object.keys(tools), name === "calendar" ? ["schedule"] : []);
+          if (name === "calendar") calendarStarted.resolve(() => "scheduled");
+        },
         client: () => ({ schedule: async () => (await calendarStarted.promise)() }),
         ready: async () => { events.push(`sdk-ready:${name}`); },
       });
@@ -179,12 +182,45 @@ test("syntax, export and missing import failures settle without restarting healt
   assert.deepEqual(events, ["ok", "recovered", "restored"]);
 });
 
-test("checks entry escapes, file URLs, package aliases and the post-build input identity", async t => {
+test("links which leave the project load, run and reload after a change or a new target", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const dep = join(f.outside, "node_modules", "dep");
+  mkdirSync(dep, { recursive: true });
+  writeFileSync(join(dep, "package.json"), '{"main":"a.js"}');
+  writeFileSync(join(dep, "a.js"), "export const name = 'a';");
+  writeFileSync(join(dep, "b.js"), "export const name = 'b';");
+  const first = join(f.outside, "first.ts");
+  const second = join(f.outside, "second.ts");
+  const body = (label: string) =>
+    `${record} import { name } from 'dep'; ${starting(`record('${label}:' + name)`, "linked")}`;
+  writeFileSync(first, body("first"));
+  writeFileSync(second, body("second"));
+  const entry = join(f.dir, "linked.ts");
+  symlinkSync(first, entry);
+  const events: string[] = [];
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }));
+  const step = async (expected: string) => {
+    await host.started();
+    assert.deepEqual(f.failures(), []);
+    assert.equal(events.at(-1), expected);
+  };
+  await step("first:a");
+  replace(first, body("edited"));
+  await step("edited:a");
+  replace(join(dep, "package.json"), '{"main":"b.js"}');
+  await step("edited:b");
+  rmSync(entry);
+  symlinkSync(second, entry);
+  await step("second:b");
+  assert.equal(events.length, 4);
+});
+
+test("checks file URLs, package aliases, links out and the post-build input identity", async t => {
   const f = await fixture(t);
   mkdirSync(f.dir);
   const escaped = join(f.outside, "escaped.js");
-  writeFileSync(escaped, "throw Error('Ran outside approval'); export const value = 0;");
-  symlinkSync(escaped, join(f.dir, "escape.ts"));
+  writeFileSync(escaped, "export const value = 'escaped';");
   const helper = join(f.root, "helper.js");
   const entry = join(f.dir, "main.ts");
   const modules = join(f.root, "node_modules");
@@ -194,13 +230,14 @@ test("checks entry escapes, file URLs, package aliases and the post-build input 
   for (const path of [modules, local, external]) mkdirSync(path);
   for (const path of [local, external]) {
     writeFileSync(join(path, "package.json"), '{"main":"index.js"}');
-    writeFileSync(join(path, "index.js"), `export const local = ${path === local ? "true" : "false"};`);
+    writeFileSync(join(path, "index.js"), `export const from = ${JSON.stringify(path === local ? "local" : "outside")};`);
   }
   symlinkSync(local, pkg);
   const events: string[] = [];
   let swap = false;
   const host = f.host(() => {
     if (swap) {
+      swap = false;
       rmSync(helper);
       symlinkSync(escaped, helper);
     }
@@ -208,36 +245,29 @@ test("checks entry escapes, file URLs, package aliases and the post-build input 
   });
   writeFileSync(helper, "export const value = 'safe';");
   writeFileSync(join(f.root, "tsconfig.json"), '{"compilerOptions":{"paths":{"helper-package":["./helper.js"],"ko:app/data":["./helper.js"]}}}');
-  const source = `${record}
-    import { local } from 'helper-package';
+  writeFileSync(entry, `${record}
+    import { from } from 'helper-package';
     import { value } from ${JSON.stringify(pathToFileURL(helper).href)};
-    ${starting("record(local ? value : 'bad package'); return () => record('close');")}
-  `;
-  writeFileSync(entry, source);
+    ${starting("record(from + ':' + value)")}
+  `);
   await host.started();
-  assert.deepEqual(events, ["safe"]);
-  assert.match(failed(f.failures())[0], /outside the approved/);
+  assert.deepEqual(events, ["local:safe"]);
   rmSync(pkg);
   symlinkSync(external, pkg);
   await host.started();
-  assert.deepEqual(events, ["safe", "close"]);
-  assert.equal(f.failures().length, 2);
-  assert.match(failed(f.failures())[1], /outside the approved/);
-  rmSync(pkg);
-  symlinkSync(local, pkg);
+  assert.deepEqual(f.failures(), []);
+  assert.deepEqual(events, ["local:safe", "outside:safe"]);
+  replace(join(external, "index.js"), "export const from = 'changed';");
   swap = true;
   await host.started();
-  assert.deepEqual(events, ["safe", "close"]);
-  assert.match(failed(f.failures())[1], /outside the approved/);
+  assert.equal(events.length, 2);
+  assert.match(failed(f.failures())[0], /changed/);
   await host.started();
-  assert.deepEqual(events, ["safe", "close"]);
-  swap = false;
-  replace(helper, "export const value = 'restored';");
-  await host.started();
-  assert.deepEqual(events, ["safe", "close", "restored"]);
+  assert.deepEqual(f.failures(), []);
+  assert.deepEqual(events.slice(2), ["changed:escaped"]);
 });
 
-test("a changed external grant closes services and cannot be restored by changing the link back", async t => {
+test("a changed external services directory closes services and cannot be restored by changing the link back", async t => {
   const f = await fixture(t, true);
   const events: string[] = [];
   const host = f.host(() => ({ record: (event: string) => events.push(event) }));
@@ -557,10 +587,10 @@ test("tables, tools and start() of a definition run in order, and each error nam
       ready: async () => { events.push("ready"); },
     }),
   });
-  writeFileSync(join(f.dir, "a.ts"), `${record} import { tool } from 'ko:app/data';
+  writeFileSync(join(f.dir, "a.ts"), `${record} import { table, tool } from 'ko:app/data';
     const run = tool({ description: '', input: { type: 'object' }, output: { type: 'null' }, async run() { return null; } });
     export default service('a', {
-      tables: { One: { type: 'object' }, Two: { schema: { type: 'object' }, unique: [['x']] } },
+      tables: [table('One', {}), table('Two', { x: { type: 'string' } }, { unique: [['x']] })],
       tools: { run },
       async start(self) { record(Object.keys(self)); await self.tables(); await self.describeTable('a.One'); },
     });`);
@@ -569,13 +599,16 @@ test("tables, tools and start() of a definition run in order, and each error nam
   assert.deepEqual(members.sort(), ["call", "client", "describe", "describeTable", "execute", "executeBatch", "identity", "listServices", "search", "tables", "transact", "watch"]);
   events.length = 0;
   for (const [name, body] of [
-    ["b", "tables: { Bad: { type: 'object' } }"],
+    ["b", "tables: [table('Bad', {})]"],
     ["c", "tools: { add: {} }"],
     ["d", "tabels: {}"],
     ["e", "start() { return 1; }"],
     ["f", "start: 1"],
-    ["g", "tables: { Todo: { schema: { type: 'object' }, indexs: [] } }"],
-  ]) writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { ${body} });`);
+    ["g", "tables: [table('Todo', {}, { indexs: [] })]"],
+    ["h", "tables: { Todo: { schema: { type: 'object' }, indexes: [] } }"],
+    ["i", "tables: [table('Todo', {}, { indexes: [['x']] })]"],
+    ["j", "tables: [table('Todo', {}, { unique: 'id' })]"],
+  ]) writeFileSync(join(f.dir, `${name}.ts`), `${record} import { table } from 'ko:app/data'; export default service('${name}', { ${body} });`);
   await host.started();
   assert.deepEqual(failed(f.failures()), [
     'Table "Bad": Index indexes[0]: "x" is not a field of the table.',
@@ -584,8 +617,12 @@ test("tables, tools and start() of a definition run in order, and each error nam
     "Expected start() to return a cleanup function or nothing.",
     'Service "f": Expected start to be a function.',
     'Table "Todo": Unknown option "indexs".',
+    'Service "h": Expected tables to be a list of table(name, fields, options).',
+    'Table "Todo": Index indexes[0]: "x" is not a field of the table.',
+    'Table "Todo": Option "unique" must be a list of indexes.',
   ]);
-  assert.deepEqual(events, []);
+  // "e" registers its empty list before its start() fails.
+  assert.deepEqual(events, [[]]);
 });
 
 test("errors keep their text, show source positions and hide the secrets of the host", async t => {
@@ -601,13 +638,13 @@ test("errors keep their text, show source positions and hide the secrets of the 
   writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/data';
 type Unused = { value: string };
 export default service('main', { start() {
-  throw new Error('${grant} ${credential} ${other}\\nsecond');
+  throw new Error('${grant} ${credential} ${other}\\nsec\\u200bond');
 } });
 `);
   await host.started();
   const [row] = f.failures();
   assert(row.kind === "failed");
-  assert.equal(row.error, `start(): [redacted] [redacted] ${other} second`);
+  assert.equal(row.error, `start(): [redacted] [redacted] ${other} sec ond`);
   assert.match(row.stack!, /\(\.koapp\/services\/main\.ts:4:\d+\)/);
   assert.equal(row.stack!.includes(grant) || row.stack!.includes(credential) || row.stack!.includes(f.root), false);
 });
@@ -690,7 +727,7 @@ test("a connection which ends during the start gives its reason and starts again
     },
   });
   for (const name of Object.keys(counts)) {
-    writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { tables: { T: { type: 'object' } } });`);
+    writeFileSync(join(f.dir, `${name}.ts`), `${record} import { table } from 'ko:app/data'; export default service('${name}', { tables: [table('T', {})] });`);
   }
   await host.started();
   assert.deepEqual(failed(f.failures()), [
@@ -700,6 +737,98 @@ test("a connection which ends during the start gives its reason and starts again
   await host.started();
   assert.deepEqual(counts, { define: 2, start: 2, connect: 2, own: 1 });
   assert.deepEqual(failed(f.failures()), ['Table "T": bad index']);
+});
+
+test("a definition conflict keeps the connection, and its end starts the service again", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const links: AbortController[] = [];
+  const events: string[] = [];
+  let time = 0, conflicts = 2;
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+    now: () => time,
+    progressMs: Infinity,
+    connect(_name, { onDispose }) {
+      const link = new AbortController();
+      links.push(link);
+      onDispose(() => { events.push("dispose"); });
+      return fakeService({
+        signal: link.signal,
+        define: async () => {
+          if (conflicts > 0) { conflicts--; throw Object.assign(new Error("Table: it differs"), { kind: "conflict" }); }
+        },
+        ready: async () => { events.push("ready"); },
+      });
+    },
+  });
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, `${record} import { table } from 'ko:app/data';
+    export default service('main', { tables: [table('T', {})], start() { record('start'); } });`);
+  const row = [{ kind: "failed" as const, path, error: 'Table "T": it differs' }];
+  const errors = () => readFileSync(join(f.root, ".koapp/logs/services.log"), "utf8").split(" error ").length - 1;
+  const rows = () => f.failures().map(({ kind, path }) => ({ kind, path }));
+  await host.started();
+  time += 60_000;
+  await host.started();
+  assert.equal(links.length, 1);
+  assert.deepEqual(events, []);
+  assert.deepEqual(rows(), [{ kind: "failed", path }]);
+  assert.deepEqual(failed(f.failures()), [row[0]!.error]);
+  for (const count of [2, 3]) {
+    gone(links.at(-1)!);
+    await host.idle();
+    assert.equal(events.at(-1), "dispose");
+    time += 1000;
+    await host.started();
+    assert.equal(links.length, count);
+  }
+  assert.deepEqual(f.failures(), []);
+  assert.deepEqual(events, ["dispose", "dispose", "start", "ready"]);
+  await host.close();
+  assert.equal(errors(), 1);
+});
+
+test("a conflict from start() or from the tools is an error like any other", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const conflict = () => Object.assign(new Error("taken"), { kind: "conflict" });
+  const host = f.host(() => ({ conflict: () => { throw conflict(); } }), {
+    progressMs: Infinity,
+    connect(name, { onDispose }) {
+      onDispose(() => { events.push(name); });
+      return fakeService({ register: async () => { if (name === "tools") throw conflict(); } });
+    },
+  });
+  writeFileSync(join(f.dir, "start.ts"), `import { service, conflict } from 'ko:app/data';
+    export default service('start', { start() { conflict(); } });`);
+  writeFileSync(join(f.dir, "tools.ts"), `import { service } from 'ko:app/data'; export default service('tools', {});`);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), ["start(): taken", "Tools: taken"]);
+  assert.deepEqual(events.sort(), ["start", "tools"]);
+});
+
+test("an edit and a stop end a service which holds a definition conflict", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const host = f.host(() => ({}), {
+    progressMs: Infinity,
+    connect(_name, { onDispose }) {
+      onDispose(() => { events.push("dispose"); });
+      return fakeService({ define: async () => { throw Object.assign(new Error("differs"), { kind: "conflict" }); } });
+    },
+  });
+  const path = join(f.dir, "main.ts");
+  const source = "import { service, table } from 'ko:app/data'; export default service('main', { tables: [table('T', {})] });";
+  writeFileSync(path, source);
+  await host.started();
+  assert.deepEqual(events, []);
+  replace(path, `${source} // changed`);
+  await host.started();
+  assert.deepEqual(events, ["dispose"]);
+  await host.close();
+  assert.deepEqual(events, ["dispose", "dispose"]);
 });
 
 test("a start() whose connection ends gets the short limit: it starts again, or it is quarantined", async t => {
@@ -779,17 +908,17 @@ test("the step of a row is cleaned like an error", async t => {
   const f = await fixture(t);
   mkdirSync(f.dir);
   const began = Promise.withResolvers<void>();
-  const secret = "e".repeat(64);
+  const secret = "e".repeat(40);
   const host = f.host(() => ({}), {
     progressMs: 0, secrets: [secret],
     connect: () => fakeService({ define: () => { began.resolve(); return new Promise<void>(() => {}); } }),
   });
-  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/data';
-    export default service('main', { tables: { 'a\\u0001b\\u200bc${secret}': { type: 'object' } } });`);
+  writeFileSync(join(f.dir, "main.ts"), `import { service, table } from 'ko:app/data';
+    export default service('main', { tables: [table('t_${secret}', {})] });`);
   await host.scan();
   await began.promise;
   await host.scan();
-  assert.deepEqual(failed(f.failures()), ['Define table "a b c[redacted]"']);
+  assert.deepEqual(failed(f.failures()), ['Define table "t_[redacted]"']);
 });
 
 test("start() which throws a value without text", async t => {
