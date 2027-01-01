@@ -5,7 +5,7 @@ group: 'koapp: data'
 order: 0
 shot:
   name: koapp-dashboard
-  alt: 'The Kido.app window: at the left the dashboard of the project planner with the apps calendar, contacts and todos and the line "3 services run", at the right the open app todos with its list and the calendar'
+  alt: 'The Kido.app window: in the sidebar the dashboard of the project planner with its open app Todos, and at the right that app inside the dashboard, with a list of four todos, two of them with a due date, and the events of the calendar below'
 ---
 
 The koapp SDK provides a database and a remote procedure call framework so that
