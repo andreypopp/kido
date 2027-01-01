@@ -4,6 +4,7 @@ import { lstatSync } from "node:fs";
 import type { SourceMap } from "node:module";
 import { join } from "node:path";
 import { checkProject, servicePath, type Approved } from "../dashboard-trust.ts";
+import { checkInstallation } from "../installation.ts";
 import type { Connect } from "../tools/client.ts";
 import { interruptible } from "../tools/interruptible.ts";
 import { nodeGuard } from "../tools/node-guard.ts";
@@ -259,6 +260,7 @@ export function serviceHost(project: Approved, edge: Edge) {
 
     try {
       check();
+      checkInstallation();
       gen.step = "Build";
       const { script, map } = await bounded(() => inputs.compile(signal), deadline, "build", signal);
       gen.map = map;

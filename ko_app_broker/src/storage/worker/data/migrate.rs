@@ -3,7 +3,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::num::NonZeroU64;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use ko_wire::protocol::tools::{
@@ -72,7 +72,12 @@ fn backups(state: &Path, create: bool) -> io::Result<Option<(PathBuf, File)>> {
         return Ok(None);
     }
     let directory = open_directory(&path)?;
-    verify_directory(&path, &directory).map_err(|_| unsafe_state("invalid backup directory"))?;
+    let invalid = || unsafe_state("invalid backup directory");
+    verify_directory(&path, &directory).map_err(|_| invalid())?;
+    // A setgid `.koapp` gives the bit to this directory.
+    if directory.metadata()?.mode() & 0o5022 != 0 {
+        return Err(invalid());
+    }
     Ok(Some((path, directory)))
 }
 

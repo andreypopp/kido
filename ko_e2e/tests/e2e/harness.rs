@@ -27,8 +27,12 @@ pub(crate) const PRINT_TOKEN: &str = "printf 'TOKEN<%s>' \"$KO_PANE_TOKEN\"";
 // Parallel heavy panes starve a small macOS runner past the 5 s deadline.
 pub(crate) static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The ko of `KO_E2E_KO`, such as a released one, or the built one.
 pub(crate) fn ko() -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/ko/bin/ko");
+    let path = std::env::var_os("KO_E2E_KO").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/ko/bin/ko"),
+        PathBuf::from,
+    );
     assert!(
         path.exists(),
         "{} is missing: run make build first",

@@ -14,7 +14,7 @@ const pages = {
   'koapp-commands': [{ id: 'running-checking-and-building', lift: true }, { id: 'files-and-packages' }],
 } as const satisfies Record<string, readonly { id: string; lift?: true }[]>;
 // The site has its own text for the first. The others are for `koapp
-// dashboard`, which no release has yet; its pages come with the release.
+// dashboard`; the pages about services, tables and data cover them.
 const omitted = ['setup', 'write-a-dashboard-service', 'call-dashboard-services-from-a-page', 'change-the-fields-of-a-table'];
 
 // A reference of the guide to a design document, as a section of the site.

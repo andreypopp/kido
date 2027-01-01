@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Socket } from "node:net";
@@ -14,6 +15,7 @@ import type { Approved } from "./dashboard-trust.ts";
 import type { AppList, AppState, DashboardApp, DashboardRow, DashboardSnapshot, DashboardTable, LaunchPlace, LogEntry, LogTarget, Opened, PlaceState } from "./dashboard-types.ts";
 import { readLog } from "./dashboard-services/log.ts";
 import { renderDashboard } from "./dashboard/document.ts";
+import { checkInstallation } from "./installation.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
 import { cleanTitle, viewTitle } from "./title.ts";
 import { isServiceRow } from "./tools/wire.ts";
@@ -342,6 +344,7 @@ export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: Ho
     open: { values: 2, uploads: false, async run(id: string, place: LaunchPlace, signal: AbortSignal): Promise<Opened> {
       if (place !== "frame" && place !== "float" && place !== "tab") throw new Error("Cannot open this app.");
       signal.throwIfAborted();
+      checkInstallation();
       const key = JSON.stringify([id, place]);
       let launch = launches.get(key);
       if (!launch) {
@@ -391,7 +394,8 @@ async function host() {
     const { project, owner, session } = await edge.ready;
     edge.signal.throwIfAborted();
     const build = randomUUID();
-    const asset = join(import.meta.dirname, "../../build/koapp/share/koapp-dashboard/index.html");
+    const packaged = join(import.meta.dirname, "dashboard/index.html");
+    const asset = existsSync(packaged) ? packaged : join(import.meta.dirname, "../../build/koapp/share/koapp-dashboard/index.html");
     const template = await readFile(asset, { encoding: "utf8", signal: edge.signal });
     const document = renderDashboard(template, build);
     edge.signal.throwIfAborted();
@@ -461,5 +465,5 @@ async function host() {
 
 if (import.meta.main) {
   try { await host(); }
-  catch { process.stderr.write("Cannot start the dashboard. Check the checkout build and terminal.\n"); process.exitCode = 1; }
+  catch { process.stderr.write("Cannot start the dashboard. Check the koapp installation or the checkout build, and the terminal.\n"); process.exitCode = 1; }
 }

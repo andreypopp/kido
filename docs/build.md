@@ -144,8 +144,6 @@ file only for a call from inside this repository. A build without the
 flags fails the test that compares the broker's function list with
 `pragma_function_list`.
 
-The scripts build no `koapp-broker` for Linux.
-
 BoringSSL (the crate `boring-sys`) builds with cmake, a C and C++
 compiler, and libclang for its bindgen step. `quiche`, the QUIC and
 HTTP/3 implementation, uses that same BoringSSL through its feature
@@ -245,6 +243,14 @@ the private dashboard supervisor. It stays outside `build/ko/` because
 Kido.app copies that tree. Neither Kido.app nor `make install` ships
 the dashboard. It belongs to koapp, not to ko.
 
+`make broker OS=<os> CPU=<cpu>` builds the broker that koapp ships, for
+`darwin-arm64`, `linux-arm64` or `linux-x64`, into
+`build/koapp/<os>/<arch>/`, and strips it at the link, so that the ad
+hoc signature of macOS stays valid. A Linux broker is always the static
+musl one, also on a Linux host. The darwin one builds only on an arm64
+Mac. `webview/app/Makefile` calls this target for the tree that it
+builds.
+
 `make build` installs `share/ko/bin` (the `ko` and `ssh` shims),
 `share/ko/shim.sh`, the SDK `webview/` with `ko-api.d.ts` (in
 `share/ko/webview/`) and the Neovim plugin `share/ko/nvim/site`
@@ -274,7 +280,11 @@ not the musl build, so no check runs a musl server. zig is
 the C compiler and the linker, and `ko_vt_sys/build.rs` builds
 libghostty-vt with `-Dtarget=<arch>-linux-musl`, so libghostty-vt,
 zig's static libc++ and musl link into each static executable; `make
-check-static` checks both. `make install` builds and copies the same
+check-static` checks them. `make build-linux` also builds the broker of
+each architecture ("The installed layout"), which `make check-static`
+checks too. Its bundled SQLite needs a C compiler for the target:
+`.cargo/config.toml` names the same zig wrapper as `CC_<target>`, and
+`scripts/zig-ar` as `AR_<target>`. `make install` builds and copies the same
 architectures, so the Homebrew formula builds the host's alone, and
 `make verify` and each CI runner build and check theirs: the two
 runners cover both. `LINUX_ARCHS="aarch64 x86_64"` builds both. The

@@ -18,7 +18,7 @@ async function fixture(t: TestContext) {
   mkdirSync(external);
   symlinkSync(external, join(root, ".koapp", "services"));
   const project = await authorize(root, {
-    stateHome: join(base, "state"), interactive: true, async ask() { return "y"; }, notify() {}, async handoff() {},
+    stateHome: join(base, "state"), interactive: true, platform: process.platform, async ask() { return "y"; }, notify() {}, async handoff() {},
   });
   assert.equal(project.type, "approved");
   assert.equal(project.external?.root, external);

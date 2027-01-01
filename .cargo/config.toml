@@ -2,6 +2,10 @@
 KO_ZIG_CACHE = { value = "target/zig-cache", relative = true }
 # The bundled SQLite gets the math and percentile functions of the stock sqlite3 shell.
 LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_PERCENTILE"
+CC_aarch64_unknown_linux_musl = { value = "scripts/zig-cc-aarch64-linux-musl", relative = true }
+AR_aarch64_unknown_linux_musl = { value = "scripts/zig-ar", relative = true }
+CC_x86_64_unknown_linux_musl = { value = "scripts/zig-cc-x86_64-linux-musl", relative = true }
+AR_x86_64_unknown_linux_musl = { value = "scripts/zig-ar", relative = true }
 
 [target.aarch64-unknown-linux-musl]
 linker = "scripts/zig-cc-aarch64-linux-musl"

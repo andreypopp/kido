@@ -4236,7 +4236,7 @@ mod tests {
         let mut worker = Worker::open();
         worker.learn("together");
         // The last reader is for another service.
-        let readers = std::thread::available_parallelism().map_or(4, |count| count.get().max(4));
+        let readers = std::thread::available_parallelism().map_or(6, |count| count.get().max(6));
         let together = 8.min(readers - 1);
         let jobs: Vec<_> = (0..8)
             .map(|_| worker.run(1, counting("together", i64::MAX)))
@@ -4445,7 +4445,7 @@ mod tests {
         let mut worker = Worker::open();
         worker.learn("queued");
         // One service takes all readers but the last.
-        let readers = std::thread::available_parallelism().map_or(4, |count| count.get().max(4));
+        let readers = std::thread::available_parallelism().map_or(6, |count| count.get().max(6));
         let running: Vec<_> = (1..readers)
             .map(|peer| worker.run(peer as u64, counting("queued", i64::MAX)))
             .collect();

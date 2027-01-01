@@ -103,10 +103,7 @@ function trust(stateHome: string, project: Directory, birth: bigint, action: "re
     const owner = Number(dir.uid);
     if (path === store || path === join(stateHome, "koapp")) {
       if (owner !== uid || (dir.mode & 0o777n) !== 0o700n) return false;
-    } else {
-      if (owner !== 0 && owner !== uid) return false;
-      if ((dir.mode & 0o022n) && !(owner === 0 && (dir.mode & 0o1000n) && path !== stateHome)) return false;
-    }
+    } else if (owner !== 0 && owner !== uid) return false;
   }
   const record = Buffer.from(JSON.stringify({ ...project, birth: String(birth) }));
   const file = join(store, createHash("sha256").update(JSON.stringify(project)).digest("hex"));
@@ -136,6 +133,7 @@ function display(path: string): string {
 export async function authorize(cwd: string, edge: {
   stateHome: string;
   rootBirthNs?: string;
+  platform: NodeJS.Platform;
   interactive: boolean;
   ask(prompt: string): Promise<string | undefined>;
   notify(text: string): void;
@@ -144,7 +142,8 @@ export async function authorize(cwd: string, edge: {
   const cancel = { type: "cancelled" } as const;
   if (!edge.interactive) return cancel;
   const { id, birth } = directory(cwd);
-  const reliable = birth > 0n && edge.rootBirthNs === String(birth);
+  // The static Linux broker has no creation time to send: musl gives none.
+  const reliable = birth > 0n && (edge.rootBirthNs === undefined ? edge.platform === "linux" : edge.rootBirthNs === String(birth));
   let remembered = false;
   if (reliable) {
     try { remembered = trust(edge.stateHome, id, birth, "read"); } catch {}

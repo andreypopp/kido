@@ -16,6 +16,7 @@ if (import.meta.main) {
       const decision = await authorize(process.cwd(), {
         stateHome: XDG_STATE_HOME || (HOME ? join(HOME, ".local/state") : ""),
         rootBirthNs: KOAPP_ROOT_BIRTH_NS,
+        platform: process.platform,
         interactive: isatty(0) && isatty(1),
         async ask(prompt) {
           writeFileSync(1, Buffer.from(prompt));

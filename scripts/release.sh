@@ -37,8 +37,7 @@ fi
 if { [[ $product == kow ]] && [[ -n $(git status --porcelain -- kow scripts/release.sh) ]]; } ||
    { [[ $product == koa ]] && [[ -n $(git status --porcelain -- koa webview) ]]; } ||
    { [[ $product == kodiff ]] && [[ -n $(git status --porcelain -- kodiff webview) ]]; } ||
-   { [[ $product == koapp ]] && [[ -n $(git status --porcelain -- webview) ]]; } ||
-   { [[ $product == ko ]] && [[ -n $(git status --porcelain) ]]; }; then
+   { [[ $product == ko || $product == koapp ]] && [[ -n $(git status --porcelain) ]]; }; then
   echo "$product has uncommitted changes: the tarball and comparison would not match the release tag" >&2
   $dry || exit 1
 fi
@@ -110,8 +109,10 @@ RUBY
   action git -C "$ssh_tap" push origin HEAD
   exit 0
 fi
+if [[ $product == ko || $product == koapp ]]; then
+  [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo "$product release requires a Darwin arm64 host" >&2; exit 1; }
+fi
 if [[ $product == ko ]]; then
-  [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo 'ko release requires a Darwin arm64 host' >&2; exit 1; }
   python3 - "$tap/Formula/ko-bin.rb" "$version" <<'PY'
 import re,sys
 before=re.search(r'version "([^"]+)"',open(sys.argv[1]).read())[1]
@@ -171,7 +172,7 @@ if [[ $product == ko || $product == koapp ]]; then
     archive="$work/$product-$version-$platform.tar.gz"
     tar -czf "$archive" -C "$source" bin share
     digest=$(shasum -a 256 "$archive" | awk '{print $1}')
-    printf '%s  %s\n' "$digest" "$archive"
+    printf '%s  %s (%s bytes)\n' "$digest" "$archive" "$(wc -c < "$archive" | tr -d ' ')"
     archives+=("$archive")
     digests+=("$digest")
   done
@@ -275,8 +276,15 @@ class Koapp < Formula
     prefix.install "bin", "share"
   end
 
+  def caveats
+    <<~EOS
+      koapp dashboard runs in a pane of ko, from Kido.app or the ko or ko-bin formula.
+    EOS
+  end
+
   test do
     system bin/"koapp", "--version"
+    assert_match "usage: koapp-broker", shell_output("#{share}/koapp/app/bin/koapp-broker 2>&1", 124)
   end
 end
 RUBY

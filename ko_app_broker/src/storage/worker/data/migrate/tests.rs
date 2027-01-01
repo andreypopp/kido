@@ -725,6 +725,8 @@ fn the_documented_restore_opens_the_backup() {
 #[test]
 fn keeps_the_newest_backups_and_removes_partial_ones() {
     let mut fix = Fixture::new();
+    // On Linux the new `backups` inherits the setgid bit.
+    fs::set_permissions(fix.project.state(), fs::Permissions::from_mode(0o2755)).unwrap();
     let mut made = Vec::new();
     for n in 0..7 {
         let (tables, sql) = if n % 2 == 0 {

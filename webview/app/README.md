@@ -34,7 +34,8 @@ as `build.ts` and `examples/shelf/`, are beside it.
 
 In a checkout of the [repository](https://github.com/andreypopp/kido),
 `koapp` is `webview/app/bin/koapp`, after one `npm ci` in
-`webview/app`.
+`webview/app`. `koapp dashboard` also needs `make build` and
+`make -C webview/app dashboard`.
 
 ## What an app is
 

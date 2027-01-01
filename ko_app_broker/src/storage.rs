@@ -299,7 +299,6 @@ fn verify_directory(path: &Path, directory: &File) -> io::Result<()> {
     let entry = path.symlink_metadata()?;
     if !entry.is_dir()
         || entry.uid() != ko_sys::sock::uid()
-        || entry.mode() & 0o7022 != 0
         || !same_identity(&entry, &directory.metadata()?)
     {
         return Err(invalid("invalid .koapp directory"));

@@ -694,7 +694,7 @@ test("serviceHost disposes a real client connection when start() fails", async t
     import { service } from "ko:app/data";
     export default service("example", { start() { throw new Error("Startup failed."); } });
   `);
-  const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
+  const project = await authorize(root, { stateHome: f.stateHome, interactive: true, platform: process.platform,
     ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   let failures: string[] = [];
@@ -862,7 +862,7 @@ test("compiled service routes coalesced and idle invokes, nested calls, and data
           async run(_, ctx) { return await ctx.call("example.wait", {}); } }),
     } });
   `);
-  const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
+  const project = await authorize(root, { stateHome: f.stateHome, interactive: true, platform: process.platform,
     ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   const host = serviceHost(project, {
@@ -2082,7 +2082,7 @@ test("a service whose cleanup closes a watch starts again after an edit and afte
   `;
   const path = join(directory, "watch.ts");
   writeFileSync(path, source("first"));
-  const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
+  const project = await authorize(root, { stateHome: f.stateHome, interactive: true, platform: process.platform,
     ask: async () => "y", notify() {}, handoff: async () => {} });
   assert.equal(project.type, "approved");
   let failures: string[] = [];

@@ -14,11 +14,11 @@ import { call, children, entriesOf, eventually, open, prompt, settled, treeFixtu
 const cuts = async (agent: Agent): Promise<boolean> => (await open(agent).harness.inspect(BACKGROUND_CONTEXT)).tasks.some(({ record }) => record.kind === 'pi.tool' && JSON.stringify(record.state).includes('"execute"'));
 const results = async (agent: Agent): Promise<number> => (await entriesOf(agent)).filter(entry => entry.type === 'message' && entry.message.role === 'toolResult' && !entry.message.isError).length;
 
-// The ko of the runtime 'box' takes a command and never ends it.
+// The ko of the runtime 'box' answers a probe with exit 0, and holds any other command until the test removes or replaces it.
 async function box(dir: string): Promise<{ PATH: string }> {
   const bin = join(dir, 'bin'), ko = join(bin, 'ko');
   await mkdir(bin);
-  await writeFile(ko, `#!/bin/sh\ncase "$*" in *--stream*exec*) exec cat > /dev/null;; *runtimes/box*) echo '${JSON.stringify({ name: 'box', koa: 'host', paths: [], cwd: dir, source: { type: 'config', id: 'x' }, state: {} })}';; *) exit 1;; esac\n`);
+  await writeFile(ko, `#!/bin/sh\ncase "$*" in *--stream*exec*) read -r line; case $line in *"printf "*) echo '{"type":"exit","status":0}';; *) while grep -qs runtimes "$0"; do sleep 0.2; done;; esac;; *runtimes/box*) echo '${JSON.stringify({ name: 'box', koa: 'host', paths: [], cwd: dir, source: { type: 'config', id: 'x' }, state: {} })}';; *) exit 1;; esac\n`);
   await chmod(ko, 0o755);
   return { PATH: `${bin}:${process.env.PATH ?? ''}` };
 }

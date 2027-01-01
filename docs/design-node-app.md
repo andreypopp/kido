@@ -564,10 +564,17 @@ A grant applies to one canonical path and directory identity, not to
 its parent, its children as separate projects, or a replacement at
 the same path. Yes is saved outside the project in `koapp/trust` under
 the user's state directory (`XDG_STATE_HOME` or `~/.local/state`), so
-the next start does not ask. The gate checks the owner and permissions
-and refuses links in the path. For a saved grant, the creation time
+the next start does not ask. The gate refuses links in the path. Each
+directory of it belongs to the user or to root. `koapp` and all in it
+must also have the private permissions; those of the directories above
+are not checked. For a saved grant, the creation time
 from the supervisor's open directory must agree with the gate's
-filesystem check. A change time is not a substitute. If there is no
+filesystem check. On Linux the static broker sends none, because musl
+gives a program no creation time, and a creation time of Node alone is
+enough; a time that the broker does send must still agree. Node takes
+it from `statx`. It is 0 where the file system has none, and the change
+time where the kernel or a seccomp filter refuses `statx`. The change
+time changes more often, so koapp then only asks again. If there is no
 reliable creation time, the question says that yes counts for this
 start only. If the save fails, the terminal says the same after the
 answer.
@@ -882,7 +889,8 @@ chain from the entry to the root and check it again. A caller can see
 a directory that another caller has created but has not yet synced.
 If the filesystem cannot sync a directory, do not send the secret.
 
-Refuse links in the directory path and check ownership and permissions.
+Refuse links in the directory path and check ownership. The
+permissions of the directories above `koapp` are not checked.
 The store and each entry are private to the user. Open only a small,
 single-link regular file, without following a final link. Check the
 path and the open file for replacement. Do not put file contents or
@@ -1598,6 +1606,27 @@ Node executable beside the page. The launcher uses that path, not
 This prevents a project executable named `node` from running the
 trust check.
 
+An installed koapp has the broker at `app/bin/koapp-broker`, and that
+file selects the installed form of the launcher. It has no recorded
+Node: Homebrew and version managers move it. The launcher takes `node`
+and `ko` from `PATH`, and refuses one whose path is not absolute or lies
+in the current directory, also after links are resolved, so a project
+does not choose the program that runs the trust check. The home
+directory is the exception: nobody else chose it, and version managers
+install below it.
+`node` can be a shim, so the launcher asks it for the executable that it
+starts, from `/` and without `NODE_OPTIONS` and `NODE_PATH`, and checks
+that version. It keeps the path of `ko` as it finds it: a link of
+Homebrew stays valid after an upgrade of ko. The page is
+`app/dashboard/index.html`.
+
+The installed dashboard needs ko 0.7.11 or later: the hello of the
+broker's observer names its webview support, which older ko takes as a
+boolean and refuses. `ko version` prints no release number, so the
+launcher asks for `ko help page`, a command of the same release. This
+checks the command, not the server that runs: an old server refuses the
+hello, and the broker says to restart it.
+
 In a ko terminal, change to the project directory and run the checkout's
 `webview/app/bin/koapp dashboard`. It starts the foreground supervisor
 before the ordinary CLI can inspect the project. The dashboard uses
@@ -1822,7 +1851,8 @@ webview starts on cancellation or failure.
 The checkout builds `build/koapp/bin/koapp-broker`. Its four arguments
 are the absolute paths of ko, Node, the trust gate and the dashboard
 host, in that order. The checkout uses `build/ko/bin/ko` and keeps the
-dashboard page at `build/koapp/share/koapp-dashboard/index.html`.
+dashboard page at `build/koapp/share/koapp-dashboard/index.html`. An
+installed koapp passes the ko and Node of "Dashboard host".
 The supervisor keeps the launch directory. The host gets the terminal
 descriptors, the pane's credentials, `HOME`, the absolute path of ko
 as `KO_DASHBOARD_KO` and a `PATH` that contains only the directory
@@ -2114,7 +2144,8 @@ of the same connection wait, so that a read sees each earlier write of
 its connection. A batch only reads if each of its statements does. The
 child remembers the class of a text. A wrong entry is harmless, because
 the read connection refuses the write. The last free reader is for a
-service that has no running read.
+service that has no running read. There are as many readers as CPUs,
+and at least six, so that one service can run two watches at a time.
 
 SQLite makes no checkpoint inside a commit. The storage thread makes one
 between jobs, if the WAL is large enough and no job waits, or if the WAL
@@ -2195,9 +2226,9 @@ lock until SQLite closes, including on an error. It explicitly unlocks
 the directory because a duplicate descriptor can outlive the owner.
 SQLite's own locks protect transactions, not ownership of the project.
 The directory can contain checked-in apps and services, so it can be
-readable by others.
-Its Unix mode must not permit group or other writes. The database and
-its sidecars must be regular files of the current user, with owner
+readable by others,
+and the write permissions of the directory are not checked. The
+database and its sidecars must be regular files of the current user, with owner
 read and write permissions only and a link count of one. Storage uses
 restrictive modes at creation. It checks ownership and Unix mode bits,
 not extended access control lists. A project with an ACL that gives
@@ -3251,6 +3282,14 @@ An app under `koapp run` keeps the real path of its koapp, which has the
 version in a Homebrew keg. After an upgrade and `brew cleanup`, such an
 app runs on, but its `restart()` throws before anything stops, and a
 watch reports an error for each edit: start the app again. A built app does not have this limit.
+
+A dashboard that runs during an upgrade has the same problem: Homebrew
+removes the keg, and `make install` replaces `share/koapp` in place.
+`webview/app/installation.ts` records the directory of koapp and the
+Node executable when a process loads it. If one of them is gone or is
+another file, the dashboard does not open an app and does not start a
+service; the page and the row of the service say to start the dashboard
+again. What runs already goes on.
 
 **ko's version.** An app uses only ko's command line: `ko webview
 serve`, `enter`, `leave` and `attach`, and `ko api` for the status and

@@ -194,6 +194,8 @@ status=0
 	-v ko-ci-like-build:/repo/build \
 	-v ko-ci-like-koa-node-modules:/repo/koa/node_modules:nocopy \
 	-v ko-ci-like-openapi-node-modules:/repo/scripts/openapi/node_modules:nocopy \
+	-v ko-ci-like-app-node-modules:/repo/webview/app/node_modules:nocopy \
+	-v ko-ci-like-ui-node-modules:/repo/webview/ui/node_modules:nocopy \
 	-w /repo \
 	"$image" \
 	"$@" || status=$?

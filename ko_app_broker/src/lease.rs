@@ -160,6 +160,14 @@ impl Stream {
                 *self = Self::Welcomed(owner, welcome.instance);
                 return Ok(());
             }
+            // The answer of a ko before 0.7.11 to the `webview` of the broker's hello.
+            (Self::Starting(_), ClientEvent::Refused { message })
+                if message.contains("expected a boolean") =>
+            {
+                return Err(io::Error::other(
+                    "the running ko server is older than ko 0.7.11; restart it",
+                ));
+            }
             (Self::Welcomed(owner, instance), ClientEvent::Layout(update)) => {
                 let (session, _) = update
                     .snapshot

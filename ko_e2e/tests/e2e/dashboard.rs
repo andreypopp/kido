@@ -18,6 +18,24 @@ use crate::harness::{
     quote, start, start_in, start_with, test_env, text_of, which,
 };
 
+/// The `bin/koapp` of an installed tree, which the dashboard tests then test.
+fn installed_koapp() -> Option<PathBuf> {
+    std::env::var_os("KO_E2E_KOAPP").map(PathBuf::from)
+}
+
+fn koapp() -> PathBuf {
+    installed_koapp()
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp"))
+}
+
+fn checkout_only() -> bool {
+    let installed = installed_koapp().is_some();
+    if installed {
+        eprintln!("skipped: the test needs the checkout, and KO_E2E_KOAPP is set");
+    }
+    installed
+}
+
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
     vec![
         env!("CARGO_BIN_EXE_ko-fake").into(),
@@ -65,6 +83,9 @@ fn yes(s: &Server, pane: &str) {
 
 #[test]
 fn dashboard_terminal_consent_and_external_services() {
+    if checkout_only() {
+        return;
+    }
     let s = start(&[]);
     let project = s.scratch.join("project");
     fs::create_dir(&project).unwrap();
@@ -192,8 +213,7 @@ impl PageStream {
 }
 
 fn dashboard_args() -> Vec<PathBuf> {
-    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp");
-    vec![launcher, "dashboard".into()]
+    vec![koapp(), "dashboard".into()]
 }
 
 fn dashboard_pane(
@@ -234,12 +254,15 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     let fake = fake_bin.join("node");
     fs::write(&fake, "#!/bin/sh\n: > path-node-ran\nexit 1\n").unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-    let path = format!(
-        "{}:{}:{}:/usr/bin:/bin",
-        fake_bin.display(),
+    let mut path = format!(
+        "{}:{}:/usr/bin:/bin",
         ko().canonicalize().unwrap().parent().unwrap().display(),
         node.canonicalize().unwrap().parent().unwrap().display()
     );
+    // An installed koapp takes node from PATH, and refuses one of the project.
+    if installed_koapp().is_none() {
+        path = format!("{}:{path}", fake_bin.display());
+    }
     let mut s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
     let instance = instance(&s);
     let initial = dashboard_pane(&s, &project, None, dashboard_args());
@@ -650,6 +673,9 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
 
 #[test]
 fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
+    if checkout_only() {
+        return;
+    }
     let node = which("node").expect("dashboard needs Node 24 or later");
     let path = format!(
         "{}:{}:/usr/bin:/bin",
@@ -850,10 +876,10 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     let rows = list(&mut b, 3);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["connection"], second["connection"]);
-    assert_eq!(
-        call(&mut connect(), hello(&a_pane, &a_token))["type"],
-        "welcome"
-    );
+    // The broker refuses the pane until its observer has seen the move back.
+    poll("the moved pane is a member again", || {
+        call(&mut connect(), hello(&a_pane, &a_token))["type"] == "welcome"
+    });
 
     let (status, html) = s.exchange("GET", &format!("/panes/{owner}/webview/"), &headers, b"");
     assert_eq!(status, 200);
@@ -1183,6 +1209,9 @@ fn dashboard_data_survives_parked_next_and_retires_only_the_moved_peer() {
 
 #[test]
 fn dashboard_storage_failures_do_not_leave_locks_or_a_webview() {
+    if checkout_only() {
+        return;
+    }
     let s = start(&[]);
     let node = which("node").expect("dashboard needs Node 24 or later");
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -1261,6 +1290,9 @@ process.exit(9);
 
 #[test]
 fn dashboard_restore_opens_a_shell_and_refuses_page_admission_in_fallback_cwd() {
+    if checkout_only() {
+        return;
+    }
     let mut s = start(&[]);
     let project = s.scratch.join("project");
     fs::create_dir(&project).unwrap();
@@ -1454,6 +1486,9 @@ const KOA_WAIT: (Duration, Duration) = (Duration::from_secs(60), Duration::from_
 
 #[test]
 fn dashboard_data_is_there_for_koa_in_the_same_session() {
+    if checkout_only() {
+        return;
+    }
     let s = hosted_dashboard_server();
     let project = s.scratch.join("project");
     let services = project.join(".koapp/services");
@@ -2903,6 +2938,9 @@ fn dashboard_shows_apps_in_frames() {
 // The pages of the planner app, as a person uses them, in WebKit.
 #[test]
 fn dashboard_planner_pages_add_and_show_rows_in_webkit() {
+    if checkout_only() {
+        return;
+    }
     if std::env::var_os("CI").is_some() {
         eprintln!("skipped: CI installs no WebKit");
         return;
@@ -3544,8 +3582,8 @@ fn dashboard_app_titles() {
 
     let notes = project.join("notes.ts");
     fs::write(&notes, "document.body.textContent = 'NOTES';").unwrap();
-    let koapp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp");
-    let run = r#"printf '\033]0;SHELL-TITLE\007\033]133;A\007\033]133;C;cmdline_url=the-command\007'; "$@"; exec cat"#;
+    let koapp = koapp();
+    let run = r#"trap : INT; printf '\033]0;SHELL-TITLE\007\033]133;A\007\033]133;C;cmdline_url=the-command\007'; "$@"; exec cat"#;
     let terminal = crate::panes::new_pane(
         s,
         &json!({"cwd": project, "command": {"type":"argv", "argv":

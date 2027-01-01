@@ -83,14 +83,19 @@ koapp (design-node-app.md, "The installed koapp") has its own formula,
 `koapp/X.Y.Z`. The version is in `webview/app/package.json`, where
 `koapp --version` reads it: commit the new version first, through the
 usual path. `scripts/release.sh koapp VERSION` refuses another version
-and changes in `webview/`.
+and, as for ko, any uncommitted change in the tree, because each
+tarball holds the broker of `koapp dashboard` for its platform. It runs
+only on an arm64 Mac, because the darwin broker builds only there
+(build.md, "The installed layout"). It prints the size of each tarball. The formula's test runs the installed
+broker, which prints its usage and exits 124.
 
 esbuild and TypeScript are native binaries, so koapp ships as ko-bin
 does: one tarball for each of `darwin-arm64`, `linux-arm64` and
 `linux-x86_64`, and the formula takes the one of the platform. npm
-gets the packages of a named platform, so any host builds all three.
+gets the packages of a named platform.
 The formula installs `bin` and `share` and depends on Node only: koapp
-needs ko only to show an app in a pane. It has no removed-name check: a
+needs ko only to show an app in a pane and for `koapp dashboard`, which
+also needs Kido.app to show its page. The formula's caveats say so. It has no removed-name check: a
 built app holds its runtime, so no other product depends on the names of
 an installed koapp. A checkout builds koa and kodiff with its own koapp,
 so koapp's release follows no other product's.

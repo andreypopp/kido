@@ -24,7 +24,7 @@ async function fixture(t: TestContext) {
   mkdirSync(external);
   symlinkSync(external, join(app, "services"));
   const project = await authorize(root, {
-    stateHome: join(base, "state"), interactive: true, async ask() { return "y"; }, notify() {}, async handoff() {},
+    stateHome: join(base, "state"), interactive: true, platform: process.platform, async ask() { return "y"; }, notify() {}, async handoff() {},
   });
   assert.equal(project.type, "approved");
   function add(id: string, manifest?: string | Buffer) {

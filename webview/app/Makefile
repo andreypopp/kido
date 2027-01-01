@@ -27,13 +27,18 @@ dashboard-deps: node_modules/.package-lock.json
 dashboard: dashboard-deps
 	node dashboard/build.mjs ../../build/koapp/share/koapp-dashboard
 
-build:
+build: dashboard-deps
 	rm -rf "$(OUT)/share/koapp" "$(OUT)/bin/koapp"
-	mkdir -p "$(OUT)/bin" "$(APP)/bin" "$(APP)/examples" "$(APP)/tools" "$(APP)/dashboard-services"
+	mkdir -p "$(OUT)/bin" "$(APP)/bin" "$(APP)/examples" "$(APP)/tools" "$(APP)/dashboard" "$(APP)/dashboard-services"
+	$(MAKE) -C ../.. broker OS=$(OS) CPU=$(CPU)
+	cp ../../build/koapp/$(OS)/$(if $(filter arm64,$(CPU)),aarch64,x86_64)/koapp-broker "$(APP)/bin"
+	node dashboard/build.mjs "$(APP)/dashboard"
+	rm "$(APP)/dashboard/node-path"
+	cp dashboard/document.ts "$(APP)/dashboard"
 	cp ../index.ts ../document.ts ../ko-api.d.ts ../package.json ../theme.css "$(OUT)/share/koapp"
-	cp $(filter-out %.test.ts app-fixture.ts capture-overlay.ts dashboard-host.ts,$(wildcard *.ts)) start.cjs base.css README.md package.json package-lock.json "$(APP)"
+	cp $(filter-out %.test.ts app-fixture.ts capture-overlay.ts,$(wildcard *.ts)) start.cjs base.css README.md package.json package-lock.json "$(APP)"
 	cp $(filter-out %.test.ts tools/table-schema-cases.ts,$(wildcard tools/*.ts)) "$(APP)/tools"
-	cp dashboard-services/compiler.ts dashboard-services/errors.ts dashboard-services/log.ts "$(APP)/dashboard-services"
+	cp $(filter-out %.test.ts,$(wildcard dashboard-services/*.ts)) "$(APP)/dashboard-services"
 	cp bin/koapp "$(APP)/bin"
 	cp -R examples/shelf "$(APP)/examples"
 	cd "$(APP)" && npm ci --silent --ignore-scripts --include=dev --os=$(OS) --cpu=$(CPU)

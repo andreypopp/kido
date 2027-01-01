@@ -19,7 +19,7 @@ function fixture(t: TestContext) {
   const store = join(stateHome, "koapp", "trust");
   const prompts: string[] = [];
   const terminal = {
-    stateHome, interactive: true, rootBirthNs: String(statSync(root, { bigint: true }).birthtimeNs),
+    stateHome, interactive: true, platform: "darwin" as NodeJS.Platform, rootBirthNs: String(statSync(root, { bigint: true }).birthtimeNs),
     handoff: t.mock.fn(async () => {}), notify: t.mock.fn((_text: string) => {}),
   };
   const run = (...answers: string[]) => authorize(root, {
@@ -137,6 +137,27 @@ test("a record in the stored form grants the project without a question", async 
   assert.deepEqual(prompts, []);
 });
 
+test("Linux takes the creation time of Node alone, and a sent one must still agree", async t => {
+  const { terminal, root, prompts } = fixture(t);
+  const ask = async (prompt: string) => { prompts.push(prompt); return "y"; };
+  const linux = { ...terminal, platform: "linux" as const, ask };
+  for (const rootBirthNs of ["0", String(BigInt(terminal.rootBirthNs) + 1n)]) {
+    await authorize(root, { ...linux, rootBirthNs });
+  }
+  assert.equal(prompts.length, 2);
+  await authorize(root, { ...linux, rootBirthNs: undefined });
+  await authorize(root, { ...linux, rootBirthNs: undefined });
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[2], /Yes is remembered/);
+});
+
+test("a project with a world-writable .koapp is accepted", async t => {
+  const { run, app } = fixture(t);
+  mkdirSync(app);
+  chmodSync(app, 0o777);
+  assert.equal((await run("y")).type, "approved");
+});
+
 test("without a verified creation time, yes counts for this start only", async t => {
   const { terminal, root, base, prompts } = fixture(t);
   for (const rootBirthNs of [undefined, "0", "invalid", String(BigInt(terminal.rootBirthNs) + 1n)]) {
@@ -211,13 +232,17 @@ test("a malformed, shared or redirected record cannot grant trust", async t => {
   assert.deepEqual(notices(terminal.notify), unsaved);
 });
 
-test("the state path cannot cross the project, a writable parent or a symlink", async t => {
+test("the state path cannot cross the project, a writable private directory or a symlink", async t => {
   const { base, run, root, store, stateHome, terminal } = fixture(t);
   assert.equal((await run("y")).type, "approved");
+  chmodSync(stateHome, 0o777);
+  assert.equal((await run()).type, "approved");
   for (const path of [store, join(stateHome, "koapp"), stateHome]) {
-    chmodSync(path, 0o777);
-    assert.deepEqual(await run(), cancel);
-    chmodSync(path, 0o700);
+    if (path !== stateHome) {
+      chmodSync(path, 0o777);
+      assert.deepEqual(await run(), cancel);
+      chmodSync(path, 0o700);
+    }
     const moved = join(root, "moved");
     renameSync(path, moved);
     symlinkSync(moved, path);

@@ -34,7 +34,7 @@ async function fixture(t: TestContext, external = false) {
   mkdirSync(outside);
   if (external) symlinkSync(outside, dir);
   const project = await authorize(root, {
-    stateHome: join(scratch, "state"), interactive: true,
+    stateHome: join(scratch, "state"), interactive: true, platform: process.platform,
     ask: async () => "y", notify() {}, handoff: async () => {},
   });
   assert(project.type === "approved");
