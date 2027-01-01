@@ -36,7 +36,7 @@ test("the base look in WebKit: the app's CSS wins, focus is visible and only pla
 
   const look = async () => {
     assert.deepEqual(await styles(page, "body", "margin-top", "padding-left"), ["0px", "0px"]);
-    assert.deepEqual(await styles(page, "main", "padding-left", "max-width"), ["24px", "720px"]);
+    assert.deepEqual(await styles(page, "main", "padding-left", "max-width"), ["8px", "720px"]);
     assert.deepEqual(await styles(page, "h1", "font-size", "line-height"), ["15px", "40px"]);
   };
   await open(page, "", `document.body.innerHTML = ${JSON.stringify(body)};`);

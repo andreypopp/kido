@@ -95,11 +95,8 @@ function Frame({ launch, shown, fail }: { launch: string; shown: Shown; fail(rea
   return <div className="frame" ref={host} />;
 }
 
-/** As the symbol `pip.exit`, at the size of the app's title. */
-const UndockIcon = () => <svg aria-hidden="true" viewBox="0 0 19 15.5" fill="none" stroke="currentColor" strokeWidth="2.07" strokeLinecap="round" strokeLinejoin="round">
-  <path d="M16.35 6V3.25a2.6 2.6 0 0 0-2.6-2.6H3.25a2.6 2.6 0 0 0-2.6 2.6v6.5a2.6 2.6 0 0 0 2.6 2.6H7.6" />
-  <rect x="9.4" y="7.8" width="9.6" height="7.7" rx="2.1" fill="currentColor" stroke="none" />
-  <path d="M7.3 6.6 4 3.9M3.3 6.3V3.4h3" />
+const Arrow = () => <svg aria-hidden="true" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+  <path d="M1 9 9 1M2.5 1H9v6.5" />
 </svg>;
 
 export function AppArea({ project, name, shown, open, gone, home, undock }: {
@@ -129,7 +126,7 @@ export function AppArea({ project, name, shown, open, gone, home, undock }: {
       <button type="button" className="home-link" aria-label={`${project}, home`} onClick={home}><span className="long">{project}</span><span className="short">‹</span></button>
       <span className="sep" aria-hidden="true">›</span>
       <h2>{name}</h2>
-      <button type="button" className="undock" aria-label={`Undock ${name}`} title="Undock" onClick={undock}><UndockIcon /></button>
+      <button type="button" className="undock" aria-label={`Undock ${name}`} onClick={undock}>undock<Arrow /></button>
     </header>
     {failure !== undefined ? <div className="under reason" role="alert">{failure} <TextButton kind="main" onClick={() => setAttempt(attempt + 1)}>Start again</TextButton></div>
       : launch !== undefined ? <Frame launch={launch} shown={shown} fail={setFailure} />

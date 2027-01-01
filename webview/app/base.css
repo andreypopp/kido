@@ -12,17 +12,16 @@
     --action: light-dark(var(--accent), color-mix(in srgb, var(--accent) 70%, var(--fg)));
     --error: var(--ko-color-1, light-dark(#a4002e, #d4003c));
     --code: var(--ko-font-family, ui-monospace, Menlo, monospace);
-    --side: calc(var(--px) * 24);
+    --side: calc(var(--px) * 8);
     accent-color: var(--accent);
     background: var(--bg);
     color: var(--fg);
     font: var(--ko-font-size, 13px)/calc(18 / 13) system-ui, sans-serif;
   }
-  @media (width < 560px) { :root { --side: calc(var(--px) * 20); } }
   :where(body) { margin: 0; overflow-wrap: anywhere; }
   @container style(--ko-appearance: dark) { :where(body) { color-scheme: dark; } }
   @container style(--ko-appearance: light) { :where(body) { color-scheme: light; } }
-  :where(main) { box-sizing: border-box; max-width: calc(var(--px) * 720); padding: 0 var(--side) var(--side); }
+  :where(main) { box-sizing: border-box; max-width: calc(var(--px) * 720); padding: 0 var(--side) calc(var(--px) * 24); }
   :where(body > canvas) { display: block; }
 
   :where(h1, h2, h3) { margin: calc(var(--px) * 16) 0 calc(var(--px) * 4); font-weight: 600; }
@@ -66,7 +65,7 @@
   :where(label) { display: flex; align-items: center; gap: calc(var(--px) * 8); }
   :where(label:has(input:not([type=checkbox], [type=radio]), select, textarea)) { flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: calc(var(--px) * 2); color: var(--secondary); font-size: calc(var(--px) * 12); }
   :where(summary) { color: var(--secondary); }
-  :where(dialog) { box-sizing: border-box; max-width: calc(100vw - 2 * var(--side)); padding: calc(var(--px) * 12); border: 1px solid color-mix(in srgb, var(--fg) 30%, var(--bg)); border-radius: calc(var(--px) * 8); background: var(--bg); color: var(--fg); box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+  :where(dialog) { box-sizing: border-box; max-width: calc(100vw - var(--px) * 40); padding: calc(var(--px) * 12); border: 1px solid color-mix(in srgb, var(--fg) 30%, var(--bg)); border-radius: calc(var(--px) * 8); background: var(--bg); color: var(--fg); box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
   :where(dialog)::backdrop { background: color-mix(in srgb, var(--bg) 45%, transparent); }
 
   :where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }

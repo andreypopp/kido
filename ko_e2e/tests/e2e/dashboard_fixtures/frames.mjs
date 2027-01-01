@@ -87,7 +87,10 @@ async function run() {
     await area(name).and(shown).waitFor();
     for (const text of texts) await shows(text);
   }
-  const undock = () => shown.locator("button.undock").click();
+  const undock = async () => {
+    await shown.locator("header h2").hover();
+    await shown.locator("button.undock").click();
+  };
   const mark = () => app.locator("body").evaluate(body => { body.dataset.mark = "1"; });
   const marked = name => frameOf(name).locator("body").getAttribute("data-mark").then(value => value === "1");
   async function live(name, text) {
@@ -159,11 +162,13 @@ async function run() {
   await area("board").and(shown).waitFor();
   check((await kido()).selects.length === before, "a pick made a select call");
 
-  // Undock shows only with the pointer in the page or the focus of the keyboard, and moves nothing.
+  // Undock shows only with the pointer on the top line or the focus of the keyboard, and moves nothing.
   const button = shown.locator("button.undock");
   const opacity = () => button.evaluate(node => getComputedStyle(node).opacity);
   await page.mouse.move(600, 400);
-  check(await opacity() === "1", "no Undock with the pointer over the app");
+  check(await opacity() === "0", "Undock shows with the pointer over the app");
+  await page.mouse.move(600, 10);
+  check(await opacity() === "1", "no Undock with the pointer on the top line");
   const title = await shown.locator("h2").boundingBox();
   await page.mouse.move(-10, -10);
   check(await opacity() === "0", "Undock shows at rest");
@@ -194,15 +199,15 @@ async function run() {
         const { x, y, width, height } = node.getBoundingClientRect();
         return document.elementFromPoint(x + width / 2, y + height / 2) !== node;
       }), `${what}: a hidden Undock takes a click`);
-      await page.mouse.move(width / 2, 300);
-      check(await opacity() === "1", `${what}: no Undock with the pointer in the page`);
+      await page.mouse.move(width / 2, 10);
+      check(await opacity() === "1", `${what}: no Undock with the pointer on the top line`);
       check(JSON.stringify(await box(name)) === JSON.stringify(rest), `${what}: the name moved`);
       const side = await header.evaluate(node => parseFloat(getComputedStyle(node).paddingLeft));
       check(rest.x + rest.width <= width - side + 0.5, `${what}: the name ends at ${rest.x + rest.width}`);
       if (text !== real) check(Math.abs(rest.x + rest.width - (width - side)) < 1, `${what}: the name is cut before the line's end`);
       const home = await box(shown.locator(".home-link"));
       const undockAt = await box(button);
-      const wanted = Math.max(home.x + home.width + 4, Math.min(rest.x + rest.width + 2.5, width - 187 - undockAt.width));
+      const wanted = Math.max(home.x + home.width + 4, Math.min(rest.x + rest.width + 4, width - 187 - undockAt.width));
       check(Math.abs(undockAt.x - wanted) < 1, `${what}: Undock is at ${undockAt.x}, not ${wanted}`);
       if (undockAt.x >= rest.x + rest.width) {
         check((await box(button)).x >= rest.x + rest.width, `${what}: Undock covers the name`);
@@ -225,24 +230,20 @@ async function run() {
     const edges = [(await box(shown.locator(".home-link"))).x, (await box(app.locator("h1"))).x];
     check(Math.abs(edges[0] - edges[1]) < 0.5, `${width} ${size ?? ""}: the left edges are ${edges}`);
   }
-  // The Undock glyph is small and stands on the middle of the name's lowercase letters.
+  // Undock is small text on the baseline of the name.
   for (const size of [13, 16]) {
     await page.setViewportSize({ width: 600, height: 600 });
     await page.evaluate(size => document.documentElement.style.setProperty("--ko-font-size", `${size}px`), size);
-    const glyph = await box(button.locator("svg"));
-    check(Math.abs(glyph.width - 11 * size / 13) < 0.1 && Math.abs(glyph.height - 9 * size / 13) < 0.1, `${size}px: the glyph is ${glyph.width} by ${glyph.height}`);
-    const middle = await name.evaluate(node => {
-      const probe = node.appendChild(document.createElement("span"));
+    const baseline = locator => locator.evaluate(node => {
+      const probe = node.insertBefore(document.createElement("span"), node.firstChild);
       probe.style.display = "inline-block";
-      const baseline = probe.getBoundingClientRect().bottom;
+      const { bottom } = probe.getBoundingClientRect();
       probe.remove();
-      const context = document.createElement("canvas").getContext("2d");
-      const style = getComputedStyle(node);
-      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      return baseline - context.measureText("x").actualBoundingBoxAscent / 2;
+      return bottom;
     });
-    const off = glyph.y + glyph.height / 2 - middle;
-    check(Math.abs(off) <= 0.5, `${size}px: the glyph is ${off} off the middle of the lowercase letters`);
+    const off = await baseline(button) - await baseline(name);
+    check(Math.abs(off) <= 0.5, `${size}px: Undock is ${off} off the baseline of the name`);
+    check(await button.evaluate(node => node.scrollWidth <= node.clientWidth), `${size}px: the text of Undock does not fit`);
   }
   await page.evaluate(() => document.documentElement.style.removeProperty("--ko-font-size"));
 

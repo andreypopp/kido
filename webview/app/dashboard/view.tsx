@@ -487,7 +487,7 @@ function Dashboard({ snapshot, actions }: { snapshot: DashboardSnapshot; actions
     : items.length === 1 ? '1 service runs' : `${items.length} services run`;
   const serviceRow = (service: Service) => <ServiceRow key={service.id} service={service} open={service.id === open} toggle={() => setOpen(service.id === open ? undefined : service.id)} readLogs={actions.logs} readTables={actions.tables} />;
   const fold = <button key="fold" type="button" className="ko-row row fold" data-entry="fold" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
-    <span className="chev" aria-hidden="true">›</span><span className="ko-row-info">{summary}</span>
+    <span className="ko-row-info">{summary}</span><span className="chev" aria-hidden="true">›</span>
   </button>;
 
   // WebKit leaves the focus on the body at a click, and Down then goes to the first row.

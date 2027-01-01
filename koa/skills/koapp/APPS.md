@@ -37,7 +37,9 @@ look.
 - `data-num` on a table cell is for a number. `<dl>` is names and values.
 - `<p role="alert">` is for an error and takes no room while it is empty.
 - A canvas or a root element directly in `body` gets no margin. With React,
-  render a `<main>` into `#root`.
+  render a `<main>` into `#root`. Such a page, for example columns over the
+  whole pane, uses `var(--side)` for its outer edge, so that it lines up
+  with the name of the project above it.
 
 If the user wants another look, your CSS wins without `!important`. Set
 the background of the page on `:root`, and use the variables of the theme: `--bg`, `--fg`, `--secondary`, `--line-color`, `--accent`,

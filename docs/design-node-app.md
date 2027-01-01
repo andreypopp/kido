@@ -1695,11 +1695,16 @@ records of the apps"). In a browser or the terminal client, home and the
 way home in an app's top line do the same.
 
 The top line of an app has the project's name, which goes home, the
-app's name and Undock. Undock shows only while the pointer is in the page
-or it has the keyboard focus. Kido.app draws its pane toolbar over the
-right 187 px of the line, so Undock stands after the name or, where the
-toolbar starts, over the name. The line uses the `--side` of `base.css`,
-not the one of the dashboard, for one left edge with the app below it.
+app's name and Undock. Undock, the small text "undock ↗", shows only while
+the pointer is on that line or it has the keyboard focus. Kido.app draws
+its pane toolbar over the right 187 px of the line, so Undock stands after the name or, where the
+toolbar starts, over the name.
+
+**The side margin is 8px** (`--side`, at 13px type, in every width) in
+home, in this line and in `base.css`, so that the project's name and the
+app below it have one left edge. Koa and kodiff have a wider `--side`. An
+app with its own layout, such as columns over the whole pane, uses
+`var(--side)` for its outer edge too, and no other number.
 
 The host works out the state of an app, and the tile and the record
 show the same one: starting, failed with a reason, or undocked. An app

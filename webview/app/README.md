@@ -287,7 +287,7 @@ for the whole page, set it on `:root`:
 | `--action` | Text that you can click. |
 | `--error` | Text of an error. |
 | `--code` | The font of code. |
-| `--side` | The side margin of the page. |
+| `--side` | The side margin of the page: 8px at 13px type. The dashboard's line above the app has the same left edge. |
 
 A plain block element directly in `body`, such as `<h1>`, `<p>` or
 `<form>`, gets the side margin too. A `div`, a `canvas` or the root element
@@ -416,8 +416,8 @@ project, which goes home.
   scrolled. It runs until the dashboard ends or until you undock it.
   There is no limit, and each app is a process, so many open apps use
   much memory.
-- Undock is the small symbol after the app's name. It shows while the
-  pointer is in the page. It moves the app to a floating window. The page
+- "undock ↗" shows after the app's name while the pointer is on the line
+  above the app. It moves the app to a floating window. The page
   starts again there, so text that you typed is lost. A click on the tile
   then goes to that window. Close the window, and the app opens in the
   dashboard again.

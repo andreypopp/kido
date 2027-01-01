@@ -86,7 +86,7 @@ try {
   await capture('states');
 
   // The services: clients do not count, a failed one shows above the fold row.
-  await verify(fold).toHaveText('›2 of 3 services run');
+  await verify(fold).toHaveText('2 of 3 services run›');
   await verify(fold).toHaveAttribute('aria-expanded', 'false');
   await verify(page.locator('.row.service')).toHaveCount(1);
   await verify(tasks.locator('.row-name')).toHaveText('tasks');
@@ -115,7 +115,7 @@ try {
 
   // The fold: failed first, then in source order; a running one shows only its name.
   await update('good');
-  await verify(fold).toHaveText('›3 services run');
+  await verify(fold).toHaveText('3 services run›');
   await fold.click();
   await verify(fold).toHaveAttribute('aria-expanded', 'true');
   await verify(page.locator('.row.service')).toHaveText(['calendar', 'todo', 'notes']);
@@ -136,9 +136,9 @@ try {
   await verify.poll(() => call('tableReads')).toBe(3);
   await verify(calendar).toHaveAttribute('aria-expanded', 'true');
   await update('one');
-  await verify(fold).toHaveText('›1 service runs');
+  await verify(fold).toHaveText('1 service runs›');
   await update('starting');
-  await verify(fold).toHaveText('›2 of 3 services run');
+  await verify(fold).toHaveText('2 of 3 services run›');
   const mail = row('file:0:.koapp/services/mail.ts');
   await verify(mail).toHaveText('mailStarting…');
   await mail.click();
