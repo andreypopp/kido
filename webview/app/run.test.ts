@@ -142,6 +142,39 @@ test("the base look is a build input and a part of the build id", { timeout: 200
   assert.notEqual(buildId(after), buildId(before));
 });
 
+test("a watch publishes nothing after a build file of koapp changed", { timeout: 20000 }, async t => {
+  const cwd = await scratch(t), tooling = await copyTooling(cwd), cache = join(cwd, "cache"), page = join(cwd, "page.ts");
+  await Promise.all([writeFile(join(cwd, "package.json"), "{}"), writeFile(page, 'document.title = "first";')]);
+  const watch = () => browserChild(process.execPath, [join(tooling, "cli.ts"), "run", "page.ts", "--ko-watch"],
+    { cwd, env: { XDG_CACHE_HOME: cache } });
+  const current = async () => {
+    const slots = join(cache, "koapp"), [key] = (await readdir(slots)).filter(name => !name.startsWith("."));
+    return JSON.parse(await readFile(join(slots, key!, "current"), "utf8")).tree as string;
+  };
+  // The stop of a watch waits for its publication.
+  {
+    await using child = watch();
+    await child.address();
+  }
+  const published = await current();
+  {
+    await using child = watch();
+    const url = await child.address();
+    const get = async (path: string) => (await fetch(new URL(path, url), { signal: AbortSignal.timeout(5000) })).text();
+    const events = await fetch(new URL(`/@rpc/@dev?b=${buildId(await get("/"))}`, url), { signal: AbortSignal.timeout(5000) });
+    await appendFile(join(tooling, "page-title.ts"), "// changed\n");
+    await writeFile(page, 'document.title = "second";');
+    assert.match(await events.text(), /event: reload/);
+    assert.match(await get("/"), /"second"/);
+  }
+  assert.equal(await current(), published);
+  {
+    await using child = watch();
+    await child.address();
+  }
+  assert.notEqual(await current(), published);
+});
+
 // More than 20 starts in sequence, each with its own limit, so only the limit of the suite applies.
 test("run publishes and reuses a source install", async t => {
   const cwd = await scratch(t);

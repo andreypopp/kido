@@ -1,6 +1,8 @@
 // .koapp/apps/contacts.ts
 import { watch } from "ko:app/data";
 
+export const app = { title: "Contacts", description: "Names and email addresses" };
+
 document.body.innerHTML = `<main><h1>Contacts</h1><ul role="list" data-empty="No contacts."></ul></main>`;
 const list = document.querySelector("ul")!;
 const rows = watch<{ name: string; email: string }>(

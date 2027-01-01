@@ -56,6 +56,24 @@ An app is a directory with these files:
 
 No configuration file exists, and an app needs no `package.json`.
 
+**The title and the description.** Give each app a title and a short
+description. The dashboard shows them. An app which is one file states
+them in the file:
+
+```ts
+export const app = { title: "Todos", description: "Things to do, with due dates" };
+```
+
+Both keys are optional, and their values must be literal strings.
+`koapp` reads them without a run of the file. An app which is a
+directory with `page.ts` has `app.json` instead:
+
+```json
+{ "name": "Todos", "description": "Things to do, with due dates" }
+```
+
+`koapp check` reports a wrong key or value.
+
 The page imports the functions of a server module and calls them:
 
 ```ts
@@ -386,21 +404,40 @@ of `~/.local/state`.
 
 ### Open an app from the dashboard
 
-The dashboard lists each `page.ts` in a directory of `.koapp/apps` and
-each `.ts` file there. A click or Return opens the app in a pane to the
-right of the dashboard. The next app that you open replaces it. If the
-app is open there already, the focus moves to it.
+The dashboard starts with its home: a tile for each `page.ts` in a
+directory of `.koapp/apps` and for each `.ts` file there. A click or
+Return opens the app in the dashboard. Its top line has the name of the
+project, which goes home.
 
+- In Kido.app, the sidebar also lists the apps, under the row of the
+  dashboard. Open that row to see them. A click there opens the app.
+- An app that you opened stays loaded, with what you typed and where you
+  scrolled. It runs until the dashboard ends or until you undock it.
+  There is no limit, and each app is a process, so many open apps use
+  much memory.
+- Undock is the small symbol after the app's name. It shows while the
+  pointer is in the page. It moves the app to a floating window. The page
+  starts again there, so text that you typed is lost. A click on the tile
+  then goes to that window. Close the window, and the app opens in the
+  dashboard again.
 - Command-click or Command-Return opens the app in a new tab.
 - The app watches its files, as with `--ko-watch`. It reloads after an
   edit of the page, of its modules or of a service whose types it
   imports. A build error shows in the page.
-- If you move the app to another window or a float, it is yours: the
-  next app opens in a new pane on the right.
-- The old app stays until the new one serves its page. If the new one
-  does not start, the old one is still there.
-- An app that asks before it closes, or that has other panes open, is not
-  replaced. The dashboard moves the focus to it and says why.
+- If an app does not start, its tile and the app's page say why. Use
+  "Start again" there.
+
+An app in the dashboard shares its page with the other apps:
+
+- `localStorage` is the same for all of them. Use the app's name in the
+  keys.
+- All open apps together have five requests at a time, without the
+  streams of `ko:app`. Do not keep a call open: use a stream.
+- `document.title` does not show, and the app has no selection in the
+  sidebar, no context menu of Kido.app, no WebSocket and no voice. All
+  work after Undock.
+- `location` is the one of the dashboard. Use `url()` and the functions of
+  `ko:app`, not addresses that start with `/`.
 
 ### Services in the dashboard
 
@@ -408,8 +445,8 @@ One line under the apps says how many services run. Click it to see
 them. A service that failed also has its own row above that line. Click a
 service to see its error or its tools and tables, and its output.
 
-With the keyboard: type to filter the apps, use Up and Down to move
-through the rows, and Return to open an app or a service.
+With the keyboard: type to filter the apps, use the arrow keys to move
+through the tiles and the services, and Return to open one.
 
 ### Use the data from a terminal
 
@@ -939,7 +976,8 @@ parsed arguments (`Args`). The rules that a user of the app sees:
 
 **The title.** The pane and its tab show `document.title` and follow
 its changes. Until the page sets one, they show the app's name: `name`
-in `app.json`, else the name of the directory or the file. When an app
+in `app.json` or `title` in `export const app`, else the name of the
+directory or the file. When an app
 that started from a shell ends, the shell gets its title back. An app
 that sets the title of its pane itself uses `title: false` in the
 specification. The runtime also leaves the title alone after the app

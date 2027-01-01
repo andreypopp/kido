@@ -1,6 +1,8 @@
 // .koapp/apps/calendar.ts
 import { watch } from "ko:app/data";
 
+export const app = { title: "Calendar", description: "Events in the order of their time" };
+
 document.body.innerHTML = `<main><h1>Calendar</h1><ul role="list" data-empty="No events."></ul></main>`;
 
 function time(at: string) {

@@ -1,6 +1,7 @@
 import { existsSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { findCommand, parse, UsageError, usesBrowser, type Args, type ArgSpec, type Command } from "./args.ts";
+import { embed } from "./embed.ts";
 import { checkHost, host, remote, type Link, type Problem } from "./host.ts";
 import { appName, appTitle, checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, toolEnvironment, watched, type AppView, type RestartMode, type RpcTree } from "./server.ts";
 import { viewTitle, type ViewTitle } from "./title.ts";
@@ -244,6 +245,7 @@ async function fell(tree: AppTree, halt: Halt) {
   const { binding, results } = tree;
   const initialized = results.length;
   tree.admission.stop();
+  if (reason === "restart") embed?.restarting();
   stopIfLast();
   if (reason === "failed" && binding.type === "own") report(halt.message);
   const stoppedWatch = binding.type === "own" ? stopWatching() : undefined;
@@ -296,6 +298,7 @@ async function fell(tree: AppTree, halt: Halt) {
     for (const result of results.slice(initialized)) invoke(result.exit);
     const args = [...replacement.command, ...ownArgs(binding, answer.args)];
     await drain();
+    if (embed) answer.env.KO_APP_EMBED = embed.path;
     try { process.execve!(args[0]!, args, answer.env); }
     catch (error) { await finish(tree, 1, message(error)); }
   } else if (replacement.type !== "own" && binding.type === "attached") {
@@ -370,7 +373,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
     if (presentation === "app") tree.argv = parsed.argv;
     const toolsEnv = toolEnvironment(env);
     const prepared = inits.map(({ spec, run }) => ({ run, taken: take(spec, env) }));
-    tree.view = serve({ target: binding.type === "attached" ? remote(binding.link) : binding.browser || !env.KO_PANE ? "browser" : "pane",
+    tree.view = serve({ target: binding.type === "attached" ? remote(binding.link) : embed?.remote ?? (binding.browser || !env.KO_PANE ? "browser" : "pane"),
       port, tree, env, cwd, toolsEnv });
     const view = await tree.view;
     if (binding.type === "own") {

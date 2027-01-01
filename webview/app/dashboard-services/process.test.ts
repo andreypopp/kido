@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Duplex } from "node:stream";
 import { test, type TestContext } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { InvocationId } from "../tools/invoke-wire.ts";
 import { decodeFrame, encodeFrame, type Reply } from "../tools/wire.ts";
@@ -298,12 +299,10 @@ test("EOF starts sibling cleanup while a scan retires a hung service", { timeout
   f.set("hung.ts", hung("retiring"));
   f.set("sibling.ts", hung("closing"));
   const broker = await f.broker({ services: 2 });
+  // A poll: on macOS a file which is made before the stream of fs.watch runs gives no event.
   async function marked(name: string) {
     const signal = AbortSignal.timeout(2000);
-    const events = watch(f.root, { signal });
-    try {
-      while (!existsSync(join(f.root, name))) await once(events, "change", { signal });
-    } finally { events.close(); }
+    while (!existsSync(join(f.root, name))) await setTimeout(10, undefined, { signal });
   }
   const c = f.child();
   c.control.write(line(f.init));

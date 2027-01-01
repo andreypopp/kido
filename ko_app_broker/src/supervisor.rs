@@ -16,14 +16,14 @@ use ko_sys::sock;
 use ko_sys::spawn::{self, Env};
 use ko_wire::ids::{Instance, PaneId, SessionId};
 use ko_wire::protocol::{
-    self, Close, CloseConfirm, Command, CreatePane, Cwd, NewWindow, Placement, SessionRef,
-    Variable, tools::ServiceRow,
+    self, CellPixels, Cells, Close, CloseConfirm, Command, CreatePane, Cwd, NewWindow, Placement,
+    SessionRef, Variable, tools::ServiceRow,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::admission::{self, Grant, Programs, Target};
 use crate::ipc::{RECORD_LIMIT, append_record, limited_record, record, until};
-use crate::lease::Lease;
+use crate::lease::{Lease, Room};
 use crate::services::Notice;
 use crate::storage::worker::{self, Dispatch, Link, Progress, Stopped};
 use crate::tools::{Ticket, Tools};
@@ -67,10 +67,14 @@ enum Reply<'a> {
     Opened {
         placement: Placement,
     },
-    Panes {
-        panes: Vec<PaneReport>,
+    Floated {
+        pane: PaneId,
     },
-    Done {},
+    /// The edit ran and gave no pane: the float can be there.
+    Unknown {},
+    Panes {
+        panes: Vec<PaneId>,
+    },
     Error {},
 }
 
@@ -81,8 +85,7 @@ enum Request {
     Services {},
     Tables {},
     Panes {},
-    Place { pane: PaneId, over: Option<PaneId> },
-    Close { pane: PaneId },
+    Float { body: Box<NewWindow> },
 }
 
 /// A table of the database, by the name of its service and its own name.
@@ -101,84 +104,75 @@ fn tables_record(tables: Option<Vec<TableName>>) -> io::Result<Queue> {
     record(&Reply::Error {})
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum PaneState {
-    /// The observer did not see the pane yet.
-    Starting,
-    Live,
-}
-
-/// A pane which this run opened and which is not gone.
-#[derive(Debug, Serialize)]
-struct PaneReport {
-    pane: PaneId,
-    state: PaneState,
-    beside: bool,
-    serving: bool,
-    closeable: bool,
-    children: bool,
-}
-
-fn pane_reports(lease: &Lease, opened: &mut Vec<PaneId>) -> Vec<PaneReport> {
-    opened.retain(|id| !lease.gone(*id));
-    opened
-        .iter()
-        .map(|&pane| {
-            let facts = lease.facts(pane);
-            PaneReport {
-                pane,
-                state: facts.map_or(PaneState::Starting, |_| PaneState::Live),
-                beside: facts.is_some_and(|f| f.beside),
-                serving: facts.is_some_and(|f| f.serving),
-                closeable: facts.is_some_and(|f| f.closeable),
-                children: facts.is_some_and(|f| f.children),
-            }
-        })
-        .collect()
-}
-
-/// The `ko layout edit` edit that puts a pane beside the dashboard.
+/// The `ko layout edit` edit which makes the float of an app.
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Edit {
-    Swap {
-        pane: PaneId,
-        other: PaneId,
+    AddFloat {
+        session: SessionId,
+        new: CreatePane,
+        x: u16,
+        y: u16,
+        cols: Cells,
+        rows: Cells,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cell_px: Option<CellPixels>,
     },
-    Dock {
-        pane: PaneId,
-        target: PaneId,
-        edge: DockEdge,
-    },
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum DockEdge {
-    Right,
+/// Half of the dashboard's window in each direction, at least 80x24 but not larger than the
+/// window, in its centre. A dashboard which floats has no window.
+fn add_float(session: SessionId, new: CreatePane, room: Option<Room>) -> Edit {
+    let half = |whole: Cells, least: u16| {
+        let cells = whole.get().div_ceil(2).max(least).min(whole.get());
+        let start = whole.get().saturating_sub(cells) / 2;
+        (Cells::clamped(usize::from(cells)), start)
+    };
+    let ((cols, x), (rows, y)) = match room {
+        Some(room) => (half(room.cols, 80), half(room.rows, 24)),
+        None => ((Cells::clamped(80), 4), (Cells::clamped(24), 2)),
+    };
+    Edit::AddFloat {
+        session,
+        new,
+        x,
+        y,
+        cols,
+        rows,
+        cell_px: room.and_then(|room| room.cell_px),
+    }
 }
 
-fn placeable(lease: &Lease, opened: &[PaneId], pane: PaneId, over: Option<PaneId>) -> bool {
-    lease.owner_window().is_some()
-        && opened.contains(&pane)
-        && !lease.gone(pane)
-        && over.is_none_or(|over| {
-            over != pane && opened.contains(&over) && lease.facts(over).is_some_and(|f| f.beside)
-        })
+/// The part of the answer of `ko layout edit` which names the new pane.
+#[derive(Debug, Serialize, Deserialize)]
+struct Made {
+    target: MadeTarget,
 }
 
-fn closable(lease: &Lease, opened: &[PaneId], pane: PaneId) -> bool {
-    opened.contains(&pane)
-        && lease
-            .facts(pane)
-            .is_some_and(|f| !f.closeable && !f.children)
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum MadeTarget {
+    Pane { pane: PaneId },
+}
+
+fn made_pane(answer: &[u8]) -> Option<PaneId> {
+    let Made {
+        target: MadeTarget::Pane { pane },
+    } = protocol::decode(answer).ok()?;
+    Some(pane)
 }
 
 #[derive(Debug)]
 struct CheckedOpen {
     body: NewWindow,
     session: SessionId,
+}
+
+/// Why a `ko` command gave no answer: it never ran, or its outcome is not known.
+#[derive(Debug)]
+enum Lost {
+    Unsent,
+    Unknown,
 }
 
 #[derive(Debug)]
@@ -199,18 +193,12 @@ fn service_record(rows: Vec<ServiceRow>, failures: &[Notice]) -> io::Result<Queu
     }
 }
 
-fn append(bytes: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
-    if bytes.len().saturating_add(chunk.len()) > RECORD_LIMIT {
+fn append(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> io::Result<()> {
+    if bytes.len().saturating_add(chunk.len()) > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
     bytes.extend_from_slice(chunk);
     Ok(())
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Output {
-    Keep,
-    Discard,
 }
 
 #[derive(Debug)]
@@ -485,15 +473,6 @@ impl Supervisor<'_> {
         }
     }
 
-    fn send_done(&mut self, peer: &Peer, done: bool) -> io::Result<()> {
-        let reply = if done {
-            Reply::Done {}
-        } else {
-            Reply::Error {}
-        };
-        self.send(peer, record(&reply)?, until(self.timeout)?)
-    }
-
     fn send(&mut self, peer: &Peer, mut output: Queue, deadline: Instant) -> io::Result<()> {
         loop {
             let ready = self.verified()?;
@@ -654,40 +633,37 @@ impl Supervisor<'_> {
             peer,
             &["api", "-X", "POST", "--input", "-", "/panes"],
             Some(bytes),
-            Output::Keep,
-            |_| true,
+            RECORD_LIMIT,
             deadline,
         )?;
-        Ok(response.and_then(|response| {
+        Ok(response.ok().and_then(|response| {
             protocol::decode::<Placement>(&response)
                 .ok()
                 .filter(|placement| placement.session == session)
         }))
     }
 
-    /// Runs one `ko` command with the grant. It dispatches only while the lease holds and
-    /// `admit` accepts it: with an input at the close of the input, else at the start.
-    /// `None` is a failure or an unknown outcome.
+    /// Runs one `ko` command with the grant. It dispatches only while the lease holds: with an
+    /// input at the close of the input, else at the start.
     fn command(
         &mut self,
         peer: &Peer,
         args: &[&str],
         input: Option<Vec<u8>>,
-        keep: Output,
-        admit: impl Fn(&Lease) -> bool,
+        limit: usize,
         deadline: Instant,
-    ) -> io::Result<Option<Vec<u8>>> {
+    ) -> io::Result<Result<Vec<u8>, Lost>> {
         let has_input = input.is_some();
         if !has_input {
             while !self.verified()? {
                 peer.quiet()?;
                 if Instant::now() >= deadline {
-                    return Ok(None);
+                    return Ok(Err(Lost::Unsent));
                 }
                 self.wait(Some(deadline), &[peer.child])?;
             }
-            if !self.refresh()?.is_some_and(&admit) {
-                return Ok(None);
+            if self.refresh()?.is_none() {
+                return Ok(Err(Lost::Unsent));
             }
         } else {
             self.refresh()?;
@@ -705,7 +681,7 @@ impl Supervisor<'_> {
             None,
         ) {
             Ok(child) => child,
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(Err(Lost::Unsent)),
         };
         drop((reader, writer));
         if !has_input {
@@ -713,7 +689,7 @@ impl Supervisor<'_> {
         }
         let write = self.grant.poll().watch(input_end.as_fd(), Interest::Write);
         let read = self.grant.poll().watch(output.as_fd(), Interest::Read);
-        let result = (|| -> io::Result<Option<Vec<u8>>> {
+        let result = (|| -> io::Result<Result<Vec<u8>, Lost>> {
             let mut response = Vec::new();
             let mut eof = false;
             let mut dispatched = !has_input;
@@ -721,7 +697,7 @@ impl Supervisor<'_> {
                 let ready = self.refresh()?.is_some();
                 peer.quiet()?;
                 if Instant::now() >= deadline {
-                    return Ok(None);
+                    return Ok(Err(Lost::Unknown));
                 }
                 self.grant
                     .poll()
@@ -732,7 +708,7 @@ impl Supervisor<'_> {
                         .flush_with(|bytes| sock::send(input_end.as_fd(), bytes))
                         .is_err()
                 {
-                    return Ok(None);
+                    return Ok(Err(Lost::Unknown));
                 }
                 if request.is_empty() && !dispatched {
                     self.grant.poll().interest(write, Interest::Idle);
@@ -740,11 +716,11 @@ impl Supervisor<'_> {
                         let ready = self.verified()?;
                         peer.quiet()?;
                         if Instant::now() >= deadline {
-                            return Ok(None);
+                            return Ok(Err(Lost::Unknown));
                         }
                         if ready {
-                            if !self.refresh()?.is_some_and(&admit) {
-                                return Ok(None);
+                            if self.refresh()?.is_none() {
+                                return Ok(Err(Lost::Unknown));
                             }
                             input_end.shutdown(Shutdown::Write)?;
                             dispatched = true;
@@ -759,28 +735,28 @@ impl Supervisor<'_> {
                             self.grant.poll().interest(read, Interest::Idle);
                         }
                         Ok(n) => {
-                            if matches!(keep, Output::Keep)
-                                && append(
-                                    &mut response,
-                                    chunk.get(..n).ok_or(io::ErrorKind::InvalidData)?,
-                                )
-                                .is_err()
+                            if append(
+                                &mut response,
+                                chunk.get(..n).ok_or(io::ErrorKind::InvalidData)?,
+                                limit,
+                            )
+                            .is_err()
                             {
-                                return Ok(None);
+                                return Ok(Err(Lost::Unknown));
                             }
                             continue;
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                        Err(_) => return Ok(None),
+                        Err(_) => return Ok(Err(Lost::Unknown)),
                     }
                 }
                 let exit = child.peek_exit()?;
                 if let Some(exit) = exit {
                     if exit != Exit::Exited(0) {
-                        return Ok(None);
+                        return Ok(Err(Lost::Unknown));
                     }
                     if dispatched && ready && eof {
-                        return Ok(Some(response));
+                        return Ok(Ok(response));
                     }
                 }
                 let children = [&child, peer.child];
@@ -791,7 +767,7 @@ impl Supervisor<'_> {
                 };
                 match self.wait(Some(deadline), children) {
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                        return Ok(None);
+                        return Ok(Err(Lost::Unknown));
                     }
                     other => other?,
                 }
@@ -824,54 +800,25 @@ impl Supervisor<'_> {
             .ok_or(io::ErrorKind::NotConnected.into())
     }
 
-    fn place(
+    fn float(
         &mut self,
         peer: &Peer,
-        pane: PaneId,
-        over: Option<PaneId>,
+        open: CheckedOpen,
         deadline: Instant,
-    ) -> io::Result<bool> {
-        let lease = self.leased(peer, deadline)?;
-        let owner = lease.owner();
-        let opened = self.opened.clone();
-        let edit = match over {
-            Some(other) => Edit::Swap { pane, other },
-            None => Edit::Dock {
-                pane,
-                target: owner,
-                edge: DockEdge::Right,
-            },
-        };
-        let edit = protocol::json(&edit);
-        if self
-            .command(
-                peer,
-                &["layout", "edit", &edit],
-                None,
-                Output::Discard,
-                |lease| placeable(lease, &opened, pane, over),
-                deadline,
-            )?
-            .is_none()
-        {
-            return Ok(false);
-        }
-        // The next `panes` must see the edit.
-        loop {
-            if let Some(lease) = self.refresh()? {
-                if lease.gone(pane) {
-                    return Ok(false);
-                }
-                if lease.facts(pane).is_some_and(|f| f.beside) {
-                    return Ok(true);
-                }
-            }
-            peer.quiet()?;
-            match self.wait(Some(deadline), &[peer.child]) {
-                Err(error) if error.kind() == io::ErrorKind::TimedOut => return Ok(false),
-                other => other?,
-            }
-        }
+    ) -> io::Result<Result<PaneId, Lost>> {
+        let CheckedOpen { body, session } = open;
+        let room = self.leased(peer, deadline)?.room();
+        let edit = protocol::json(&add_float(session, body.pane, room));
+        let response = self.command(
+            peer,
+            &["layout", "edit", &edit],
+            None,
+            // The answer has the whole layout document.
+            SERVICES_LIMIT,
+            deadline,
+        )?;
+        // The exit status of `ko` does not tell a refusal from a lost answer.
+        Ok(response.and_then(|response| made_pane(&response).ok_or(Lost::Unknown)))
     }
 
     /// `None`: the broker has no list now.
@@ -914,22 +861,6 @@ impl Supervisor<'_> {
                 other => other?,
             }
         }
-    }
-
-    fn close(&mut self, peer: &Peer, pane: PaneId, deadline: Instant) -> io::Result<bool> {
-        self.leased(peer, deadline)?;
-        let opened = self.opened.clone();
-        let path = format!("/panes/{pane}/stop");
-        Ok(self
-            .command(
-                peer,
-                &["api", "-X", "POST", "--input", "-", &path],
-                Some(br#"{"wait_ms":0}"#.to_vec()),
-                Output::Discard,
-                |lease| closable(lease, &opened, pane),
-                deadline,
-            )?
-            .is_some())
     }
 
     fn teardown(
@@ -1037,6 +968,9 @@ impl Supervisor<'_> {
         let services = self.stop_services();
         let tools = self.stop_tools();
         let status = self.teardown(child, None, self.cleanup.saturating_sub(stopping.elapsed()));
+        if !matches!(status, Ok(Exit::Exited(0))) {
+            self.clear_records();
+        }
         if let Err(error) = result
             && !error.get_ref().is_some_and(|cause| cause.is::<HostEof>())
         {
@@ -1049,6 +983,28 @@ impl Supervisor<'_> {
             return Err(io::Error::other("dashboard host failed"));
         }
         Ok(())
+    }
+
+    /// A host which did not exit cleanly leaves its status records, and the final ones of them
+    /// stay over the next prompt. A failure leaves them.
+    fn clear_records(&mut self) {
+        let path = format!("/panes/{}/status", self.grant.pane());
+        let Ok((mut input, reader)) = UnixStream::pair() else {
+            return;
+        };
+        if io::Write::write_all(&mut input, br#"{"type":"clear","id":""}"#).is_err() {
+            return;
+        }
+        drop(input);
+        if let Ok(child) = spawn::grouped(
+            self.ko,
+            &["api", "-X", "POST", "--input", "-", &path],
+            &[(reader.as_fd(), 0)],
+            Env::Only(&self.grant.env()),
+            None,
+        ) {
+            let _ = self.teardown(child, None, self.cleanup);
+        }
     }
 
     fn serve(&mut self, peer: &Peer, deadline: Instant) -> io::Result<()> {
@@ -1087,17 +1043,26 @@ impl Supervisor<'_> {
                 }
                 Request::Panes {} => {
                     let mut opened = std::mem::take(&mut self.opened);
-                    let panes = pane_reports(self.leased(peer, deadline)?, &mut opened);
+                    let lease = self.leased(peer, deadline)?;
+                    opened.retain(|id| !lease.gone(*id));
                     self.opened = opened;
+                    let panes = self.opened.clone();
                     self.send(peer, record(&Reply::Panes { panes })?, deadline)?;
                 }
-                Request::Place { pane, over } => {
-                    let done = self.place(peer, pane, over, deadline)?;
-                    self.send_done(peer, done)?;
-                }
-                Request::Close { pane } => {
-                    let done = self.close(peer, pane, deadline)?;
-                    self.send_done(peer, done)?;
+                Request::Float { body } => {
+                    let pane = match self.validate(*body, owner, session) {
+                        Ok(open) => self.float(peer, open, deadline)?,
+                        Err(_) => Err(Lost::Unsent),
+                    };
+                    let reply = match pane {
+                        Ok(pane) => {
+                            self.opened.push(pane);
+                            Reply::Floated { pane }
+                        }
+                        Err(Lost::Unsent) => Reply::Error {},
+                        Err(Lost::Unknown) => Reply::Unknown {},
+                    };
+                    self.send(peer, record(&reply)?, until(self.timeout)?)?;
                 }
                 Request::Tables {} => {
                     // Below the page's limit of 3 s for a services read, which waits behind.
@@ -1191,7 +1156,18 @@ pub fn run(
     }
     let home = PathBuf::from(std::env::var_os("HOME").ok_or(invalid)?);
     let state = admission::state_home()?;
-    let mut host_env = Vec::new();
+    // The app children get the user's environment, which the host itself does not.
+    let mut host_env: Vec<Vec<u8>> = std::env::vars_os()
+        .map(|(name, value)| {
+            [
+                b"KO_DASHBOARD_ENV_".as_slice(),
+                name.as_bytes(),
+                b"=",
+                value.as_bytes(),
+            ]
+            .concat()
+        })
+        .collect();
     for (name, value) in [
         (b"HOME=".as_slice(), home),
         (b"PATH=".as_slice(), ko_dir.to_owned()),
@@ -1939,6 +1915,33 @@ printf 'closed' > '{}'
     }
 
     #[test]
+    fn a_float_takes_its_size_from_the_window_and_its_pane_from_a_large_answer() {
+        let placed = |room: Option<(u16, u16)>| {
+            let room = room.map(|(cols, rows)| Room {
+                cols: Cells::new(cols).unwrap(),
+                rows: Cells::new(rows).unwrap(),
+                cell_px: None,
+            });
+            let new = protocol::decode(b"{}").unwrap();
+            let Edit::AddFloat {
+                x, y, cols, rows, ..
+            } = add_float(SessionId::new(1), new, room);
+            (x, y, cols.get(), rows.get())
+        };
+        assert_eq!(placed(Some((300, 80))), (75, 20, 150, 40));
+        assert_eq!(placed(Some((100, 30))), (10, 3, 80, 24));
+        assert_eq!(placed(Some((60, 20))), (0, 0, 60, 20));
+        assert_eq!(placed(None), (4, 2, 80, 24));
+        let answer = format!(
+            r#"{{"snapshot":{{"revision":1,"padding":"{}"}},"target":{{"type":"pane","pane":"pane_7"}}}}"#,
+            "x".repeat(RECORD_LIMIT)
+        );
+        let mut bytes = Vec::new();
+        append(&mut bytes, answer.as_bytes(), SERVICES_LIMIT).unwrap();
+        assert_eq!(made_pane(&bytes), Some(PaneId::new(7)));
+    }
+
+    #[test]
     fn service_reply_uses_escaped_wire_size_and_refuses_oversize() {
         let row = ServiceRow::try_from(protocol::tools::ServiceRowFields {
             connection: "1".repeat(32).try_into().unwrap(),
@@ -2004,6 +2007,9 @@ printf 'closed' > '{}'
         let bad = valid.replace("session_1", "session_2");
         let success = r#"{"type":"opened","placement":{"session":"session_1","window":"window_3","pane":"pane_4"}}"#;
         let failure = r#"{"type":"error"}"#;
+        let float = valid.replace(r#""type":"open""#, r#""type":"float""#);
+        let bad_float = float.replace("session_1", "session_2");
+        let unknown = r#"{"type":"unknown"}"#;
         let placement = r#"{"session":"session_1","window":"window_3","pane":"pane_4"}"#;
         let owner_dead =
             r#"{"type":"dead","pane":"pane_1","dead":{"at":1,"cause":{"type":"exited","code":0}}}"#;
@@ -2030,6 +2036,12 @@ printf 'closed' > '{}'
             (
                 format!("printf '%s\\n' '{valid}' >&3; {wait_for_ko}"),
                 "exec /usr/bin/tail -f /dev/null".into(),
+                None,
+                1,
+            ),
+            (
+                format!("exchange '{bad_float}' '{failure}'; exchange '{float}' '{unknown}'"),
+                "exit 1".into(),
                 None,
                 1,
             ),
@@ -2080,6 +2092,7 @@ printf 'closed' > '{}'
                 format!(
                     r#"#!/bin/sh
 printf 'post\n' >> '{once}'
+[ "$1" != layout ] || exit 1
 [ "$*" = 'api -X POST --input - /panes' ] && [ "$KO_PANE" = pane_1 ] &&
 [ "$KO_SOCKET" = /tmp/fake-ko/socket ] && [ "$KO_PANE_TOKEN" = 0123456789abcdef0123456789abcdef ] || exit 1
 IFS= read -r request

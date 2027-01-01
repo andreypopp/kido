@@ -310,6 +310,10 @@ impl Grant {
         Ok(session_directory().join(format!("{}.sock", session_stem(lease))))
     }
 
+    pub(crate) fn pane(&self) -> PaneId {
+        self.identity.pane
+    }
+
     pub(crate) fn env(&self) -> [Vec<u8>; 3] {
         self.identity.env(self.identity.pane, &self.identity.token)
     }

@@ -1,5 +1,7 @@
 /** Runs in the page. */
 export function pageTitle(build: string) {
+  // The dashboard has its own title, so the document of a frame sends none.
+  if (globalThis.__koappFrame) return;
   addEventListener("DOMContentLoaded", () => {
     let latest = "", sent: string | undefined, sending = false;
     async function send() {

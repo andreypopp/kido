@@ -5,16 +5,26 @@ import { Band } from '../../ui/band.tsx';
 import { LineField } from '../../ui/line-field.tsx';
 import { Page } from '../../ui/page.tsx';
 import { TextButton } from '../../ui/text-button.tsx';
+import { AppArea } from './app-area.tsx';
 import './view.css';
 
-import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot, DashboardTable, LaunchPlace, LogEntry, LogTarget } from '../dashboard-types.ts';
+import type { DashboardService as Entry, DashboardSnapshot, DashboardTable, LaunchPlace, ListedApp as App, LogEntry, LogTarget, Opened } from '../dashboard-types.ts';
 
 type FileRow = Extract<Entry, { path: string }>;
 type Connection = Exclude<Entry, FileRow>;
 type Service = { id: string; name: string; row: FileRow | (Connection & { kind: 'ready' }) };
 
-type Actions = {
-  launch(id: string, place: LaunchPlace): Promise<void>;
+export type Actions = {
+  /** A call whose `signal` aborts before its turn does not go. */
+  launch(id: string, place: LaunchPlace, signal?: AbortSignal): Promise<Opened>;
+  /** The app which the page starts with; none is home. */
+  start?: string;
+  /** What the page shows now, by the reader's own change. */
+  show(app: App | undefined): void;
+  /** Gives the taker of the sidebar's picks; `""` is home. */
+  picks(take: (record: string) => Promise<void>): void;
+  /** The focus goes to the float of an undocked app which the sidebar picked. */
+  float(app: App): Promise<Opened>;
   logs(target: LogTarget, signal: AbortSignal): Promise<readonly LogEntry[]>;
   tables(signal: AbortSignal): Promise<readonly DashboardTable[]>;
 };
@@ -200,21 +210,33 @@ function move(node: HTMLElement | null | undefined) {
   node?.scrollIntoView({ block: 'nearest' });
 }
 
-function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: DashboardSnapshot; launchApp: Actions['launch']; readLogs: Actions['logs']; readTables: Actions['tables'] }) {
+function Dashboard({ snapshot, actions }: { snapshot: DashboardSnapshot; actions: Actions }) {
   const { project, apps, issues, services, place } = snapshot;
+  const states = place?.states ?? {};
   const [query, setQuery] = useState('');
   // A field which shows stays: only Escape and Clear hide it, in a short list.
   const [filtering, setFiltering] = useState(false);
   const [unfolded, setUnfolded] = useState(false);
   const [open, setOpen] = useState<string>();
-  const [failure, setFailure] = useState<{ id: string; reason: string }>();
+  /** The app in the app area; none is home. `user` says that the reader chose it here. */
+  const [selected, setSelected] = useState<{ id: string; user: boolean } | undefined>(() => actions.start === undefined ? undefined : { id: actions.start, user: false });
+  /** The apps which have a frame, in the order of their first selection: a moved iframe loads again. */
+  const [loaded, setLoaded] = useState<readonly string[]>(() => actions.start === undefined ? [] : [actions.start]);
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   const launching = useRef(new Set<string>());
+  /** Counts the reader's choices of what shows: an older launch does not replace a newer one. */
+  const choice = useRef(0);
+  /** A picked record which the list does not have yet. */
+  const wanted = useRef<{ record: string; at: number }>(undefined);
   const field = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const focused = useRef<HTMLElement | null>(null);
+  /** The focus of home, which the return from an app gives back. */
+  const left = useRef<HTMLElement | null>(null);
   const previous = useRef<HTMLElement[]>([]);
   const position = useRef<number | undefined>(undefined);
+  const current = selected?.id;
+  const name = fileName(project.replace(/\/+$/, '')) || project;
   const entries = () => Array.from(content.current!.querySelectorAll<HTMLElement>('[data-entry]'));
 
   const live = services.kind === 'live';
@@ -228,16 +250,103 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
   const search = query.trim().toLowerCase();
   const matches = !search ? apps : apps.filter(app => [app.name, app.description, appIdLabel(app)].some(text => text.toLowerCase().includes(search)));
   if (!filtering && (apps.length > 8 || query !== '')) setFiltering(true);
+  // An app which goes from the list leaves the app area.
+  if (current !== undefined && !apps.some(app => app.id === current)) setSelected(undefined);
 
   function clear() {
     setQuery('');
     setFiltering(false);
   }
 
+  async function launch(id: string, place: LaunchPlace) {
+    if (launching.current.has(id)) return;
+    launching.current.add(id);
+    setPending(new Set(launching.current));
+    // The app leaves the frames: it does not run twice.
+    if (place !== 'frame') drop(id);
+    const at = ++choice.current;
+    try {
+      const opened = await actions.launch(id, place);
+      if ('frame' in opened && at === choice.current) show(id);
+    } catch {
+      // The host has the reason, and the tile shows it.
+    } finally {
+      launching.current.delete(id);
+      setPending(new Set(launching.current));
+    }
+  }
+  function select(id: string) {
+    // An app which has a pane gets the focus there, and home stays.
+    if (states[id]?.state === 'undocked') void launch(id, 'frame');
+    else show(id);
+  }
+  function show(id: string) {
+    choice.current++;
+    setSelected({ id, user: true });
+    setLoaded(loaded => loaded.includes(id) ? loaded : [...loaded, id]);
+  }
+  function home() {
+    choice.current++;
+    setSelected(undefined);
+  }
+  function drop(id: string) {
+    setLoaded(loaded => loaded.filter(other => other !== id));
+    setSelected(selected => selected?.id === id ? undefined : selected);
+  }
+
+  // A pick of the sidebar is done when its view is drawn; until then the page selects nothing.
+  const [pick, setPick] = useState<{ done(): void }>();
+  const picking = useRef<{ done(): void }>(undefined);
+  const take = useRef<(record: string) => Promise<void>>(async () => {});
+  take.current = record => new Promise(done => {
+    picking.current?.done();
+    const next = { done };
+    picking.current = next;
+    setPick(next);
+    const app = apps.find(app => app.record === record);
+    if (app) picked(app);
+    else {
+      home();
+      if (record) wanted.current = { record, at: choice.current };
+    }
+  });
+  function picked(app: App) {
+    if (states[app.id]?.state !== 'undocked') {
+      show(app.id);
+      return;
+    }
+    home();
+    const at = choice.current;
+    void actions.float(app).then(opened => { if ('frame' in opened && at === choice.current) show(app.id); }, () => {});
+  }
+  // The next list after the pick shows its app, or ends the wait for it.
+  useEffect(() => {
+    const pending = wanted.current;
+    wanted.current = undefined;
+    const app = pending?.at === choice.current && apps.find(app => app.record === pending.record);
+    if (app) picked(app);
+  }, [apps]);
+  useEffect(() => actions.picks(record => take.current(record)), []);
+  const shown = useRef<string | null | undefined>(null);
+  useEffect(() => {
+    const back = current === undefined && typeof shown.current === 'string';
+    const changed = current !== shown.current;
+    shown.current = current;
+    if (back) left.current?.focus({ preventScroll: true });
+    if (picking.current) {
+      if (picking.current === pick) {
+        picking.current = undefined;
+        pick.done();
+      }
+    } else if (changed) actions.show(apps.find(app => app.id === current));
+  }, [current, pick]);
+
+  useLayoutEffect(() => { content.current!.inert = current !== undefined; }, [current]);
   useLayoutEffect(() => {
     function remember(event: FocusEvent) {
       focused.current = event.target instanceof HTMLElement && content.current?.contains(event.target) ? event.target : null;
-      position.current = focused.current?.dataset.entry === undefined ? undefined : focused.current.getBoundingClientRect().top + window.scrollY;
+      if (focused.current) left.current = focused.current;
+      position.current = focused.current?.dataset.entry === undefined ? undefined : focused.current.getBoundingClientRect().top + content.current!.scrollTop;
     }
     let frame = 0;
     function keepVisible() {
@@ -246,7 +355,7 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
         const node = focused.current;
         if (node?.dataset.entry !== undefined && node === document.activeElement) {
           node.scrollIntoView({ block: 'nearest' });
-          position.current = node.getBoundingClientRect().top + window.scrollY;
+          position.current = node.getBoundingClientRect().top + content.current!.scrollTop;
         }
       });
     }
@@ -264,9 +373,9 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
       const next = id === undefined ? undefined : recoverId(id, previous.current.map(node => node.dataset.entry!), nodes.map(node => node.dataset.entry!));
       (nodes.find(node => node.dataset.entry === next) ?? field.current ?? nodes[0])?.focus();
     } else if (last?.dataset.entry !== undefined && last === document.activeElement) {
-      const top = last.getBoundingClientRect().top + window.scrollY;
+      const top = last.getBoundingClientRect().top + content.current!.scrollTop;
       if (top !== position.current) last.scrollIntoView({ block: 'nearest' });
-      position.current = last.getBoundingClientRect().top + window.scrollY;
+      position.current = last.getBoundingClientRect().top + content.current!.scrollTop;
     }
     previous.current = nodes;
   });
@@ -274,14 +383,26 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = event => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
-    if (event.key === 'Escape' && (query || filtering)) {
+    if (current !== undefined) {
+      // WebKit reaches no button with Tab.
+      const buttons = Array.from(document.querySelectorAll<HTMLElement>('.app-area:not([inert]) > header button, .app-area:not([inert]) > .under button'));
+      const index = buttons.indexOf(event.target as HTMLElement);
+      const next = event.key !== 'Tab' ? undefined : index >= 0 ? buttons[index + (event.shiftKey ? -1 : 1)]
+        : event.target === document.body ? buttons[event.shiftKey ? buttons.length - 1 : 0] : undefined;
+      if (next) {
+        event.preventDefault();
+        next.focus();
+      }
+      return;
+    }
+    // A long list keeps its field.
+    if (event.key === 'Escape' && (query || filtering && apps.length <= 8)) {
       event.preventDefault();
       clear();
       return;
     }
     if (inField(event.target)) return;
     if (event.target === document.body && event.key === 'Tab' && !event.shiftKey) {
-      // WebKit reaches no button with Tab.
       const first = content.current!.querySelector<HTMLElement>('button:enabled,input:enabled');
       if (first) {
         event.preventDefault();
@@ -311,6 +432,18 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
     return () => window.removeEventListener('keydown', listener);
   }, []);
 
+  /** The arrows in the grid, by the columns which the layout has now. */
+  function tileKeys(key: string, tile: HTMLElement) {
+    const tiles = Array.from(content.current!.querySelectorAll<HTMLElement>('.launch'));
+    const index = tiles.indexOf(tile), columns = tiles.filter(other => other.offsetTop === tiles[0].offsetTop).length;
+    const row = (at: number) => Math.floor(at / columns);
+    if (key === 'ArrowLeft') move(index % columns ? tiles[index - 1] : undefined);
+    else if (key === 'ArrowRight') move(row(index + 1) === row(index) ? tiles[index + 1] : undefined);
+    else if (key === 'ArrowUp') move(row(index) ? tiles[index - columns] : field.current);
+    else if (row(index) < row(tiles.length - 1)) move(tiles[Math.min(index + columns, tiles.length - 1)]);
+    else move(entries()[entries().indexOf(tiles[tiles.length - 1]) + 1]);
+  }
+
   function rowKeys(event: ReactKeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.nativeEvent.isComposing || event.defaultPrevented) return;
     const target = event.target;
@@ -335,25 +468,16 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
     }
     if (event.shiftKey || entry === undefined) return;
     if (event.key === 'Enter' && event.repeat) event.preventDefault();
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    if (!/^Arrow(Up|Down|Left|Right)$/.test(event.key)) return;
     event.preventDefault();
+    if (entry.startsWith('app:')) {
+      tileKeys(event.key, target as HTMLElement);
+      return;
+    }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') return;
     const nodes = entries();
     const index = nodes.indexOf(target as HTMLElement);
     move(event.key === 'ArrowDown' ? nodes[index + 1] : index ? nodes[index - 1] : field.current);
-  }
-  async function launch(id: string, place: LaunchPlace) {
-    if (launching.current.has(id)) return;
-    launching.current.add(id);
-    setPending(new Set(launching.current));
-    setFailure(undefined);
-    try {
-      await launchApp(id, place);
-    } catch (error) {
-      setFailure({ id, reason: error instanceof Error ? error.message : String(error) });
-    } finally {
-      launching.current.delete(id);
-      setPending(new Set(launching.current));
-    }
   }
 
   const names = apps.map(app => app.name.toLowerCase());
@@ -361,7 +485,7 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
   const running = items.filter(item => item.row.kind === 'ready').length;
   const summary = running < items.length ? `${running} of ${items.length} services run`
     : items.length === 1 ? '1 service runs' : `${items.length} services run`;
-  const serviceRow = (service: Service) => <ServiceRow key={service.id} service={service} open={service.id === open} toggle={() => setOpen(service.id === open ? undefined : service.id)} readLogs={readLogs} readTables={readTables} />;
+  const serviceRow = (service: Service) => <ServiceRow key={service.id} service={service} open={service.id === open} toggle={() => setOpen(service.id === open ? undefined : service.id)} readLogs={actions.logs} readTables={actions.tables} />;
   const fold = <button key="fold" type="button" className="ko-row row fold" data-entry="fold" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
     <span className="chev" aria-hidden="true">›</span><span className="ko-row-info">{summary}</span>
   </button>;
@@ -371,8 +495,8 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
     (event.target as Element).closest<HTMLElement>('[data-entry]')?.focus({ preventScroll: true });
   }
 
-  return <Page><div className="dashboard" ref={content} onKeyDown={rowKeys} onClick={focusClicked}>
-    <header><h1 title={project}>{fileName(project.replace(/\/+$/, '')) || project}</h1></header>
+  return <Page><div className="shell"><div className="dashboard" ref={content} onKeyDown={rowKeys} onClick={focusClicked}><div className="home">
+    <header><h1 title={project}>{name}</h1></header>
     {filtering && <div className="filter"><LineField state="rest" kind="exact" value={query} inputRef={field} onChange={setQuery} placeholder="Filter" label="Filter" hint="/" onKeyDown={event => {
       if (event.altKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
       if (event.key === 'ArrowDown' && !event.metaKey) {
@@ -381,25 +505,24 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
       }
       if (event.key === 'Enter' && !event.repeat && matches[0]) {
         event.preventDefault();
-        void launch(matches[0].id, event.metaKey ? 'tab' : 'beside');
+        if (event.metaKey) void launch(matches[0].id, 'tab');
+        else select(matches[0].id);
       }
     }} /></div>}
     {apps.length === 0 && <div className="empty"><strong>No apps yet</strong><div>Ask your agent to make an app for this project. Or add a file to <code>.koapp/apps</code>, for example <code>todo.ts</code>.</div></div>}
-    {matches.map(app => {
-      const shown = place?.open === app.id;
-      const opening = place?.starting === app.id || pending.has(app.id);
-      const reason = failure?.id === app.id ? failure.reason : issues.find(issue => issue.id === app.id)?.message;
-      return <Fragment key={app.id}>
-        <button type="button" className="ko-row row app" data-entry={`app:${app.id}`} aria-current={shown ? 'true' : undefined}
-          title={shown ? 'Shown at the right' : 'Open at the right. Command-click opens a tab.'} onClick={event => { void launch(app.id, event.metaKey ? 'tab' : 'beside'); }}>
-          <span className="row-name">{app.name}{names.indexOf(app.name.toLowerCase()) !== names.lastIndexOf(app.name.toLowerCase()) && <code>{appIdLabel(app)}</code>}</span>
-          <span className="ko-row-info">{app.description}</span>
-          {opening ? <span className="state">Opening…</span> : reason !== undefined && <span className="state"><i aria-hidden="true" className="ko-dot ko-dot-error" />Problem</span>}
-        </button>
-        {!opening && reason !== undefined && <div className="under reason" role="alert">{reason}</div>}
-        {place?.kept?.id === app.id && <div className="under secondary" role="alert">{place.kept.reason}</div>}
-      </Fragment>;
-    })}
+    {matches.length > 0 && <div className="tiles">{matches.map(app => {
+      const state = pending.has(app.id) ? { state: 'starting' as const } : states[app.id];
+      return <button key={app.id} type="button" className="ko-row launch" data-entry={`app:${app.id}`}
+        title="Command-click opens a tab." onClick={event => { if (event.metaKey) void launch(app.id, 'tab'); else select(app.id); }}>
+        <span>
+          <span className="app-name">{app.name}{names.indexOf(app.name.toLowerCase()) !== names.lastIndexOf(app.name.toLowerCase()) && <code>{appIdLabel(app)}</code>}</span>
+          {app.description && <span className="app-info">{app.description}</span>}
+          {state?.state === 'undocked' && <span className="app-state">Undocked</span>}
+          {state?.state === 'starting' && <span className="app-state">Starting…</span>}
+          {state?.state === 'failed' && <><span className="app-state"><i aria-hidden="true" className="ko-dot ko-dot-error" />Problem</span><span className="app-info reason">{state.reason}</span></>}
+        </span>
+      </button>;
+    })}</div>}
     {apps.length > 0 && matches.length === 0 && <div className="under nomatch secondary">No app matches “{query}”. <TextButton kind="main" onClick={() => {
       flushSync(clear);
       move(field.current ?? entries()[0]);
@@ -415,13 +538,16 @@ function Dashboard({ snapshot, launchApp, readLogs, readTables }: { snapshot: Da
         : services.kind === 'unavailable' ? <div className="under secondary" role="status">{services.reason}</div>
         : <div className="under" role="status"><span className="reason">Services do not run.</span> <span className="secondary">{services.kind === 'failed' ? services.reason : 'koapp starts them again…'}</span></div>}
     </div>}
-  </div></Page>;
+  </div></div><section className="main" data-shown={current === undefined ? undefined : ''}>
+    {loaded.map(id => <AppArea key={id} project={name} name={apps.find(app => app.id === id)?.name ?? id} shown={selected?.id === id ? selected : null}
+      open={signal => actions.launch(id, 'frame', signal)} gone={() => drop(id)} home={home} undock={() => void launch(id, 'float')} />)}
+  </section></div></Page>;
 }
 
-export function mount(root: HTMLElement, { launch, logs, tables }: Actions) {
+export function mount(root: HTMLElement, actions: Actions) {
   const react = createRoot(root);
   return {
-    update(snapshot: DashboardSnapshot): void { react.render(<Dashboard snapshot={snapshot} launchApp={launch} readLogs={logs} readTables={tables} />); },
+    update(snapshot: DashboardSnapshot): void { react.render(<Dashboard snapshot={snapshot} actions={actions} />); },
     dispose(): void { react.unmount(); },
   };
 }

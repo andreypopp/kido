@@ -1,3 +1,4 @@
+import { appBase } from "../frame.ts";
 import { applyWatch, type Snapshot } from "./data-watch.ts";
 import { isDataResult, type DataResult } from "./data-wire.ts";
 import { isInvokeOutcome } from "./invoke-wire.ts";
@@ -134,7 +135,7 @@ async function flush(name: Lane) {
   lane.busy = true;
   const posted = source;
   try {
-    const response = await fetch(pageToolsPath, {
+    const response = await fetch(`${appBase}${pageToolsPath}`, {
       method: "POST", body: `[${items.map(item => item.text).join(",")}]`,
       headers: { "content-type": "application/json", "x-app-build": __APP_BUILD__, "x-app-tools-owner": __APP_TOOLS_OWNER__ },
       redirect: "error", credentials: "omit", mode: "same-origin", cache: "no-store",
@@ -176,7 +177,7 @@ async function flush(name: Lane) {
 
 function connect() {
   if (source || retired) return;
-  const current = source = new EventSource(`${pageToolsPath}?o=${__APP_TOOLS_OWNER__}&b=${encodeURIComponent(__APP_BUILD__)}`);
+  const current = source = new EventSource(`${appBase}${pageToolsPath}?o=${__APP_TOOLS_OWNER__}&b=${encodeURIComponent(__APP_BUILD__)}`);
   const on = (type: string, listener: (data: string) => void) => current.addEventListener(type, event => {
     // The connection itself also fires `open`, without data.
     if (current === source && typeof (event as MessageEvent).data === "string") listener((event as MessageEvent<string>).data);

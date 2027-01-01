@@ -45,18 +45,10 @@ def ask(request):
     (D / 'req.tmp').write_text(request); (D / 'req.tmp').rename(D / 'req')
     wait((D / 'done').exists, request, 20); log(request, (D / 'done').read_text())
 
-def open_todos(dash):
-    """Click the app in the dashboard, then make the dashboard the narrow column. Gives the pane of the app."""
-    ask('click [data-entry="app:todos.ts"]')
-    tree = lambda: api('/layout')['layout']['sessions'][0]['windows'][0]['tree']
-    wait(lambda: len(tree().get('children', [])) == 2, 'the app beside the dashboard')
-    doc = api('/layout'); left, right = doc['layout']['sessions'][0]['windows'][0]['tree']['children']
-    if left['pane'] != dash: raise SystemExit('the dashboard is not at the left')
-    move = left['cols'] - round((left['cols'] + right['cols']) * 0.37)
-    left['cols'] -= move; right['cols'] += move
-    api('/layout', 'PUT', {'revision': doc['revision'], 'layout': doc['layout']})
-    log('split', [(x['pane'], x['cols']) for x in tree()['children']])
-    return right['pane']
+def frame_shows(p, *words):
+    """The words are in the document of an app's frame."""
+    script = "return [...document.querySelectorAll('iframe')].map(f => f.contentDocument.body.innerText).join()"
+    wait(lambda: all(w in (page(p, script) or '') for w in words), f'{words} in a frame of {p}')
 
 def library():
     out = set()
@@ -123,15 +115,12 @@ def guest():
                                  env=env, stdout=open(W / f'app-{look}.log', 'w'), stderr=subprocess.STDOUT)
             procs.append(p)
             time.sleep(4); log('open', run('open', APP).stderr)
-            shows(dash, 'todos', '3 services run')
-            app = open_todos(dash)
-            shows(app, 'Dentist', 'Team lunch')
-            # The sidebar shows the running time of the app: the same in both pictures.
-            age = lambda: (time.clock_gettime_ns(time.CLOCK_MONOTONIC) - api(f'/panes/{app}')['started']) / 1e9
-            if not 0 < age() < 14: raise SystemExit(f'the app is {age()} s old')
-            time.sleep(14.2 - age())
+            shows(dash, 'Todos', '3 services run')
+            ask('click [data-entry="app:todos.ts"]')
+            frame_shows(dash, 'Dentist', 'Team lunch')
             ask(str(W / f'raw-{look}.png'))
-            api(f'/panes/{app}', 'DELETE')
+            # The next look starts at home, as this one did.
+            ask('click .app-area:not([inert]) .home-link')
             p.terminate(); p.wait(15)
     finally:
         for p in procs:

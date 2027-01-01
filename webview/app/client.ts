@@ -1,4 +1,5 @@
 import type { components } from "../ko-api.d.ts";
+import { appBase, reload as reloadPage } from "./frame.ts";
 import { lateType, RpcError } from "./types.ts";
 
 export { RpcError, type Upload } from "./types.ts";
@@ -89,7 +90,7 @@ function splitSignal(args: unknown[]) {
 }
 
 export function rpcPath(module: string, name: string) {
-  return `/@rpc/${module.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(name)}`;
+  return `${appBase}/@rpc/${module.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(name)}`;
 }
 
 function serverError(value: unknown, status?: number): RpcError | TransportError {
@@ -152,7 +153,7 @@ async function checkResponse(response: Response, expected: number, reload = true
   if (response.status === expected) return;
   if (response.status === 500) throw serverError(await response.json().catch(() => undefined), response.status);
   if (reload && response.status === 409 && (await response.json().catch(() => undefined))?.reload === true) {
-    location.reload();
+    reloadPage();
     throw reloadError();
   }
   throw new TransportError("RPC request failed", { type: "failed", status: response.status });
@@ -189,7 +190,7 @@ export function upload(module: string, name: string, positions: number[]): (...a
   return async (...args) => {
     const signal = splitSignal(args);
     const call = crypto.randomUUID();
-    const root = `/@rpc/@upload/${call}`;
+    const root = `${appBase}/@rpc/@upload/${call}`;
     const blobs = new Map(positions.map(index => {
       const blob = args[index] as File;
       args[index] = { name: blob.name, type: blob.type, size: blob.size };
@@ -358,7 +359,7 @@ export function stream(module: string, name: string): (...args: unknown[]) => As
                   source.addEventListener("reload", () => {
                     if (done) return;
                     close(reloadError());
-                    location.reload();
+                    reloadPage();
                   });
                   source.onerror = () => close(new TransportError("RPC stream closed"));
                 } catch (error) {

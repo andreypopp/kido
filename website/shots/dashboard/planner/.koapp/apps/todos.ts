@@ -2,6 +2,8 @@
 import { client, watch } from "ko:app/data";
 import type todo from "../services/todo.ts";
 
+export const app = { title: "Todos", description: "Things to do, with due dates" };
+
 type Row = { id: string; title: string; dueTo: string | null; done: boolean };
 
 const todos = client<typeof todo>("todo");

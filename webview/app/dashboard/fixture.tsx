@@ -1,4 +1,4 @@
-import type { DashboardApp, DashboardService, DashboardSnapshot, DashboardTable, LogEntry } from '../dashboard-types.ts';
+import type { ListedApp, DashboardService, DashboardSnapshot, DashboardTable, LogEntry } from '../dashboard-types.ts';
 import { mount } from './view.tsx';
 
 const connectedAt = Date.UTC(2025, 11, 29, 10, 21, 4);
@@ -13,7 +13,7 @@ const tasks = {
   stack: 'Error: at .koapp/services/tasks.ts:1:1 in the message\n    at table (.koapp/services/tasks.ts:14:9)\n    at load (.koapp/services/tasks.ts:3:1)',
 } as const;
 const mail = { kind: 'starting', path: '.koapp/services/mail.ts', step: 'Define table "Message"' } as const;
-const app = (id: string, name: string, description = ''): DashboardApp => ({ id, kind: 'directory', name, description });
+const app = (id: string, name: string, description = ''): ListedApp => ({ id, kind: 'directory', name, description, record: id, title: name });
 const apps = [
   app('calendar', 'Calendar', 'Meetings and deadlines for the week'),
   app('daily-notes', 'Daily notes', 'Read the team log and add an entry, then read what changed since yesterday'),
@@ -32,28 +32,28 @@ const initial: DashboardSnapshot = {
 };
 const presets = {
   initial: {},
-  usual: { place: { open: 'todo' } },
-  good: { services: live(calendar, client, todo, notes), place: { open: 'todo' } },
+  usual: {},
+  good: { services: live(calendar, client, todo, notes) },
   one: { services: live(calendar, client) },
   onlyClients: { services: live(client) },
   noServices: { services: live() },
   nine: { apps: many.slice(0, 9) },
   eight: { apps: many.slice(0, 8) },
-  many: { apps: many, services: live(calendar, todo, notes), place: { open: 'app-4' } },
+  many: { apps: many, services: live(calendar, todo, notes) },
   emptyApps: { apps: [], services: live() },
-  starting: { services: live(mail, calendar, todo), place: { starting: 'calendar' } },
+  starting: { services: live(mail, calendar, todo) },
   startingFailed: { services: live(mail, calendar, tasks, todo) },
   connecting: { services: { kind: 'connecting' } },
   brokerFailed: { services: { kind: 'failed', reason: 'Cannot open the database. Permission denied.' } },
   disconnected: { services: { kind: 'disconnected', reason: 'Connection refused.' } },
   reconnecting: { services: { kind: 'reconnecting', reason: 'Connection refused.' } },
   unavailable: { services: { kind: 'unavailable', reason: 'The service snapshot is too large.' } },
-  kept: { place: { open: 'todo', kept: { id: 'daily-notes', reason: 'Todo asks before it closes. Close it, then open Daily notes again.' } } },
+  states: { place: { states: { calendar: { state: 'starting' }, inbox: { state: 'failed', reason: '.koapp/apps/inbox has no page.ts.' } } } },
   issues: { issues: [{ id: 'inbox', message: 'Cannot read entry: <example>' }, { id: 'broken.ts', message: 'Expected a regular file.' }] },
   recovered: { services: live(calendar, client, connection('tasks', []), todo) },
   noCalendar: { services: live(client, tasks, todo) },
   calendarAgain: { services: live(connection('calendar', ['calendar.week'], 'calendar-2'), client, tasks, todo) },
-  todoAgain: { services: live(calendar, client, connection('todo', ['todo.list', 'todo.add', 'todo.done'], 'todo-2'), notes), place: { open: 'todo' } },
+  todoAgain: { services: live(calendar, client, connection('todo', ['todo.list', 'todo.add', 'todo.done'], 'todo-2'), notes) },
   appsGone: { apps: apps.filter(item => item.id !== 'inbox') },
 } satisfies Record<string, Partial<DashboardSnapshot>>;
 
@@ -70,8 +70,6 @@ const logs = {
 let tables: DashboardTable[] | undefined = [{ service: 'todo', name: 'tasks' }, { service: 'todo', name: 'people' }, { service: 'calendar', name: 'events' }];
 let tableReads = 0;
 const opened: [string, string][] = [];
-let launching: { resolve(): void; reject(error: Error): void } | undefined;
-let hold = false;
 const root = document.querySelector<HTMLElement>('#root')!;
 let dashboard: ReturnType<typeof mount>;
 function start(name: keyof typeof presets) {
@@ -82,10 +80,14 @@ function start(name: keyof typeof presets) {
       if (!tables) throw new Error('Cannot read the tables.');
       return tables;
     },
+    // No app opens here: a frame needs the host.
     async launch(id, place) {
       opened.push([id, place]);
-      if (hold) await new Promise<void>((resolve, reject) => { launching = { resolve, reject }; });
+      return { pane: 'pane_9' };
     },
+    show() {},
+    picks() {},
+    async float() { return { pane: 'pane_9' }; },
   });
   dashboard.update({ ...initial, ...presets[name] });
 }
@@ -101,9 +103,6 @@ Object.assign(window, {
       return new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
     },
     log: (name: keyof typeof logs) => { log = logs[name]; },
-    hold: (value: boolean) => { hold = value; },
-    reject: (message: string) => launching!.reject(new Error(message)),
-    resolve: () => launching!.resolve(),
     noTables: () => { tables = undefined; },
     tableReads: () => tableReads,
   },

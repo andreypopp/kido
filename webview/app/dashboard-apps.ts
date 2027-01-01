@@ -1,9 +1,10 @@
 import { isUtf8 } from "node:buffer";
-import { type BigIntStats, constants } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type Approved, checkProject } from "./dashboard-trust.ts";
 import type { DashboardApp } from "./dashboard-types.ts";
+import { type AppExport, checkNames, manifestLimit, parseApps, parseManifest, readRegular, sourceLimit } from "./metadata.ts";
 
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -27,7 +28,36 @@ async function checkDirectory(path: string, initial: BigIntStats) {
   }
 }
 
-export async function listApps(project: Approved): Promise<{
+/** The last read of each app by its path: the good values stay while an edit is wrong. */
+const read = new Map<string, { version: string; good: AppExport; problem?: string }>();
+type FileApp = { id: string; path: string; version: string; stat: BigIntStats };
+
+async function readTitles(files: readonly FileApp[], issues: { id: string; message: string }[]) {
+  const changed: (FileApp & { text: string })[] = [];
+  for (const file of files) {
+    if (read.get(file.path)?.version === file.version) continue;
+    try {
+      changed.push({ ...file, text: (await readRegular(file.path, file.stat, sourceLimit)).toString() });
+    } catch {
+      issues.push({ id: file.id, message: "Cannot read the app file." });
+    }
+  }
+  if (!changed.length) return;
+  try {
+    const parsed = await parseApps(changed);
+    changed.forEach(({ id, path, version }, i) => {
+      const result = parsed[i]!, good = read.get(path)?.good ?? {};
+      read.set(path, result.type === "ok" ? { version, good: result.app }
+        : result.type === "syntax" ? { version, good }
+        : { version, good, problem: `${id}:${result.line}:${result.column}: ${result.message}` });
+    });
+  } catch {
+    for (const { id } of changed) issues.push({ id, message: "Cannot read the title of this app." });
+  }
+}
+
+/** Without `titles`, no compiler starts: a file app which was not read yet has the name of its file. */
+export async function listApps(project: Approved, titles = true): Promise<{
   apps: DashboardApp[]; issues: { id: string; message: string }[];
 }> {
   checkProject(project);
@@ -35,20 +65,18 @@ export async function listApps(project: Approved): Promise<{
   const apps: DashboardApp[] = [];
   const issues: { id: string; message: string }[] = [];
   const rootError = new Error("Cannot list the apps directory.");
-  function publish(kind: DashboardApp["kind"], id: string, name: unknown, description: unknown) {
-    if (typeof name !== "string" || !name.trim() || Buffer.byteLength(name) > 256 || /[\p{Cc}\p{Cs}]/u.test(name)) {
-      issues.push({ id, message: "Invalid app name." });
-    } else if (typeof description !== "string") {
-      issues.push({ id, message: "Invalid app description." });
-    } else {
-      apps.push({ kind, id, name, description });
-    }
+  const files: FileApp[] = [];
+  const directories = new Set<string>();
+  /** An app stays in the list with its last good values, or with `fallback`. */
+  function publish(kind: DashboardApp["kind"], id: string, path: string, fallback: string) {
+    const { good } = read.get(path) ?? { good: {} as AppExport };
+    const description = (good.description ?? "").toWellFormed().replace(/\p{Cc}/gu, " ");
+    apps.push({ kind, id, name: good.title ?? fallback, description });
   }
   try {
     const initial = await metadata(root);
     if (!initial) return { apps, issues };
     await checkDirectory(root, initial);
-    const buffer = Buffer.allocUnsafe(16 * 1024 + 1);
     for (const entry of await fs.readdir(root, { encoding: "buffer" })) {
       await checkDirectory(root, initial);
       const id = isUtf8(entry) ? entry.toString() : "";
@@ -69,7 +97,15 @@ export async function listApps(project: Approved): Promise<{
           message = "Expected a regular TypeScript file.";
           const current = await fs.lstat(dir, { bigint: true });
           if (!current.isFile() || !same(app, current)) throw new Error();
-          publish("file", id, id.slice(0, -3), "");
+          // The runtime reads a `page.ts` as the entry of a directory app.
+          if (id === "page.ts") {
+            issues.push({ id, message: "Give this file another name, or move it into a directory." });
+            continue;
+          }
+          // A file name which is no app name stays out, with or without a title.
+          const fallback = checkNames(id.slice(0, -3), "");
+          if ("error" in fallback) issues.push({ id, message: fallback.error });
+          else files.push({ id, path: dir, stat: current, version: [current.dev, current.ino, current.mtimeNs, current.size].join(" ") });
           continue;
         }
         const checkApp = async () => {
@@ -87,39 +123,34 @@ export async function listApps(project: Approved): Promise<{
         message = "Invalid app.json file.";
         const path = join(dir, "app.json");
         const manifest = await metadata(path);
-        let data: Record<string, unknown> = {};
+        let bytes: Buffer | undefined;
         if (manifest) {
           if (!manifest.isFile()) throw new Error();
-          const file = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-          let length = 0;
-          try {
-            await checkApp();
-            const stat = await file.stat({ bigint: true });
-            const current = await fs.lstat(path, { bigint: true });
-            if (!stat.isFile() || !same(stat, manifest) || !current.isFile() || !same(stat, current)) throw new Error();
-            while (length < buffer.length) {
-              const { bytesRead } = await file.read(buffer, length, buffer.length - length);
-              if (!bytesRead) break;
-              length += bytesRead;
-            }
-          } finally { await file.close(); }
-          const bytes = buffer.subarray(0, length);
-          if (length === buffer.length || !isUtf8(bytes)) throw new Error();
-          data = JSON.parse(bytes.toString());
-          if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error();
+          bytes = await readRegular(path, manifest, manifestLimit, checkApp);
         }
-        const name = Object.hasOwn(data, "name") ? data.name : id;
-        const description = Object.hasOwn(data, "description") ? data.description : "";
+        const checked = parseManifest(bytes, id);
         message = "App directory or page.ts changed.";
         if (!(await fs.lstat(pagePath)).isFile()) throw new Error();
         await checkApp();
-        publish("directory", id, name, description);
+        directories.add(dir);
+        if ("error" in checked) issues.push({ id, message: checked.error });
+        else read.set(dir, { version: "", good: { title: checked.name, description: checked.description } });
+        // A directory whose name is no app name has nothing to show.
+        if (read.has(dir) || !("error" in checkNames(id, ""))) publish("directory", id, dir, id);
       } catch (error) {
         if (error === rootError) throw error;
         issues.push({ id, message });
       }
     }
     await checkDirectory(root, initial);
+    if (titles) await readTitles(files, issues);
+    for (const { id, path } of files) {
+      const problem = read.get(path)?.problem;
+      if (problem !== undefined) issues.push({ id, message: problem });
+      publish("file", id, path, id.slice(0, -3));
+    }
+    const listed = new Set([...directories, ...files.map(file => file.path)]);
+    for (const path of read.keys()) if (dirname(path) === root && !listed.has(path)) read.delete(path);
   } catch { throw rootError; }
   finally { checkProject(project); }
   apps.sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));

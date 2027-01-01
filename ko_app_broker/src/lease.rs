@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use ko_wire::ids::{Instance, PaneId, SessionId, WindowId};
-use ko_wire::protocol::{ClientEvent, LayoutPanes, ProgramStatus, Surface};
+use ko_wire::ids::{Instance, PaneId, SessionId};
+use ko_wire::protocol::{CellPixels, Cells, ClientEvent, LayoutPanes, Surface};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -24,27 +24,6 @@ impl From<&Surface> for Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Membership(u64);
 
-fn serving(surface: &Surface) -> bool {
-    matches!(surface, Surface::Page { serving: true, .. })
-}
-
-fn closeable(status: &ProgramStatus) -> bool {
-    status
-        .records
-        .iter()
-        .any(|record| record.id.is_root() && record.closeable)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Facts {
-    /// Tiled in the owner's window.
-    pub(crate) beside: bool,
-    pub(crate) serving: bool,
-    pub(crate) closeable: bool,
-    /// The parent of a live pane.
-    pub(crate) children: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pane {
     membership: Option<Membership>,
@@ -52,11 +31,6 @@ struct Pane {
     place: Place,
     live: bool,
     host: bool,
-    /// `None` for a float.
-    window: Option<WindowId>,
-    serving: bool,
-    closeable: bool,
-    parent: Option<PaneId>,
 }
 
 impl Pane {
@@ -71,11 +45,21 @@ impl Pane {
     }
 }
 
+/// The size of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Room {
+    pub(crate) cols: Cells,
+    pub(crate) rows: Cells,
+    pub(crate) cell_px: Option<CellPixels>,
+}
+
 #[derive(Debug)]
 pub struct Lease {
     instance: Instance,
     session: SessionId,
     owner: PaneId,
+    /// The window in which the owner is tiled.
+    room: Option<Room>,
     panes: BTreeMap<PaneId, Pane>,
     sequence: u64,
     /// Pane ids are never used again, so an absent pane up to this one is gone.
@@ -93,6 +77,10 @@ impl Lease {
         self.owner
     }
 
+    pub(crate) fn room(&self) -> Option<Room> {
+        self.room
+    }
+
     pub fn membership(&self, id: PaneId) -> Option<Membership> {
         self.panes.get(&id)?.membership
     }
@@ -105,24 +93,6 @@ impl Lease {
         }
     }
 
-    /// The window in which the owner is tiled.
-    pub(crate) fn owner_window(&self) -> Option<WindowId> {
-        self.panes.get(&self.owner)?.window
-    }
-
-    pub(crate) fn facts(&self, id: PaneId) -> Option<Facts> {
-        let pane = self.panes.get(&id).filter(|pane| pane.live)?;
-        Some(Facts {
-            beside: pane.window.is_some() && pane.window == self.owner_window(),
-            serving: pane.serving,
-            closeable: pane.closeable,
-            children: self
-                .panes
-                .values()
-                .any(|child| child.live && child.parent == Some(id)),
-        })
-    }
-
     fn layout(&mut self, update: LayoutPanes) -> io::Result<()> {
         let mut rows = BTreeMap::new();
         for listing in update.panes {
@@ -132,15 +102,20 @@ impl Lease {
             }
         }
         let mut panes = BTreeMap::new();
+        self.room = None;
         for session in update.snapshot.layout.open_sessions() {
-            let tiled = session.windows.iter().flat_map(|window| {
-                window
-                    .panes()
-                    .into_iter()
-                    .map(move |id| (id, Some(window.id)))
-            });
-            let floats = session.floats.iter().map(|float| (float.pane, None));
-            for (id, window) in tiled.chain(floats) {
+            for window in &session.windows {
+                if window.panes().contains(&self.owner) {
+                    self.room = Some(Room {
+                        cols: window.cols,
+                        rows: window.rows,
+                        cell_px: window.cell_px,
+                    });
+                }
+            }
+            let tiled = session.windows.iter().flat_map(|window| window.panes());
+            let floats = session.floats.iter().map(|float| float.pane);
+            for id in tiled.chain(floats) {
                 let previous = self.panes.remove(&id);
                 let mut pane = match rows.remove(&id) {
                     Some(row) => Pane {
@@ -149,17 +124,9 @@ impl Lease {
                         place: (&row.surface).into(),
                         live: row.dead.is_none(),
                         host: row.runtime.is_none(),
-                        window,
-                        serving: serving(&row.surface),
-                        closeable: row
-                            .status
-                            .as_ref()
-                            .is_some_and(|status| closeable(&status.program_status)),
-                        parent: row.parent,
                     },
                     None => Pane {
                         session: session.id,
-                        window,
                         ..previous.ok_or(io::ErrorKind::InvalidData)?
                     },
                 };
@@ -203,6 +170,7 @@ impl Stream {
                     instance,
                     session: session.id,
                     owner,
+                    room: None,
                     panes: BTreeMap::new(),
                     sequence: 0,
                     highest: owner,
@@ -233,13 +201,7 @@ impl Stream {
                     }
                     ClientEvent::Surface { pane, surface } => {
                         if let Some(p) = lease.panes.get_mut(&pane) {
-                            p.serving = serving(&surface);
                             p.place = (&surface).into();
-                        }
-                    }
-                    ClientEvent::Status(change) => {
-                        if let Some(p) = lease.panes.get_mut(&change.pane) {
-                            p.closeable = closeable(&change.status.program_status);
                         }
                     }
                     _ => {}
@@ -377,95 +339,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pane_facts_follow_layouts_and_deltas() {
+    fn a_pane_is_gone_only_after_the_observer_saw_it_go() {
         let mut stream = start(1);
-        let tiled = LAYOUT
-            .replacen(
-                r#""floats":[{"pane":"pane_1","x":6,"y":4,"cols":28,"rows":8,"z":0,"border":false,"title":""}]"#,
-                r#""floats":[]"#,
-                1,
-            )
-            .replacen(
-                r#""tree":{"pane":"pane_2","cols":80,"rows":24}"#,
-                r#""tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]}"#,
-                1,
-            )
-            .replacen(r#""id":"pane_2","#, r#""id":"pane_2","parent":"pane_1","#, 1);
-        stream.apply(event(&tiled), false).unwrap();
-        let facts = |stream: &Stream, id| {
+        stream.apply(event(LAYOUT), false).unwrap();
+        let gone = |stream: &Stream, id| {
             let Stream::Live(lease) = stream else {
                 unreachable!()
             };
-            (lease.facts(PaneId::new(id)), lease.gone(PaneId::new(id)))
+            lease.gone(PaneId::new(id))
         };
-        let peer = Facts {
-            beside: true,
-            serving: false,
-            closeable: false,
-            children: false,
-        };
-        assert_eq!(facts(&stream, 2), (Some(peer), false));
-        assert!(facts(&stream, 1).0.unwrap().children);
-        assert_eq!(facts(&stream, 3), (None, false));
-        for msg in [
-            r#"{"type":"surface","pane":"pane_2","surface":{"type":"page","serving":true,"page":{"path":"/"}}}"#,
-            r#"{"type":"status","pane":"pane_2","now":1,"status":{"kind":{"type":"host","pane":{"type":"program"}},"program_status":{"serial":1,"records":[{"id":"","state":"idle","closeable":true}]},"title":"","since":0}}"#,
-        ] {
-            stream.apply(event(msg), false).unwrap();
-        }
-        let ready = Facts {
-            serving: true,
-            closeable: true,
-            ..peer
-        };
-        assert_eq!(facts(&stream, 2), (Some(ready), false));
-        let ClientEvent::Layout(mut delta) = event(&tiled) else {
-            unreachable!()
-        };
-        delta.panes.clear();
-        let Some(protocol::Session::Open(session)) = delta.snapshot.layout.sessions.first_mut()
-        else {
-            unreachable!()
-        };
-        let Some(window) = session.windows.first_mut() else {
-            unreachable!()
-        };
-        let mut own = window.clone();
-        own.id = WindowId::new(2);
-        let ClientEvent::Layout(single) = event(LAYOUT) else {
-            unreachable!()
-        };
-        let Some(protocol::Session::Open(alone)) = single.snapshot.layout.sessions.first() else {
-            unreachable!()
-        };
-        own.tree = alone.windows.first().unwrap().tree.clone();
-        window.tree = protocol::Node::Leaf(protocol::Leaf {
-            pane: PaneId::new(1),
-            cols: window.cols,
-            rows: window.rows,
-        });
-        session.windows.push(own);
-        stream
-            .apply(ClientEvent::Layout(delta.clone()), false)
-            .unwrap();
-        assert_eq!(
-            facts(&stream, 2),
-            (
-                Some(Facts {
-                    beside: false,
-                    ..ready
-                }),
-                false
-            )
-        );
-        let Some(protocol::Session::Open(session)) = delta.snapshot.layout.sessions.first_mut()
-        else {
-            unreachable!()
-        };
-        session.windows.pop();
-        stream.apply(ClientEvent::Layout(delta), false).unwrap();
-        assert_eq!(facts(&stream, 2), (None, true));
-        assert!(!facts(&stream, 1).0.unwrap().children);
+        assert_eq!((gone(&stream, 2), gone(&stream, 3)), (false, false));
+        stream.apply(event(r#"{"type":"dead","pane":"pane_2","dead":{"at":2,"cause":{"type":"exited","code":0}}}"#), false).unwrap();
+        assert!(gone(&stream, 2));
     }
 
     #[test]

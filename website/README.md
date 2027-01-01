@@ -181,8 +181,8 @@ new identity for macOS, so it needs the permission again.
 
 `shots/dashboard/run.py` makes a fifth pair in the same way, but in the
 visual-test VM (docs/build.md): `koapp dashboard` with the project
-`shots/dashboard/planner` and its todos app beside the dashboard, light
-and dark. It builds what it needs, opens no window on the Mac, and writes
+`shots/dashboard/planner` and its todos app open in the dashboard, light
+and dark. The row of the dashboard in the sidebar stays folded. It builds what it needs, opens no window on the Mac, and writes
 `/tmp/koapp-dashboard-shots/shot-koapp-dashboard-light.png` and
 `-dark.png`. The font of `shots/config.yaml` must be in
 `~/Library/Fonts`; the script copies it into the VM and removes it

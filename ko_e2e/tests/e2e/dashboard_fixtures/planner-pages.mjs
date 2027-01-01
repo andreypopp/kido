@@ -1,64 +1,22 @@
 // Drives the pages of the planner app in WebKit. Argument: JSON with `koa` (the directory with Playwright),
 // `socket`, `headers` (of the ko client) and `panes` (`todos`, `calendar`, `contacts`).
-import { createServer, request } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { bridge, connect } from "./bridge.mjs";
 
 const { koa, socket, headers, panes } = JSON.parse(process.argv[2]);
+connect({ socket, headers });
 const limit = 15_000;
 const servers = [];
 let browser;
 
 const install = `Run "npm ci" and "npx playwright install webkit" in ${koa}.`;
 
-// A page of ko has its pane as its origin and its paths under the pane's webview. A browser cannot
-// speak to a unix socket, so each pane gets a server of its own on 127.0.0.1.
-// The page tools run only at a `ko:` address, which no script can fake, so the bridge changes that one
-// comparison in the document. All else that the page sends stays.
-async function bridge(pane) {
-  let address;
-  const server = createServer((incoming, outgoing) => {
-    const { host, origin } = incoming.headers;
-    if (host !== address || origin !== undefined && origin !== `http://${address}`) return outgoing.writeHead(403).end();
-    const sent = { ...incoming.headers, ...Object.fromEntries(headers), host: "ko" };
-    delete sent.connection;
-    if (sent.origin !== undefined) sent.origin = `ko://${pane}`;
-    const forwarded = request({ socketPath: socket, method: incoming.method, headers: sent,
-      path: `/panes/${pane}/webview${incoming.url}` }, reply => {
-      if (reply.headers["content-type"]?.startsWith("text/html")) return rewrite(reply, outgoing);
-      outgoing.writeHead(reply.statusCode, reply.headers);
-      outgoing.flushHeaders();
-      reply.pipe(outgoing);
-    });
-    forwarded.on("error", () => outgoing.destroy());
-    outgoing.on("close", () => forwarded.destroy());
-    incoming.pipe(forwarded);
-  });
-  servers.push(server);
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  address = `127.0.0.1:${server.address().port}`;
-  return `http://${address}/`;
-}
-
-async function rewrite(reply, outgoing) {
-  const chunks = [];
-  for await (const chunk of reply) chunks.push(chunk);
-  const source = Buffer.concat(chunks).toString();
-  const check = /(protocol\s*!==?\s*)"ko:"/g;
-  if (source.match(check)?.length !== 1) {
-    console.error("the document does not have one check of the ko: protocol");
-    return outgoing.destroy();
-  }
-  const body = source.replace(check, '$1"http:"');
-  outgoing.writeHead(reply.statusCode, { ...reply.headers, "content-length": Buffer.byteLength(body) });
-  outgoing.end(body);
-}
-
 async function open(name) {
   const page = await browser.newPage();
   page.setDefaultTimeout(limit);
   page.on("pageerror", error => console.error(`${name}: ${error}`));
-  await page.goto(await bridge(panes[name]));
+  await page.goto(await bridge(panes[name], servers));
   return page;
 }
 

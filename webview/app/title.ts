@@ -6,18 +6,18 @@ import type { Webview } from "../index.ts";
 const maxTitle = 192;
 
 /** The title goes into an OSC sequence of a terminal, so no control character can stay. */
-export function cleanTitle(text: string): string {
+export function cleanTitle(text: string, most = maxTitle): string {
   let cut = "", size = 0;
   for (const char of text.toWellFormed().replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim()) {
     size += Buffer.byteLength(char);
-    if (size > maxTitle) break;
+    if (size > most) break;
     cut += char;
   }
   return cut.trimEnd();
 }
 
 export const validAppName = (name: unknown): name is string =>
-  typeof name === "string" && !!name.trim() && Buffer.byteLength(name) <= 256 && !/[\p{Cc}\p{Cs}]/u.test(name);
+  typeof name === "string" && !!cleanTitle(name) && Buffer.byteLength(name) <= 256 && !/[\p{Cc}\p{Cs}]/u.test(name);
 
 export function entryName(entry: string): string {
   if (basename(entry) !== "page.ts") return basename(entry).replace(/\.tsx?$/, "");

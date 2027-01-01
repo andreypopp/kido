@@ -17,6 +17,15 @@ necessary.
   `koapp dashboard` of the project runs it and keeps the data. The apps of
   the dashboard are in `.koapp/apps`.
 
+Always give an app a title and a short description. An app which is one
+file has `export const app = { title: "Todos", description: "Things to do" };`
+(literal strings only). A directory app has `app.json` with
+`{ "name": "Todos", "description": "Things to do" }`.
+
+The dashboard opens its apps in frames of one page. They share
+`localStorage`, so use the app's name in the keys, and `location` is the
+dashboard's. Undock gives an app a pane of its own.
+
 Try `command -v koapp`. ko and Kido.app do not install it: else ask the
 user if you may run `brew install andreypopp/tap/koapp`. It needs Node 24
 or later. A checkout of <https://github.com/andreypopp/kido> has it as

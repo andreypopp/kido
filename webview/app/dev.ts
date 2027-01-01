@@ -85,7 +85,7 @@ export async function watchRun(o: RunInput | PageOnlyInput, args: string[],
       try {
         const app = o.pageOnly ? o : { ...o, html };
         const tree = await publish(appSlot, join(temporary, "tree"), app, assembled, { tracked, started, flags,
-          sources: [import.meta.filename, join(import.meta.dirname, "dev-page.ts"), ...newer.appSources],
+          koapp: [import.meta.filename, join(import.meta.dirname, "dev-page.ts")], sources: newer.appSources,
           state: JSON.stringify({ state: newer, plugins }) });
         // Each start copies its tree, so no process runs from an older one.
         if (previous && treePath(appSlot, previous) !== tree) {
@@ -95,7 +95,8 @@ export async function watchRun(o: RunInput | PageOnlyInput, args: string[],
         }
       } finally { await rm(temporary, { recursive: true, force: true }); }
     } catch (error) {
-      // The watcher builds again after an input changes, and that build publishes.
+      // The watcher builds again after an input of the app changes, and that build publishes.
+      // After a change of koapp itself, this process publishes nothing more.
       if (!(error instanceof InputChanged)) report(error);
     }
   }
@@ -234,7 +235,7 @@ export async function watchRun(o: RunInput | PageOnlyInput, args: string[],
     };
     if (state) {
       const bundle: { modules: Parameters<typeof register>[0]; server: string; pageTools: Parameters<typeof register>[3] } = await import(pathToFileURL(server).href);
-      register(bundle.modules, { type: "watch", server: bundle.server, watching }, pathToFileURL(html), bundle.pageTools);
+      register(bundle.modules, { type: "watch", server: bundle.server, title: state.title, watching }, pathToFileURL(html), bundle.pageTools);
     } else {
       const build = documentHash([script]);
       const document = appDocument(defaultDocument(""),

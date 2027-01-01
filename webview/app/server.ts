@@ -595,8 +595,8 @@ async function writeStream(response: ServerResponse, signal: AbortSignal, open: 
 type Build = { build: string; server: string };
 export type RestartMode = "fresh" | "prepared";
 type Watching = { entry: string; command(mode: RestartMode): string[]; stop(): Promise<void>; remove(): void };
-type Install = { type: "bundle"; server: string; name: string } | { type: "source"; server: string }
-  | { type: "watch"; server: string; watching: Watching } | { type: "placeholder"; build: string; watching: Watching };
+type Install = { type: "bundle"; server: string; name: string } | { type: "source"; server: string; title: string | null }
+  | { type: "watch"; server: string; title?: string; watching: Watching } | { type: "placeholder"; build: string; watching: Watching };
 let app: { modules: Record<string, Module>; install: Install; document: URL; tools?: PageToolsFactory } | undefined;
 let voice: Voice | undefined;
 
@@ -616,8 +616,9 @@ export function appTitle(): string {
   const { install, document } = app;
   switch (install.type) {
     case "bundle": return install.name;
-    case "source": return entryName(readCurrentSync(treeSlot(fileURLToPath(new URL("./", document)))).page);
-    case "watch": case "placeholder": return entryName(install.watching.entry);
+    case "source": return install.title ?? entryName(readCurrentSync(treeSlot(fileURLToPath(new URL("./", document)))).page);
+    case "watch": return install.title ?? entryName(install.watching.entry);
+    case "placeholder": return entryName(install.watching.entry);
   }
 }
 export function toolEnvironment({ KO_SOCKET, KO_PANE, KO_PANE_TOKEN, HOME, XDG_STATE_HOME, PATH }: NodeJS.ProcessEnv) {

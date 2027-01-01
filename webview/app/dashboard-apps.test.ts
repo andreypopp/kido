@@ -7,6 +7,10 @@ import fs from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { listApps } from "./dashboard-apps.ts";
+import { appView } from "./dashboard-launch.ts";
+import type { Approved } from "./dashboard-trust.ts";
+import { dashboardCalls } from "./dashboard-host.ts";
+import { appRecord, recordWriter } from "./dashboard-records.ts";
 import { authorize } from "./dashboard-trust.ts";
 
 async function fixture(t: TestContext) {
@@ -30,7 +34,7 @@ async function fixture(t: TestContext) {
     if (manifest !== undefined) writeFileSync(join(dir, "app.json"), manifest);
     return dir;
   }
-  return { base, root, apps, external, add, list: () => listApps(project) };
+  return { base, root, project, apps, external, add, list: () => listApps(project) };
 }
 
 test("only direct pages count, and listing never runs or builds a page", async t => {
@@ -75,7 +79,6 @@ test("a TypeScript file and a directory can have the same name but different IDs
   writeFileSync(join(apps, "broken.ts"), "not valid TypeScript !!!");
   writeFileSync(join(apps, "bad\nid.ts"), "");
   symlinkSync(page, join(apps, "link.ts"));
-  const opened = t.mock.method(fs, "open");
   const read = t.mock.method(fs, "readFile");
   const result = await list();
   assert.deepEqual(result.apps, [
@@ -85,7 +88,6 @@ test("a TypeScript file and a directory can have the same name but different IDs
     { kind: "file", id: "todo.ts", name: "todo", description: "" },
   ]);
   assert.deepEqual(result.issues.map(i => i.id), ["bad\nid.ts", "link.ts"]);
-  assert.equal(opened.mock.callCount(), 0);
   assert.equal(read.mock.callCount(), 0);
   assert.equal(existsSync(marker), false);
 });
@@ -107,7 +109,10 @@ test("invalid metadata and unsafe IDs do not hide valid apps at the byte limits"
     add(id, JSON.stringify({ name: value }));
   }
   const result = await list();
-  assert.deepEqual(result.apps, [{ kind: "directory", id: "ok", name, description: "text" }]);
+  // A wrong app.json keeps the app, by the name of its directory.
+  const wrong = ["blank", "bytes", "control", "description", "invalid", "null", "object", "type", "wide"];
+  assert.deepEqual(result.apps, [...wrong.map(id => ({ kind: "directory", id, name: id, description: "" })),
+    { kind: "directory", id: "ok", name, description: "text" }]);
   assert.deepEqual(result.issues.map(i => i.id), [
     "bad\nID", "blank", "bytes", "control", "description", "invalid", "long", "null", "object", "type", "wide",
   ]);
@@ -219,4 +224,92 @@ test("a redirected or invalid apps root and a replaced project stop discovery", 
   mkdirSync(root);
   await assert.rejects(pending, /Project directory changed/);
   await assert.rejects(list(), /Project directory changed/);
+});
+
+test("a file app gives its title without a run, and an unchanged file is not read again", async t => {
+  const { base, apps, add, list } = await fixture(t);
+  add("keep");
+  const page = join(apps, "todo.ts");
+  const marker = join(base, "ran");
+  writeFileSync(page, `import { writeFileSync } from 'node:fs';
+    import "./missing.ts";
+    writeFileSync(${JSON.stringify(marker)}, 'ran'); throw Error('run');
+    export const app = { title: "Todos", description: "Things to do" };`);
+  const todo = { kind: "file", id: "todo.ts", name: "Todos", description: "Things to do" };
+  const keep = { kind: "directory", id: "keep", name: "keep", description: "" };
+  assert.deepEqual(await list(), { apps: [todo, keep], issues: [] });
+  assert.equal(existsSync(marker), false);
+  const opened = t.mock.method(fs, "open");
+  assert.deepEqual(await list(), { apps: [todo, keep], issues: [] });
+  assert.equal(opened.mock.callCount(), 0);
+
+  writeFileSync(page, 'export const app = { title: "Half", ;');
+  assert.deepEqual(await list(), { apps: [todo, keep], issues: [] });
+  writeFileSync(page, 'export const app = { title: 1 };');
+  const wrong = { apps: [todo, keep], issues: [{ id: "todo.ts", message: "todo.ts:1:29: `title` must be a literal string" }] };
+  assert.deepEqual(await list(), wrong);
+  assert.deepEqual(await list(), wrong);
+  writeFileSync(page, 'export const app = { title: "Done" };');
+  assert.deepEqual(await list(), { apps: [{ ...todo, name: "Done", description: "" }, keep], issues: [] });
+  writeFileSync(page, "");
+  assert.deepEqual((await list()).apps.map(app => app.name), ["keep", "todo"]);
+});
+
+test("a new title of a file app reaches its record, and a wrong one shows on it", async t => {
+  const { apps, add, list } = await fixture(t);
+  add("keep");
+  const page = join(apps, "todo.ts");
+  writeFileSync(page, 'export const app = { title: "Todos" };');
+  const written: any[] = [];
+  const records = recordWriter("dashboard", async body => { written.push(body); });
+  const { refresh } = dashboardCalls({} as never, { project: "/p", apps: [], issues: [], services: { kind: "connecting" } },
+    { list } as never, { show: async () => "", stop: async () => {}, failed: () => undefined }, undefined, rows => records.set(rows));
+  async function record() {
+    written.length = 0;
+    await refresh();
+    await new Promise(setImmediate);
+    return written.find(body => body.records)?.records.find((found: { id: string }) => found.id === appRecord("todo.ts"));
+  }
+  const base = { id: appRecord("todo.ts"), selectable: true };
+  assert.deepEqual(await record(), { ...base, title: "Todos", state: "idle" });
+  writeFileSync(page, 'export const app = { title: "Tasks" };');
+  assert.deepEqual(await record(), { ...base, title: "Tasks", state: "idle" });
+  writeFileSync(page, 'export const app = { titel: "x" };');
+  assert.deepEqual(await record(), { ...base, title: "Tasks", state: "error", msg: "todo.ts:1:22: unknown key `titel`; use title or description" });
+});
+
+test("an app whose app.json goes wrong stays with its last good name and description", async t => {
+  const { add, list } = await fixture(t);
+  const dir = add("todo", '{"name":"Todos","description":"Things"}');
+  await list();
+  writeFileSync(join(dir, "app.json"), "{");
+  const result = await list();
+  assert.deepEqual(result.apps, [{ kind: "directory", id: "todo", name: "Todos", description: "Things" }]);
+  assert.deepEqual(result.issues, [{ id: "todo", message: "Invalid app.json file." }]);
+});
+
+test("a file page.ts, a name of format characters and controls in a description", async t => {
+  const { apps, add, list } = await fixture(t);
+  add("blank", JSON.stringify({ name: "\u200b", description: "a\u0007b\ud800" }));
+  add("ok", JSON.stringify({ name: "ok", description: "a\u0007b\ud800" }));
+  writeFileSync(join(apps, "page.ts"), "export const app = { title: 'x' };");
+  const result = await list();
+  assert.deepEqual(result.apps.map(app => [app.id, app.name, app.description]),
+    [["blank", "blank", ""], ["ok", "ok", "a b\ufffd"]]);
+  assert.deepEqual(result.issues, [{ id: "blank", message: "Invalid app name." },
+    { id: "page.ts", message: "Give this file another name, or move it into a directory." }]);
+});
+
+test("the view which the host starts with reads no title", async t => {
+  const { project, apps, add } = await fixture(t);
+  add("dir");
+  writeFileSync(join(apps, "start.ts"), "export const app = { title: 'Title' };");
+  const old = process.env.XDG_CACHE_HOME;
+  t.after(() => { if (old === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = old; });
+  // No compiler can start without a cache, and a failed one leaves an issue.
+  process.env.XDG_CACHE_HOME = "/dev/null/none";
+  const view = await appView(project as Approved, { session: "session_1", owner: "pane_1",
+    postIfCurrent: async () => { throw new Error(); }, floatIfCurrent: async () => { throw new Error(); } });
+  assert.deepEqual(view.apps.map(app => app.name), ["dir", "start"]);
+  assert.deepEqual(view.issues, []);
 });

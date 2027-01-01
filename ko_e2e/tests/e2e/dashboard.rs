@@ -14,8 +14,8 @@ use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
 use crate::harness::{
-    Child, Dir, Headers, Server, Steady, Ws, chunk, ko, poll, poll_detailed, poll_for, quote,
-    start, start_in, start_with, test_env, text_of, which,
+    Child, Dir, HEAVY, Headers, Server, Steady, Ws, chunk, ko, poll, poll_detailed, poll_for,
+    quote, start, start_in, start_with, test_env, text_of, which,
 };
 
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
@@ -363,8 +363,10 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     assert_eq!(
         inventory["apps"],
         json!([
-            {"id":"todo","kind":"directory","name":"Todo list","description":"Real project app"},
-            {"id":"todo.ts","kind":"file","name":"todo","description":""}
+            {"id":"todo","kind":"directory","name":"Todo list","description":"Real project app",
+             "record":"app/602fae580f5863abfb31bf356decfdc7","title":"Todo list"},
+            {"id":"todo.ts","kind":"file","name":"todo","description":"",
+             "record":"app/4af47f090ec1d1720d8551ea1d33d296","title":"todo"}
         ])
     );
     assert_eq!(inventory["services"]["kind"], "connecting");
@@ -659,11 +661,9 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     let project = s.scratch.join("project");
     let apps = project.join(".koapp/apps");
     fs::create_dir_all(&apps).unwrap();
-    fs::write(
-        apps.join("notes.ts"),
-        "document.body.textContent = 'notes';",
-    )
-    .unwrap();
+    for app in ["notes.ts", "later.ts"] {
+        fs::write(apps.join(app), "document.body.textContent = 'notes';").unwrap();
+    }
     let wrapper = s.scratch.join("ko");
     let blocked = s.scratch.join("post-blocked");
     let release = crate::runtime::fifo(&s.scratch, "release-post");
@@ -961,7 +961,7 @@ fn dashboard_tools_use_live_pane_credentials_and_preserve_catalog() {
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row["name"] == "notes"));
     fs::remove_file(&blocked).unwrap();
-    let mut opening = rpc("dashboard/open", br#"["notes.ts","tab"]"#);
+    let mut opening = rpc("dashboard/open", br#"["later.ts","tab"]"#);
     poll(
         "dashboard can launch an app after service host loss",
         || blocked.is_file(),
@@ -2655,6 +2655,251 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     dashboard.stop();
 }
 
+/// The environment of a child which starts WebKit.
+fn browser_env(s: &Server) -> Vec<Vec<u8>> {
+    let mut env = test_env(&s.dir);
+    // The child has a private HOME, which has no browsers.
+    if std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
+        let cache = if cfg!(target_os = "macos") {
+            "Library/Caches/ms-playwright"
+        } else {
+            ".cache/ms-playwright"
+        };
+        let browsers = Path::new(&std::env::var_os("HOME").unwrap()).join(cache);
+        env.push(format!("PLAYWRIGHT_BROWSERS_PATH={}", browsers.display()).into_bytes());
+    }
+    env
+}
+
+/// The processes whose command line has `part`, with their parents.
+fn processes(part: &str) -> Vec<(i64, i64)> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains(part))
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let mut number = || words.next().unwrap().parse().unwrap();
+            (number(), number())
+        })
+        .collect()
+}
+
+#[test]
+fn dashboard_shows_apps_in_frames() {
+    if std::env::var_os("CI").is_some() {
+        eprintln!("skipped: CI installs no WebKit");
+        return;
+    }
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("frames-project");
+    let apps = project.join(".koapp/apps");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(apps.join("board")).unwrap();
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("contacts.ts"),
+        include_str!("../../../website/shots/dashboard/planner/.koapp/services/contacts.ts"),
+    )
+    .unwrap();
+    let watch = r#"
+        const list = document.querySelector("ul")!;
+        for await (const rows of watch<{ email: string }>(`SELECT email FROM "contacts.Contact" ORDER BY email`)) {
+          list.replaceChildren(...rows.map(row => {
+            const item = document.createElement("li");
+            item.textContent = row.email;
+            return item;
+          }));
+        }
+    "#;
+    let page = |title: &str| {
+        format!(
+            "import {{ watch }} from 'ko:app/data';\ndocument.body.innerHTML = '<h1>{title}</h1><input><ul></ul><div style=\"height:3000px\"></div>';\n{watch}"
+        )
+    };
+    fs::write(apps.join("list.ts"), page("PAGE-ONE")).unwrap();
+    fs::write(apps.join("zeta.ts"), page("ZETA")).unwrap();
+    fs::write(apps.join("m1.ts"), page("M1")).unwrap();
+    fs::write(
+        apps.join("board/page.ts"),
+        format!(
+            "import {{ greeting, quit }} from './greet.ts';\n{}\n",
+            page("Board").replacen(
+                "const list",
+                "const out = document.body.appendChild(document.createElement('p'));\nvoid greeting().then(text => out.textContent = text);\nconst again = document.body.appendChild(document.createElement('button'));\nagain.textContent = 'Again';\nagain.onclick = () => void greeting().then(text => out.textContent = 'again ' + text);\nconst stop = document.body.appendChild(document.createElement('button'));\nstop.textContent = 'Quit';\nstop.onclick = () => void quit();\nconst list",
+                1
+            )
+        ),
+    )
+    .unwrap();
+    let greet = |text: &str| {
+        format!(
+            "'use server';\nexport async function greeting() {{ return '{text}'; }}\nexport async function quit() {{ process.exit(1); }}\n"
+        )
+    };
+    fs::write(apps.join("board/greet.ts"), greet("GREETING-ONE")).unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("the service is ready", || {
+        dashboard
+            .services()
+            .iter()
+            .any(|row| row["name"] == "contacts" && row["kind"] == "ready")
+    });
+    let koapp = koapp_shell(&s, &dashboard.session, &project);
+    let add = |name: &str| {
+        let contact = json!({"name": name, "email": format!("{name}@example.com")});
+        let (ok, reply) = koapp(&format!("call contacts.add '{contact}'"));
+        assert!(ok, "{reply}");
+    };
+    add("ada");
+
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut headers = dashboard.headers.clone();
+    headers.retain(|(name, _)| name != "X-App-Build" && name != "Content-Type");
+    let input = json!({
+        "koa": tests.join("../koa"),
+        "socket": s.dir.join("socket"),
+        "headers": headers,
+        "pane": dashboard.owner,
+    })
+    .to_string();
+    let (out, errors) = (s.scratch.join("frames.out"), s.scratch.join("frames.err"));
+    let (stdout, stderr) = (
+        fs::File::create(&out).unwrap(),
+        fs::File::create(&errors).unwrap(),
+    );
+    let (stdin, mut answers) = std::io::pipe().unwrap();
+    let script = tests.join("tests/e2e/dashboard_fixtures/frames.mjs");
+    let mut pages = Child::spawn(
+        &which("node").unwrap(),
+        &[text_of(&script), &input],
+        &browser_env(&s),
+        &[(stdin.as_fd(), 0), (stdout.as_fd(), 1), (stderr.as_fd(), 2)],
+    );
+    drop(stdin);
+    let failure = || fs::read_to_string(&errors).unwrap();
+    let mut done = 0;
+    let mut step = |name: &str, pages: &mut Child| {
+        done += 1;
+        let line = format!("STEP {name}");
+        poll_for(
+            &line,
+            (Duration::from_secs(60), Duration::from_millis(20)),
+            || {
+                let found = fs::read_to_string(&out).unwrap().lines().nth(done - 1) == Some(&line);
+                assert!(
+                    found || pages.wait(Duration::ZERO).is_none(),
+                    "{}",
+                    failure()
+                );
+                found
+            },
+        );
+    };
+    let mut answer = || answers.write_all(b"ok\n").unwrap();
+    let floats = || {
+        s.doc()["layout"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|session| session["floats"].as_array().into_iter().flatten())
+            .map(|float| float["pane"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let running = format!("cli.ts run {}/", apps.canonicalize().unwrap().display());
+
+    step("grace", &mut pages);
+    add("grace");
+    answer();
+    step("linus", &mut pages);
+    add("linus");
+    answer();
+    step("edit-page", &mut pages);
+    fs::write(apps.join("list.ts"), page("PAGE-TWO")).unwrap();
+    answer();
+    step("edit-server", &mut pages);
+    fs::write(apps.join("board/greet.ts"), greet("GREETING-TWO")).unwrap();
+    answer();
+    step("margaret", &mut pages);
+    add("margaret");
+    answer();
+    let tabs = || {
+        s.doc()["layout"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|session| session["windows"].as_array().unwrap())
+            .map(|window| {
+                (
+                    window["tree"].clone(),
+                    window["cols"].clone(),
+                    window["rows"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    step("undocking", &mut pages);
+    let before = tabs();
+    answer();
+    step("undocked", &mut pages);
+    // No other window has the pane, and the dashboard's has its size.
+    assert_eq!(tabs(), before);
+    let floated = floats();
+    assert_eq!(floated.len(), 1, "{floated:?}");
+    assert_eq!(s.row(&floated[0])["parent"], dashboard.owner.as_str());
+    s.wait_row(&floated[0], "the float has the app's title", |row| {
+        row["title"] == "list" || row["status"]["title"] == "list"
+    });
+    answer();
+    step("alan", &mut pages);
+    add("alan");
+    answer();
+    step("close", &mut pages);
+    s.delete(&format!("/panes/{}", floated[0])).ok();
+    answer();
+    step("bob", &mut pages);
+    add("bob");
+    answer();
+    step("down", &mut pages);
+    add("carol");
+    fs::write(apps.join("m1.ts"), page("M1-TWO")).unwrap();
+    answer();
+    step("stop", &mut pages);
+    // Each app which a frame showed.
+    assert_eq!(processes(&running).len(), 4);
+    dashboard.stop();
+    poll("no app of a frame lives", || processes(&running).is_empty());
+    answer();
+    let exit = pages.wait(Duration::from_secs(30));
+    assert_eq!(exit, Some(Exit::Exited(0)), "{}", failure());
+
+    // A killed host: its apps end by themselves.
+    let dashboard = HostedDashboard::start(&s, &project);
+    let (status, value) = dashboard.open("list.ts", "frame");
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(processes(&running).len(), 1);
+    let socket = dashboard.lock.with_extension("sock");
+    let peer = UnixStream::connect(&socket).unwrap();
+    let broker = peer_pid(peer.as_fd()).unwrap().unwrap();
+    let hosts: Vec<_> = processes("dashboard-host.ts")
+        .into_iter()
+        .filter(|&(_, parent)| parent == i64::from(broker.get()))
+        .collect();
+    assert_eq!(hosts.len(), 1);
+    signal_descendant(s.child.pid(), Pid::new(hosts[0].0).unwrap(), Signal::Kill).unwrap();
+    poll("no app of a killed host lives", || {
+        processes(&running).is_empty()
+    });
+    poll("the dashboard ends", || {
+        fs::File::open(&dashboard.lock).unwrap().try_lock().is_ok()
+    });
+    fs::remove_file(&dashboard.lock).unwrap();
+}
+
 // The pages of the planner app, as a person uses them, in WebKit.
 #[test]
 fn dashboard_planner_pages_add_and_show_rows_in_webkit() {
@@ -2662,6 +2907,7 @@ fn dashboard_planner_pages_add_and_show_rows_in_webkit() {
         eprintln!("skipped: CI installs no WebKit");
         return;
     }
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
     let s = hosted_dashboard_server();
     let project = s.scratch.join("project");
     macro_rules! planner {
@@ -2716,17 +2962,7 @@ fn dashboard_planner_pages_add_and_show_rows_in_webkit() {
         "panes": panes.iter().cloned().collect::<std::collections::HashMap<_, _>>(),
     })
     .to_string();
-    let mut env = test_env(&s.dir);
-    // The child has a private HOME, which has no browsers.
-    if std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
-        let cache = if cfg!(target_os = "macos") {
-            "Library/Caches/ms-playwright"
-        } else {
-            ".cache/ms-playwright"
-        };
-        let browsers = Path::new(&std::env::var_os("HOME").unwrap()).join(cache);
-        env.push(format!("PLAYWRIGHT_BROWSERS_PATH={}", browsers.display()).into_bytes());
-    }
+    let env = browser_env(&s);
     let (out, errors) = (s.scratch.join("pages.out"), s.scratch.join("pages.err"));
     let (stdout, stderr) = (
         fs::File::create(&out).unwrap(),
@@ -2975,17 +3211,8 @@ impl HostedDashboard<'_> {
 
     fn launched(&self, id: &str, place: &str) -> String {
         let (status, value) = self.open(id, place);
-        assert_eq!((status, value.get("kept")), (200, None), "{value}");
-        value["pane"].as_str().unwrap().to_owned()
-    }
-
-    fn kept(&self, id: &str, place: &str) -> (String, String) {
-        let (status, value) = self.open(id, place);
         assert_eq!(status, 200, "{value}");
-        (
-            value["pane"].as_str().unwrap().to_owned(),
-            value["kept"].as_str().unwrap().to_owned(),
-        )
+        value["pane"].as_str().unwrap().to_owned()
     }
 }
 
@@ -3018,154 +3245,214 @@ fn tiled(s: &Server) -> Vec<Vec<(String, u64, u64)>> {
         .collect()
 }
 
-fn names(windows: &[Vec<(String, u64, u64)>]) -> Vec<Vec<&str>> {
-    windows
-        .iter()
-        .map(|window| window.iter().map(|leaf| leaf.0.as_str()).collect())
-        .collect()
-}
-
-fn size_of(windows: &[Vec<(String, u64, u64)>], pane: &str) -> (u64, u64) {
-    let leaf = windows
-        .iter()
-        .flatten()
-        .find(|leaf| leaf.0 == pane)
-        .unwrap();
-    (leaf.1, leaf.2)
-}
-
-/// A directory app whose server module runs `body` at its start.
-fn server_app(apps: &Path, id: &str, body: &str) {
-    let dir = apps.join(id);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("page.ts"),
-        "import { ready } from './start.ts'; void ready(); document.body.textContent = 'APP';",
-    )
-    .unwrap();
-    fs::write(
-        dir.join("start.ts"),
-        format!(
-            "'use server';\nimport {{ onInit }} from 'ko:app';\nonInit(async (_, ctx) => {{ {body} }});\nexport async function ready() {{ return true; }}\n"
-        ),
-    )
-    .unwrap();
-}
-
 #[test]
-fn dashboard_launch_in_place() {
+fn dashboard_records_its_apps() {
     let server = hosted_dashboard_server();
-    let scratch = Dir::new("ko-dash-place-");
-    let project = scratch.join("place-project");
-    let apps = project.join(".koapp/apps");
-    fs::create_dir_all(&apps).unwrap();
-    for id in ["a.ts", "b.ts"] {
-        fs::write(apps.join(id), "document.body.textContent = 'APP';").unwrap();
-    }
-    server_app(
-        &apps,
-        "todo",
-        "await ctx.view.status({ state: 'idle', closeable: true });",
-    );
-    server_app(&apps, "broken", "");
-    let broken = apps.join("broken/start.ts");
-    let source = fs::read_to_string(&broken).unwrap();
-    fs::write(&broken, source + "throw new Error('no start');\n").unwrap();
-    let dashboard = HostedDashboard::start(&server, &project);
     let s = &server;
-    let owner = dashboard.owner.as_str();
-    let gone = |pane: &str| {
-        poll("the pane is gone", || {
-            s.rows().iter().all(|row| row["id"] != pane)
-        })
+    let scratch = Dir::new("ko-dash-records-");
+    let project = scratch.join("records-project");
+    let apps = project.join(".koapp/apps");
+    let gate = scratch.join("gate");
+    fs::create_dir_all(&apps).unwrap();
+    // An app with server code, which runs `start` before it serves.
+    let served = |name: &str, start: &str| {
+        let dir = apps.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("page.ts"),
+            "import { ping } from './s.ts';\nvoid ping();\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("s.ts"),
+            format!("'use server';\n{start}\nexport async function ping() {{}}\n"),
+        )
+        .unwrap();
     };
-
-    let a = dashboard.launched("a.ts", "beside");
-    assert_eq!(names(&tiled(s)), [[owner, &a]]);
-    let place = size_of(&tiled(s), &a);
-    assert_eq!(dashboard.launched("a.ts", "beside"), a);
-    let b = dashboard.launched("b.ts", "beside");
-    gone(&a);
-    assert_eq!(names(&tiled(s)), [[owner, &b]]);
-    assert_eq!(size_of(&tiled(s), &b), place);
-
-    let (status, value) = dashboard.open("broken", "beside");
-    assert_eq!(
-        (status, value["message"].as_str()),
-        (500, Some("broken did not start."))
+    let broken = "process.stderr.write('boom');\nprocess.exit(1);";
+    fs::write(apps.join("alpha.ts"), "document.body.textContent = 'A';").unwrap();
+    served("broken", broken);
+    served("other", broken);
+    served(
+        "slow",
+        &format!(
+            "import {{ existsSync }} from 'node:fs';\nwhile (!existsSync({})) await new Promise(done => setTimeout(done, 20));",
+            json!(gate)
+        ),
     );
-    poll("the failed app is gone", || tiled(s).len() == 1);
-    assert_eq!(names(&tiled(s)), [[owner, &b]]);
+    let shell = || {
+        [
+            "/bin/sh",
+            "-c",
+            r#"printf '\033]0;SHELL-TITLE\007\033]133;A\007\033]133;C;cmdline_url=the-command\007'; exec "$@""#,
+            "sh",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(dashboard_args())
+        .collect()
+    };
+    let dashboard = HostedDashboard::start_with_args(s, &project, None, shell());
+    let owner = dashboard.owner.clone();
+    let title = "records-project: dashboard";
+    // The records of the apps, in their order, and the root's state.
+    let wait = |what: &str, root: &str, wanted: &[(&str, &str, Value, Value)]| {
+        s.wait_row(&owner, what, |row| {
+            let all = row["status"]["program_status"]["records"]
+                .as_array()
+                .unwrap();
+            let found: Vec<_> = all
+                .iter()
+                .filter(|record| record["id"] != "")
+                .map(|record| {
+                    assert_eq!(record["selectable"], true, "{record}");
+                    (
+                        record["title"].as_str().unwrap(),
+                        record["state"].as_str().unwrap(),
+                        record["label"].clone(),
+                        record["msg"].clone(),
+                    )
+                })
+                .collect();
+            found == wanted
+                && all
+                    .iter()
+                    .any(|record| record["id"] == "" && record["state"] == root)
+                && row["status"]["title"] == title
+                && row["title"] == title
+        });
+    };
+    let none = Value::Null;
+    let idle = |name| (name, "idle", none.clone(), none.clone());
+    let failed = |name| (name, "error", none.clone(), json!("boom"));
+    wait(
+        "a record for each app",
+        "idle",
+        &[idle("alpha"), idle("broken"), idle("other"), idle("slow")],
+    );
 
-    s.delete(&format!("/panes/{b}")).ok();
-    let right = s
-        .ko(
-            &[
-                "layout",
-                "edit",
-                &json!({"type":"split","pane":owner,"axis":"h","new":{}}).to_string(),
-            ],
-            "",
-        )
-        .json();
-    assert!(right.is_object());
-    let windows = tiled(s);
-    let other = windows[0][1].0.clone();
-    let other_size = size_of(&windows, &other);
-    let a = dashboard.launched("a.ts", "beside");
-    assert_eq!(names(&tiled(s)), [[owner, &a, &other]]);
-    assert_eq!(size_of(&tiled(s), &other), other_size);
-
-    s.ko(
+    let mut slow = s.send_request(
+        "POST",
+        &format!("{}@rpc/dashboard/open", dashboard.base),
+        &dashboard.headers,
+        json!(["slow", "frame"]).to_string().as_bytes(),
+    );
+    wait(
+        "an app which starts",
+        "working",
         &[
-            "layout",
-            "edit",
-            &json!({"type":"break_pane","pane":a}).to_string(),
+            idle("alpha"),
+            idle("broken"),
+            idle("other"),
+            ("slow", "working", none.clone(), none.clone()),
         ],
-        "",
-    )
-    .json();
-    let moved = dashboard.launched("a.ts", "beside");
-    assert_ne!(moved, a);
-    assert_eq!(names(&tiled(s))[0], [owner, &moved, &other]);
-    s.delete(&format!("/panes/{a}")).ok();
-    s.delete(&format!("/panes/{moved}")).ok();
-    let again = dashboard.launched("a.ts", "beside");
-    assert_ne!(again, moved);
+    );
+    fs::write(&gate, "").unwrap();
+    assert_eq!(s.read_head(&mut slow, &mut Vec::new()).status, 200);
+    wait(
+        "an app in a frame",
+        "idle",
+        &[idle("alpha"), idle("broken"), idle("other"), idle("slow")],
+    );
 
-    let todo = dashboard.launched("todo", "beside");
-    gone(&again);
-    s.wait_row(&todo, "the app asks before it closes", |row| {
-        row["status"]["program_status"]["records"][0]["closeable"] == true
+    assert_eq!(dashboard.open("broken", "frame").0, 500);
+    wait(
+        "a failed app",
+        "error",
+        &[idle("alpha"), failed("broken"), idle("other"), idle("slow")],
+    );
+    assert_eq!(dashboard.open("other", "frame").0, 500);
+    wait(
+        "a second failed app",
+        "error",
+        &[
+            idle("alpha"),
+            failed("broken"),
+            failed("other"),
+            idle("slow"),
+        ],
+    );
+    served("broken", "");
+    served("other", "");
+    for name in ["broken", "other"] {
+        let (status, value) = dashboard.open(name, "frame");
+        assert_eq!(status, 200, "{value}");
+    }
+    wait(
+        "the apps work again",
+        "idle",
+        &[idle("alpha"), idle("broken"), idle("other"), idle("slow")],
+    );
+
+    let float = dashboard.launched("alpha.ts", "float");
+    wait(
+        "an undocked app",
+        "idle",
+        &[
+            ("alpha", "idle", json!("Undocked"), none.clone()),
+            idle("broken"),
+            idle("other"),
+            idle("slow"),
+        ],
+    );
+    s.delete(&format!("/panes/{float}")).ok();
+    wait(
+        "the float is gone",
+        "idle",
+        &[idle("alpha"), idle("broken"), idle("other"), idle("slow")],
+    );
+
+    fs::write(apps.join("new.ts"), "").unwrap();
+    fs::write(apps.join("slow/app.json"), r#"{"name":"Slowest"}"#).unwrap();
+    fs::remove_file(apps.join("alpha.ts")).unwrap();
+    wait(
+        "an app added, renamed and removed",
+        "idle",
+        &[idle("Slowest"), idle("broken"), idle("new"), idle("other")],
+    );
+
+    let lock = dashboard.lock.clone();
+    let mut stop = s.send_request(
+        "POST",
+        &format!("{}@rpc/@stop-build", dashboard.base),
+        &dashboard.headers,
+        b"",
+    );
+    assert_eq!(s.read_head(&mut stop, &mut Vec::new()).status, 204);
+    s.screen_has(&owner, "DASHBOARD-DONE-1=0");
+    s.wait_row(&owner, "no record after a clean end", |row| {
+        row["status"]["program_status"]["records"] == json!([])
     });
-    let before = s.rows().len();
-    assert_eq!(
-        dashboard.kept("b.ts", "beside"),
-        (
-            todo.clone(),
-            "todo asks before it closes. Close it, then open b again.".to_owned()
-        )
-    );
-    assert_eq!(s.rows().len(), before);
-    let tab = dashboard.launched("b.ts", "tab");
-    assert_eq!(tiled(s).len(), 2);
-    assert_eq!(dashboard.launched("todo", "beside"), todo);
-    s.delete(&format!("/panes/{tab}")).ok();
-    s.delete(&format!("/panes/{todo}")).ok();
+    fs::remove_file(lock).unwrap();
+    s.delete(&format!("/panes/{owner}")).ok();
 
-    let parent = dashboard.launched("b.ts", "beside");
-    let child = crate::panes::new_pane(s, &json!({"parent": parent}));
-    assert_eq!(
-        dashboard.kept("a.ts", "beside"),
-        (
-            parent.clone(),
-            "b has other panes open. Close them, then open a again.".to_owned()
-        )
-    );
-    s.delete(&format!("/panes/{child}")).ok();
-    s.delete(&format!("/panes/{parent}")).ok();
-    s.delete(&format!("/panes/{other}")).ok();
-    dashboard.stop();
+    // A killed host leaves no record.
+    served("broken", broken);
+    let dashboard = HostedDashboard::start_with_args(s, &project, None, shell());
+    let owner = dashboard.owner.clone();
+    assert_eq!(dashboard.open("broken", "frame").0, 500);
+    s.wait_row(&owner, "the record of a failure", |row| {
+        row["status"]["program_status"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["state"] == "error")
+    });
+    let peer = UnixStream::connect(dashboard.lock.with_extension("sock")).unwrap();
+    let broker = peer_pid(peer.as_fd()).unwrap().unwrap();
+    let hosts: Vec<_> = processes("dashboard-host.ts")
+        .into_iter()
+        .filter(|&(_, parent)| parent == i64::from(broker.get()))
+        .collect();
+    assert_eq!(hosts.len(), 1);
+    signal_descendant(s.child.pid(), Pid::new(hosts[0].0).unwrap(), Signal::Kill).unwrap();
+    s.wait_row(&owner, "no record of a killed host", |row| {
+        row["status"]["program_status"]["records"] == json!([])
+    });
+    poll("the dashboard ends", || {
+        fs::File::open(&dashboard.lock).unwrap().try_lock().is_ok()
+    });
+    fs::remove_file(&dashboard.lock).unwrap();
 }
 
 #[test]
@@ -3360,12 +3647,13 @@ fn dashboard_apps_watch_their_files() {
     fs::write(apps.join("syntax.ts"), "export const = ;").unwrap();
     let dashboard = HostedDashboard::start(s, &project);
     let owner = dashboard.owner.as_str();
-    let pane = dashboard.launched("notes", "beside");
+    let pane = dashboard.launched("notes", "tab");
     let place = tiled(s);
     let client: Headers = dashboard.headers[..dashboard.headers.len() - 2].to_vec();
     let base = |pane: &str| format!("/panes/{pane}/webview/");
+    // The polls of the document cross restarts of the app.
     let document = |pane: &str| {
-        let (status, body) = s.exchange("GET", &base(pane), &client, b"");
+        let (status, body) = s.exchange_unless_cut("GET", &base(pane), &client, b"")?;
         (status == 200).then(|| String::from_utf8(body).unwrap())
     };
     let shows = |pane: &str, text: &str| {
@@ -3488,12 +3776,8 @@ fn dashboard_apps_watch_their_files() {
     assert!(document(&pane).unwrap().contains("PAGE-THREE"));
     assert_eq!(tiled(s), place);
 
-    // A first build which fails serves the error, so it takes the place.
-    let broken = dashboard.launched("syntax.ts", "beside");
-    poll("the old app is gone", || {
-        s.rows().iter().all(|row| row["id"] != *pane)
-    });
-    assert_eq!(names(&tiled(s)), [[owner, &broken]]);
+    // A first build which fails serves the error.
+    let broken = dashboard.launched("syntax.ts", "tab");
     shows(&broken, "data-koapp-errors");
     fs::write(
         apps.join("syntax.ts"),
@@ -3501,7 +3785,6 @@ fn dashboard_apps_watch_their_files() {
     )
     .unwrap();
     shows(&broken, "MENDED");
-    assert_eq!(names(&tiled(s)), [[owner, &broken]]);
 
     let mut stop = s.send_request(
         "POST",

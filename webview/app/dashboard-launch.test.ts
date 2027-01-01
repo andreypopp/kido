@@ -26,6 +26,7 @@ async function fixture(t: TestContext) {
   const edge: Edge = {
     session: placement.session, owner: "pane_2",
     async postIfCurrent(body) { calls.push(body); return placement; },
+    async floatIfCurrent(body) { calls.push(body); return placement.pane; },
   };
   function directory(id: string) {
     const path = join(apps, id);

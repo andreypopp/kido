@@ -36,11 +36,16 @@ export async function hit(dir: string) {
 
 export type RunInput = AppInput & { candidateHtml: string };
 
-/** Publishes a build as the current tree of the slot `dir`. `stage` is in a `.build-` directory of the slot. */
+/** Publishes a build as the current tree of the slot `dir`. `stage` is in a `.build-` directory of the slot.
+ * `koapp` has the files of koapp whose code the caller runs. */
 export async function publish(dir: string, stage: string, o: RunInput | PageOnlyInput, assembled: Awaited<ReturnType<typeof assemble>>,
-  { tracked, started, flags, sources = [], state }: { tracked: Set<string>; started: bigint; flags: string[]; sources?: string[]; state?: string }) {
+  { tracked, started, flags, koapp = [], sources = [], state }:
+    { tracked: Set<string>; started: bigint; flags: string[]; koapp?: string[]; sources?: string[]; state?: string }) {
   const { buildSources, schemaPath, writeApp } = await import("./build.ts");
-  const inputs = new Set([o.entry, cli, import.meta.filename, ...buildSources, ...(o.plugins ?? []), ...sources]);
+  // The process loaded koapp's own code at its start, so a later file is not what built the app.
+  const loaded = BigInt(Math.floor(performance.timeOrigin * 1000)) * 1000n;
+  const own = new Set([cli, import.meta.filename, ...buildSources, ...koapp]);
+  const inputs = new Set([o.entry, ...own, ...(o.plugins ?? []), ...sources]);
   const optional = new Set([...(o.pageOnly ? [] : [o.candidateHtml]), schemaPath(o.root), join(o.root, "tsconfig.json"), join(import.meta.dirname, "node_modules/.package-lock.json")]);
   if (o.html) inputs.add(o.html);
   for (const input of tracked) {
@@ -61,7 +66,7 @@ export async function publish(dir: string, stage: string, o: RunInput | PageOnly
   const paths = [...new Set([...inputs, ...optional])].sort();
   for (let i = 0; i < paths.length; i += 32) {
     records.push(...await Promise.all(paths.slice(i, i + 32).map(async path => {
-      const record = await fingerprint(path, undefined, started);
+      const record = await fingerprint(path, undefined, own.has(path) ? loaded : started);
       if (!record && inputs.has(path)) throw new InputChanged(`Missing app input: ${path}`);
       return [path, record] as [string, Input | null];
     })));

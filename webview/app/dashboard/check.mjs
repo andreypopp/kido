@@ -36,18 +36,20 @@ try {
   const dark = value => page.evaluate(value => document.documentElement.toggleAttribute('data-browser-dark', value), value);
   const row = id => page.locator(`[data-entry="${id}"]`);
   const app = id => row(`app:${id}`);
+  const tiles = page.locator('.launch');
   const calendar = row('service:0:calendar');
   const todo = row('service:0:todo');
   const tasks = row('file:0:.koapp/services/tasks.ts');
   const fold = row('fold');
   const filter = page.getByRole('textbox', { name: 'Filter' });
+  const home = page.locator('.dashboard');
   const output = page.locator('.output-scroll');
   const lines = page.locator('.log li');
   const focused = () => page.evaluate(() => document.activeElement === document.body ? null
     : document.activeElement.dataset.entry ?? document.activeElement.getAttribute('aria-label') ?? document.activeElement.tagName);
   const overflow = async width => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-    assert.deepEqual(await page.locator('.dashboard, header, .row, .ko-band, .under, .output-scroll').evaluateAll(nodes => nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className)), [], `width ${width}`);
+    assert.deepEqual(await page.locator('.dashboard, header, .launch, .row, .ko-band, .under, .output-scroll').evaluateAll(nodes => nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className)), [], `width ${width}`);
   };
   const atEnd = () => output.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight <= 1);
   const style = (locator, property) => locator.evaluate((node, property) => getComputedStyle(node)[property], property);
@@ -65,27 +67,23 @@ try {
     await page.setViewportSize({ width: 400, height: 600 });
   };
 
-  // One screen: the directory's name, the apps, the services at the foot.
+  // Home: the directory's name, a tile for each app, the services at the foot.
   await verify(page.getByRole('heading', { level: 1 })).toHaveText('agenda');
   await verify(page.getByRole('heading')).toHaveCount(1);
   await verify(page.getByRole('heading', { level: 1 })).toHaveAttribute('title', '/Users/user/Workspace/agenda');
   await verify(filter).toHaveCount(0);
   assert.equal(await focused(), null);
-  await verify(page.locator('.row.app')).toHaveCount(7);
-  await verify(app('todo').locator('.ko-row-info')).toHaveText('Assign tasks and track work in progress');
+  await verify(tiles).toHaveCount(7);
+  await verify(app('todo').locator('.app-info')).toHaveText('Assign tasks and track work in progress');
   await verify(app('todo').locator('code')).toHaveText('todo/');
   await verify(app('todo.ts').locator('code')).toHaveText('todo.ts');
   await verify(app('calendar').locator('code')).toHaveCount(0);
-  await verify(app('calendar')).toHaveAttribute('title', 'Open at the right. Command-click opens a tab.');
-  await verify(page.locator('[aria-current]')).toHaveCount(0);
-  assert.equal(await style(app('daily-notes').locator('.ko-row-info'), 'textOverflow'), 'ellipsis');
-  await update('usual');
-  await verify(app('todo')).toHaveAttribute('aria-current', 'true');
-  await verify(app('todo')).toHaveAttribute('title', 'Shown at the right');
-  assert.notEqual(await style(app('todo'), 'boxShadow'), 'none');
-  const band = await style(app('todo'), 'backgroundColor');
-  await app('todo').hover();
-  assert.equal(await style(app('todo'), 'backgroundColor'), band);
+  await update('states');
+  await verify(app('calendar').locator('.app-state')).toHaveText('Starting…');
+  await verify(app('inbox').locator('.app-state')).toHaveText('Problem');
+  await verify(app('inbox').locator('.ko-dot-error')).toHaveCount(1);
+  await verify(app('inbox').locator('.app-info.reason')).toHaveText('.koapp/apps/inbox has no page.ts.');
+  await capture('states');
 
   // The services: clients do not count, a failed one shows above the fold row.
   await verify(fold).toHaveText('›2 of 3 services run');
@@ -159,92 +157,36 @@ try {
   await capture('services-do-not-run');
   await update('unavailable');
   await verify(page.locator('.foot')).toHaveText('The service snapshot is too large.');
-  assert.equal(await style(page.locator('.foot > div'), 'color'), await style(app('todo').locator('.ko-row-info'), 'color'));
+  assert.equal(await style(page.locator('.foot > div'), 'color'), await style(app('todo').locator('.app-info'), 'color'));
   for (const name of ['noServices', 'onlyClients']) {
     await update(name);
     await verify(page.locator('.foot')).toHaveCount(0);
   }
 
-  // Opening and Problem: one failure, which the next launch of any app clears.
-  await mount('initial');
-  await call('hold', true);
-  await app('calendar').click();
-  await verify(app('calendar').locator('.state')).toHaveText('Opening…');
-  await app('calendar').click();
-  assert.deepEqual(await opened(), [['calendar', 'beside']]);
-  await call('reject', 'Cannot open this app: <example>');
-  await verify(app('calendar').locator('.state')).toHaveText('Problem');
-  await verify(app('calendar').locator('.ko-dot-error')).toHaveCount(1);
-  await verify(page.locator('.under.reason')).toHaveText('Cannot open this app: <example>');
-  await app('inbox').click();
-  await verify(page.locator('.under.reason')).toHaveCount(0);
-  await verify(app('calendar').locator('.state')).toHaveCount(0);
-  await call('resolve');
-  await update('starting');
-  await verify(app('calendar').locator('.state')).toHaveText('Opening…');
-  await app('timer').click();
-  await call('reject', '.koapp/apps/timer has no page.ts.');
-  await capture('opening-problem');
-  await call('hold', false);
-  await opened();
-
-  // The app which stays keeps its band; the reason is under the picked row.
-  await update('kept');
-  await verify(page.locator('.under.secondary')).toHaveText('Todo asks before it closes. Close it, then open Daily notes again.');
-  await verify(app('daily-notes').locator('.state')).toHaveCount(0);
-  await verify(app('todo')).toHaveAttribute('aria-current', 'true');
-
-  // An issue of a listed app is on its row; another one is a row which is no button.
+  // An issue of an app which is not listed is a row which is no button.
   await mount('issues');
-  await verify(app('inbox').locator('.state')).toHaveText('Problem');
   await verify(page.locator('.row.issue')).toContainText('broken.ts');
   assert.equal(await page.locator('.row.issue').evaluate(node => node.tagName), 'DIV');
-  await verify(page.locator('.under.reason')).toHaveText(['Cannot read entry: <example>', 'Expected a regular file.']);
+  await verify(page.locator('.under.reason')).toHaveText('Expected a regular file.');
+
+  // Keys: Down goes from the tiles through the rows of the services, and Up goes back.
+  await mount('usual');
   await app('timer').focus();
   await page.keyboard.press('ArrowDown');
   assert.equal(await focused(), 'file:0:.koapp/services/tasks.ts');
-
-  // Keys: Up and Down move through all rows.
-  await mount('usual');
-  await opened();
-  await page.keyboard.press('ArrowDown');
-  assert.equal(await focused(), 'app:calendar');
-  assert.equal(await style(app('calendar'), 'outlineStyle'), 'solid');
   await page.keyboard.press('ArrowUp');
-  assert.equal(await focused(), 'app:calendar');
-  for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowDown');
-  assert.equal(await focused(), 'file:0:.koapp/services/tasks.ts');
+  assert.equal(await focused(), 'app:timer');
+  await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
   assert.equal(await focused(), 'fold');
   await page.keyboard.press('Enter');
   await verify(fold).toHaveAttribute('aria-expanded', 'true');
   assert.equal(await focused(), 'fold');
   await page.keyboard.press('ArrowDown');
-  assert.equal(await focused(), 'file:0:.koapp/services/tasks.ts');
   await page.keyboard.press('Space');
   await verify(tasks).toHaveAttribute('aria-expanded', 'true');
   await page.keyboard.press('ArrowDown');
   assert.equal(await focused(), 'service:0:calendar');
-  await app('todo').focus();
-  await page.keyboard.press('Shift+Tab');
-  assert.equal(await focused(), 'app:release');
-  await page.keyboard.press('Tab');
-  assert.equal(await focused(), 'app:todo');
-  await page.keyboard.press('Enter');
-  await page.keyboard.press('Space');
-  await page.keyboard.press('Meta+Enter');
-  await app('todo').click({ modifiers: ['Meta'] });
-  assert.deepEqual(await opened(), [['todo', 'beside'], ['todo', 'beside'], ['todo', 'tab'], ['todo', 'tab']]);
-  await app('todo').focus();
-  await page.keyboard.down('Enter');
-  await page.keyboard.down('Enter');
-  await page.keyboard.up('Enter');
-  assert.deepEqual(await opened(), [['todo', 'beside']]);
-  await update('kept');
-  await page.keyboard.press('ArrowUp');
-  await page.keyboard.press('ArrowDown');
-  await verify(app('todo')).toBeFocused();
-  await capture('kept-focus');
   await page.evaluate(() => window.addEventListener('keydown', event => {
     if (event.ctrlKey && event.key === 'd') document.body.dataset.controlD = String(event.defaultPrevented);
   }));
@@ -253,11 +195,6 @@ try {
 
   // After a click the clicked row has the focus, without a ring.
   await mount('good');
-  await app('inbox').click();
-  await verify(app('inbox')).toBeFocused();
-  assert.equal(await style(app('inbox'), 'outlineStyle'), 'none');
-  await page.keyboard.press('ArrowDown');
-  assert.equal(await focused(), 'app:release');
   await fold.click();
   await calendar.click();
   assert.equal(await focused(), 'service:0:calendar');
@@ -274,28 +211,36 @@ try {
   await verify(filter).toBeFocused();
   await page.keyboard.type('odo');
   await verify(filter).toHaveValue('todo');
-  await verify(page.locator('.row.app')).toHaveCount(2);
-  await verify(page.locator('.row.app code')).toHaveCount(2);
+  await verify(tiles).toHaveCount(2);
+  await verify(page.locator('.launch code')).toHaveCount(2);
   await verify(tasks).toHaveCount(1);
   await page.keyboard.press('ArrowDown');
   assert.equal(await focused(), 'app:todo');
   await page.keyboard.press('ArrowUp');
   await verify(filter).toBeFocused();
-  await page.keyboard.press('Enter');
   await page.keyboard.press('Meta+Enter');
-  assert.deepEqual(await opened().then(found => found.slice(-2)), [['todo', 'beside'], ['todo', 'tab']]);
+  assert.deepEqual(await opened(), [['todo', 'tab']]);
+  await app('todo').focus();
+  await page.keyboard.press('Meta+Enter');
+  await app('todo').click({ modifiers: ['Meta'] });
+  assert.deepEqual(await opened(), [['todo', 'tab'], ['todo', 'tab']]);
+  await filter.focus();
+  // Return takes the first match. The fixture answers with a pane, so home stays.
+  await page.keyboard.press('Enter');
+  await verify.poll(() => page.evaluate(() => window.fixture.opened.length)).toBe(1);
+  assert.deepEqual(await opened(), [['todo', 'frame']]);
+  await verify(filter).toBeFocused();
   await page.keyboard.press('Escape');
   await verify(filter).toHaveCount(0);
-  await verify(app('calendar')).toBeFocused();
   await page.keyboard.press('/');
   await verify(filter).toBeFocused();
   await verify(filter).toHaveValue('');
   await verify(filter).toHaveAttribute('placeholder', 'Filter');
   await verify(page.locator('.ko-line-field-hint')).toHaveText('/');
   await filter.fill('yesterday');
-  await verify(page.locator('.row.app')).toHaveText(/Daily notes/);
+  await verify(tiles).toHaveText(/Daily notes/);
   await filter.fill('todo/');
-  await verify(page.locator('.row.app')).toHaveCount(1);
+  await verify(tiles).toHaveCount(1);
   await filter.fill('zebra');
   await verify(page.locator('.nomatch')).toHaveText('No app matches “zebra”. Clear');
   await page.getByRole('button', { name: 'Clear' }).click();
@@ -431,9 +376,9 @@ try {
   await page.setViewportSize({ width: 400, height: 300 });
   await resized;
   await app('app-30').focus();
-  await page.evaluate(() => window.scrollTo(0, 0));
+  await home.evaluate(node => { node.scrollTop = 0; });
   await update('many');
-  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.equal(await home.evaluate(node => node.scrollTop), 0);
   await page.setViewportSize({ width: 400, height: 600 });
 
   // 40 apps, scrolled to an open service at the end.
@@ -447,7 +392,7 @@ try {
     await page.setViewportSize({ width, height: 600 });
     for (const theme of [false, true]) {
       await dark(theme);
-      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await home.evaluate(node => { node.scrollTop = node.scrollHeight; });
       await overflow(width);
       await page.screenshot({ path: `${directory}/forty-apps-${width}-${theme ? 'dark' : 'light'}.png` });
     }
@@ -461,7 +406,7 @@ try {
   await capture('no-apps');
 
   // From 280px.
-  for (const name of ['usual', 'issues', 'kept', 'many', 'emptyApps', 'brokerFailed']) {
+  for (const name of ['usual', 'issues', 'states', 'many', 'emptyApps', 'brokerFailed']) {
     await mount(name);
     await page.mouse.move(0, 0);
     await page.setViewportSize({ width: 280, height: 600 });

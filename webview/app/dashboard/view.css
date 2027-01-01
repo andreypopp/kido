@@ -7,30 +7,67 @@
 @import '../../ui/dot.css';
 
 body:has(.dashboard) { margin: 0; }
-.ko-page:has(> .dashboard) { min-height: 100dvh; }
-.dashboard { max-width: var(--measure); padding-bottom: var(--side); overflow-wrap: anywhere; }
-.dashboard header { display: flex; align-items: baseline; height: var(--ko-header-height); padding: 0 var(--side); }
+.shell { position: relative; height: 100dvh; overflow: hidden; }
+.dashboard, .main, .app-area { position: absolute; inset: 0; }
+.dashboard { overflow-y: auto; }
+.dashboard[inert], .app-area[inert], .main:not([data-shown]) { visibility: hidden; }
+/* Kido.app draws its toolbar over the right end of the top line. */
+.app-area { display: flex; flex-direction: column; overflow-y: auto; container-type: inline-size; --toolbar: 187px; }
+/* `--side` as base.css has it, for one left edge with the app under the line. */
+.app-area > header { --side: calc(var(--px) * 24); position: relative; display: flex; flex: none; align-items: center; height: var(--ko-header-height); overflow: hidden; padding: 0 var(--side); white-space: nowrap; }
+@media (width < 560px) { .app-area > header { --side: calc(var(--px) * 20); } }
+.app-area h2 { anchor-name: --name; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; font: 600 round(calc(var(--px) * 15), 1px)/var(--ko-header-height) var(--prose); }
+.home-link { anchor-name: --home; flex: none; padding: 0; border: 0; background: transparent; color: var(--secondary); font: inherit; cursor: pointer; }
+.home-link:focus-visible, .app-area .undock:focus-visible { outline: 1px solid var(--accent); }
+.home-link .short { display: none; }
+.app-area .sep { flex: none; margin: 0 var(--s-3); color: var(--faint-text); }
+/* After the name; where the toolbar is, over the name; never over the way home. */
+.app-area .undock { --box: round(calc(var(--px) * 22), 1px); position: absolute; left: max(anchor(--home right) + var(--s-2), min(anchor(--name right) + var(--px) * 2.5, 100% - var(--toolbar) - var(--box))); width: var(--box); height: var(--box); padding: 0; font: 600 round(calc(var(--px) * 15), 1px)/var(--box) var(--prose); text-align: center; border: 0; border-radius: 6px; background: var(--ko-bg); color: var(--secondary); cursor: pointer; opacity: 0; pointer-events: none; }
+.app-area .undock svg { width: calc(var(--px) * 11); height: calc(var(--px) * 9); overflow: visible; vertical-align: middle; }
+.app-area:hover .undock, .app-area .undock:focus-visible { opacity: 1; pointer-events: auto; }
+.app-area .undock:hover { color: var(--ko-fg); }
+@container (width < 26em) { .home-link .long, .app-area .sep { display: none; } .home-link .short { display: inline; margin-inline-end: var(--s-3); } }
+.main .ko-text-button { cursor: pointer; }
+.app-area > .under { padding: 0 var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
+.main .secondary { color: var(--secondary); }
+.main .reason { color: var(--error); }
+.app-area > .frame { display: flex; flex: 1; min-height: 0; }
+.frame > iframe { flex: 1; width: 100%; border: 0; background: var(--ko-bg); color-scheme: light; }
+@container style(--ko-appearance: dark) { .frame > iframe { color-scheme: dark; } }
+.home { container-type: inline-size; }
+/* The tiles take the pane's width, the text keeps its measure. */
+.home > :not(.tiles) { box-sizing: border-box; max-width: var(--measure); }
+.home > :is(.filter, .under, .empty) { max-width: calc(var(--measure) - 2 * var(--side)); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(14em, 1fr)); gap: var(--s-4); margin: 0 var(--side); }
+.dashboard .launch { align-items: flex-start; min-width: 0; min-height: calc(var(--h-title) * 2); padding: var(--s-5); border: 0; border-radius: var(--r-control); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); text-align: start; }
+.launch > span { min-width: 0; }
+.launch:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.app-name { display: block; font: 600 var(--fs-title)/var(--lh-title) var(--prose); }
+.app-name code { margin-inline-start: var(--s-4); color: var(--secondary); font-weight: 400; }
+.app-info { display: block; margin-top: var(--s-1); color: var(--secondary); }
+.app-state { display: flex; align-items: center; gap: var(--s-3); margin-top: var(--s-1); color: var(--secondary); font-size: var(--fs-ui); }
+@container (width < 26em) { .dashboard .launch { min-height: var(--h-title); } }
+.home { padding-bottom: var(--side); overflow-wrap: anywhere; }
+.dashboard header { display: flex; align-items: center; height: var(--ko-header-height); padding: 0 var(--side); }
 .dashboard h1 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 round(calc(var(--px) * 15), 1px)/var(--ko-header-height) var(--prose); }
 .dashboard .filter { margin: 0 var(--side) var(--s-5); }
 .dashboard button { cursor: pointer; }
 .dashboard .row { box-sizing: border-box; display: flex; align-items: center; gap: var(--s-4); padding: 0 var(--side); min-height: calc(var(--h-row) + var(--s-3)); white-space: nowrap; }
-.dashboard button.row:hover:not([aria-current=true]) { background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); }
-.dashboard .row[aria-current=true] { background: color-mix(in srgb, var(--accent) 10%, var(--ko-bg)); box-shadow: inset 2px 0 var(--accent); }
+.dashboard button.row:hover { background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); }
 .dashboard .row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-.dashboard .row:focus-visible:not([aria-current=true]) { box-shadow: none; }
+.dashboard .row:focus-visible { box-shadow: none; }
 .dashboard .row-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-.dashboard .row-name code { margin-inline-start: var(--s-4); color: var(--secondary); font-weight: 400; }
 .dashboard :is(.secondary, .empty > div) { color: var(--secondary); }
 .dashboard .state { display: flex; flex: none; align-items: center; gap: var(--s-3); margin-inline-start: auto; color: var(--secondary); font-size: var(--fs-ui); }
-.dashboard .state .ko-dot { animation: none; }
 .dashboard :is(.under, .empty) { margin-inline: var(--side); }
 .dashboard .under { padding-block: var(--s-1) var(--s-3); white-space: pre-wrap; }
 .dashboard .nomatch .ko-text-button { margin-inline-start: var(--s-4); }
 .dashboard .reason { color: var(--error); white-space: pre-wrap; }
 .dashboard .empty > div { margin-top: var(--s-2); }
 .dashboard code { font: var(--fs-ui)/var(--lh-ui) var(--code); }
-.dashboard .foot { margin-top: var(--s-5); }
-.dashboard .fold .chev { flex: none; width: var(--mark); margin-inline: calc(-1 * var(--s-1)) calc(-1 * var(--s-2)); color: var(--secondary); font: var(--chevron-font); text-align: center; }
+.dashboard .foot { margin-top: var(--s-6); }
+.dashboard .fold { position: relative; }
+.dashboard .fold .chev { position: absolute; left: calc(var(--side) - var(--mark) - var(--s-1)); width: var(--mark); color: var(--secondary); font: var(--chevron-font); text-align: center; }
 .dashboard .fold[aria-expanded=true] .chev { transform: rotate(90deg); }
 .dashboard .ko-band { padding-block: var(--s-4); }
 .dashboard .detail { user-select: text; }

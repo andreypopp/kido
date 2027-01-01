@@ -983,12 +983,21 @@ impl Server {
     // Reads up to the end of a response head. The bytes of the body that came with it stay in
     // `buffer` after the head's length.
     pub(crate) fn read_head(&self, stream: &mut Steady, buffer: &mut Vec<u8>) -> Head {
+        self.head_unless_cut(stream, buffer)
+            .unwrap_or_else(|| panic!("closed ({})", self.log()))
+    }
+
+    // `None`: the connection ended inside the head.
+    fn head_unless_cut(&self, stream: &mut Steady, buffer: &mut Vec<u8>) -> Option<Head> {
         loop {
             let mut chunk = [0u8; 65536];
-            let count = stream
-                .read(&mut chunk)
-                .unwrap_or_else(|error| panic!("{error} ({})", self.log()));
-            assert!(count > 0, "closed ({})", self.log());
+            let count = match stream.read(&mut chunk) {
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => return None,
+                read => read.unwrap_or_else(|error| panic!("{error} ({})", self.log())),
+            };
+            if count == 0 {
+                return None;
+            }
             buffer.extend_from_slice(&chunk[..count]);
             let mut slots = [httparse::EMPTY_HEADER; 64];
             let mut response = httparse::Response::new(&mut slots);
@@ -1014,12 +1023,12 @@ impl Server {
                     (Some(length), _) => Framing::Length(length.parse().unwrap()),
                     _ => Framing::Close,
                 };
-                return Head {
+                return Some(Head {
                     status: response.code.unwrap(),
                     headers,
                     framing,
                     size,
-                };
+                });
             }
         }
     }
@@ -1070,7 +1079,24 @@ impl Server {
         stream
     }
 
-    pub(crate) fn read_reply(&self, mut stream: Steady) -> (u16, Vec<u8>) {
+    pub(crate) fn read_reply(&self, stream: Steady) -> (u16, Vec<u8>) {
+        self.reply_unless_cut(stream)
+            .expect("reply: body cut short")
+    }
+
+    // `exchange` for a poll which crosses a restart of an app, whose `execve` can cut a request in
+    // flight. `None` is that cut reply.
+    pub(crate) fn exchange_unless_cut(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &Headers,
+        body: &[u8],
+    ) -> Option<(u16, Vec<u8>)> {
+        self.reply_unless_cut(self.send_request(method, path, headers, body))
+    }
+
+    fn reply_unless_cut(&self, mut stream: Steady) -> Option<(u16, Vec<u8>)> {
         let deadline = Instant::now() + DEADLINE;
         let mut buffer = Vec::new();
         let Head {
@@ -1078,7 +1104,7 @@ impl Server {
             framing,
             size: head_len,
             ..
-        } = self.read_head(&mut stream, &mut buffer);
+        } = self.head_unless_cut(&mut stream, &mut buffer)?;
         let mut body = buffer.split_off(head_len);
         loop {
             let done = match framing {
@@ -1100,14 +1126,19 @@ impl Server {
             }
             let mut chunk = [0u8; 65536];
             let _ = time_left(deadline);
-            let count = stream.read(&mut chunk).unwrap();
+            let count = match stream.read(&mut chunk) {
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => return None,
+                read => read.unwrap(),
+            };
             if count == 0 {
-                assert!(matches!(framing, Framing::Close), "reply: body cut short");
-                break;
+                if matches!(framing, Framing::Close) {
+                    break;
+                }
+                return None;
             }
             body.extend_from_slice(&chunk[..count]);
         }
-        (status, body)
+        Some((status, body))
     }
 
     pub(crate) fn request(

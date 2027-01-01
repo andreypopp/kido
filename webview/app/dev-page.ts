@@ -2,8 +2,13 @@ import type { Diagnostics } from "./dev-diagnostics.ts";
 
 export function devOverlay(build: string) {
   (globalThis as { __koDevStream?: true }).__koDevStream = true;
-  const source = new EventSource(`/@rpc/@dev?b=${encodeURIComponent(build)}`);
-  source.addEventListener("reload", () => { source.close(); location.reload(); });
+  const frame = globalThis.__koappFrame;
+  const source = new EventSource(`${frame?.base ?? ""}/@rpc/@dev?b=${encodeURIComponent(build)}`);
+  source.addEventListener("reload", () => {
+    source.close();
+    if (frame) frame.reload();
+    else location.reload();
+  });
   const host = document.createElement("div");
   host.setAttribute("data-koapp-errors", "");
   const shadow = host.attachShadow({ mode: "open" });
