@@ -21,7 +21,7 @@ pub(super) fn resolve_runtime(
     requested: Option<RuntimeName>,
 ) -> Result<Option<RuntimeName>, Error> {
     match (origin, requested) {
-        (Origin::Host | Origin::Proxy, requested) => Ok(requested),
+        (Origin::Host | Origin::Proxy | Origin::Account(_), requested) => Ok(requested),
         (Origin::Runtime(own), None) => Ok(Some(own.name.clone())),
         (Origin::Runtime(own), Some(named)) if named == own.name => Ok(Some(own.name.clone())),
         (Origin::Runtime(own), Some(named)) => Err(Error::new(

@@ -1397,23 +1397,15 @@ impl Registry {
     }
 
     pub(crate) fn accept(
-        &self,
+        &mut self,
         poll: &mut Poll,
         ready: Ready,
         accepted: &mut Vec<Verified>,
     ) -> bool {
-        let Some(listener) = self
-            .links
-            .values()
-            .filter_map(|link| link.listener.as_ref())
-            .find(|listener| listener.token() == ready.token)
-        else {
-            return false;
-        };
-        if poll.wants(ready).read {
-            let _ = listener.accept(poll, accepted);
-        }
-        true
+        self.links
+            .values_mut()
+            .filter_map(|link| link.listener.as_mut())
+            .any(|listener| listener.ready(poll, ready, accepted).unwrap_or(true))
     }
 
     pub(crate) fn helper_ready(&mut self, poll: &mut Poll, ready: Ready) -> bool {

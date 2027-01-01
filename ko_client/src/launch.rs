@@ -25,6 +25,18 @@ pub fn remove_stale(socket: &Path, error: &io::Error) -> io::Result<()> {
     }
 }
 
+// A link at a socket path leads to the server of another, so nothing here replaces it.
+fn refuse_link(socket: &Path) -> io::Result<()> {
+    match std::fs::read_link(socket) {
+        Ok(target) => Err(io::Error::other(format!(
+            "no ko server answers at {}, the target of the link {}; the owner of that server must start it",
+            target.display(),
+            socket.display()
+        ))),
+        Err(_) => Ok(()),
+    }
+}
+
 // The servers that this process started as its children. A thread waits for each, or it stays a
 // zombie that looks alive; after that wait its pid may name another process, so the thread marks
 // it ended. A launchd job is no child and has no entry.
@@ -87,6 +99,7 @@ pub fn bind(dir: &Path, socket: &Path, patience: Patience) -> io::Result<UnixLis
         patience.retry,
     )?;
     if let Err(error) = connect(socket, patience, None) {
+        refuse_link(socket)?;
         remove_stale(socket, &error)?;
     }
     UnixListener::bind(socket)
@@ -111,6 +124,7 @@ pub fn attach(
         Err(error) if absent(&error) => {}
         Err(error) => return Err(message(error)),
     }
+    refuse_link(&socket).map_err(message)?;
     let _held = lock(
         &dir.join(LAUNCH_LOCK),
         Instant::now() + patience.deadline,

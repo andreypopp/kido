@@ -146,10 +146,9 @@ until the pane is removed: by the sweep, at once for the default
 
 The protocol is HTTP/1.1 over the unix socket, with WebSocket for the
 long-lived streams. Each stream is its own connection, so a flood in
-one pane never delays a control reply or another pane. The coordinator
-checks the peer uid on every connection that the host socket accepts
-(`ko_sys/src/sock.rs`): its own uid, or the one uid of `ko server
---allow-uid` (4.13); there is no other authentication there. A
+one pane never delays a control reply or another pane. The modes of the
+host socket and its directories decide who connects; the peer uid of a
+connection (`ko_sys/src/sock.rs`) only names the person (4.13). A
 runtime's socket checks no uid; its requests act only as a live pane
 of that runtime (design-runtimes.md).
 
@@ -1048,30 +1047,63 @@ flag. A `ko` command in a pane does not check the owner or the mode of
 its own server's directory, because a container runtime mounts the
 socket in a root-owned 0755 directory (`ko_wire/src/local.rs`).
 
-`ko server --allow-uid UID` admits one more uid on `DIR/socket`, as
-the user (docs/protocol.md, section 1). The flag does not repeat,
-changes only the host socket's admission and who may name a person
-(below), and a server that the
-launcher starts never has it. On a runtime's socket the allowed uid
-is as any other peer: it gets nothing without a live pane's token.
+The server refuses no peer uid on `DIR/socket`: the modes decide who
+connects (docs/protocol.md, section 1). `ko server --allow-uid UID` says
+whose headers can name a person (below) and lets the group open the
+socket. The flag does not repeat, and a server that the launcher starts
+never has it. On a runtime's socket every uid is the same: it gets nothing
+without a live pane's token.
 With the flag, the server sets the socket's mode to 0660 after the
 bind, because a connect on Linux needs write
 permission; without it the socket keeps the umask's mode. ko never
 changes an owner or a group: the deployment makes the directory 2710
 with a group whose one member is the proxy's uid, so the set-group-id
-bit gives the socket that group. The peer uid check is the gate and
-the modes are the second layer. A member of that group can open
+bit gives the socket that group. A member of that group can open
 every name in `DIR` that it knows, as far as the file's own mode
 permits (the log is 0600), and a runtime's socket refuses it without
 a pane token.
+
+**Another account of the machine.** An owner can let another account
+connect, locally or over SSH. That account can then do all that the owner
+can do. Both accounts are in one group, here `kousers`:
+
+```sh
+# The owner. Each directory above must also let the group search it (g+x).
+chgrp kousers ~/.local/state/ko ~/.local/state/ko/socket
+chmod 2710 ~/.local/state/ko
+chmod g+w ~/.local/state/ko/socket    # again after each start of the server
+
+# The other account. It stops its own server first: ko kill-server
+mkdir -p -m 700 ~/.local/state/ko
+ln -s /home/OWNER/.local/state/ko/socket ~/.local/state/ko/socket
+```
+
+Then `ko`, and `ko HOST` and Kido.app with the SSH login of the other
+account, reach the owner's server. `ko kill-server` removes the socket
+and a start makes a new one. The link stays and works again, and the
+directory keeps its group and mode, but the new socket has the umask's
+mode (0755), so the other account gets "Permission denied" until the owner
+repeats the `chmod g+w`. While no server answers at the link, `ko` starts
+no server and does not replace the link; it says that the owner must start
+the server (`ko_client/src/launch.rs`).
+
+Known limits: when the server has no session, a local `ko` of the other
+account asks for one in its own directory, and the server refuses that if
+it cannot enter the directory; the owner then makes the first session.
+Kido.app on the same Mac gets terminal images through shared memory that
+only the owner's account can open. With `--allow-uid`, each member of the
+socket's group has the owner's authority, so the group must hold no one
+else.
 
 The peer uid also gives each admitted connection its `Origin`, and only
 `Origin::Proxy` can name the person of a request (protocol.md, section
 1). ko knows two headers. No standard names them; Authelia sends
 `Remote-User` and `Remote-Name`, and another proxy can copy its own
 header to them. The person is never an input of `authority.rs`. The
-server looks up the owner's account once, at its start, so a slow
-directory service never holds up the loop. The Linux build is static:
+server looks up the owner's account once, at its start. The first
+connection of another uid waits while a short thread looks up its
+account (`ko_server/src/accounts.rs`), so a slow directory service never
+holds up the loop; the name then stays until the server ends. The Linux build is static:
 its `getpwuid_r` is musl's, which reads `/etc/passwd` and asks nscd if
 one runs. An account that neither knows gets the name `uid-N`.
 

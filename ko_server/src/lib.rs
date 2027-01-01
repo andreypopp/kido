@@ -1,3 +1,4 @@
+mod accounts;
 pub mod agent;
 mod authority;
 mod client;

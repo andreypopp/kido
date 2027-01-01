@@ -120,7 +120,7 @@ impl State {
             ));
         }
         match (origin, caller) {
-            (Origin::Host | Origin::Proxy, _) => Ok(()),
+            (Origin::Host | Origin::Proxy | Origin::Account(_), _) => Ok(()),
             (Origin::Runtime(runtime), Some(caller)) => self.shown_to(runtime, caller, *pane),
             (Origin::Runtime(_), None) => Err(Error::new(
                 ErrorKind::Refused,

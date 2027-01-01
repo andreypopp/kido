@@ -2001,3 +2001,56 @@ fn client_status_line_windows_and_prompts() {
     assert_eq!(s.pane_pids().len(), 1);
     o.detach();
 }
+
+#[test]
+fn a_linked_socket_reaches_its_server_and_is_never_replaced() {
+    let mut a = start(&[]);
+    let pane = a.new_pane(serde_json::json!({
+        "command": {"type": "shell", "command": "echo OWNERS-PANE; exec cat"}
+    }));
+    a.screen_has(&pane, "OWNERS-PANE");
+    let b = Dir::new("ko-linked-");
+    let env = crate::harness::test_env(&b);
+    let scratch = Dir::new("ko-linked-run-");
+    let (socket, target) = (b.join("socket"), a.dir.join("socket"));
+    std::os::unix::fs::symlink(&target, &socket).unwrap();
+    let ko = |args: &[&str]| {
+        let argv = [&["--server", text_of(&b)], args].concat();
+        run_ko(&scratch, &env, &argv, "")
+    };
+    let ensure = ["server", "--print-socket", "--ensure"];
+
+    assert_eq!(ko(&ensure).ok(), format!("{}\n", socket.display()));
+    let o = Outer::new(&b, Keys::Extended);
+    o.attach("");
+    o.wait("the pane of the owner", || {
+        o.lines().iter().any(|line| line.contains("OWNERS-PANE"))
+    });
+    o.detach();
+
+    a.stop();
+    let refused = |state: &str| {
+        let message = format!("no ko server answers at {}", target.display());
+        for args in [&ensure[..], &[]] {
+            let error = ko(args).error(1);
+            assert!(
+                error.contains(&message) && error.contains("owner of that server"),
+                "{state} {args:?}: {error}"
+            );
+        }
+        assert!(!b.join("log").exists(), "{state}");
+        // The server writes its errors to its log.
+        ko(&["server"]).error(1);
+        let log = std::fs::read_to_string(b.join("log")).unwrap();
+        assert!(log.contains(&message), "{state}: {log}");
+        std::fs::remove_file(b.join("log")).unwrap();
+        assert_eq!(std::fs::read_link(&socket).unwrap(), target, "{state}");
+    };
+    refused("stopped");
+    drop(std::os::unix::net::UnixListener::bind(&target).unwrap());
+    refused("crashed");
+    assert!(target.exists());
+
+    a.start_again(&[]);
+    assert_eq!(ko(&ensure).ok(), format!("{}\n", socket.display()));
+}

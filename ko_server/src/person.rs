@@ -31,6 +31,13 @@ pub(crate) fn owner(uid: u32) -> Person {
     of_account(uid, ko_sys::user::account(uid).ok().flatten())
 }
 
+pub(crate) fn other(uid: u32) -> Person {
+    Person {
+        owner: false,
+        ..owner(uid)
+    }
+}
+
 fn of_account(uid: u32, account: Option<Account>) -> Person {
     let (login, full_name) =
         account.map_or((None, None), |account| (account.login, account.full_name));
@@ -60,8 +67,9 @@ pub(crate) fn of_request(origin: &Origin, head: &Head, owner: &Person) -> Result
         PersonName::try_from(value.clone()).map_err(|_| invalid(message))
     };
     match (origin, logins.as_slice(), names.as_slice()) {
+        (Origin::Account(person), [], []) => Ok(person.clone()),
         (_, [], []) => Ok(owner.clone()),
-        (Origin::Host | Origin::Runtime(_), ..) => Err(Error::new(
+        (Origin::Host | Origin::Account(_) | Origin::Runtime(_), ..) => Err(Error::new(
             ErrorKind::Refused,
             "Remote-User and Remote-Name are only for the proxy's connection",
         )),
@@ -132,6 +140,12 @@ mod tests {
         for headers in ["Remote-User: ana\r\n", "remote-name: Ana\r\n"] {
             assert_eq!(of(Origin::Host, headers), Err(ErrorKind::Refused));
         }
+        let ana = person("ana", Some("Ana"), false);
+        assert_eq!(of(Origin::Account(ana.clone()), ""), Ok(ana.clone()));
+        assert_eq!(
+            of(Origin::Account(ana), "Remote-User: boss\r\n"),
+            Err(ErrorKind::Refused)
+        );
         assert_eq!(of(Origin::Host, ""), Ok(owner.clone()));
         assert_eq!(of(Origin::Proxy, ""), Ok(owner.clone()));
         assert_eq!(

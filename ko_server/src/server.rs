@@ -4,13 +4,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Duration;
 
-use ko_sys::event::{Events, Interest, Mode, Poll, Timer, Token};
+use ko_sys::event::{Events, Interest, Mode, Poll, Ready, Timer, Token};
 use ko_sys::signal::{Signal, Signals};
 
+use crate::accounts::Accounts;
 use crate::config::Config;
 use crate::runtime::RuntimeKey;
 use crate::state::{State, Wake};
 use ko_wire::ids::{IdSpace, Instance};
+use ko_wire::protocol::Person;
 
 const ACCEPT_BURST: usize = 16;
 const SEND_BUFFER: usize = 1 << 20;
@@ -34,13 +36,35 @@ impl Timing {
 pub(crate) enum Origin {
     Host,
     Proxy,
+    Account(Person),
     Runtime(RuntimeKey),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Admission {
-    Host { allow_uid: Option<u32> },
+    Host {
+        allow_uid: Option<u32>,
+        accounts: Accounts,
+    },
     Runtime(RuntimeKey),
+}
+
+impl Admission {
+    fn admit(&mut self, stream: UnixStream) -> Option<Verified> {
+        match self {
+            Admission::Host {
+                allow_uid,
+                accounts,
+            } => {
+                let peer = ko_sys::sock::peer_uid(stream.as_fd()).ok()?;
+                match own_origin(peer, ko_sys::sock::uid(), *allow_uid) {
+                    Some(origin) => Verified::new(stream, origin),
+                    None => accounts.admit(peer, stream),
+                }
+            }
+            Admission::Runtime(key) => Verified::new(stream, Origin::Runtime(key.clone())),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -49,18 +73,10 @@ pub(crate) struct Verified(UnixStream, Origin);
 impl Verified {
     #[cfg(any(test, feature = "fuzz"))]
     pub(crate) fn admit(stream: UnixStream) -> Option<Verified> {
-        Verified::admit_from(stream, &Admission::Host { allow_uid: None })
+        Verified::new(stream, Origin::Host)
     }
 
-    fn admit_from(stream: UnixStream, admission: &Admission) -> Option<Verified> {
-        let origin = match admission {
-            Admission::Host { allow_uid } => admit_uid(
-                ko_sys::sock::peer_uid(stream.as_fd()).ok()?,
-                ko_sys::sock::uid(),
-                *allow_uid,
-            )?,
-            Admission::Runtime(key) => Origin::Runtime(key.clone()),
-        };
+    pub(crate) fn new(stream: UnixStream, origin: Origin) -> Option<Verified> {
         let ready = ko_sys::sock::set_send_buffer(stream.as_fd(), SEND_BUFFER).is_ok()
             && stream.set_nonblocking(true).is_ok();
         ready.then_some(Verified(stream, origin))
@@ -77,7 +93,8 @@ impl Verified {
     }
 }
 
-fn admit_uid(peer: u32, own: u32, allowed: Option<u32>) -> Option<Origin> {
+// None is another account, whose person a lookup must find first.
+fn own_origin(peer: u32, own: u32, allowed: Option<u32>) -> Option<Origin> {
     if allowed == Some(peer) {
         Some(Origin::Proxy)
     } else if peer == own {
@@ -113,11 +130,11 @@ impl Listener {
         })
     }
 
-    pub(crate) fn accept(&self, poll: &mut Poll, accepted: &mut Vec<Verified>) -> io::Result<()> {
+    fn accept(&mut self, poll: &mut Poll, accepted: &mut Vec<Verified>) -> io::Result<()> {
         for _ in 0..ACCEPT_BURST {
             match ko_sys::retry::retry(|| self.socket.accept()) {
                 Ok((stream, _)) => {
-                    accepted.extend(Verified::admit_from(stream, &self.admission));
+                    accepted.extend(self.admission.admit(stream));
                 }
                 Err(error) if error.raw_os_error() == Some(libc::ECONNABORTED) => {}
                 Err(error)
@@ -135,10 +152,6 @@ impl Listener {
         Ok(())
     }
 
-    pub(crate) fn token(&self) -> Token {
-        self.token
-    }
-
     pub(crate) fn resume_timer(&self) -> Timer {
         self.resume
     }
@@ -147,7 +160,31 @@ impl Listener {
         poll.interest(self.token, Interest::Read);
     }
 
+    pub(crate) fn ready(
+        &mut self,
+        poll: &mut Poll,
+        ready: Ready,
+        accepted: &mut Vec<Verified>,
+    ) -> io::Result<bool> {
+        if ready.token == self.token {
+            if poll.wants(ready).read {
+                self.accept(poll, accepted)?;
+            }
+            return Ok(true);
+        }
+        match &mut self.admission {
+            Admission::Host { accounts, .. } if accounts.token() == ready.token => {
+                accounts.found(accepted);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     pub(crate) fn close(self, poll: &mut Poll) {
+        if let Admission::Host { accounts, .. } = &self.admission {
+            poll.unwatch(accounts.token());
+        }
         poll.unwatch(self.token);
         poll.free(self.resume);
     }
@@ -194,6 +231,7 @@ impl Server {
         let signal_token = poll.watch(signals.fd(), Interest::Read);
         let admission = Admission::Host {
             allow_uid: config.allow_uid,
+            accounts: Accounts::new(&mut poll, crate::person::other)?,
         };
         let listener = Listener::new(socket, &mut poll, timing.accept_retry, admission)?;
         let state = State::new(
@@ -259,18 +297,16 @@ impl Server {
                     }
                     Ok(true)
                 }
-                Wake::Ready(ready) => match listener.as_ref().filter(|l| l.token == ready.token) {
-                    Some(listener) => {
-                        if poll.wants(ready).read {
-                            listener.accept(poll, accepted)?;
-                            for stream in accepted.drain(..) {
-                                state.accept(poll, stream);
-                            }
-                        }
-                        Ok(true)
+                Wake::Ready(ready) => {
+                    let Some(listener) = listener.as_mut() else {
+                        return Ok(false);
+                    };
+                    let handled = listener.ready(poll, ready, accepted)?;
+                    for stream in accepted.drain(..) {
+                        state.accept(poll, stream);
                     }
-                    None => Ok(false),
-                },
+                    Ok(handled)
+                }
                 Wake::Due(timer) => {
                     if let Some(listener) = listener.as_ref().filter(|l| l.resume == timer) {
                         listener.resume(poll);
@@ -355,7 +391,14 @@ pub(crate) mod tests {
         dir
     }
 
-    fn turn(poll: &mut Poll, listener: &Listener, accepted: &mut Vec<Verified>) {
+    fn host(poll: &mut Poll) -> Admission {
+        Admission::Host {
+            allow_uid: None,
+            accounts: Accounts::new(poll, crate::person::other).unwrap(),
+        }
+    }
+
+    fn turn(poll: &mut Poll, listener: &mut Listener, accepted: &mut Vec<Verified>) {
         let mut events = Events::default();
         poll.turn(Mode::Peek, &mut events).unwrap();
         for &ready in events.ready() {
@@ -366,15 +409,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn host_uid_admission() {
+    fn the_origin_of_each_uid() {
         let host = Some(Origin::Host);
         let proxy = Some(Origin::Proxy);
-        assert_eq!(admit_uid(10, 10, Some(20)), host);
-        assert_eq!(admit_uid(20, 10, Some(20)), proxy);
-        assert_eq!(admit_uid(10, 10, Some(10)), proxy);
-        assert_eq!(admit_uid(30, 10, Some(20)), None);
-        assert_eq!(admit_uid(10, 10, None), host);
-        assert_eq!(admit_uid(20, 10, None), None);
+        assert_eq!(own_origin(10, 10, Some(20)), host);
+        assert_eq!(own_origin(20, 10, Some(20)), proxy);
+        assert_eq!(own_origin(10, 10, Some(10)), proxy);
+        assert_eq!(own_origin(30, 10, Some(20)), None);
+        assert_eq!(own_origin(10, 10, None), host);
+        assert_eq!(own_origin(20, 10, None), None);
     }
 
     #[test]
@@ -382,20 +425,21 @@ pub(crate) mod tests {
         let dir = scratch("burst");
         let path = dir.join("socket");
         let mut poll = Poll::new();
-        let listener = Listener::new(
+        let admission = host(&mut poll);
+        let mut listener = Listener::new(
             UnixListener::bind(&path).unwrap(),
             &mut poll,
             Duration::from_millis(1),
-            Admission::Host { allow_uid: None },
+            admission,
         )
         .unwrap();
         let clients: Vec<_> = (0..20)
             .map(|_| UnixStream::connect(&path).unwrap())
             .collect();
         let mut accepted = Vec::new();
-        turn(&mut poll, &listener, &mut accepted);
+        turn(&mut poll, &mut listener, &mut accepted);
         assert_eq!(accepted.len(), 16);
-        turn(&mut poll, &listener, &mut accepted);
+        turn(&mut poll, &mut listener, &mut accepted);
         assert_eq!(accepted.len(), 20);
         drop(clients);
         std::fs::remove_dir_all(dir).unwrap();
@@ -429,11 +473,12 @@ pub(crate) mod tests {
         let dir = scratch("shortage");
         let path = dir.join("socket");
         let mut poll = Poll::new();
-        let listener = Listener::new(
+        let admission = host(&mut poll);
+        let mut listener = Listener::new(
             UnixListener::bind(&path).unwrap(),
             &mut poll,
             Duration::from_millis(1),
-            Admission::Host { allow_uid: None },
+            admission,
         )
         .unwrap();
         let null = std::fs::File::open("/dev/null").unwrap();
@@ -445,7 +490,7 @@ pub(crate) mod tests {
         let first = UnixStream::connect(&path).unwrap();
         let second = UnixStream::connect(&path).unwrap();
         let mut accepted = Vec::new();
-        turn(&mut poll, &listener, &mut accepted);
+        turn(&mut poll, &mut listener, &mut accepted);
         assert_eq!(accepted.len(), 1);
         assert_eq!(poll.interest_of(listener.token), Interest::Idle);
         assert!(poll.is_active(listener.resume));

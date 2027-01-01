@@ -401,9 +401,9 @@ bytes; set KO_STATE_DIR to a shorter path`.
 ## Identity on a runtime connection
 
 A connection carries an `Origin` from the listener that accepted it:
-`Host` or `Runtime` with the name (`ko_server/src/server.rs`). The host
-listener admits only the server's uid. A runtime listener admits any
-peer uid, because the peer of a relay or a forward is not the
+`Runtime` with the name, or one of the host's (`ko_server/src/server.rs`).
+Neither listener refuses a peer uid. The host listener names the person by
+it; a runtime listener ignores it, because the peer of a relay or a forward is not the
 process inside, and tags the connection for its life; a WebSocket
 upgraded on it keeps the tag. Nothing below `State::accept` knows
 which socket delivered a connection, so a kind can hand a

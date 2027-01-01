@@ -143,17 +143,17 @@ and the failures). The remote side does not differ from the local
 side: there is no stdio bridge. A host that refuses unix-socket
 forwarding is unsupported.
 
-Authentication on the host socket is the peer uid check on accept,
-with the state directory's mode as a second layer. The server admits
-its own uid and, when it runs with `--allow-uid UID`, that one more uid. A
-connection of the allowed uid has the user's authority, as one of the
-own uid: a request without identity headers is the user. The allowed
-uid is for a local proxy that terminates TLS for a remote device;
-that proxy passes the client's `Host` and adds `X-Forwarded-*`
-headers, which ko ignores, names the person ("The person" below),
-and the refusal of an `Origin` header
-covers its requests too. Forwarded SSH connections arrive from sshd
-as the user, so they pass. ko itself has no TLS and no TCP listener.
+The file modes of the host socket and of the directories above it decide
+who connects: the server admits each account that can open the socket,
+and each has the user's authority. The modes are private by default, so
+only the server's own account connects (design-ko.md, section 4.13, tells
+how the owner lets in another account). The peer uid says only who the
+person is ("The person" below). `--allow-uid UID` names the account of a
+local proxy that terminates TLS for a remote device. That proxy passes the
+client's `Host`, adds `X-Forwarded-*` headers, which ko ignores, and names
+the person; the refusal of an `Origin` header covers its requests too. A
+forwarded SSH connection arrives from sshd as the account that logged
+in. ko itself has no TLS and no TCP listener.
 
 TLS: the client core (`ko_client`) also reaches a server through a
 proxy that ends TLS 1.3 in front of the socket and authenticates
@@ -206,8 +206,10 @@ it takes the name from the system that already checked the person.
   the owner also. The proxy must set both headers, or remove them, on
   every request: ko cannot see that a device wrote them. When both uids
   are equal, each connection of that uid is the proxy's.
-- On any other connection, a runtime's included, a request with one of
-  the two headers is `refused`, on every route.
+- On a host connection of any other uid, the person is that account,
+  named by the same rule, and is not the owner.
+- On any connection but the proxy's, a runtime's included, a request with
+  one of the two headers is `refused`, on every route.
 
 `PersonName` holds the rule of a name. It refuses U+FFFD, because ko puts
 it where a header is not UTF-8, so two such names could become one. A

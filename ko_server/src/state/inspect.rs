@@ -63,7 +63,9 @@ impl State {
     ) -> Result<Vec<PageViewListing>, Error> {
         let panes: Vec<&Pane> = match (pane, origin) {
             (Some(id), _) => vec![self.pane(id)?],
-            (None, Origin::Host | Origin::Proxy) => self.panes.iter().collect(),
+            (None, Origin::Host | Origin::Proxy | Origin::Account(_)) => {
+                self.panes.iter().collect()
+            }
             (None, Origin::Runtime(own)) => self.panes.in_runtime(own).collect(),
         };
         Ok(panes

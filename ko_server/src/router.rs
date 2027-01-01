@@ -147,7 +147,7 @@ fn acting(
     origin: &Origin,
 ) -> Result<Option<PaneId>, Error> {
     let (origin, runtime) = match origin {
-        Origin::Host | Origin::Proxy => (authority::Origin::Host, None),
+        Origin::Host | Origin::Proxy | Origin::Account(_) => (authority::Origin::Host, None),
         Origin::Runtime(runtime) => (authority::Origin::Runtime, Some(runtime)),
     };
     let headers = match (pane.map(str::parse::<PaneId>), token) {
