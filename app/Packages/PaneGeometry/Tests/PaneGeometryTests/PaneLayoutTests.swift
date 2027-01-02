@@ -50,36 +50,25 @@ func floatingGeometry(pixel: CGFloat) {
         #expect(layout.floatGeometry(moved).x == g.x + (delta < 4 ? 0 : 1))
         var sized = initial
         sized.size.width += delta
-        #expect(layout.floatGeometry(sized).width == g.width + (delta < 4 ? 0 : 1))
+        #expect(layout.floatGeometry(sized).width == g.width)
     }
     for delta in [CGFloat(8.49), 8.5, 8.51] {
         #expect(layout.floatGeometry(initial.offsetBy(dx: 0, dy: delta)).y == g.y + (delta < 8.5 ? 0 : 1))
         var sized = initial
         sized.size.height += delta
-        #expect(layout.floatGeometry(sized).height == g.height + (delta < 8.5 ? 0 : 1))
+        #expect(layout.floatGeometry(sized).height == g.height)
     }
+    var grown = initial
+    grown.size.width += cell.width - 2 * pixel
+    #expect(layout.floatGeometry(grown).width == g.width)
+    grown.size.width += 2 * pixel
+    #expect(layout.floatGeometry(grown).width == g.width + 1)
     let minimum = layout.frame(Geometry(x: 0, y: 0, width: 2, height: 2))
     #expect(layout.floatGeometry(minimum).width == 2 && layout.floatGeometry(minimum).height == 2)
     #expect(minimum.width == 2 * cell.width + layout.before.width + layout.after.width)
     #expect(minimum.height == 2 * cell.height + layout.before.height + layout.after.height)
     #expect(layout.floatGeometry(CGRect(x: initial.minX, y: initial.minY, width: 1, height: 1)).width == 2)
     #expect(layout.floatGeometry(CGRect(x: initial.minX, y: initial.minY, width: 1, height: 1)).height == 2)
-    var right = initial
-    right.size.width = 2000
-    let clampedRight = layout.clamp(right, resizing: .right)
-    #expect(clampedRight.minX == initial.minX)
-    #expect(clampedRight.maxX == layout.floatingBounds.maxX)
-    var bottom = initial
-    bottom.size.height = 2000
-    let clampedBottom = layout.clamp(bottom, resizing: .bottom)
-    #expect(clampedBottom.minY == initial.minY)
-    #expect(clampedBottom.maxY == layout.floatingBounds.maxY)
-    let left = CGRect(x: -1000, y: initial.minY, width: initial.maxX + 1000, height: initial.height)
-    let top = CGRect(x: initial.minX, y: -1000, width: initial.width, height: initial.maxY + 1000)
-    #expect(layout.clamp(left, resizing: .left).maxX == initial.maxX)
-    #expect(layout.clamp(left, resizing: .left).minX == layout.floatingBounds.minX)
-    #expect(layout.clamp(top, resizing: .top).maxY == initial.maxY)
-    #expect(layout.clamp(top, resizing: .top).minY == layout.floatingBounds.minY)
     #expect(layout.floatingBounds.contains(layout.clamp(initial.offsetBy(dx: 2000, dy: 2000))))
     #expect(initial.minX == layout.origin.x + 10 * cell.width - layout.before.width)
     #expect(initial.minY == layout.origin.y + 8 * cell.height - layout.before.height)
@@ -146,8 +135,8 @@ func paddedLayout(area: CGSize, pixel: CGFloat) {
         #expect(tiled.chrome.minY == max(layout.topLine.maxY, min(frame.minY, tiled.content.minY)))
         #expect(tiled.chrome.minY > bounds.minY)
     }
-    let horizontal = layout.line(root.dividers[0], pixel: pixel)
-    let vertical = layout.line(root.dividers[1], pixel: pixel)
+    let horizontal = layout.line(root.dividers[0])
+    let vertical = layout.line(root.dividers[1])
     #expect(horizontal.height == pixel && horizontal.minY == frames[0].maxY)
     #expect(vertical.width == pixel && vertical.minX == frames[1].maxX)
     #expect((horizontal.minY / pixel).rounded() == horizontal.minY / pixel)
@@ -155,7 +144,7 @@ func paddedLayout(area: CGSize, pixel: CGFloat) {
     let sideBySide = Node.split(.leftRight, Geometry(x: 0, y: 0, width: cols, height: rows), [
         pane(0, 0, 0, left, rows), pane(1, left + 1, 0, cols - left - 1, rows),
     ])
-    let stripDivider = layout.line(sideBySide.dividers[0], pixel: pixel)
+    let stripDivider = layout.line(sideBySide.dividers[0])
     #expect(stripDivider.minY == layout.topLine.maxY)
     #expect(layout.topLine == CGRect(x: 0, y: 0, width: area.width, height: pixel))
     #expect(stripDivider.maxY == bounds.maxY - 12)
@@ -201,7 +190,7 @@ func tiledPlacement(pixel: CGFloat) {
     #expect(lower.grid.maxY == bounds.maxY - 12)
     #expect(lower.chrome.maxY == bounds.maxY)
     #expect(upper.insets.bottom == layout.after.height)
-    let line = layout.line(Node.split(.topBottom, g, panes).dividers[0], pixel: pixel)
+    let line = layout.line(Node.split(.topBottom, g, panes).dividers[0])
     #expect(upper.content.maxY == line.minY)
     #expect(lower.content.minY == line.maxY)
     #expect(layout.tiled(interior, alternate: true).insets == .init())
@@ -323,7 +312,7 @@ func pixelAlignedBottomMargin(pixel: CGFloat) {
         if !placed.chrome.isEmpty { #expect(bounds.contains(placed.chrome)) }
     }
     for divider in root.dividers {
-        let line = layout.line(divider, pixel: 0.5)
+        let line = layout.line(divider)
         #expect(line.size.width >= 0 && line.size.height >= 0)
         if !line.isEmpty { #expect(bounds.contains(line)) }
     }

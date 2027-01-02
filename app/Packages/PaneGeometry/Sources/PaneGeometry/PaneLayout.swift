@@ -2,13 +2,6 @@ import Foundation
 import CoreGraphics
 
 public struct PaneLayout: Equatable {
-    public enum ResizeEdge {
-        case left, right, top, bottom, topLeft, topRight, bottomLeft, bottomRight
-        public var left: Bool { self == .left || self == .topLeft || self == .bottomLeft }
-        public var right: Bool { self == .right || self == .topRight || self == .bottomRight }
-        public var top: Bool { self == .top || self == .topLeft || self == .topRight }
-        public var bottom: Bool { self == .bottom || self == .bottomLeft || self == .bottomRight }
-    }
     public struct RenderInsets: Equatable, Sendable {
         public var top: CGFloat = 0
         public var bottom: CGFloat = 0
@@ -29,6 +22,7 @@ public struct PaneLayout: Equatable {
     private let cell: CGSize
     private let bounds: CGRect
     private let bottom: CGFloat
+    private let pixel: CGFloat
     public let topLine: CGRect
     private let rootTop: Int
 
@@ -43,6 +37,7 @@ public struct PaneLayout: Equatable {
     private init(bounds: CGRect, cell: CGSize, pixel: CGFloat, geometry: Geometry?) {
         self.cell = cell
         self.bounds = bounds
+        self.pixel = pixel
         before = CGSize(width: floor((cell.width / pixel - 1) / 2) * pixel,
                         height: floor((cell.height / pixel - 1) / 2) * pixel)
         after = CGSize(width: cell.width - pixel - before.width, height: cell.height - pixel - before.height)
@@ -72,7 +67,7 @@ public struct PaneLayout: Equatable {
     private func lift(_ band: CGFloat, gap: CGFloat, room: CGFloat) -> CGFloat { min(max(0, band - gap), max(0, room)) }
 
     // The grid of a float, relative to its frame.
-    public func floatGrid(_ g: Geometry, band: CGFloat = 0) -> CGRect {
+    public func floatGrid(_ g: Geometry, band: CGFloat) -> CGRect {
         CGRect(origin: CGPoint(x: before.width, y: before.height + lift(band, gap: before.height, room: after.height)), size: grid(g).size)
     }
 
@@ -106,10 +101,12 @@ public struct PaneLayout: Equatable {
     }
 
     public func floatGeometry(_ frame: CGRect) -> Geometry {
-        Geometry(x: Int(((frame.minX + before.width - origin.x) / cell.width).rounded()),
+        // The pixel absorbs the floating-point error of a size that has whole cells.
+        func whole(_ length: CGFloat, _ cell: CGFloat) -> Int { max(2, Int(((length + pixel) / cell).rounded(.down))) }
+        return Geometry(x: Int(((frame.minX + before.width - origin.x) / cell.width).rounded()),
                  y: Int(((frame.minY + before.height - origin.y) / cell.height).rounded()),
-                 width: max(2, Int(((frame.width - before.width - after.width) / cell.width).rounded())),
-                 height: max(2, Int(((frame.height - before.height - after.height) / cell.height).rounded())))
+                 width: whole(frame.width - before.width - after.width, cell.width),
+                 height: whole(frame.height - before.height - after.height, cell.height))
     }
 
     public var floatingBounds: CGRect {
@@ -118,18 +115,11 @@ public struct PaneLayout: Equatable {
                height: max(0, bottom - topLine.maxY))
     }
 
-    public func clamp(_ frame: CGRect, resizing edge: ResizeEdge? = nil) -> CGRect {
+    public func clamp(_ frame: CGRect) -> CGRect {
         let area = floatingBounds
         var r = frame
-        if let edge {
-            if edge.left { let x = max(area.minX, r.minX); r.size.width = r.maxX - x; r.origin.x = x }
-            if edge.right { r.size.width = min(r.maxX, area.maxX) - r.minX }
-            if edge.top { let y = max(area.minY, r.minY); r.size.height = r.maxY - y; r.origin.y = y }
-            if edge.bottom { r.size.height = min(r.maxY, area.maxY) - r.minY }
-        } else {
-            r.origin.x = max(area.minX, min(r.minX, area.maxX - r.width))
-            r.origin.y = max(area.minY, min(r.minY, area.maxY - r.height))
-        }
+        r.origin.x = max(area.minX, min(r.minX, area.maxX - r.width))
+        r.origin.y = max(area.minY, min(r.minY, area.maxY - r.height))
         return r
     }
 
@@ -140,7 +130,7 @@ public struct PaneLayout: Equatable {
         return clipped.isNull ? .zero : clipped
     }
 
-    public func line(_ divider: Divider, pixel: CGFloat) -> CGRect {
+    public func line(_ divider: Divider) -> CGRect {
         let rect = grid(divider.geometry)
         if divider.direction == .leftRight {
             let top = divider.geometry.y == rootTop ? topLine.maxY : rect.minY - before.height

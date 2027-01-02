@@ -193,7 +193,7 @@ import XCTest
                   let view = session.windows[shown], !view.isHidden else { return nil }
             return view
         }
-        session.dockFloat = { edit, _ in editor.submit(edit) }
+        session.dockFloat = { edit, _, _ in editor.submit(edit) }
         session.selectPane = { pane in try? client.select(KO_SELECT_PANE, pane) }
         session.sizeClient = { [weak self] viewport, windows in
             self?.sentSizes.append("\(viewport.cols)x\(viewport.rows)")
@@ -248,9 +248,6 @@ import XCTest
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(point, to: nil), modifierFlags: [], timestamp: 0,
                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
         chrome.mouseMoved(with: event)
-        if let float = chrome.window as? FloatWindow {
-            if inside { float.content.mouseMoved(with: event) } else { float.content.mouseExited(with: event) }
-        }
         try await wait("toolbar fade settled", within: 2) {
             guard let toolbar = chrome.subviews.compactMap({ $0 as? PaneToolbar }).first else { return true }
             return toolbar.visualAnimationsEnded > ended && (inside ? toolbar.alphaValue == 1 : toolbar.alphaValue == 0)

@@ -251,11 +251,7 @@ import XCTest
             try await wait("the float is key", within: 5) { NSApp.keyWindow === host }
             try await wait("the float's title", within: 5) { self.owner.projection.items[float]?.item.rowTitle == "FLOAT TEXT" }
             if dragged {
-                let terminal = try XCTUnwrap(floatLayer), frame = try rect(float)
-                let start = NSPoint(x: frame.midX, y: frame.minY + 4), end = NSPoint(x: start.x + 500, y: start.y)
-                terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
-                terminal.mouseDragged(with: try mouse(.leftMouseDragged, end))
-                terminal.mouseUp(with: try mouse(.leftMouseUp, end))
+                host.setFrameOrigin(NSPoint(x: host.frame.minX + 500, y: host.frame.minY))
                 try await wait("the float is past the main window's edge", within: 5) { host.frame.maxX > self.owner.window.frame.maxX + 100 && !session.editing() }
             }
             session.paneCommand(.close, float)
@@ -263,7 +259,7 @@ import XCTest
             let sheet = try XCTUnwrap(host.hostedSheet)
             XCTAssertNil(owner.window.attachedSheet, "the main window has no sheet")
             XCTAssertEqual(owner.preparedAlert?.alert.messageText, "Close “FLOAT TEXT”?")
-            let drawn = host.frame.insetBy(dx: FloatWindow.margin, dy: FloatWindow.margin)
+            let drawn = host.frame
             XCTAssertEqual(sheet.frame.midX, drawn.midX, accuracy: 1, "centred on the float's frame")
             XCTAssertTrue(sheet.frame.maxY <= drawn.maxY && sheet.frame.maxY > drawn.minY, "the sheet's top is inside the float's frame: \(sheet.frame) in \(drawn)")
             let displayed = try XCTUnwrap(terminal).displayedPanes.filter { $0.pane != float }
@@ -354,14 +350,11 @@ import XCTest
             let displayed = (self.terminal?.displayedPanes ?? []) + (self.floatLayer?.displayedPanes ?? [])
             return self.owner.testModel?.selection.pane == child.pane && displayed.contains { $0.pane == float.pane }
         }
-        let terminal = try XCTUnwrap(floatLayer), cell = try cell()
+        let cell = try cell()
         let frame = try rect(float.pane)
         XCTAssertEqual(frame.minX, CGFloat(float.x) * cell.width, accuracy: cell.width + 6, "the float lies at its own window's position")
-        let start = NSPoint(x: frame.midX, y: frame.minY + 4)
-        terminal.visualBeginDrag(float.pane, try mouse(.leftMouseDown, start))
-        let end = NSPoint(x: start.x + 2 * cell.width, y: start.y + 8 * cell.height)
-        terminal.mouseDragged(with: try mouse(.leftMouseDragged, end))
-        terminal.mouseUp(with: try mouse(.leftMouseUp, end))
+        let host = try XCTUnwrap(owner.testSession?.pane(float.pane)?.window as? FloatWindow)
+        host.setFrameOrigin(NSPoint(x: host.frame.minX + 2 * cell.width, y: host.frame.minY - 8 * cell.height))
         let expected = [float.x + 2, float.y + 8]
         try await wait("the child window has the new position", within: 5) {
             guard let moved = source() else { return false }
@@ -438,15 +431,11 @@ import XCTest
         try snapshot("before")
         let float = PaneID(number: 2)
         let frame = try rect(float)
-        let start = NSPoint(x: frame.midX, y: frame.minY + 4)
-        let terminal = try XCTUnwrap(floatLayer)
         let cell = try cell()
-        terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
-        XCTAssertTrue(terminal.visualPaneDragging)
-        let end = NSPoint(x: start.x + 5 * cell.width, y: start.y + 8 * cell.height)
-        terminal.mouseDragged(with: try mouse(.leftMouseDragged, NSPoint(x: start.x + 2 * cell.width, y: start.y + cell.height)))
-        terminal.mouseDragged(with: try mouse(.leftMouseDragged, end))
-        terminal.mouseUp(with: try mouse(.leftMouseUp, end))
+        let host = try XCTUnwrap(owner.testSession?.pane(float)?.window as? FloatWindow)
+        let origin = host.frame.origin
+        host.setFrameOrigin(NSPoint(x: origin.x + 2 * cell.width, y: origin.y - cell.height))
+        host.setFrameOrigin(NSPoint(x: origin.x + 5 * cell.width, y: origin.y - 8 * cell.height))
         let moved = try rect(float)
         XCTAssertEqual(moved.minX, frame.minX + 5 * cell.width, accuracy: 0.5, "the released float keeps the drag's frame")
         try await placed("the server moved the float") { _ in self.floats.first.map { [$0.x, $0.y] } == [9, 11] }
@@ -469,10 +458,10 @@ import XCTest
         try await put(floatWindow(), floats: floatPanes)
         try await placed("the float") { _ in self.floats.count == 1 }
         let terminal = try XCTUnwrap(floatLayer), float = PaneID(number: 3)
-        let target = try rect(PaneID(number: 1)), grip = try rect(float)
-        let start = NSPoint(x: grip.midX, y: grip.minY + 4)
+        let target = try rect(PaneID(number: 1)), source = try rect(float)
+        let start = NSPoint(x: source.midX, y: source.minY - 16)
         let end = NSPoint(x: target.minX + 2, y: target.midY)
-        terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
+        terminal.beginDock(float, try mouse(.leftMouseDown, start), clickDocks: true)
         terminal.mouseDragged(with: try mouse(.leftMouseDragged, end, .option))
         XCTAssertNil(terminal.visualGhost, "a float's drag never shows the ghost")
         let bar = try XCTUnwrap(self.terminal?.visualPreview.rect, "the insertion bar shows over the target")
@@ -538,13 +527,13 @@ import XCTest
             }
         }
         let target = try XCTUnwrap(destination.visualChromes.first { $0.pane == PaneID(number: 3) })
-        let end = receiver.window.convertPoint(toScreen: target.convert(CGPoint(x: 8, y: target.bounds.midY), to: nil))
-        let start = host.convertPoint(toScreen: host.content.convert(CGPoint(x: host.content.chrome.midX, y: host.content.chrome.minY + 12), to: nil))
+        let end = receiver.window.convertPoint(toScreen: target.convert(CGPoint(x: 40, y: target.bounds.midY), to: nil))
+        let start = host.convertPoint(toScreen: NSPoint(x: host.frame.width / 2, y: host.frame.height - 16))
         func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convertPoint(fromScreen: point), modifierFlags: .option,
                                              timestamp: 0, windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
-        source.visualBeginDrag(PaneID(number: 5), try event(.leftMouseDown, start))
+        source.beginDock(PaneID(number: 5), try event(.leftMouseDown, start), clickDocks: false)
         source.continueDrag(try event(.leftMouseDragged, end))
         defer { source.cancelDrag() }
         XCTAssertNil(source.visualPreview.rect)
@@ -553,7 +542,7 @@ import XCTest
         let floatPane = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 5)))
         try await wait("the drag owns keyboard input", within: 5) { !floatPane.visualSurfaceFocused }
         await presentedFrame(floatPane)
-        let parts: [(NSView, CGRect)] = [try XCTUnwrap(terminal), destination, host.content].map { view in
+        let parts: [(NSView, CGRect)] = [try XCTUnwrap(terminal), destination, try XCTUnwrap(host.content.superview)].map { view in
             (view, view.window!.convertToScreen(view.convert(view.bounds, to: nil)))
         }
         let area = parts.reduce(CGRect.null) { $0.union($1.1) }
@@ -568,28 +557,6 @@ import XCTest
         let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
         if let failure = verifySnapshot(of: image, as: .pixels, named: "other-window-bar", record: record, testName: testName),
            !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
-    }
-
-    func testAFloatDraggedWithoutOptionOnlyMoves() async throws {
-        try await put(floatWindow(), floats: floatPanes)
-        try await placed("the float") { _ in self.floats.count == 1 }
-        let terminal = try XCTUnwrap(floatLayer), float = PaneID(number: 3)
-        let first = try rect(PaneID(number: 1)), second = try rect(PaneID(number: 2))
-        for end in [NSPoint(x: first.minX + 2, y: first.midY), NSPoint(x: second.maxX - 2, y: second.midY)] {
-            let home = try rect(float), before = try XCTUnwrap(floats.first)
-            let start = NSPoint(x: home.midX, y: home.minY + 4)
-            terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
-            terminal.mouseDragged(with: try mouse(.leftMouseDragged, end))
-            XCTAssertNil(self.terminal?.visualPreview.rect, "a drag without Option shows no insertion bar")
-            XCTAssertNotEqual(try rect(float).origin, home.origin, "the float follows the drag")
-            terminal.mouseUp(with: try mouse(.leftMouseUp, end))
-            try await placed("the float moved, not docked") {
-                self.floats.count == 1 && Layout($0).root.panes.filter { $0.layer == .tiled }.map(\.id.number) == [1, 2]
-                    && self.floats.first.map { [$0.x, $0.y] } != [before.x, before.y]
-            }
-            try await wait("the edits settled", within: 5) { self.owner.testSession?.editing() == false }
-            XCTAssertNotEqual(floats.first.map { [$0.x, $0.y] }, [before.x, before.y], "the move stays after settling")
-        }
     }
 
     func testATiledPaneDroppedOverNoTargetPopsOutAtTheGhost() async throws {
@@ -630,28 +597,8 @@ import XCTest
         XCTAssertGreaterThanOrEqual(float.rows, 6)
         let after = try rect(source)
         XCTAssertEqual(after.minX, ghost.minX, accuracy: cell.width, "the float appears where the ghost was")
-        XCTAssertEqual(after.minY, ghost.minY, accuracy: cell.height)
+        XCTAssertEqual(after.minY, ghost.minY + FloatWindow.barHeight, accuracy: cell.height)
         try await wait("the float is the active pane", within: 5) { self.owner.testModel?.selection.pane == source }
-    }
-
-    func testAFloatThatLeavesAndReturnsWithoutMovingSendsNothing() async throws {
-        owner.window.orderFront(nil)
-        let new = String(sleep.dropFirst(8).dropLast())
-        try await put(#"[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]"#, floats: #"[{"pane":\#(new),"x":20,"y":12,"cols":20,"rows":6}]"#)
-        try await placed("the float") { _ in self.floats.count == 1 }
-        let terminal = try XCTUnwrap(floatLayer), float = PaneID(number: 3)
-        let target = try rect(PaneID(number: 1)), home = try rect(float)
-        let start = NSPoint(x: home.midX, y: home.minY + 4)
-        terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
-        terminal.mouseDragged(with: try mouse(.leftMouseDragged, NSPoint(x: target.minX + 2, y: target.midY), .option))
-        XCTAssertNotNil(self.terminal?.visualPreview.rect)
-        let revision = try XCTUnwrap(owner.testModel?.layout.revision)
-        terminal.mouseDragged(with: try mouse(.leftMouseDragged, start))
-        XCTAssertNil(self.terminal?.visualPreview.rect, "back within 4pt of the start the bar is gone")
-        terminal.mouseUp(with: try mouse(.leftMouseUp, start))
-        XCTAssertEqual(owner.testSession?.editing(), false)
-        XCTAssertEqual(owner.testModel?.layout.revision, revision)
-        XCTAssertEqual(try rect(float).minX, home.minX, accuracy: 0.5)
     }
 
     func testOptionOverATargetForcesThePopOut() async throws {

@@ -118,11 +118,6 @@ import XCTest
             (pane.window as? OwnerWindow)?.testInput(true)
             session.views.forEach { $0.updateFocusTreatment() }
             try await state(pane, "9-float-rest", by: nil, dark: dark)
-            try await state(pane, "10-float-toolbar", by: nil, dark: dark) {
-                try await self.hover(pane, true)
-                XCTAssertTrue(try XCTUnwrap(pane.window as? FloatWindow).content.handles.marked)
-            }
-            try await hover(pane, false)
             try await state(pane, "5-float", by: "@ko", dark: dark)
             pane.webviewView?.visualRun()
         }

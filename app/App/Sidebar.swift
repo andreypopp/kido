@@ -232,14 +232,14 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     }
     private let cardEdge = CardEdge()
     private let cardMask = CAShapeLayer()
-    func paneDrop(at point: NSPoint, source: PaneID, route: PaneDropRoute = .tiled(arrived: nil), newWindow: PaneDragOffer.NewWindow? = nil) -> PaneDropHit {
+    func paneDrop(at point: NSPoint, source: PaneID, arrived: WindowID? = nil, newWindow: PaneDragOffer.NewWindow? = nil) -> PaneDropHit {
         guard let window = view.window else { return .init(place: .refuses) }
         let screen = window.convertPoint(toScreen: point)
         if !window.frame.contains(screen) { return .init(place: .panes) }
         if content.bounds.contains(content.convert(point, from: nil)),
            !(isFloating && cardEdge.bounds.contains(cardEdge.convert(point, from: nil))) { return .init(place: .panes) }
         if !isCollapsed, !list.isHiddenOrHasHiddenAncestor, list.bounds.contains(list.convert(point, from: nil)) {
-            return list.paneDropHit(at: point, source: source, route: route, newWindow: newWindow)
+            return list.paneDropHit(at: point, source: source, arrived: arrived, newWindow: newWindow)
         }
         return .init(place: .refuses)
     }

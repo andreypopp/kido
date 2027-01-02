@@ -1750,8 +1750,6 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         XCTAssertFalse(grip.isHidden)
         XCTAssertFalse(grip.isEnabled)
         XCTAssertEqual(grip.alphaValue, 0.35)
-        toolbar.update(command: { _ in }, zoomed: false, canZoom: true, canDrag: true, floatState: .dock, drag: { _ in })
-        XCTAssertEqual(buttons.first { $0.accessibilityLabel() == "Dock pane" }?.toolTip, "Dock pane")
     }
 
     func testToolbarHitRegions() throws {
