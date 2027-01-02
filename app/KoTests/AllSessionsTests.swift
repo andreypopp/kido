@@ -565,7 +565,7 @@ import XCTest
         }
         list.layoutSubtreeIfNeeded()
         XCTAssertTrue(window.makeFirstResponder(footer))
-        footer.selection = .runtime(footer.rows[0].runtime.key)
+        footer.selection = .row(footer.rows[0].runtime.key)
         footer.rows.removeFirst()
         XCTAssertEqual(footer.selection, .header)
         XCTAssertTrue(window.firstResponder === footer)

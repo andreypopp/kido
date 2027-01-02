@@ -865,6 +865,10 @@ export interface components {
             source: components["schemas"]["RuntimeSource"];
             /** @constant */
             type: "runtime_deleted";
+        } | {
+            people: components["schemas"]["Present"][];
+            /** @constant */
+            type: "people";
         };
         ClientId: string;
         /** @description A client that is connected to the server. */
@@ -1058,6 +1062,13 @@ export interface components {
         };
         /** @description an ssh destination */
         Destination: string;
+        /** @description A device of a person and the pane that it shows. */
+        Device: {
+            device: string;
+            pane?: components["schemas"]["PaneId"];
+            session?: components["schemas"]["SessionId"];
+            window?: components["schemas"]["WindowId"];
+        };
         /** @enum {string} */
         Direction: "next" | "previous";
         DownRuntime: {
@@ -1246,6 +1257,8 @@ export interface components {
             /** @description The name of the client's machine for a person. */
             device: string;
             focused: boolean;
+            /** @description The client takes the `people` event. */
+            people?: boolean;
             program: components["schemas"]["ClientProgram"];
             /** @description The client reaches the server over a network. */
             remote: boolean;
@@ -1731,6 +1744,11 @@ export interface components {
         };
         /** @description an argv */
         Prefix: string[];
+        /** @description Another person who is connected, with the device used last first. */
+        Present: {
+            devices: components["schemas"]["Device"][];
+            person: components["schemas"]["Person"];
+        };
         /** @description a program name or path */
         Program: string;
         ProgramExit: {

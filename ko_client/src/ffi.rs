@@ -3274,7 +3274,7 @@ mod tests {
             hello,
             json!({
                 "type": "hello", "webview": "none", "program": "kido", "device": "app", "remote": false, "focused": false,
-                "sizing": {"type": "disabled"}
+                "sizing": {"type": "disabled"}, "people": true
             }),
             "a client without a hello struct neither sizes windows nor has focus"
         );

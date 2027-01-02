@@ -28,7 +28,6 @@ final class RuntimePill: PaneCapsule {
     init(runtime: GhosttyRuntime) {
         super.init(runtime: runtime, radius: 8)
         wantsLayer = true
-        appearance = NSAppearance(named: runtime.background.isDark ? .darkAqua : .aqua)
         swatch.cornerRadius = 3
         layer?.addSublayer(swatch)
         name.font = .systemFont(ofSize: 11, weight: .medium)
@@ -92,6 +91,7 @@ final class RuntimePill: PaneCapsule {
     }
 
     override func layout() {
+        appearance = NSAppearance(named: runtime.background.isDark ? .darkAqua : .aqua)
         super.layout()
         guard mark != nil else { return }
         CATransaction.begin()

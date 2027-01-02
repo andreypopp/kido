@@ -36,7 +36,7 @@ use crate::keys::{
 };
 use crate::mirror::Mirror;
 use crate::modes::{self, Modes};
-use crate::renderer::{Layout, PaneFrame, Renderer, RightNotice, status};
+use crate::renderer::{Layout, PaneFrame, Renderer, RightNotice, Status, status};
 use crate::sidebar;
 use crate::tty::{Geometry, Tty};
 
@@ -577,13 +577,16 @@ impl Client {
             rows,
             pane_x: self.panel.x(cols, self.sidebar_width),
             pane_rows: rows.saturating_sub(STATUS_ROWS),
-            status: status(
-                self.shown(),
-                self.last.window,
-                self.keys.state(),
-                self.keys.mode(),
-                notice,
-            ),
+            status: Status {
+                people: crate::people::names(&self.model.people),
+                ..status(
+                    self.shown(),
+                    self.last.window,
+                    self.keys.state(),
+                    self.keys.mode(),
+                    notice,
+                )
+            },
             help: *self.keys.state() == State::Help,
             resizing: match self.keys.mode() {
                 KeyMode::Resize => Some(crate::renderer::Resizing::Panes),
@@ -2295,6 +2298,7 @@ fn hello(geometry: Geometry, panel: Panel, width: usize, focused: bool, remote: 
             viewport: protocol::Size(pane_size(geometry, panel, width)),
             windows: protocol::WindowSizes::default(),
         },
+        people: true,
     }
 }
 

@@ -7,7 +7,7 @@ import { buildId } from './koa-build-fixture.ts';
 import { gatedCommand, ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { feedUrl, postTool, realFixture, savedEntries, upload } from './koa-program-fixture.ts';
 import { existsSync } from 'node:fs';
-import type { Attachment, Drafts } from './koa-records.ts';
+import type { Attachment, Drafts, State } from './koa-records.ts';
 import { contentText } from './text.ts';
 import { A, settled, state, type App } from './testdata/topic-program.ts';
 
@@ -130,13 +130,16 @@ test('each reader has their own unread counts and drafts, and an owner alone has
   const feed = new AbortController();
   t.after(() => feed.abort());
   await fetch(feedUrl(app.base), { signal: feed.signal, headers: { 'Ko-Person': Buffer.from(JSON.stringify(ben)).toString('latin1') } });
-  await pollUntil(async () => (await record(app, '')).labels !== undefined);
+  await pollUntil(async () => (await record(app, topic)).labels !== undefined);
   assert.deepEqual([Object.entries((await record(app, topic)).labels ?? {}), (await record(app, topic)).label], [[['__proto__', null]], '1']);
   await write(app, ana, 'two');
-  await pollUntil(async () => (await record(app, topic)).label === '2' && (await record(app, topic)).labels !== undefined);
+  await pollUntil(async () => {
+    const { label, labels } = await record(app, topic);
+    return label === '2' && labels?.ana === '1' && labels[ben.login] === '1';
+  });
   assert.deepEqual(Object.entries((await record(app, topic)).labels ?? {}).sort(), [['__proto__', '1'], ['ana', '1']]);
   await post(app, ana, '@rpc/koa-api/seen', [{ sessionId, topics: [{ topic: A, at: Date.now() }] }]);
-  await pollUntil(async () => (await record(app, topic)).labels?.ana === null);
+  await pollUntil(async () => (await record(app, topic)).labels?.ana === null && (await record(app, '')).labels?.ana === null);
   assert.deepEqual([(await record(app, topic)).label, Object.entries((await record(app, topic)).labels ?? {}).find(([login]) => login === ben.login)?.[1], (await record(app, '')).labels?.ana], ['2', '1', null]);
 
   const inbox = async (person: object) => {
@@ -187,8 +190,10 @@ test('the lines that say who stopped, answered or removed name nobody while the 
     await send(person, `hold ${turn}`);
     await app.until(ofType('state', record => !!record.turn), cursor);
     await send(olga, `queued ${turn}`);
-    await app.until(ofType('state', record => [...record.queue.followUp, ...record.queue.steering].length === 1), cursor);
-    const queued = [...state(app).queue.steering, ...state(app).queue.followUp][0];
+    const waiting = (queue: State['queue']) => [...queue.steering, ...queue.followUp].find(prompt => prompt.text === `queued ${turn}`);
+    const held = await app.until(ofType('state', record => !!waiting(record.queue)), cursor);
+    assert.ok(held.type === 'state');
+    const queued = waiting(held.queue);
     assert.ok(queued);
     await call(person, 'queueRemove', { topic: A, id: queued.id });
     cursor = app.count();

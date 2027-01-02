@@ -7,8 +7,8 @@ use ko_sys::clock::Mono;
 use ko_wire::ids::{ClientId, PaneId, SessionId, WindowId};
 use ko_wire::protocol::page_view::{ClientProgram, PageView, WebviewSupport};
 use ko_wire::protocol::{
-    ClientRequest, ClipboardServed, Direction, Layout, NavigationId, OpenSession, Over, Selection,
-    Sizing, Spot, Switch, Window,
+    ClientRequest, ClipboardServed, Direction, Layout, NavigationId, OpenSession, Over, Present,
+    Selection, Sizing, Spot, Switch, Window,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,9 @@ pub(crate) struct Active {
     pub(crate) current: Option<Current>,
     pub(crate) focused: bool,
     pub(crate) sizing: Sizing,
+
+    /// The last `people` list that went to this client, for a client that takes the event.
+    pub(crate) people: Option<Vec<Present>>,
 }
 
 #[derive(Debug)]
@@ -125,6 +128,7 @@ impl Client {
                     current: None,
                     focused: hello.focused,
                     sizing: hello.sizing,
+                    people: hello.people.then(Vec::new),
                 });
                 Ok(Change::Hello(
                     hello
@@ -464,6 +468,7 @@ mod tests {
             last_active: Mono::now(),
             current: None,
             focused: false,
+            people: None,
             sizing: Sizing::Windows {
                 viewport: ko_wire::protocol::Size(Size::DEFAULT),
                 windows: ko_wire::protocol::WindowSizes::default(),
@@ -695,6 +700,7 @@ mod tests {
             last_active: Mono::now(),
             current: Some(current(1, 3, 3)),
             focused,
+            people: None,
             sizing: if disabled {
                 Sizing::Disabled
             } else {

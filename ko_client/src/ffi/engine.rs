@@ -748,6 +748,7 @@ impl Engine<'_> {
                 webview: greeting.webview,
                 focused: greeting.focused,
                 sizing: greeting.sizing.clone(),
+                people: true,
                 selection: locked(&shared.model)
                     .as_ref()
                     .map(super::Model::remembered_selection)

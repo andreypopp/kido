@@ -46,7 +46,7 @@ import KoModel
         command.representedObject = PaneCommand.newWindow(.shell)
         owner.sidebar.focusSidebar(nil)
         owner.window.makeFirstResponder(section)
-        section.selection = .runtime(key)
+        section.selection = .row(key)
         try await wait("the pane command is ready") { owner.sidebar.list.validateMenuItem(command) }
         let windows = owner.snapshot?.sessions.flatMap(\.nodes).count ?? 0
         owner.sidebar.list.runCommand(command)
@@ -68,9 +68,9 @@ import KoModel
         let point = section.convert(NSPoint(x: 50, y: 43.5), to: nil)
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
         XCTAssertTrue(window.makeFirstResponder(section))
-        section.selection = .runtime(down.key)
+        section.selection = .row(down.key)
         let menu = try XCTUnwrap(section.menu(for: event))
-        XCTAssertEqual(section.selection, .runtime(down.key))
+        XCTAssertEqual(section.selection, .row(down.key))
         XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), ["Start", "Shut Down…", "Copy Name"])
         XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.isEnabled), [false, true, true])
         section.collapsed = true
@@ -89,17 +89,17 @@ import KoModel
         try key(124)
         XCTAssertFalse(section.collapsed)
         try key(125)
-        XCTAssertEqual(section.selection, .runtime(up.key))
+        XCTAssertEqual(section.selection, .row(up.key))
         try key(49)
         try key(36)
         try key(125)
         try key(49)
         try key(125)
-        XCTAssertEqual(section.selection, .runtime(down.key))
+        XCTAssertEqual(section.selection, .row(down.key))
         try key(123)
         XCTAssertEqual(section.selection, .header)
         try key(126)
-        section.selection = .runtime(up.key)
+        section.selection = .row(up.key)
         section.rows[0] = .init(runtime: up, panes: 3, stopping: true)
         try key(49)
         section.rows.removeFirst()
@@ -214,7 +214,7 @@ import KoModel
                 }
                 list.showFixture(snapshot)
                 list.layoutSubtreeIfNeeded()
-                if state == "selected" { section.selection = .runtime(runtimes[0].key) }
+                if state == "selected" { section.selection = .row(runtimes[0].key) }
                 if state == "hover" || state == "hover-stop" {
                     let index = state == "hover" ? 1 : 0
                     let point = section.convert(NSPoint(x: width - 28, y: 29.5 + CGFloat(index) * 28 + 14), to: nil)

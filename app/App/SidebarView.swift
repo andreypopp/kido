@@ -331,7 +331,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             guard theme != oldValue else { return }
             filterControl.theme = theme
             tail.theme = theme
-            runtimeSection.line = theme.line
+            for section in sections { section.line = theme.line }
             for index in items.indices {
                 switch items[index] {
                 case .pane: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.theme = theme
@@ -344,7 +344,12 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     }
     var terminalDark = false { didSet { if terminalDark != oldValue { table.reloadData() } } }
     let runtimeSection: RuntimeSection
-    private var runtimeHeight: CGFloat { content.showsRuntimes ? runtimeSection.height : 0 }
+    let peopleSection: PeopleSection
+    private var sections: [any SidebarFooter] { [peopleSection, runtimeSection] }
+    // The sections that show, from the top.
+    private var footers: [any SidebarFooter] {
+        sections.filter { $0.height > 0 && ($0 !== runtimeSection || content.showsRuntimes) }
+    }
     private let filterControl: FilterControl
     var chooseFilter: (SidebarFilter) -> Void = { _ in }
     private var recenterAfterFilter = false
@@ -363,7 +368,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             guard metrics != oldValue else { return }
             let first = table.rows(in: table.visibleRect).location
             let offset = items.indices.contains(first) ? scroll.contentView.bounds.minY - table.rect(ofRow: first).minY : nil
-            runtimeSection.metrics = metrics
+            for section in sections { section.metrics = metrics }
             filterControl.metrics = metrics
             tail.metrics = metrics
             for index in items.indices {
@@ -390,6 +395,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     init(metrics: SidebarMetrics) {
         self.metrics = metrics
         runtimeSection = RuntimeSection(metrics: metrics)
+        peopleSection = PeopleSection(metrics: metrics)
         filterControl = FilterControl(metrics: metrics)
         tail = ListTail(metrics: metrics)
         super.init(frame: .zero)
@@ -425,21 +431,19 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets.bottom = metrics.markInset
         tail.isHidden = true
-        for view in [scroll, tail, runtimeSection, filterControl] { addSubview(view) }
+        for view in [scroll, tail, peopleSection, runtimeSection, filterControl] { addSubview(view) }
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.contentView.postsFrameChangedNotifications = true
         for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(clipChanged), name: name, object: scroll.contentView)
         }
-        runtimeSection.changed = { [weak self] in
-            guard let self else { return }
-            needsLayout = true
-            if runtimeHeight == 0, window?.firstResponder === runtimeSection { focusFilter() }
+        for section in sections {
+            section.changed = { [weak self, weak section] in if let section { self?.footerChanged(section) } }
+            section.selected = { [weak self] in self?.table.deselectAll(nil) }
+            section.previous = { [weak self, weak section] in if let section { self?.leaveFooter(section, by: -1) } }
+            section.next = { [weak self, weak section] in if let section { self?.leaveFooter(section, by: 1) } }
+            section.leave = { [weak self] in self?.leave() }
         }
-        runtimeSection.selected = { [weak self] in self?.table.deselectAll(nil) }
-        runtimeSection.previous = { [weak self] in self?.focusLastRow() }
-        runtimeSection.next = { [weak self] in self?.focusFilter() }
-        runtimeSection.leave = { [weak self] in self?.leave() }
         wantsLayer = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -450,7 +454,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         updateTick()
     }
     @objc private func windowClosed() { tick?.invalidate(); tick = nil; timer?.invalidate(); timer = nil }
-    override func mouseDown(with event: NSEvent) { runtimeSection.selection = nil; super.mouseDown(with: event) }
+    override func mouseDown(with event: NSEvent) { sections.forEach { $0.deselect() }; super.mouseDown(with: event) }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true; table.needsDisplay = true }
     override func viewWillDraw() {
         super.viewWillDraw()
@@ -473,13 +477,18 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         } else {
             safeAreaInsets.top + (content.showsRuntimes ? 8 : 0)
         }
-        let footer = runtimeHeight
         let filterTop = bounds.height - metrics.filterHeight
         filterControl.frame = CGRect(x: 0, y: filterTop, width: bounds.width, height: metrics.filterHeight)
-        runtimeSection.isHidden = footer == 0
-        runtimeSection.frame = CGRect(x: 0, y: filterTop - footer, width: bounds.width, height: footer)
+        let footers = footers
+        var footerTop = filterTop
+        for section in sections.reversed() {
+            let height = footers.contains { $0 === section } ? section.height : 0
+            footerTop -= height
+            section.isHidden = height == 0
+            section.frame = CGRect(x: 0, y: footerTop, width: bounds.width, height: height)
+        }
         runtimeSection.dark = terminalDark
-        scroll.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, filterTop - top - footer))
+        scroll.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, footerTop - top))
         table.setFrameSize(NSSize(width: scroll.contentSize.width, height: table.frame.height))
         updateNewWindowTarget()
         scheduleDragGeometryCheck()
@@ -729,7 +738,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         })
         table.reloadData(forRowIndexes: changed, columnIndexes: [0])
         resizeRows(IndexSet(items.indices.filter { index in old[items[index].id].map { height($0.0) + $0.1 } != height(items[index]) + gap(before: index, in: items) }))
-        if window?.firstResponder === filterControl || window?.firstResponder === runtimeSection {
+        if window?.firstResponder === filterControl || sections.contains(where: { $0 === window?.firstResponder }) {
             table.deselectAll(nil)
         } else if !recenter, let selected, let index = items.firstIndex(where: { $0.id == selected }), selectable(index) {
             table.selectRowIndexes([index], byExtendingSelection: false)
@@ -803,27 +812,37 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private func focusLastRow() {
         if let last = items.indices.last(where: selectable) { focus(row: last) }
     }
+    private func footerChanged(_ section: any SidebarFooter) {
+        needsLayout = true
+        if !footers.contains(where: { $0 === section }), window?.firstResponder === section { focusFilter() }
+    }
+    private func leaveFooter(_ section: any SidebarFooter, by delta: Int) {
+        let footers = footers
+        guard let index = footers.firstIndex(where: { $0 === section }) else { return }
+        if footers.indices.contains(index + delta) {
+            if delta < 0 { footers[index + delta].focusLast() } else { footers[index + delta].focusHeader() }
+        } else if delta < 0 { focusLastRow() } else { focusFilter() }
+    }
     private func focusBeforeFilter() {
-        if runtimeHeight > 0 { runtimeSection.focusLast() }
+        if let last = footers.last { last.focusLast() }
         else { focusLastRow() }
     }
     private func focusFilter() {
         table.deselectAll(nil)
-        runtimeSection.selection = nil
+        sections.forEach { $0.deselect() }
         window?.makeFirstResponder(filterControl)
     }
     private var commandFocused: Bool {
         guard let responder = window?.firstResponder else { return false }
-        return responder === table || responder === runtimeSection || responder === filterControl
+        return responder === table || sections.contains { $0 === responder } || responder === filterControl
     }
     private func step(_ delta: Int) {
         var index = table.selectedRow < 0 ? (delta > 0 ? -1 : items.count) : table.selectedRow
         repeat { index += delta } while items.indices.contains(index) && !selectable(index)
         if index >= items.count {
-            if runtimeHeight > 0 {
+            if let first = footers.first {
                 table.deselectAll(nil)
-                runtimeSection.selection = .header
-                window?.makeFirstResponder(runtimeSection)
+                first.focusHeader()
             } else { focusFilter() }
             return
         }
@@ -937,7 +956,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         }
         return true
     }
-    func tableViewSelectionDidChange(_ notification: Notification) { if !rendering { runtimeSection.selection = nil; onIntent() } }
+    func tableViewSelectionDidChange(_ notification: Notification) { if !rendering { sections.forEach { $0.deselect() }; onIntent() } }
     private func source(_ index: Int) -> Source? {
         guard let (target, row) = pane(index), row.topLevel != nil, content.availability(for: target) == .ready else { return nil }
         return Source(target: target, window: row.root)

@@ -489,6 +489,25 @@ server. Messages on one client connection are applied in order.
 the order of their ids. The user and a host pane can read it; a runtime
 connection cannot.
 
+The `people` event tells a client who else is connected
+(`ClientEvent::People`). Only a client whose hello has `people` gets it,
+because an older client refuses an event that it does not know.
+
+- The list has each other person with a client that said hello, by
+  login, and never the receiver's own person. So one person on several
+  devices gets no event. A client that a pane opened has no person: it
+  is in no list and gets no event.
+- A person has one entry of `devices` for each client, the one used last
+  first, with the selection of that client. The selection says what the
+  client shows, not that its person looks at the screen.
+- Each event replaces the last one. A connection starts with an empty
+  list, and the server sends an event only when the list of that
+  connection changed. The last other person who goes gives an empty
+  list. The server waits 250 ms from the first change and then sends the
+  newest state, so fast moves send few events.
+- A connection that ends without a close stays in the lists until the
+  ping timeout (section 1).
+
 Requests that act as a client send `Ko-Client`. It does not name a
 person: the person of a request comes from that request (section 1). The CLI uses no client
 id for a one-shot read; it acts as the pane it runs in (section 1).

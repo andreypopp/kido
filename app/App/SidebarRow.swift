@@ -232,6 +232,8 @@ final class SidebarCell: NSTableCellView {
         var chevron = NSRect.zero
         var disclosureHit = NSRect.zero
         var clock = NSRect.zero
+        var names = NSRect.zero
+        var namesText = ""
         var close = NSRect.zero
         var markHit = NSRect.zero
         var second = NSRect.zero
@@ -254,7 +256,7 @@ final class SidebarCell: NSTableCellView {
         g.close = NSRect(x: bounds.width - 8 - 12, y: center - 6, width: 12, height: 12)
         g.markHit = g.close.union(NSRect(x: g.dot.x - metrics.markWidth(row.status) / 2, y: center - 3, width: metrics.markWidth(row.status), height: 6))
         g.clock = clockRect
-        let end = (clock.isEmpty ? g.dot.x - metrics.markWidth(row.status) / 2 : g.clock.minX) - 8
+        var end = (clock.isEmpty ? g.dot.x - metrics.markWidth(row.status) / 2 : g.clock.minX) - 8
         let leading = metrics.leading(row)
         let available = max(0, end - leading)
         let font = metrics.regular
@@ -263,7 +265,18 @@ final class SidebarCell: NSTableCellView {
         let disclosureWidth: CGFloat = row.expandable ? 6 + foldWidth : 0
         let suffixWidth = min(max(0, available - disclosureWidth), runtimeText.map { 16 + ceil($0.size().width) } ?? 0)
         let clusterWidth = children.fittingWidth(max(0, available - disclosureWidth - suffixWidth - metrics.title - 6))
-        let titleWidth = min(natural, max(0, available - disclosureWidth - suffixWidth - (clusterWidth > 0 ? clusterWidth + 6 : 0)))
+        var room = max(0, available - disclosureWidth - suffixWidth - (clusterWidth > 0 ? clusterWidth + 6 : 0))
+        if !row.people.isEmpty {
+            func measure(_ text: String) -> CGFloat { ceil((text as NSString).size(withAttributes: [.font: metrics.tail]).width) }
+            g.namesText = peopleText(row.people, width: room - min(natural, room / 2) - 8, measure: measure)
+            if !g.namesText.isEmpty {
+                let width = measure(g.namesText)
+                g.names = NSRect(x: end - width, y: y, width: width, height: metrics.titleLine)
+                end -= width + 8
+                room -= width + 8
+            }
+        }
+        let titleWidth = min(natural, room)
         g.titleText = row.title
         if natural > titleWidth {
             let letters = Array(row.title)
@@ -329,14 +342,14 @@ final class SidebarCell: NSTableCellView {
         setAccessibilityElement(true)
         setAccessibilityRole(row.expandable ? .group : row.pick == nil ? .staticText : .button)
         setAccessibilityChildren(row.expandable ? [disclosure, close] : [close])
-        toolTip = row.runtime?.failure
+        toolTip = row.runtime?.failure ?? (row.people.isEmpty ? nil : row.people.map(\.tooltip).joined(separator: "\n"))
         runtimeText = row.runtime.map(suffixText)
         let folded = row.hidden.isEmpty ? "" : "\(row.hidden.count) folded children"
         let label = row.label.map { label in
             if case .pane = row.kind { return "\(label) unread" }
             return label
         }
-        setAccessibilityLabel([row.title, label, row.runtime.map { "runtime " + $0.name }, row.secondText, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+        setAccessibilityLabel([row.title, label, row.runtime.map { "runtime " + $0.name }, row.people.map(\.long).joined(separator: ", "), row.secondText, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
         setAccessibilityValue(nil)
         updateClock(now: now)
         needsLayout = true
@@ -344,7 +357,8 @@ final class SidebarCell: NSTableCellView {
     }
     func updateClock(now: Int) {
         guard let row else { return }
-        let next = row.label ?? row.started.map { sidebarElapsed(started: $0, now: now) } ?? ""
+        // The names take the elapsed time's place.
+        let next = row.label ?? (row.people.isEmpty ? row.started.map { sidebarElapsed(started: $0, now: now) } : nil) ?? ""
         guard next != clock else { return }
         let oldWidth = clockWidth
         clockWidth = (next as NSString).size(withAttributes: [.font: metrics.code]).width
@@ -440,6 +454,9 @@ final class SidebarCell: NSTableCellView {
                         NSGraphicsContext.restoreGraphicsState()
                     }
                 }
+            }
+            if !row.people.isEmpty, dirtyRect.intersects(g.names) {
+                SidebarText(g.namesText, font: metrics.tail).draw(at: NSPoint(x: g.names.minX, y: g.names.minY + font.ascender), color: theme.secondary)
             }
             if dirtyRect.intersects(g.second) {
                 (row.secondText as NSString).draw(in: g.second, withAttributes: [.font: metrics.tail, .foregroundColor: row.status == .error ? theme.error : theme.secondary, .paragraphStyle: paragraph])

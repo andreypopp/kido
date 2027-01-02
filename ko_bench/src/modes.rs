@@ -358,6 +358,7 @@ pub(crate) fn snapshot(lines: &str) -> Result<(), String> {
                 })
                 .into(),
             },
+            people: false,
         });
         client.send_text(&json(&hello)).map_err(failed)?;
         results.push(("resize+screen", slices(&mut view, started)?));

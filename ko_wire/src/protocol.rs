@@ -2132,6 +2132,9 @@ pub struct Hello {
     pub selection: Option<RememberedSelection>,
     pub focused: bool,
     pub sizing: Sizing,
+    /// The client takes the `people` event.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub people: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2445,6 +2448,21 @@ pub struct ClientListing {
     pub program: page_view::ClientProgram,
 }
 
+/// A device of a person and the pane that it shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Device {
+    pub device: String,
+    #[serde(flatten)]
+    pub selection: Selection,
+}
+
+/// Another person who is connected, with the device used last first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Present {
+    pub person: Person,
+    pub devices: Vec<Device>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Welcome {
     pub id_space: IdSpace,
@@ -2630,6 +2648,10 @@ pub enum ClientEvent {
     RuntimeDeleted {
         name: RuntimeName,
         source: RuntimeSource,
+    },
+    /// The other people who are connected, by login. The list replaces the last one.
+    People {
+        people: Vec<Present>,
     },
 }
 

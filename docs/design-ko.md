@@ -539,6 +539,13 @@ closed session starts nothing. A visit is a connection and is not
 saved. Each server saves on its own host and shows its own closed
 sessions, so a remote ko or a kow deployment needs nothing more.
 
+**Who is connected.** Each connection keeps the last list of other
+people that it got (protocol.md, section 3). Each change of a client's
+place, a hello, a close and a new order of use start one timer
+(`SETTLE` in `ko_server/src/state/people.rs`), when it does not run. At
+its end the server makes the list of each connection and sends those
+that differ. So a steady move from pane to pane cannot delay the event.
+
 The server keeps running with no session when the last one goes. A
 client with no open session selects the first closed session; with
 no session at all it `PUT`s one session with one pane
@@ -822,7 +829,10 @@ each visible cell by binary search.
 The status line has tmux's default shape and colours: the session and
 its windows by position on the left, `*` on the shown window and `-`
 on the last one, and on the right the pending prefix, a prompt (a
-rename or a kill confirmation), the reconnect notice or a mode. A
+rename or a kill confirmation), the reconnect notice or a mode. While
+another person is connected, their short names stand dim at the right
+end, left of that field (`ko_tui/src/people.rs`); they are the first
+part that goes when the line is too narrow. A
 pane whose row has a webview page (protocol.md, section 16) shows `[webview]`
 while it is active and no other word has the place; the client still
 draws the pane's terminal. A page pane has no terminal to draw, no

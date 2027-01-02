@@ -118,10 +118,12 @@ public struct Item: Equatable, Sendable {
     public var pane: KoSchema.PaneJson
     public var id: PaneID { pane.id }
     public var runtime: RuntimeMark?
+    public var people: [PersonMark]
 
-    public init(pane: KoSchema.PaneJson, runtime: RuntimeMark? = nil) {
+    public init(pane: KoSchema.PaneJson, runtime: RuntimeMark? = nil, people: [PersonMark] = []) {
         self.pane = pane
         self.runtime = runtime
+        self.people = people
     }
 
     public var lifecycle: Lifecycle {

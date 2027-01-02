@@ -1236,6 +1236,28 @@ impl Server {
 
     pub(crate) fn hello(&self, hello: Hello) -> Ws {
         let mut ws = self.ws("/client");
+        ws.send(&self.hello_body(hello));
+        ws
+    }
+
+    /// A joined client of the caller that `headers` name, which shows `pane`.
+    pub(crate) fn client_of(&self, headers: Headers, pane: &str, people: bool) -> Ws {
+        let mut body = self.hello_body(Hello {
+            selection: json!({"pane": pane}),
+            focused: true,
+            size: size(80, 24),
+            windows: Vec::new(),
+        });
+        if people {
+            body["people"] = json!(true);
+        }
+        let mut ws = self.dial_ws("/client", Some(headers), 101).unwrap();
+        ws.send(&body);
+        ws.event("selected");
+        ws
+    }
+
+    fn hello_body(&self, hello: Hello) -> Value {
         let mut body = json!({
             "type": "hello",
             "program": "ko",
@@ -1251,8 +1273,7 @@ impl Server {
             fields.insert("id_space".to_owned(), self.id_space());
             body["selection"] = Value::Object(fields);
         }
-        ws.send(&body);
-        ws
+        body
     }
 
     pub(crate) fn id_space(&self) -> Value {

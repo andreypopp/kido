@@ -263,11 +263,11 @@ import XCTest
             XCTAssertEqual(footer.selection, .header)
             footer.collapsed = false
             try key(125)
-            XCTAssertEqual(footer.selection, .runtime(footer.rows[0].runtime.key))
+            XCTAssertEqual(footer.selection, .row(footer.rows[0].runtime.key))
             try key(125)
             XCTAssertTrue(owner.window.firstResponder === filter)
             try key(126)
-            XCTAssertEqual(footer.selection, .runtime(footer.rows[0].runtime.key))
+            XCTAssertEqual(footer.selection, .row(footer.rows[0].runtime.key))
             try key(125)
             try image("keyboard")
             try checkFilterMenuTracking(filter, window: owner.window)

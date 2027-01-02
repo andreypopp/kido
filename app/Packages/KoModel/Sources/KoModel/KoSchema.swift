@@ -531,6 +531,19 @@ public enum KoSchema {
         }
     }
 
+    public struct Device: Codable, Equatable, Sendable {
+        public var device: String
+        public var pane: PaneId?
+        public var session: SessionId?
+        public var window: WindowId?
+        public init(device: String, pane: PaneId? = nil, session: SessionId? = nil, window: WindowId? = nil) {
+            self.device = device
+            self.pane = pane
+            self.session = session
+            self.window = window
+        }
+    }
+
     public typealias DiscreteScroll = Double
 
     public enum Edge: String, Codable, Equatable, Sendable {
@@ -1723,16 +1736,18 @@ public enum KoSchema {
         public var now: Int
         public var outline: [Item]
         public var panes: [PaneJson]
+        public var people: [Present]
         public var runtimes: [CountedRuntime]
         public var runtimesError: String?
         public var selection: Selection
-        public init(idSpace: IdSpace, instance: String, layout: Snapshot, now: Int, outline: [Item], panes: [PaneJson], runtimes: [CountedRuntime], runtimesError: String? = nil, selection: Selection) {
+        public init(idSpace: IdSpace, instance: String, layout: Snapshot, now: Int, outline: [Item], panes: [PaneJson], people: [Present], runtimes: [CountedRuntime], runtimesError: String? = nil, selection: Selection) {
             self.idSpace = idSpace
             self.instance = instance
             self.layout = layout
             self.now = now
             self.outline = outline
             self.panes = panes
+            self.people = people
             self.runtimes = runtimes
             self.runtimesError = runtimesError
             self.selection = selection
@@ -1745,6 +1760,7 @@ public enum KoSchema {
             self.now = try container.decode(Int.self, forKey: .now)
             self.outline = try container.decode([Item].self, forKey: .outline)
             self.panes = try container.decode([PaneJson].self, forKey: .panes)
+            self.people = try container.decode([Present].self, forKey: .people)
             self.runtimes = try container.decode([CountedRuntime].self, forKey: .runtimes)
             self.runtimesError = try container.decodeIfPresent(String.self, forKey: .runtimesError)
             self.selection = try container.decode(Selection.self, forKey: .selection)
@@ -1757,6 +1773,7 @@ public enum KoSchema {
             case now
             case outline
             case panes
+            case people
             case runtimes
             case runtimesError = "runtimes_error"
             case selection
@@ -2080,6 +2097,19 @@ public enum KoSchema {
         }
     }
 
+    public struct Person: Codable, Equatable, Sendable {
+        public var login: PersonName
+        public var name: PersonName?
+        public var owner: Bool
+        public init(login: PersonName, name: PersonName? = nil, owner: Bool) {
+            self.login = login
+            self.name = name
+            self.owner = owner
+        }
+    }
+
+    public typealias PersonName = String
+
     public enum Phase: Codable, Equatable, Sendable {
         case unknown
         case pending(PhasePending)
@@ -2203,6 +2233,15 @@ public enum KoSchema {
     }
 
     public typealias PrecisionScroll = Double
+
+    public struct Present: Codable, Equatable, Sendable {
+        public var devices: [Device]
+        public var person: Person
+        public init(devices: [Device], person: Person) {
+            self.devices = devices
+            self.person = person
+        }
+    }
 
     public enum ProgramExit: Codable, Equatable, Sendable {
         case exited(ProgramExitExited)

@@ -6,7 +6,7 @@ import PaneGeometry
 struct PaletteEntry {
     enum ID: Equatable {
         case pane(Snapshot.Position), host(Host), command(Int), connectTyped, pairHint, clearRecent, theme(String), themeUse(Int)
-        case runtime(RuntimeKey), hostRuntime, runtimeOpen(Int), runtimeDown
+        case person(String), runtime(RuntimeKey), hostRuntime, runtimeOpen(Int), runtimeDown
         case moveWindow(WindowID), moveNewWindow, movePlace(Int)
         case session(SessionMenuRow.Target), switchSession, stopServer, programOutput
     }
@@ -68,6 +68,16 @@ struct PaletteEntry {
         }
         for session in snapshot.sessions { visit(session.items, session: session) }
         return entries
+    }
+
+    @MainActor static func people(_ owner: WindowOwner) -> [PaletteEntry] {
+        guard owner.canNavigate else { return [] }
+        return (owner.koModel?.peopleSorted ?? []).compactMap { present, mark in
+            let place = owner.personPlace(present)
+            guard place.target != nil else { return nil }
+            let login = mark.login
+            return PaletteEntry(id: .person(login), title: "Go to " + mark.long, detail: place.text, operation: .run { [weak owner] in owner?.goToPerson(login) })
+        }
     }
 
     // `Host` when the pane in focus runs in a runtime, then one row for each runtime of the server.
@@ -310,7 +320,7 @@ extension AppDelegate {
                 confirmStopServer(connection, owner: owner)
             }))
         }
-        return sessionEntries(owner: owner) + (owner.map { PaletteEntry.panes($0) + PaletteEntry.runtimes($0) } ?? [])
+        return sessionEntries(owner: owner) + (owner.map { PaletteEntry.panes($0) + PaletteEntry.people($0) + PaletteEntry.runtimes($0) } ?? [])
             + hosts.map { hostEntry($0, detail: "Connect") }
             + commands.sorted { $0.order < $1.order }
     }

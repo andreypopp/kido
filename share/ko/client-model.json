@@ -656,6 +656,12 @@
             },
             "type": "array"
           },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/Present"
+            },
+            "type": "array"
+          },
           "runtimes": {
             "items": {
               "$ref": "#/components/schemas/CountedRuntime"
@@ -677,6 +683,7 @@
           "layout",
           "panes",
           "runtimes",
+          "people",
           "outline"
         ],
         "type": "object"

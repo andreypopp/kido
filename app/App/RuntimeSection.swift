@@ -1,12 +1,7 @@
 import AppKit
 import KoModel
 
-final class RuntimeSection: NSView {
-    enum Selection: Equatable {
-        case header
-        case runtime(RuntimeKey)
-    }
-
+final class RuntimeSection: FoldingSection<RuntimeKey> {
     struct Row: Equatable {
         let runtime: KoSchema.ClientRuntime
         let panes: Int
@@ -41,10 +36,7 @@ final class RuntimeSection: NSView {
     var rows: [Row] = [] {
         didSet {
             guard rows != oldValue else { return }
-            if case .runtime(let key) = selection, !rows.contains(where: { $0.runtime.key == key }) {
-                selection = window?.firstResponder === self ? .header : nil
-            }
-            rebuild()
+            keysChanged()
         }
     }
     var configError: String? {
@@ -57,69 +49,26 @@ final class RuntimeSection: NSView {
             if dark != oldValue { needsDisplay = true }
         }
     }
-    var selection: Selection? {
-        didSet {
-            if selection != oldValue { needsDisplay = true }
-        }
-    }
-    var collapsed = UserDefaults.standard.bool(forKey: "runtimesCollapsed") {
-        didSet {
-            guard collapsed != oldValue else { return }
-            UserDefaults.standard.set(collapsed, forKey: "runtimesCollapsed")
-            if collapsed, selection != nil { selection = .header }
-            rebuild()
-        }
-    }
-    var changed: () -> Void = {}
-    var selected: () -> Void = {}
-    var previous: () -> Void = {}
-    var next: () -> Void = {}
-    var leave: () -> Void = {}
     var start: (RuntimeKey) -> Void = { _ in }
     var stop: (RuntimeKey) -> Void = { _ in }
     var open: (RuntimeKey) -> Void = { _ in }
     var enabled = true
-    private var hover: Int?
     private var buttonHover = false
     private var spinners: [(key: RuntimeKey, view: NSProgressIndicator)] = []
-    private var renderedHeight: CGFloat = 0
     private var aggregate = ""
     private var narrowAggregate = ""
     private var failedPart: String?
-    var metrics: SidebarMetrics {
-        didSet {
-            guard metrics != oldValue else { return }
-            updateHover(nil, button: false, tooltip: nil)
-            rebuild()
-        }
-    }
-    var line = Chrome.defaultTheme.line { didSet { needsDisplay = true } }
-    private var separator: CGFloat { metrics.locationLine }
-    var headerRect: NSRect { NSRect(x: metrics.inset, y: separator, width: bounds.width - 2 * metrics.inset, height: metrics.footerHeader) }
-    private let paragraph: NSMutableParagraphStyle = {
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
-        return style
-    }()
+    override var keys: [RuntimeKey] { rows.map { $0.runtime.key } }
+    override var extraLines: Int { configError == nil ? 0 : 1 }
 
     init(metrics: SidebarMetrics) {
-        self.metrics = metrics
-        super.init(frame: .zero)
+        super.init(metrics: metrics, title: "Runtimes", defaultsKey: "runtimesCollapsed")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { Sidebar.allowsFirstResponder(self, in: window) }
-    #if KIDO_VISUAL
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    #endif
-    var height: CGFloat {
-        rows.isEmpty && configError == nil ? 0 : headerRect.maxY + (collapsed ? 0 : CGFloat(rows.count + (configError == nil ? 0 : 1)) * metrics.footerRow)
-    }
-    private var rowsTop: CGFloat { headerRect.maxY + (configError == nil ? 0 : metrics.footerRow) }
-
-    func rowRect(_ index: Int) -> NSRect {
-        NSRect(x: metrics.inset, y: rowsTop + CGFloat(index) * metrics.footerRow, width: bounds.width - 2 * metrics.inset, height: metrics.footerRow)
+    override func metricsChanged() {
+        updateHover(nil, button: false, tooltip: nil)
+        super.metricsChanged()
     }
 
     func actionRect(_ index: Int) -> NSRect {
@@ -133,7 +82,7 @@ final class RuntimeSection: NSView {
         return min(width, max((metrics.title * 96 / 14).rounded(), bounds.width - metrics.paneTitleX - metrics.inset - metrics.innerInset - metrics.footerActionSlot - metrics.spinnerSlot - 10))
     }
 
-    private func rebuild() {
+    override func rebuild() {
         var up = 0, starting = 0, stopping = 0, failed = 0
         for row in rows {
             if row.stopping { stopping += 1; continue }
@@ -161,12 +110,7 @@ final class RuntimeSection: NSView {
             spinner.startAnimation(nil)
             spinners.append((key, spinner))
         }
-        needsDisplay = true
-        needsLayout = true
-        if height != renderedHeight {
-            renderedHeight = height
-            changed()
-        }
+        super.rebuild()
     }
 
     override func layout() {
@@ -182,12 +126,6 @@ final class RuntimeSection: NSView {
         }
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited], owner: self))
-    }
-
     private func updateHover(_ index: Int?, button: Bool, tooltip: String?) {
         guard hover != index || buttonHover != button || toolTip != tooltip else { return }
         if hover != index, [hover, index].contains(where: { $0.map { rows.indices.contains($0) && rows[$0].spins } ?? false }) {
@@ -201,7 +139,7 @@ final class RuntimeSection: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let index = collapsed ? nil : rows.indices.first { rowRect($0).contains(point) }
+        let index = rowIndex(at: point)
         let button = index.map { actionRect($0).contains(point) } ?? false
         var tooltip: String?
         if let index {
@@ -217,31 +155,18 @@ final class RuntimeSection: NSView {
         updateHover(nil, button: false, tooltip: nil)
     }
 
-    override func resignFirstResponder() -> Bool {
-        selection = nil
-        return super.resignFirstResponder()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        let focused = window?.firstResponder === self
-        if point.y < headerRect.maxY {
-            if focused { selected(); selection = .header }
-            collapsed.toggle()
-            return
-        }
-        guard !collapsed, let index = rows.indices.first(where: { rowRect($0).contains(point) }) else { return }
+    override func clicked(_ index: Int, at point: NSPoint, event: NSEvent) {
         let row = rows[index]
-        let action = actionRect(index).contains(point)
-        if focused {
-            selected()
-            selection = .runtime(row.runtime.key)
-        }
-        if action {
+        if actionRect(index).contains(point) {
             act(row)
         } else if event.clickCount == 2 {
             open(row.runtime.key)
         }
+    }
+
+    override func activate(_ key: RuntimeKey, space: Bool) {
+        guard let row = selectedRow else { return }
+        if space { act(row) } else { open(key) }
     }
 
     private func act(_ row: Row) {
@@ -256,7 +181,7 @@ final class RuntimeSection: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
-        guard !collapsed, let index = rows.indices.first(where: { rowRect($0).contains(point) }) else { return nil }
+        guard let index = rowIndex(at: point) else { return nil }
         return contextMenu(rows[index])
     }
 
@@ -280,8 +205,7 @@ final class RuntimeSection: NSView {
     }
 
     private var selectedRow: Row? {
-        guard case .runtime(let key) = selection else { return nil }
-        return rows.first { $0.runtime.key == key }
+        selectedKey.flatMap { key in rows.first { $0.runtime.key == key } }
     }
 
     @objc private func startItem(_ sender: NSMenuItem) {
@@ -298,59 +222,14 @@ final class RuntimeSection: NSView {
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let code = Int(event.keyCode)
-        let character = event.charactersIgnoringModifiers ?? ""
-        if modifiers == .command && character == "c" {
+        if modifiers == .command && event.charactersIgnoringModifiers == "c" {
             if let row = selectedRow { copy(row.runtime.key) }
             return
         }
-        guard modifiers.isEmpty else { return super.keyDown(with: event) }
-        switch code {
-        case 53:
-            selection = nil
-            leave()
-        case 124:
-            if selection == .header { collapsed = false }
-        case 123:
-            if selection == .header { collapsed = true } else { selection = .header }
-        case 36, 76, 49:
-            if selection == .header {
-                collapsed.toggle()
-            } else if let row = selectedRow {
-                if code == 49 { act(row) } else { open(row.runtime.key) }
-            }
-        case 110:
-            if let row = selectedRow, let index = rows.firstIndex(where: { $0.runtime.key == row.runtime.key }) {
-                contextMenu(row).popUp(positioning: nil, at: NSPoint(x: metrics.paneTitleX - 8, y: rowRect(index).maxY), in: self)
-            }
-        default:
-            if code == 125 || character == "j" { step(1) }
-            else if code == 126 || character == "k" { step(-1) }
-            else { super.keyDown(with: event) }
+        guard modifiers.isEmpty, event.keyCode == 110 else { return super.keyDown(with: event) }
+        if let row = selectedRow, let index = rows.firstIndex(where: { $0.runtime.key == row.runtime.key }) {
+            contextMenu(row).popUp(positioning: nil, at: NSPoint(x: metrics.paneTitleX - 8, y: rowRect(index).maxY), in: self)
         }
-    }
-
-    func focusLast() {
-        selection = collapsed ? .header : rows.last.map { .runtime($0.runtime.key) } ?? .header
-        window?.makeFirstResponder(self)
-    }
-
-    private func step(_ delta: Int) {
-        if selection == .header {
-            if delta < 0 {
-                previous()
-            } else if !collapsed, let first = rows.first {
-                selection = .runtime(first.runtime.key)
-            } else { next() }
-        } else if let row = selectedRow, let index = rows.firstIndex(where: { $0.runtime.key == row.runtime.key }) {
-            if index == 0 && delta < 0 { selection = .header }
-            else if rows.indices.contains(index + delta) { selection = .runtime(rows[index + delta].runtime.key) }
-            else if delta > 0 { next() }
-        }
-    }
-
-    private func text(_ value: String, rect: NSRect, font: NSFont, color: NSColor) {
-        (value as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
     }
 
     private func symbol(_ name: String, rect: NSRect, configuration: NSImage.SymbolConfiguration) {
@@ -358,18 +237,7 @@ final class RuntimeSection: NSView {
         image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard height > 0 else { return }
-        line.setFill()
-        NSRect(x: 0, y: 0, width: bounds.width, height: separator).fill()
-        if selection == .header {
-            Chrome.rowSelection.setFill()
-            NSBezierPath(roundedRect: headerRect, xRadius: metrics.radius, yRadius: metrics.radius).fill()
-        }
-        let labelWidth = ceil(("Runtimes" as NSString).size(withAttributes: [.font: metrics.section]).width)
-        let label = NSRect(x: 14.5, y: metrics.inset, width: labelWidth, height: metrics.detail + 5)
-        text("Runtimes", rect: label, font: metrics.section, color: Chrome.inkSecondary)
-        let countRight = bounds.maxX - 28
+    override func drawSummary(after label: NSRect, right countRight: CGFloat) {
         let available = max(0, countRight - label.maxX - 8)
         let shown = (aggregate as NSString).size(withAttributes: [.font: metrics.code]).width > available && configError == nil ? narrowAggregate : aggregate
         let width = min(available, (shown as NSString).size(withAttributes: [.font: metrics.code]).width)
@@ -380,47 +248,40 @@ final class RuntimeSection: NSView {
             aggregateText.addAttribute(.foregroundColor, value: Chrome.errorText, range: NSRange(range, in: shown))
         }
         aggregateText.draw(in: NSRect(x: countRight - width, y: metrics.inset, width: width, height: metrics.detail + 5))
-        let configuration = NSImage.SymbolConfiguration(pointSize: metrics.plusGlyph, weight: .semibold).applying(.init(hierarchicalColor: Chrome.inkSecondary))
-        if let chevron = NSImage(systemSymbolName: collapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(configuration) {
-            let center = NSPoint(x: bounds.width - metrics.markInset - chevron.size.width / 2, y: headerRect.midY)
-            chevron.draw(in: NSRect(x: center.x - chevron.size.width / 2, y: center.y - chevron.size.height / 2, width: chevron.size.width, height: chevron.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        }
-        guard !collapsed else { return }
+    }
+
+    override func drawExtraLines() {
         if let configError {
             symbol("exclamationmark.triangle.fill", rect: NSRect(x: metrics.paneTitleX - 22, y: headerRect.maxY + (metrics.footerRow - metrics.errorGlyph) / 2 + 0.5, width: metrics.errorGlyph, height: metrics.errorGlyph), configuration: .init(pointSize: metrics.errorGlyph, weight: .regular).applying(.init(paletteColors: [Chrome.onError, Chrome.errorText])))
             let message = configError.range(of: ": runtimes:").map { String(configError[$0.lowerBound...].dropFirst(2)) } ?? configError
             text(message, rect: NSRect(x: metrics.paneTitleX, y: headerRect.maxY + 5, width: bounds.width - metrics.paneTitleX - metrics.inset - metrics.innerInset, height: metrics.footerTextLine), font: metrics.regular, color: Chrome.errorText)
         }
-        for (index, row) in rows.enumerated() {
-            let rect = rowRect(index)
-            let selected = selection == .runtime(row.runtime.key)
-            if selected || hover == index {
-                (selected ? Chrome.rowSelection : Chrome.rowHover).setFill()
-                NSBezierPath(roundedRect: rect, xRadius: metrics.radius, yRadius: metrics.radius).fill()
+    }
+
+    override func drawRow(_ index: Int, in rect: NSRect) {
+        let row = rows[index]
+        Chrome.drawRuntimeSwatch(RuntimeMark.known(row.runtime, routed: false), at: NSPoint(x: metrics.numberRight - 3, y: rect.midY), dark: dark)
+        let nameWidth = nameWidth(row)
+        text(row.runtime.name, rect: NSRect(x: metrics.paneTitleX, y: rect.minY + 5, width: nameWidth, height: metrics.footerTextLine), font: metrics.regular, color: Chrome.ink)
+        let x = metrics.paneTitleX + nameWidth + 6
+        let right = rect.maxX - metrics.innerInset - (hover == index ? metrics.footerActionSlot : 0) - (row.spins ? metrics.spinnerSlot : 0)
+        let detail = row.detail
+        let detailText = NSMutableAttributedString(string: detail, attributes: [.font: metrics.tail, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
+        if row.failure != nil, let range = detail.range(of: "failed:") {
+            let start = NSRange(range, in: detail).location
+            detailText.addAttribute(.foregroundColor, value: Chrome.errorText, range: NSRange(location: start, length: detailText.length - start))
+        }
+        detailText.draw(in: NSRect(x: x, y: rect.minY + 5 + metrics.detailBaseline, width: max(0, right - x), height: metrics.footerTextLine))
+        if hover == index && !row.stopping {
+            let action = actionRect(index)
+            if buttonHover {
+                Chrome.closeHover.setFill()
+                let size = metrics.detail + 5
+                let background = NSRect(x: action.midX - size / 2, y: action.midY - size / 2, width: size, height: size)
+                NSBezierPath(roundedRect: background, xRadius: 4, yRadius: 4).fill()
             }
-            Chrome.drawRuntimeSwatch(RuntimeMark.known(row.runtime, routed: false), at: NSPoint(x: metrics.numberRight - 3, y: rect.midY), dark: dark)
-            let nameWidth = nameWidth(row)
-            text(row.runtime.name, rect: NSRect(x: metrics.paneTitleX, y: rect.minY + 5, width: nameWidth, height: metrics.footerTextLine), font: metrics.regular, color: Chrome.ink)
-            let x = metrics.paneTitleX + nameWidth + 6
-            let right = rect.maxX - metrics.innerInset - (hover == index ? metrics.footerActionSlot : 0) - (row.spins ? metrics.spinnerSlot : 0)
-            let detail = row.detail
-            let detailText = NSMutableAttributedString(string: detail, attributes: [.font: metrics.tail, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
-            if row.failure != nil, let range = detail.range(of: "failed:") {
-                let start = NSRange(range, in: detail).location
-                detailText.addAttribute(.foregroundColor, value: Chrome.errorText, range: NSRange(location: start, length: detailText.length - start))
-            }
-            detailText.draw(in: NSRect(x: x, y: rect.minY + 5 + metrics.detailBaseline, width: max(0, right - x), height: metrics.footerTextLine))
-            if hover == index && !row.stopping {
-                let action = actionRect(index)
-                if buttonHover {
-                    Chrome.closeHover.setFill()
-                    let size = metrics.detail + 5
-                    let background = NSRect(x: action.midX - size / 2, y: action.midY - size / 2, width: size, height: size)
-                    NSBezierPath(roundedRect: background, xRadius: 4, yRadius: 4).fill()
-                }
-                let glyph = metrics.actionGlyph
-                symbol(row.canStart ? "play.fill" : "stop.fill", rect: NSRect(x: action.midX - glyph / 2, y: action.midY - glyph / 2, width: glyph, height: glyph), configuration: .init(pointSize: glyph, weight: .regular).applying(.init(hierarchicalColor: buttonHover ? Chrome.ink : Chrome.inkSecondary)))
-            }
+            let glyph = metrics.actionGlyph
+            symbol(row.canStart ? "play.fill" : "stop.fill", rect: NSRect(x: action.midX - glyph / 2, y: action.midY - glyph / 2, width: glyph, height: glyph), configuration: .init(pointSize: glyph, weight: .regular).applying(.init(hierarchicalColor: buttonHover ? Chrome.ink : Chrome.inkSecondary)))
         }
     }
 }

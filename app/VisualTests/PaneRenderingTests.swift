@@ -728,7 +728,7 @@ import XCTest
                 let grip = try XCTUnwrap(toolbarButtons.first { $0.accessibilityLabel() == "Drag pane" })
                 XCTAssertTrue(grip.acceptsFirstMouse(for: nil), "a first click on the grip can start a pane drag")
                 XCTAssertTrue(toolbarButtons.filter { $0 !== grip }.allSatisfy { !$0.acceptsFirstMouse(for: nil) }, "a first click on another hover toolbar button only activates the window")
-                XCTAssertEqual(kido, ["IconButton", "MouseButton", "CloseButton", "SessionTitleButton", "PaneView", "Table", "RuntimeSection"], "pane chrome, dividers, tabs and sidebar rows never take first mouse; PaneView, Table and RuntimeSection answer true only in the visual build")
+                XCTAssertEqual(kido, ["IconButton", "MouseButton", "CloseButton", "SessionTitleButton", "PaneView", "Table", "RuntimeSection", "PeopleSection"], "pane chrome, dividers, tabs and sidebar rows never take first mouse; PaneView, Table and the sidebar footer sections answer true only in the visual build")
             }
             var image = try capture()
             let textRect = root.convert(CGRect(x: 20, y: active.bounds.maxY - 80, width: 240, height: 75), from: active)

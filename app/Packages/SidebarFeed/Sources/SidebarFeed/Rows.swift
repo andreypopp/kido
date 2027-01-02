@@ -97,6 +97,8 @@ public struct SidebarRow: Equatable, Sendable {
     public fileprivate(set) var second: SecondLine
     // The runtime after the title; a nested row omits the one of the pane row above it.
     public var runtime: RuntimeMark?
+    // Only on a pane's own row.
+    public var people: [PersonMark] = []
     public let status: Status
     public var indicatorDescription = ""
     public enum Focus: Equatable, Sendable { case none, within, selected }
@@ -434,12 +436,13 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
                 records.append(supplied.record)
             }
             let markedRecord: String? = if isClient, let id = shown?.id, records.contains(where: { $0.id == id }) { id } else { nil }
-            let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shown != .root && item.pane.inbox == true ? .record : .pane), indent: 0,
+            var row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shown != .root && item.pane.inbox == true ? .record : .pane), indent: 0,
                                  title: item.rowTitle, label: item.pane.rootRecord?.label, second: item.second,
                                  runtime: item.runtime,
                                  status: status, indicatorDescription: description, focus: isClient ? (markedRecord == nil ? .selected : .within) : .none,
                                  quietShell: item.quietShell, root: root,
                                  started: { if case .live = item.lifecycle, item.pane.parent != nil { item.pane.started } else { nil } }())
+            row.people = item.people
             var byParent: [Data?: [KoSchema.ProgramRecord]] = [:]
             for record in records {
                 var prefix = Data(record.id.utf8)

@@ -2058,7 +2058,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         guard let pageHost else { return false }
         return responder.isDescendant(of: pageHost)
     }
-    var chromeViews: [NSView] { [pageHost].compactMap { $0 } + [copyLabel, reconnectCapsule, runtimePill] + [find, pausedCapsule].compactMap { $0 } }
+    var chromeViews: [NSView] { [pageHost].compactMap { $0 } + [copyLabel, reconnectCapsule, runtimePill, peopleCapsule] + [find, pausedCapsule].compactMap { $0 } }
 
     func updateSurface(_ surface: KoSchema.Surface, dataStore: @autoclosure () -> WKWebsiteDataStore = .nonPersistent(), hidden: Bool = false) {
         let path: String
@@ -2208,6 +2208,8 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     private let reconnectLabel = NSTextField(labelWithString: "")
     var outageBannerVisible: () -> Bool = { false }
     private let runtimePill: RuntimePill
+    let peopleCapsule: PeopleCapsule
+    var people: [PersonMark] = [] { didSet { if people != oldValue { peopleCapsule.show(people); needsLayout = true } } }
     // Where the pane runs, from the model; the pill shows it and the chrome draws its stripe.
     var runtimeMark: RuntimeMark? { didSet { if runtimeMark != oldValue { showRuntime(); webviewView?.updateTheme() } } }
     var runtimeFocused = true { didSet { if runtimeFocused != oldValue { showRuntime() } } }
@@ -2410,6 +2412,30 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             || (!reconnectCapsule.isHidden && runtimePill.frame.minX < reconnectCapsule.frame.maxX + 8)
             || pausedCapsule.map { runtimePill.frame.minX < $0.frame.maxX + 8 } == true
         if let paneChrome = parent as? PaneChrome, let toolbar = parent.subviews.first(where: { $0 is PaneToolbar }) { toolbar.frame = paneChrome.toolbarFrame }
+        placePeople(in: parent)
+    }
+
+    private func placePeople(in parent: NSView) {
+        peopleCapsule.isHidden = people.isEmpty
+        guard !people.isEmpty else { return }
+        var y: CGFloat = find == nil ? 8 : 48
+        let toolbar = toolbarShown ? parent.subviews.first { $0 is PaneToolbar && !$0.isHidden } : nil
+        func room() -> (left: CGFloat, right: CGFloat) {
+            let right = toolbar.map { $0.frame.minX - 6 } ?? (runtimePill.isHidden || runtimePill.frame.maxY <= y ? parent.bounds.width - 8 : runtimePill.frame.minX - 6)
+            let row = NSRect(x: 0, y: y, width: parent.bounds.width, height: PeopleCapsule.height)
+            let left = [copyLabel, reconnectCapsule].filter { !$0.isHidden && $0.frame.intersects(row) }.map { $0.frame.maxX + 6 }.max() ?? 8
+            return (left, right)
+        }
+        func frame() -> NSRect {
+            let (left, right) = room()
+            let width = peopleCapsule.width(within: right - left)
+            return NSRect(x: right - width, y: y, width: width, height: PeopleCapsule.height)
+        }
+        if let paused = pausedCapsule, paused.frame.intersects(frame()) { y += 40 }
+        if frame().width == 0, !runtimePill.isHidden { runtimePill.isHidden = true }
+        peopleCapsule.frame = frame()
+        peopleCapsule.needsLayout = true
+        peopleCapsule.isHidden = peopleCapsule.frame.width == 0
     }
 
     private var visibleReconnectText: String? { reconnectCapsule.isHidden ? nil : reconnectLabel.stringValue }
@@ -2604,6 +2630,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         copyLabel = Overlay(runtime: runtime, radius: 8)
         reconnectCapsule = Overlay(runtime: runtime, radius: 8)
         runtimePill = RuntimePill(runtime: runtime)
+        peopleCapsule = PeopleCapsule(runtime: runtime)
         super.init(frame: Self.initialFrame)
         context.owner = self
         wantsLayer = true
@@ -2616,6 +2643,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         reconnectCapsule.isHidden = true
         runtimePill.pane = self
         runtimePill.isHidden = true
+        peopleCapsule.pane = self
         guard case .terminal(let content) = paneContent else { installInputMonitor(); updatePaper(); return }
         let terminal = content.backing
         let scroller = content.scroller
@@ -2764,6 +2792,8 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     var paperColor: NSColor { shiftedBackground ? runtime.unfocusedPaper : runtime.background }
 
     func updatePaper() {
+        runtimePill.needsLayout = true
+        peopleCapsule.needsLayout = true
         layer?.backgroundColor = paperColor.cgColor
         switch paneContent {
         case .terminal(let terminal): terminal.page?.updateTheme()

@@ -25,7 +25,7 @@ if ! k api /layout 2>/dev/null | grep -q '"name":"voice"'; then
   k kill-server 2>/dev/null || true
   # A new server restores its saved sessions, and the layout below would come beside them.
   rm -rf "${SERVER:?}/sessions"
-  ("$KO" server --server "$SERVER" >>"$D/server.log" 2>&1 &)
+  ("$KO" server --server "$SERVER" --allow-uid "$(id -u)" >>"$D/server.log" 2>&1 &)
   deadline=$((SECONDS + 10))
   until k api /version >/dev/null 2>&1; do
     [ "$SECONDS" -lt "$deadline" ] || { echo "demo: the ko server did not start" >&2; exit 1; }

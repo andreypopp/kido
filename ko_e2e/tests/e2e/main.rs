@@ -21,6 +21,7 @@ mod page;
 mod page_cli;
 mod page_views;
 mod panes;
+mod people;
 mod prompt;
 mod protocol;
 mod remote;

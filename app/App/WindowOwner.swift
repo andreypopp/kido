@@ -300,7 +300,7 @@ private class AlertEscape: NSView {
         return nil
     }
 
-    private var koModel: KoModel? { received.ko }
+    var koModel: KoModel? { received.ko }
     var snapshot: Snapshot? { received.snapshot }
     var projection: PaneProjection { received.projection }
     private var pendingJump: (pane: PaneID, record: ShownRecord?, deadline: Date)?
@@ -793,6 +793,10 @@ private class AlertEscape: NSView {
         sidebar.list.releaseFocus = { [weak self] in self?.perform(.releaseSideFocus, focus: .pane) }
         sidebar.list.onIntent = { [weak self] in self?.cancelInitialFocus(); self?.supersedeIntent() }
         sidebar.list.commandTarget = { [weak self] in self?.transition == nil ? self?.selectedPane : nil }
+        sidebar.list.peopleSection.open = { [weak self] login in
+            self?.sidebar.list.leave()
+            self?.goToPerson(login)
+        }
         sidebar.list.runtimeSection.start = { [weak self] in self?.startRuntime($0) }
         sidebar.list.runtimeSection.stop = { [weak self] in self?.shutDownRuntime($0) }
         sidebar.list.runtimeSection.open = { [weak self] key in
@@ -1470,6 +1474,7 @@ private class AlertEscape: NSView {
         let generation = generation
         let view = SessionView(runtime: runtime)
         view.hostFocusChanged = hostFocusChanged
+        view.people = { [weak self] in self?.projection.items[$0]?.item.people ?? [] }
         view.ownsFloats = { [weak self] in
             guard let self else { return false }
             return floatOwner === self
@@ -2161,6 +2166,7 @@ private class AlertEscape: NSView {
         if let attachingTitle { sidebar.updateSessionTitle(openingSessions.latestName ?? attachingTitle, hostLabel: host == .local ? nil : host.label, starting: openingSessions.latestName != nil) }
         else { sidebar.updateSession(next.model, hostLabel: host == .local || next.model.session == nil ? nil : host.label, starting: openingSessions.latestName) }
         refreshSidebar()
+        updatePeople()
         if changed { menuChanged() }
     }
 
@@ -2464,6 +2470,33 @@ private class AlertEscape: NSView {
 
     private func runtime(_ key: RuntimeKey) -> KoSchema.ClientRuntime? {
         runtimes.first { $0.key == key }
+    }
+
+    private func updatePeople() {
+        for view in session?.retainedPanes ?? [] { view.people = projection.items[view.pane]?.item.people ?? [] }
+        sidebar.list.peopleSection.rows = (koModel?.peopleSorted ?? []).map { present, mark in
+            let place = personPlace(present)
+            return .init(login: mark.login, name: mark.long, place: place.text, tooltip: mark.tooltip, reachable: place.target != nil)
+        }
+    }
+
+    /// Where a person is: the first of their devices that shows a pane.
+    func personPlace(_ present: KoSchema.Present) -> (text: String, target: Snapshot.Position?) {
+        guard let pane = present.devices.lazy.compactMap(\.pane).first,
+              let target = projection.placements[pane], let entry = projection.items[pane] else { return ("", nil) }
+        guard target.session == model.session else {
+            return (koModel?.layout.layout.session(target.session)?.name ?? "", target)
+        }
+        if case .tiled(let window) = entry.placement, let index = model.windows.firstIndex(where: { $0.id == window }) {
+            return ("\(index + 1) \(entry.item.rowTitle)", target)
+        }
+        return (entry.item.rowTitle, target)
+    }
+
+    func goToPerson(_ login: String) {
+        guard let present = koModel?.people.first(where: { $0.person.login == login }),
+              let target = personPlace(present).target else { return }
+        perform(.jump(target))
     }
 
     func updateRuntimeSection() {

@@ -55,6 +55,7 @@ mod inspect;
 mod media;
 mod messages;
 mod pane_ops;
+mod people;
 mod prompt;
 mod runtime_ops;
 mod sweep;
@@ -143,6 +144,7 @@ pub(crate) struct State {
     tick: Duration,
     model: Model,
     sweep: sweep::Sweep,
+    people: people::People,
     runtimes: Registry,
     execs: exec_ops::Execs,
     leaving: Leaving,
@@ -299,6 +301,7 @@ impl State {
         tick: Duration,
     ) -> State {
         let sweep = sweep::Sweep::new(poll);
+        let people = people::People::new(poll);
         let runtimes = Registry::new(&config);
         let execs = exec_ops::Execs::new();
         let leaving = Leaving::new(poll);
@@ -328,6 +331,7 @@ impl State {
             tick,
             model: Model::new(poll),
             sweep,
+            people,
             runtimes,
             execs,
             leaving,
@@ -1016,6 +1020,9 @@ impl State {
                 }
             }
         }
+        if !moved.is_empty() {
+            self.people_soon(poll);
+        }
         for (index, _) in &moved {
             self.note_focus(poll, *index);
             self.claim(poll, *index);
@@ -1216,6 +1223,7 @@ impl State {
         self.selected(index, current, request, error);
         self.arrive(poll, index);
         self.refocus(poll);
+        self.people_soon(poll);
     }
 
     pub(crate) fn remove_pane(&mut self, poll: &mut Poll, id: PaneId) {
@@ -1350,6 +1358,7 @@ impl State {
         poll.stop(self.ticker);
         self.model.stop(poll);
         self.sweep.stop(poll);
+        self.people.stop(poll);
     }
 
     fn mark(&mut self, poll: &mut Poll, id: PaneId) {
@@ -1902,6 +1911,8 @@ impl State {
                     self.model_tick(poll);
                 } else if self.sweep.is_timer(due.timer) {
                     self.sweep(poll);
+                } else if self.people.is_timer(due.timer) {
+                    self.send_people();
                 } else if self.panes.is_escalation(due.timer) {
                     self.panes.reap(&mut Io {
                         poll,
@@ -2374,6 +2385,7 @@ impl State {
             },
             Change::Switch(request, switch) => (client.switch(layout, switch), Some(request)),
             Change::Claim => {
+                self.people_soon(poll);
                 self.claim_sizes(poll, index, &protocol::Sizing::Disabled);
                 self.arrive(poll, index);
                 return self.refocus(poll);
@@ -2489,7 +2501,7 @@ impl State {
             }
             Ok(ViewRequest::Input { input }) => {
                 self.record_input(pane, InputSource::View, &input);
-                self.client_used(client);
+                self.client_used(poll, client);
                 let (sent, events) =
                     self.input(poll, pane, &input, |paste| Owner::ViewPaste(token, paste));
                 if let Some((Role::View(view), mut wire)) = self.conns[index].role_mut() {
@@ -2623,6 +2635,7 @@ impl State {
             }
         }
         if client_closed {
+            self.people_soon(poll);
             self.refocus(poll);
             self.webview_supported_changed(poll, supported_before);
         }

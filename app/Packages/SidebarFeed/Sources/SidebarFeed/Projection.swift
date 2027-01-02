@@ -18,10 +18,12 @@ private struct Projection {
     let model: KoModel
     let panes: [PaneID: KoSchema.PaneJson]
     let marks: [PaneID: RuntimeMark]
+    let people: [PaneID: [PersonMark]]
 
     init(_ model: KoModel, marks: [PaneID: RuntimeMark]) {
         self.model = model
         self.marks = marks
+        people = model.peopleMarks
         panes = Dictionary(model.panes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
@@ -48,19 +50,22 @@ private struct Projection {
                 result.append(.closed(id: session.id, name: session.name))
             case .pane(let pane): outline.append(pane)
             case .float(let entry):
-                if let pane = panes[entry.id] { floats.append(Item(pane: pane, runtime: marks[entry.id])) }
+                if let pane = panes[entry.id] { floats.append(item(pane)) }
             }
         }
         close()
         return result
     }
 
+    private func item(_ pane: KoSchema.PaneJson) -> Item {
+        Item(pane: pane, runtime: marks[pane.id], people: people[pane.id] ?? [])
+    }
+
     private func nodes(_ outline: [KoSchema.ItemPane]) -> [Node] {
         var nodes: [Node] = []
         for entry in outline {
             guard let pane = panes[entry.id] else { continue }
-            let item = Item(pane: pane, runtime: marks[entry.id])
-            nodes.appendGrouped(item, window: entry.window)
+            nodes.appendGrouped(item(pane), window: entry.window)
         }
         return nodes
     }

@@ -963,6 +963,26 @@
               "source"
             ],
             "type": "object"
+          },
+          {
+            "description": "The other people who are connected, by login. The list replaces the last one.",
+            "properties": {
+              "people": {
+                "items": {
+                  "$ref": "#/components/schemas/Present"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "people",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "people"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -1591,6 +1611,27 @@
         "description": "an ssh destination",
         "pattern": "^[^-\\u0000][^\\u0000]*$",
         "type": "string"
+      },
+      "Device": {
+        "description": "A device of a person and the pane that it shows.",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "pane": {
+            "$ref": "#/components/schemas/PaneId"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "window": {
+            "$ref": "#/components/schemas/WindowId"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
       },
       "Direction": {
         "enum": [
@@ -2277,6 +2318,10 @@
             "type": "string"
           },
           "focused": {
+            "type": "boolean"
+          },
+          "people": {
+            "description": "The client takes the `people` event.",
             "type": "boolean"
           },
           "program": {
@@ -4093,6 +4138,25 @@
           "type": "string"
         },
         "type": "array"
+      },
+      "Present": {
+        "description": "Another person who is connected, with the device used last first.",
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            },
+            "type": "array"
+          },
+          "person": {
+            "$ref": "#/components/schemas/Person"
+          }
+        },
+        "required": [
+          "person",
+          "devices"
+        ],
+        "type": "object"
       },
       "Program": {
         "description": "a program name or path",

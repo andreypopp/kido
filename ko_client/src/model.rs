@@ -7,7 +7,7 @@ use ko_wire::ids::{ClientId, IdSpace, Instance, PaneId, SessionId, VarName, Wind
 use ko_wire::protocol::page_view::{AskId, AskKind};
 use ko_wire::protocol::{
     self, ClientEvent, ClientRequest, ClientRuntime, ClipboardContent, ClipboardLocation, Hello,
-    LayoutPanes, Listing, Live, Local, Row, Selection, Snapshot,
+    LayoutPanes, Listing, Live, Local, Present, Row, Selection, Snapshot,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -87,6 +87,8 @@ pub struct Model {
     pub panes: Vec<Pane>,
     pub runtimes: Vec<ClientRuntime>,
     pub runtimes_error: Option<String>,
+    /// The other people who are connected, by login.
+    pub people: Vec<Present>,
     anchor: (u64, Instant),
     seen: Seen,
     // What the caller shows, and whether the user looks: the panes that each change acknowledges.
@@ -162,6 +164,7 @@ pub(crate) struct ModelJson<'a> {
     runtimes: Vec<CountedRuntime<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     runtimes_error: &'a Option<String>,
+    people: &'a [Present],
     outline: Vec<Item>,
 }
 
@@ -265,6 +268,7 @@ impl Model {
             panes: Vec::new(),
             runtimes: welcome.runtimes,
             runtimes_error: welcome.runtimes_error,
+            people: Vec::new(),
             anchor: (welcome.now, Instant::now()),
             seen: Seen::new(welcome.now),
             watched: (Vec::new(), false),
@@ -343,6 +347,7 @@ impl Model {
                 .collect(),
             runtimes: self.counted_runtimes(self.current_session()),
             runtimes_error: &self.runtimes_error,
+            people: &self.people,
             outline: self.outline(),
         }
     }
@@ -488,6 +493,10 @@ impl Model {
                     output,
                     cut,
                 }));
+            }
+            ClientEvent::People { people } => {
+                self.people = people;
+                return Applied::State;
             }
             ClientEvent::Layout(announced) => {
                 self.install(announced);

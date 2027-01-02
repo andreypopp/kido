@@ -7,6 +7,7 @@ mod input;
 mod keys;
 mod mirror;
 mod modes;
+mod people;
 mod renderer;
 mod sidebar;
 mod tty;

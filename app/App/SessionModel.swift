@@ -32,6 +32,7 @@ struct SessionModel: Equatable {
         let active: Bool
         let status: SidebarRow.Status
         var unread: String? = nil
+        var people: [PersonMark] = []
     }
 
     var sessions: [Session] = []
@@ -55,7 +56,8 @@ struct SessionModel: Equatable {
             let title = projection.labels[$0.id]
             let unread = title == nil ? nil : activePanes[$0.id].flatMap { panes.items[$0]?.item.pane.rootRecord?.label }
             return Tab(id: $0.id, name: title ?? $0.name, active: $0.id == window,
-                       status: projection.statuses[$0.id] ?? .quiet, unread: unread)
+                       status: projection.statuses[$0.id] ?? .quiet, unread: unread,
+                       people: projection.people[$0.id] ?? [])
         })
     }
 

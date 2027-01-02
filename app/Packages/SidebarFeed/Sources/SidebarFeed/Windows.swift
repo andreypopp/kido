@@ -48,6 +48,7 @@ public struct WindowProjection: Equatable, Sendable {
     public var statuses: [WindowID: SidebarRow.Status] = [:]
     public var labels: [WindowID: String] = [:]
     public var order: [WindowID] = []
+    public var people: [WindowID: [PersonMark]] = [:]
     public init() {}
 }
 
@@ -62,6 +63,8 @@ public func sidebarWindows(_ snapshot: Snapshot?, projection: PaneProjection, se
         }
         guard surviving.contains(window) else { continue }
         result.statuses[window] = (result.statuses[window] ?? .quiet).mergingTabStatus(item.indicator.status)
+        result.people[window, default: []] += item.people
     }
+    result.people = result.people.mapValues(peopleMerged)
     return result
 }

@@ -147,6 +147,7 @@ final class SessionView: NSView {
         view.onFontKey = { [weak self] in self?.fontKey($0) ?? false }
         view.outageBannerVisible = { [weak self] in self?.outageBannerVisible() == true }
         view.pageTitle = { [weak self] in self?.paneTitle(id) ?? "" }
+        view.people = people(id)
         view.pageMetric = { [weak self] in (self?.font ?? 0, self?.cell ?? .zero) }
         return view
     }
@@ -154,6 +155,7 @@ final class SessionView: NSView {
     var host = Host.local
     var surface: (PaneID) -> KoSchema.Surface? = { _ in nil }
     var paneTitle: (PaneID) -> String = { _ in "" }
+    var people: (PaneID) -> [PersonMark] = { _ in [] }
     var recordSelected: (PaneID, String) -> Void = { _, _ in }
     var recordChanged: () -> Void = {}
     var pageMoved: () -> Void = {}

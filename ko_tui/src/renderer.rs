@@ -17,6 +17,7 @@ use crate::sidebar::{Line, RuntimeLine};
 pub(crate) struct Status {
     pub(crate) left: String,
     pub(crate) right: String,
+    pub(crate) people: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +76,11 @@ pub(crate) fn status(
         }
         (_, _, _) => Ok(()),
     };
-    Status { left, right }
+    Status {
+        left,
+        right,
+        people: Vec::new(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,6 +276,17 @@ fn draw_status(grid: &mut [Cell], cols: usize, y: usize, status: &Status) {
     let right = width(&status.right).min(cols);
     draw_line(grid, cols, (0, y), cols - right, base, &status.left);
     draw_line(grid, cols, (cols - right, y), right, base, &status.right);
+    let room = (cols - right).saturating_sub(width(&status.left) + 3);
+    let text = crate::people::fit(&status.people, room);
+    let people = width(&text);
+    if people > 0 {
+        let at = cols - right - usize::from(right > 0) - people;
+        let dim = Style {
+            attrs: Attributes::default().with(Attribute::Dim),
+            ..base
+        };
+        draw_line(grid, cols, (at, y), people, dim, &text);
+    }
 }
 
 fn glyph(mark: Mark) -> (&'static str, Style) {
@@ -425,6 +441,7 @@ fn draw_ui(l: &Layout) -> Vec<Cell> {
         let status = if let Some((_, mode)) = &l.copy {
             Status {
                 left: l.status.left.clone(),
+                people: l.status.people.clone(),
                 right: match mode.search_state() {
                     copy::SearchState::Normal => "[copy]".to_owned(),
                     copy::SearchState::Prompt(direction, text) => format!(
@@ -787,6 +804,7 @@ mod tests {
         Status {
             left: String::new(),
             right: String::new(),
+            people: Vec::new(),
         }
     }
 
@@ -1198,6 +1216,7 @@ mod tests {
             status: Status {
                 left: "[s] 0:a* 1:b-".to_owned(),
                 right: "C-a".to_owned(),
+                people: Vec::new(),
             },
             help: false,
             resizing: None,
@@ -1222,6 +1241,33 @@ mod tests {
                 .iter()
                 .all(|cell| cell.style.bg == Colour::Default)
         );
+    }
+
+    #[test]
+    fn the_people_stand_dim_at_the_end_and_go_first_on_a_narrow_line() {
+        let row = |cols: usize, right: &str, people: &str| {
+            let mut grid = vec![blank(); cols];
+            let status = Status {
+                left: "[s] 0:a*".to_owned(),
+                right: right.to_owned(),
+                people: people.split_whitespace().map(str::to_owned).collect(),
+            };
+            draw_status(&mut grid, cols, 0, &status);
+            grid
+        };
+        let text = |cells: &[Cell]| -> String { cells.iter().map(|c| c.text.as_str()).collect() };
+        let alone = row(20, "", "Ana");
+        assert_eq!(text(&alone), "[s] 0:a*         Ana");
+        assert!(alone[17].style.attrs.has(Attribute::Dim));
+        assert!(!alone[16].style.attrs.has(Attribute::Dim));
+        assert_eq!(text(&row(20, "C-a", "Ana")), "[s] 0:a*     Ana C-a");
+        assert_eq!(text(&row(14, "", "Ana")), "[s] 0:a*   Ana");
+        assert_eq!(text(&row(13, "", "Ana")), "[s] 0:a*   A\u{2026}");
+        assert_eq!(row(12, "", "Ana"), row(12, "", ""));
+        assert_eq!(text(&row(17, "", "Ana Bo")), "[s] 0:a*   Ana +1");
+        assert_eq!(row(15, "C-a", "Ana"), row(15, "C-a", ""));
+        let wide = row(20, "", "\u{5b89}");
+        assert_eq!(wide[18].text.as_str(), "\u{5b89}");
     }
 
     #[test]
@@ -1610,11 +1656,11 @@ mod tests {
         let last = Some(window(1).id);
         let right = |state: &State, notice| status(shown, last, state, Mode::Pane, notice).right;
         assert_eq!(
-            status(shown, last, &State::Normal, Mode::Pane, RightNotice::None).left,
+            status(shown, last, &State::Normal, Mode::Pane, RightNotice::None,).left,
             "[s] 0:a* 1:b- 2:c"
         );
         assert_eq!(
-            status(None, last, &State::Normal, Mode::Pane, RightNotice::None).left,
+            status(None, last, &State::Normal, Mode::Pane, RightNotice::None,).left,
             ""
         );
         assert_eq!(right(&State::Normal, RightNotice::None), "");
@@ -1624,7 +1670,7 @@ mod tests {
                 last,
                 &State::Normal,
                 Mode::Pane,
-                RightNotice::Webview
+                RightNotice::Webview,
             )
             .right,
             "[webview]"
@@ -1635,14 +1681,14 @@ mod tests {
                 last,
                 &State::Normal,
                 Mode::Resize,
-                RightNotice::Webview
+                RightNotice::Webview,
             )
             .right,
             "[resize]"
         );
         assert_eq!(right(&State::Prefix, RightNotice::None), "C-a");
         assert_eq!(
-            status(shown, last, &State::Normal, Mode::Resize, RightNotice::None).right,
+            status(shown, last, &State::Normal, Mode::Resize, RightNotice::None,).right,
             "[resize]"
         );
         assert_eq!(
@@ -1651,7 +1697,7 @@ mod tests {
                 last,
                 &State::Normal,
                 Mode::Sidebar("pane_1".parse().unwrap()),
-                RightNotice::None
+                RightNotice::None,
             )
             .right,
             "[sidebar]"
@@ -1708,6 +1754,7 @@ mod tests {
             status: Status {
                 left: "ab\u{754c}\u{754c}\u{754c}".to_owned(),
                 right: "C-a".to_owned(),
+                people: Vec::new(),
             },
             help: false,
             resizing: None,

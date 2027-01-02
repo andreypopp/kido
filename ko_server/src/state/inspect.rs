@@ -623,16 +623,27 @@ impl State {
         });
     }
 
-    pub(super) fn client_used(&mut self, client: Option<ClientId>) {
+    pub(super) fn client_used(&mut self, poll: &mut Poll, client: Option<ClientId>) {
         let Some(client) = client else {
             return;
         };
+        let newest = self
+            .conns
+            .iter()
+            .filter_map(client_of)
+            .filter_map(|found| Some((found.active.as_ref()?.last_active, found.id)))
+            .max()
+            .map(|(_, id)| id);
         for conn in &mut self.conns {
             if let Some((Role::Client(found), _)) = conn.role_mut()
                 && found.id == client
                 && let Some(active) = &mut found.active
             {
                 active.last_active = ko_sys::clock::Mono::now();
+                if newest != Some(client) {
+                    self.people_soon(poll);
+                }
+                return;
             }
         }
     }

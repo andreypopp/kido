@@ -525,6 +525,7 @@ pub fn admit(
             selection: None,
             focused: false,
             sizing: Sizing::Disabled,
+            people: false,
         });
         hello.write_all(&record(&request)?.bytes)?;
         drop(hello);

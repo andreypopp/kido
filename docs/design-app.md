@@ -930,7 +930,7 @@ exempt; the theme derivations in `GhosttyRuntime` use this marker.
 import the app, so the prompt view passes it its three ink roles.
 
 The pane capsules (`PaneCapsule` in `app/App/PaneChrome.swift`: the
-COPY and history pills, the runtime pill, the hover
+COPY and history pills, the runtime pill, the people capsule, the hover
 toolbar and find) have one surface: an opaque fill, an edge outside the
 fill, no inner highlight, and a contact shadow, not a lift shadow
 (`Chrome.capsuleSurface` and `Chrome.capsuleShadow`;
@@ -4144,6 +4144,38 @@ are disabled. The model's events coalesce, so the row cannot wait for a
 `Down` that it may never see: another client can start the runtime
 again before the next model read. The section is disabled while the window
 has no connection.
+### People section
+
+Several people can use one ko server. `KoModel.people` has the others
+(protocol.md, section 3), and never the viewer, also not on another
+device. While it is empty, nothing of this section shows and nothing
+has room for it. The design is in `app/design/multi-user/NOTES.md` of
+the design branch.
+
+- **The names.** The long form is the display name, or the login. The
+  short form is the first word of the name, or the login. People with an
+  equal short form all have the long one, and people with an equal long
+  form have the login after it. A place shows at most three names and
+  `+N`. Without room, names go from the end and `+N` counts them; only
+  the last name that stays is cut. `SidebarFeed` has these rules.
+- **Where a person is.** A person is at each pane that one of their
+  clients shows, also when their app is in the background. The row of
+  such a pane has the names in the place of the clock. The tab of its
+  window has them after the title. The pane has the people capsule at
+  its top right (`PeopleCapsule`), which takes no mouse event. Rows of a
+  topic, a subagent, a job or an app record have no names.
+- **The section** (`PeopleSection`) stands above the Runtimes section,
+  in both list filters, with a row for each person: the name, and the
+  place of the device used last. A click or Return goes there, also to a
+  float or another session. A person who shows no pane has a row that
+  does nothing. The header has the number of people, and its fold is the
+  app's `peopleCollapsed` default. Both sections are a `FoldingSection`,
+  which has the header, the keys and the hover.
+- **The palette** has `Go to <name>` for each person with a place.
+
+The names of a row are those of the row's own server. The section has
+the people of the window's server.
+
 ### Sidebar rows of floats
 
 The rows of a window are its tiled panes (design:
