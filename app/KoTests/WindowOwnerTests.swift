@@ -114,20 +114,20 @@ import KoModel
         XCTAssertEqual(owner.testHistory.target(.forward)?.pane, PaneID(number: 2))
     }
 
-    func testRemoteFloatTitleUsesTheHostAndSessionWithoutAWindowName() throws {
+    func testARemoteFloatsTitleIsItsRowTitle() throws {
         let dir = try server()
         let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"work","windows":[{"name":"not in title","tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":20,"rows":6}]}]}}"#, dir: dir)
         let local = try owner(dir)
         wait("the float is ready") { local.testSession?.hostWindows.count == 1 }
-        let id = PaneID(number: 2), session = SessionID(number: 1)
+        let id = PaneID(number: 2)
         let remote = privateOwner(host: .remote("example"), runtime: local.runtime, start: false)
         defer { remote.close() }
         remote.connection.testEndpoint = .unix(dir + "/socket")
         remote.start()
         wait("the remote float is ready") { remote.testSession?.hostWindows.count == 1 }
         let title = try XCTUnwrap(remote.projection.items[id]?.item.rowTitle)
-        XCTAssertEqual(remote.testSession?.floatTitle(id, session), "\(title) — example / work")
+        XCTAssertEqual(remote.testSession?.hostWindows.first?.title, title)
     }
 
     func testPageUsesStatusTitleWithoutFixedTitle() throws {
@@ -164,7 +164,7 @@ import KoModel
         let paneView = try XCTUnwrap(session.pane(id))
         paneView.layoutSubtreeIfNeeded()
         XCTAssertTrue(host.isVisible)
-        XCTAssertTrue(host.title.hasSuffix(" — second"))
+        XCTAssertEqual(host.title, owner.projection.items[id]?.item.rowTitle)
         owner.testAttended = true
         XCTAssertTrue(owner.attendedPanes.contains(id))
         XCTAssertFalse(owner.attendedPanes.contains(PaneID(number: 2)))
@@ -247,8 +247,11 @@ import KoModel
             view.koView != nil && view.visualReady && first.testSession?.windows.values.contains { !$0.isHidden && $0.visualGeometryReady } == true
         }
         let frame = host.frame.offsetBy(dx: -60, dy: -30)
-        host.position = .local(frame: frame.insetBy(dx: FloatWindow.margin, dy: FloatWindow.margin), sent: CellPoint(x: 2, y: 2))
+        let delegate = host.delegate
+        host.delegate = nil
         host.setFrame(frame, display: false)
+        host.delegate = delegate
+        host.position = .local(sent: Geometry(x: 2, y: 2, width: 30, height: 8))
         first.refused("Reconnect test")
         XCTAssertTrue(host.content.isHidden)
         first.connection.start()

@@ -41,9 +41,7 @@ import XCTest
         try await wait("the sidebar has the other window's row") { list.visualEntries.contains { if case .pane(_, let row) = $0 { row.root == WindowID(number: 2) } else { false } } }
         let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == id })
         let host = try XCTUnwrap(chrome.window as? FloatWindow)
-        chrome.hover(chrome, CGPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY))
-        let button = try XCTUnwrap(chrome.subviews.compactMap { $0 as? PaneToolbar }.first?.subviews
-            .compactMap { $0 as? IconButton }.first { $0.accessibilityLabel() == "Dock pane" })
+        let button = host.dock
         let start = host.convertPoint(toScreen: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil))
         func event(_ type: NSEvent.EventType, _ screen: NSPoint) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: 0,
@@ -125,6 +123,10 @@ import XCTest
             await fulfillment(of: [entered], timeout: 10)
             NotificationCenter.default.removeObserver(observer)
             owner.sidebar.isCollapsed = true
+            // The float stays where it is during a Dock button drag, so it must not lie under the sidebar.
+            let host = try XCTUnwrap(session.pane(id)?.window as? FloatWindow)
+            host.setFrameOrigin(NSPoint(x: owner.window.frame.maxX - host.frame.width - 40, y: host.frame.minY))
+            try await wait("the float is clear of the sidebar") { !session.editing() }
         }
         let driver = try XCTUnwrap(scene == .floating ? session.floatLayer(of: id) : session.windows[first])
         let root = try XCTUnwrap(owner.window.contentView?.superview)
@@ -146,20 +148,17 @@ import XCTest
             list.layoutSubtreeIfNeeded()
             let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == id })
             let source = try XCTUnwrap(chrome.window)
-            let start = chrome.convert(NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY), to: nil)
+            let dock = (source as? FloatWindow)?.dock
+            let start = dock.map { $0.convert(NSPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) }
+                ?? chrome.convert(NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY), to: nil)
             func event(_ type: NSEvent.EventType, _ screen: NSPoint) throws -> NSEvent {
                 try XCTUnwrap(NSEvent.mouseEvent(with: type, location: source.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: 0,
                     windowNumber: source.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
             }
             let point = source.convertPoint(toScreen: start)
-            try driver.beginDrag(id, event(.leftMouseDown, point))
-            let rest: NSPoint
-            if scene == .floating {
-                let tail = owner.window.convertToScreen(list.convert(list.visualTailFrame, to: nil))
-                rest = NSPoint(x: tail.midX, y: tail.maxY + 2)
-            } else {
-                rest = NSPoint(x: point.x + 12, y: point.y)
-            }
+            if scene == .floating { try driver.beginDock(id, event(.leftMouseDown, point), clickDocks: true) }
+            else { try driver.beginDrag(id, event(.leftMouseDown, point)) }
+            let rest = NSPoint(x: point.x + 12, y: point.y)
             try driver.continueDrag(event(.leftMouseDragged, rest))
             if scene != .sole { XCTAssertNotNil(list.paneDrag?.newWindow) }
             XCTAssertEqual(list.visualFilterControl.accessibilityLabel(), list.filter.label)
@@ -180,7 +179,7 @@ import XCTest
                     let end = NSPoint(x: tail.midX, y: scene == .floating ? tail.maxY - 5 : tail.midY)
                     try driver.continueDrag(event(.leftMouseDragged, end))
                     if scene == .floating {
-                        XCTAssertEqual(source.alphaValue, 0)
+                        XCTAssertEqual(source.alphaValue, runtime.chromeTheme.outageAlpha)
                         let body = try XCTUnwrap(driver.visualChipBody)
                         XCTAssertEqual(body.minY, tail.maxY + 4, accuracy: 0.5)
                     }

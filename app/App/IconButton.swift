@@ -37,7 +37,7 @@ final class IconButton: MouseButton {
     var press: ((NSEvent) -> Void)?
     var acceptsFirstClick = true
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { acceptsFirstClick && super.acceptsFirstMouse(for: event) }
-    enum HoverStyle { case iconOnly, background, close, text }
+    enum HoverStyle { case iconOnly, background, close, text, titlebar }
     private let hoverStyle: HoverStyle
     private var hovered = false
 
@@ -50,10 +50,8 @@ final class IconButton: MouseButton {
         toolTip = label
         setAccessibilityLabel(label)
         isBordered = false
-        if hoverStyle == .iconOnly || hoverStyle == .close {
-            focusRingType = .none
-            (cell as? NSButtonCell)?.highlightsBy = []
-        }
+        if hoverStyle == .iconOnly || hoverStyle == .close { focusRingType = .none }
+        if hoverStyle == .iconOnly || hoverStyle == .close || hoverStyle == .titlebar { (cell as? NSButtonCell)?.highlightsBy = [] }
         imagePosition = hoverStyle == .text ? .noImage : .imageOnly
         (cell as? NSButtonCell)?.imageDimsWhenDisabled = false
         updateHover()
@@ -64,7 +62,7 @@ final class IconButton: MouseButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override var acceptsFirstResponder: Bool { press != nil || super.acceptsFirstResponder }
     override var isEnabled: Bool { didSet { alphaValue = isEnabled ? 1 : Chrome.disabledIconAlpha } }
-    private var radius: CGFloat { hoverStyle == .close ? 4 : 8 }
+    private var radius: CGFloat { hoverStyle == .close ? 4 : hoverStyle == .titlebar ? 6 : 8 }
     override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill() }
     @objc private func invokeAction() { invoke() }
     override func mouseDown(with event: NSEvent) {
@@ -92,8 +90,13 @@ final class IconButton: MouseButton {
     }
     override func draw(_ dirtyRect: NSRect) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            if hovered && isEnabled && hoverStyle != .iconOnly {
-                (hoverStyle == .close ? Chrome.closeHover : Chrome.iconHover).setFill()
+            if (hovered || hoverStyle == .titlebar && isHighlighted) && isEnabled && hoverStyle != .iconOnly {
+                let fill = switch hoverStyle {
+                case .close: Chrome.closeHover
+                case .titlebar: isHighlighted ? Chrome.titlebarPressed : Chrome.titlebarHover
+                default: Chrome.iconHover
+                }
+                fill.setFill()
                 NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
             }
             super.draw(dirtyRect)

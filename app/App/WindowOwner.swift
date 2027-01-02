@@ -300,6 +300,13 @@ private class AlertEscape: NSView {
         return nil
     }
 
+    var keyHeir: NSWindow {
+        NSApp.orderedWindows.first { native in
+            guard let other = native.delegate as? WindowOwner, other.window === native, other.alive, native.isVisible, native.isOnActiveSpace else { return false }
+            return other.connection === connection && other.snapshot?.serverInstance == snapshot?.serverInstance
+        } ?? window
+    }
+
     private var koModel: KoModel? { received.ko }
     var snapshot: Snapshot? { received.snapshot }
     var projection: PaneProjection { received.projection }
@@ -754,7 +761,6 @@ private class AlertEscape: NSView {
         sidebar = Sidebar(metrics: SidebarMetrics(runtime.values.sidebar))
         super.init()
         floatOwner = self
-        NotificationCenter.default.addObserver(self, selector: #selector(screenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(attend), name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(attend), name: NSApplication.didResignActiveNotification, object: nil)
         window = AppWindow(
@@ -898,6 +904,7 @@ private class AlertEscape: NSView {
     }
 
     func windowDidMove(_ notification: Notification) {
+        if let host = notification.object as? FloatWindow { host.content.logical?.hostChanged(host) }
         if notification.object as? NSWindow === window {
             let frame = window.frame
             if floatAnchorFrame?.size == frame.size, !changingFullScreen, !window.inLiveResize, banner.isHidden {
@@ -907,10 +914,16 @@ private class AlertEscape: NSView {
             scheduleFrameSave()
         }
     }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let pane = (sender as? FloatWindow)?.content.pane else { return true }
+        paneCommand(.close, pane)
+        return false
+    }
+
     func windowDidResize(_ notification: Notification) {
+        if let host = notification.object as? FloatWindow { host.content.logical?.hostChanged(host) }
         if notification.object as? NSWindow === window {
             floatAnchorFrame = window.frame
-            session?.views.forEach { $0.constrainFloats() }
             scheduleFrameSave()
         }
     }
@@ -1501,12 +1514,6 @@ private class AlertEscape: NSView {
                 receiver.perform(.relayout(.init(session: location.session.id, window: window.id, pane: pane)), cause: cause)
             }
         }
-        view.floatTitle = { [weak self] pane, session in
-            guard let self, let location = koModel?.layout.layout.session(session) else { return "" }
-            let title = projection.items[pane]?.item.rowTitle ?? pane.description
-            let place = placeTitle(location.name)
-            return "\(title) — \(place)"
-        }
         view.host = host
         view.onURL = { [weak self] in self?.openLink($0) }
         view.surface = { [weak self] in self?.koModel?.pane($0)?.surface }
@@ -1536,21 +1543,21 @@ private class AlertEscape: NSView {
         view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         if let client = attachment.client { view.client = client }
         view.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
-        view.paneDrop = { [weak self] point, source, route, offer, motion in
+        view.paneDrop = { [weak self] point, source, arrived, offer, motion in
             guard let self else { return .refuses }
             let screen = window.convertPoint(toScreen: point)
-            if movingFloat?.dockSourceCovers(screen) == true { return .panes }
             let dragged = movingFloat?.movingFloatHost
+            if dragged?.frame.contains(screen) == true { return .panes }
             let front = NSApp.orderedWindows.first { native in
                 if let float = native as? FloatWindow {
                     return float !== dragged && float.isVisible && float.alphaValue > 0 && !float.content.isHidden
-                        && float.convertToScreen(float.content.convert(float.content.chrome, to: nil)).contains(screen)
+                        && float.frame.contains(screen)
                 }
                 return Self.nativeOwner(native, at: screen) != nil
             }
             // A Dock button drag drops on the Kido window in front, so this window's rows under it take nothing.
-            if movingFloat?.dockingFloat == true, let front, front !== window, Self.nativeOwner(front, at: screen) != nil { return .panes }
-            let hit = sidebar.paneDrop(at: point, source: source, route: route, newWindow: offer)
+            if dragged != nil, let front, front !== window, Self.nativeOwner(front, at: screen) != nil { return .panes }
+            let hit = sidebar.paneDrop(at: point, source: source, arrived: arrived, newWindow: offer)
             switch hit.place {
             case .newWindow, .scrolling: break
             case .rows, .panes, .refuses: return hit.place
@@ -1561,11 +1568,9 @@ private class AlertEscape: NSView {
         sidebar.list.shownWindow = { [weak self] in self?.shownWindow }
         sidebar.list.zoomed = { [weak self] in self?.koModel?.layout.layout.window($0)?.effectiveZoom != nil }
         view.paneDragMarks = { [weak sidebar] in sidebar?.list.paneDrag = $0 }
-        view.paneDragOffer = { [weak self] pane, content, route in
+        view.paneDragOffer = { [weak self] pane, content in
             let location = self?.koModel?.layout.layout.locate(pane)
-            let allowed: Set<WindowID>? = if case .pane = route {
-                Set(location?.session.windows.filter { $0.effectiveZoom == nil }.map(\.id) ?? [])
-            } else { nil }
+            let allowed = Set(location?.session.windows.filter { $0.effectiveZoom == nil }.map(\.id) ?? [])
             var offer = PaneDragOffer(pane: pane, allowed: allowed)
             guard let self, accepts(generation), welcomed, retryingLoss == nil,
                   window.isVisible, !window.isMiniaturized, !sidebar.isCollapsed, let instance = snapshot?.serverInstance,
@@ -3000,10 +3005,6 @@ private class AlertEscape: NSView {
         if notification.object as? NSWindow === window { notices.place() }
         attend()
     }
-    func windowDidChangeScreen(_ notification: Notification) {
-        if let host = notification.object as? FloatWindow { host.content.logical?.constrainFloats() }
-    }
-    @objc private func screenParametersChanged() { session?.views.forEach { $0.constrainFloats() } }
     func windowDidChangeOcclusionState(_ notification: Notification) { presentAlert(); attend() }
     func reloadConfig(font: Float?) { session?.reloadConfig(font: font) }
     func updateColorScheme() { session?.updateColorScheme() }

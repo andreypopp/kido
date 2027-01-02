@@ -21,7 +21,7 @@ import WebKit
     let rect = area ?? view.bounds
     guard let window = view.window, let base = capture(view, rect) else { return NSImage() }
     let main = window.convertToScreen(view.convert(rect, to: nil))
-    let parts = hosts.compactMap { host in host.contentView.flatMap { content in capture(content, content.bounds).map { ($0, host.frame, host.alphaValue) } } }
+    let parts = hosts.compactMap { host in host.contentView?.superview.flatMap { root in capture(root, root.bounds).map { ($0, host.frame, host.alphaValue) } } }
     let union = extend ? parts.reduce(main) { $0.union($1.1) } : main
     var canvas = base
     var origin = CGPoint.zero

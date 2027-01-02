@@ -130,7 +130,7 @@ import XCTest
         XCTAssertTrue(view.runtimeFocused)
     }
 
-    // float: a float in a runtime over two host panes, its stripe clipped by the card's corners.
+    // float: a float in a runtime over two host panes.
     func runtimeFloatState(dark: Bool) async throws {
         try koRuntimes(["py311": ["command": [String: Any]()]])
         RuntimePill.spins = false
@@ -146,9 +146,6 @@ import XCTest
         try await fill(pane, "py311 /work\r\n$ pytest -x")
         try await settle()
         try await runtimeSnapshot(dark, "float")
-        try await hover(try XCTUnwrap(session.pane(pane)), true)
-        try assertFloatButton(try XCTUnwrap(session.pane(pane)), enabled: true, label: "Dock pane")
-        try await runtimeSnapshot(dark, "float-toolbar")
     }
 
     func floatChromeState(dark: Bool) async throws {
@@ -160,45 +157,17 @@ import XCTest
         try client?.select(KO_SELECT_PANE, pane)
         try await wait("the float is active") { self.session.floatLayer(of: pane)?.active == pane }
         try focusFloat(pane)
-        let host = try XCTUnwrap(session.pane(pane)?.window as? FloatWindow)
-        func hover(_ point: CGPoint) throws {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: host.content.convert(point, to: nil), modifierFlags: [], timestamp: 0,
-                                                         windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
-            host.content.mouseMoved(with: event)
-        }
-        let chrome = host.content.chrome
         try await runtimeSnapshot(dark, "float-chrome-rest")
         (window as? OwnerWindow)?.testInput(true)
         session.views.forEach { $0.updateFocusTreatment() }
         try await runtimeSnapshot(dark, "float-chrome-inactive")
         try focusFloat(pane)
         XCTAssertFalse(sidebarRows(koModel.flatMap { Snapshot(model: $0) }).contains { $0.target?.pane == pane })
-        try hover(CGPoint(x: chrome.midX, y: chrome.midY))
-        try await wait("the mark shows") { host.content.handles.marked }
-        try await settle()
-        try await runtimeSnapshot(dark, "float-handles-mark")
         let paneView = try XCTUnwrap(session.pane(pane))
-        try await self.hover(paneView, true)
-        try await runtimeSnapshot(dark, "float-chrome-toolbar")
         paneView.showFind()
         paneView.layoutSubtreeIfNeeded()
         try await runtimeSnapshot(dark, "float-chrome-find")
         paneView.find?.close()
-        try await self.hover(paneView, false)
-        let terminal = try XCTUnwrap(terminal)
-        let target = try XCTUnwrap(terminal.visualChromes.first { $0.pane == PaneID(number: 1) })
-        let start = host.convertPoint(toScreen: host.content.convert(CGPoint(x: chrome.midX, y: chrome.minY + 12), to: nil))
-        let end = window.convertPoint(toScreen: target.convert(CGPoint(x: target.bounds.maxX - 8, y: target.bounds.midY), to: nil))
-        func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convertPoint(fromScreen: point), modifierFlags: .option, timestamp: 0, windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-        }
-        let layer = try XCTUnwrap(session.floatLayer(of: pane))
-        layer.visualBeginDrag(pane, try event(.leftMouseDown, start))
-        layer.continueDrag(try event(.leftMouseDragged, end))
-        XCTAssertNotNil(terminal.visualPreview.rect)
-        XCTAssertNil(layer.visualGhost)
-        try await runtimeSnapshot(dark, "float-option-drag")
-        layer.cancelDrag()
     }
 
     // colour-hash and colour-config: four runtimes in four panes; gpu-1 takes its configured colour.

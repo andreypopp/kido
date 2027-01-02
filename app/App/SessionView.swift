@@ -199,7 +199,6 @@ final class SessionView: NSView {
     }
     var outageBannerVisible: () -> Bool = { false }
     var ownsFloats: () -> Bool = { true }
-    var floatTitle: (PaneID, SessionID) -> String = { _, _ in "" }
     var floatDropView: (CGPoint, PaneID) -> WindowView? = { _, _ in nil }
     var dockFloat: (KoSchema.Edit, WindowView, WindowID?) -> Void = { _, _, _ in }
     var hostFocusChanged: (NSResponder?, NSResponder?) -> Void = { _, _ in }
@@ -248,12 +247,9 @@ final class SessionView: NSView {
     var reorder = Reorder()
     var onPaneChange: () -> Void = {}
     var sidebarFocused: () -> Bool = { false }
-    var paneDrop: (NSPoint, PaneID, PaneDropRoute, PaneDragOffer.NewWindow?, PaneDropMotion) -> PaneDropPlace = { _, _, _, _, _ in .refuses }
+    var paneDrop: (NSPoint, PaneID, WindowID?, PaneDragOffer.NewWindow?, PaneDropMotion) -> PaneDropPlace = { _, _, _, _, _ in .refuses }
     var paneDragMarks: (PaneDragMarks?) -> Void = { _ in }
-    var paneDragOffer: (PaneID, WindowView.Content, PaneDropRoute) -> PaneDragOffer = { pane, _, route in
-        let allowed: Set<WindowID>? = if case .pane = route { [] } else { nil }
-        return .init(pane: pane, allowed: allowed)
-    }
+    var paneDragOffer: (PaneID, WindowView.Content) -> PaneDragOffer = { pane, _ in .init(pane: pane, allowed: []) }
     var floatMoveEnded: (FloatWindow) -> Void = { _ in }
     var rowTitle: (PaneID) -> String = { $0.description }
     var springLoadDelay: TimeInterval = 0.6
@@ -402,9 +398,10 @@ final class SessionView: NSView {
             focused.window?.makeKeyAndOrderFront(nil)
             focused.window?.makeFirstResponder(focused.inputResponder)
         }
-        if paneFocused, !floatLayers.values.contains(where: \.dockingFloat), let selected, selected != previous, let previousView,
+        if paneFocused, !floatLayers.values.contains(where: { $0.movingFloat != nil }), let selected, selected != previous, let previousView,
            let next = views.first(where: { $0.displayedPanes.contains { $0.pane == selected } }), next !== previousView {
-            focusPane(selected, makeKey: wasKey)
+            // A closed float has given the key state to the window in front.
+            focusPane(selected, makeKey: wasKey && focused.map { pane($0.pane) === $0 } == true)
         }
         if sentSize == nil { self.shown?.sizeClient() }
     }
@@ -594,7 +591,7 @@ final class SessionView: NSView {
             if let previous = reportedCellPixels, let next, previous != next, ownsFloats(),
                let sessions = try? client?.model().layout.layout.openSessions {
                 for session in sessions {
-                    for float in session.floats { edit(.float(KoSchema.EditFloat(cellPx: next, pane: float.pane)), .float(float.pane)) }
+                    for float in session.floats { edit(.float(KoSchema.EditFloat(cellPx: next, pane: float.pane)), .cell(float.pane)) }
                 }
             }
             reportedCellPixels = next

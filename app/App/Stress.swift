@@ -217,7 +217,16 @@ typealias AppWindow = StressWindow
         case .edgeResize:
             let chromes = visible(all, PaneChrome.self)
             let floats = floatChromes(chromes, all)
-            if let chrome = (random(3) > 0 && !floats.isEmpty ? floats : chromes).first, let view = chrome.superview {
+            guard let chrome = (random(3) > 0 && !floats.isEmpty ? floats : chromes).first, let view = chrome.superview else { break }
+            if let host = chrome.window as? FloatWindow {
+                let start = host.frame, dx = fraction(250) - 50, dy = fraction(120) - 30
+                for i in 1...8 {
+                    let step = CGFloat(i) / 8
+                    host.setFrame(NSRect(x: start.minX, y: start.minY - dy * step, width: max(1, start.width + dx * step), height: max(1, start.height + dy * step)), display: false)
+                }
+                counts["float-edge-resize-in-host", default: 0] += 1
+                if !window.frame.contains(CGPoint(x: host.frame.maxX, y: host.frame.minY)) { counts["float-out-of-main", default: 0] += 1 }
+            } else {
                 let host = chrome.window ?? window
                 let p = screenPoint(chrome, NSPoint(x: chrome.bounds.maxX - 2, y: chrome.bounds.midY))
                 let end = NSPoint(x: p.x + fraction(250) - 50, y: p.y + fraction(120) - 30)
@@ -226,10 +235,6 @@ typealias AppWindow = StressWindow
                     view.mouseDragged(with: event(.leftMouseDragged, screen: NSPoint(x: p.x + (end.x - p.x) * CGFloat(i) / 8, y: p.y + (end.y - p.y) * CGFloat(i) / 8), in: host))
                 }
                 view.mouseUp(with: event(.leftMouseUp, screen: end, in: host))
-                if view is FloatContent {
-                    counts["float-edge-resize-in-host", default: 0] += 1
-                    if !window.frame.contains(end) { counts["float-out-of-main", default: 0] += 1 }
-                }
             }
         case .layoutEdit:
             layoutEdit(pane)
@@ -450,9 +455,18 @@ typealias AppWindow = StressWindow
         let pool = random(2) == 0 && !floats.isEmpty ? floats : chromes
         let chrome = pool[random(pool.count)]
         let host = chrome.window ?? window
-        let hot = screenPoint(chrome, NSPoint(x: chrome.toolbarFrame.minX + 16, y: chrome.toolbarFrame.midY))
-        chrome.mouseMoved(with: event(.mouseMoved, screen: hot, in: host))
-        guard let button = visible(views(chrome), IconButton.self).first(where: { $0.press != nil }), let press = button.press else { counts["drag-skipped", default: 0] += 1; return }
+        let float = chrome.window as? FloatWindow
+        if let float {
+            if random(3) == 0 {
+                float.setFrame(float.frame.offsetBy(dx: fraction(250) - 125, dy: fraction(120) - 60), display: false)
+                if !window.frame.contains(float.frame) { counts["float-out-of-main", default: 0] += 1 }
+                return
+            }
+        } else {
+            let hot = screenPoint(chrome, NSPoint(x: chrome.toolbarFrame.minX + 16, y: chrome.toolbarFrame.midY))
+            chrome.mouseMoved(with: event(.mouseMoved, screen: hot, in: host))
+        }
+        guard let button = float?.dock ?? visible(views(chrome), IconButton.self).first(where: { $0.press != nil }), let press = button.press else { counts["drag-skipped", default: 0] += 1; return }
         press(event(.leftMouseDown, screen: screenPoint(button, NSPoint(x: 13, y: 13)), in: host))
         let other = chromes.first { $0 !== chrome }
         var target = other.map {
@@ -472,7 +486,7 @@ typealias AppWindow = StressWindow
         target.x += fraction(40) - 20
         target.y += fraction(40) - 20
         press(event(.leftMouseDragged, screen: target, in: chrome.window ?? window))
-        if !window.frame.contains(target), chrome.superview is FloatContent { counts["float-out-of-main", default: 0] += 1 }
+        if !window.frame.contains(target), chrome.window is FloatWindow { counts["float-out-of-main", default: 0] += 1 }
         if kill {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 self.counts["drag-killed", default: 0] += 1

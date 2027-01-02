@@ -97,22 +97,12 @@ import XCTest
         window.orderFront(nil)
         let root = try XCTUnwrap(window.contentView?.superview)
 
-        typealias Create = @convention(c) (CFData) -> Unmanaged<AnyObject>?
-        typealias Contains = @convention(c) (AnyObject, CGPoint) -> Bool
-        let library = UnsafeMutableRawPointer(bitPattern: -2)
-        let create = unsafeBitCast(try XCTUnwrap(dlsym(library, "CGRegionCreateWithData")), to: Create.self)
-        let contains = unsafeBitCast(try XCTUnwrap(dlsym(library, "CGRegionContainsPoint")), to: Contains.self)
-        func drags(_ point: NSPoint) -> Bool? {
-            guard let data = window.perform(NSSelectorFromString("_lastDragRegionData"))?.takeUnretainedValue() as? Data,
-                  let region = create(data as CFData)?.takeRetainedValue() else { return nil }
-            return contains(region, point)
-        }
         func check(_ state: String) async throws {
             root.layoutSubtreeIfNeeded()
             await mainQueueFence()
             let y = window.frame.height - 24
             let section = sidebar.sessionTitle.convert(sidebar.sessionTitle.bounds, to: nil)
-            try await wait("\(state): the sidebar's top band moves the window") { drags(NSPoint(x: section.maxX + 20, y: y)) == true }
+            try await wait("\(state): the sidebar's top band moves the window") { window.dragsWindow(at: NSPoint(x: section.maxX + 20, y: y)) == true }
             for chrome in try XCTUnwrap(terminal).visualChromes {
                 let bar = chrome.toolbarFrame
                 chrome.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(NSPoint(x: bar.midX, y: bar.midY), to: nil),
@@ -124,8 +114,8 @@ import XCTest
                 XCTAssertEqual((root.hitTest(root.convert(grip, from: nil)) as? IconButton)?.accessibilityLabel(), "Drag pane", state)
                 let body = chrome.convert(NSPoint(x: 40, y: 24), to: nil)
                 XCTAssertTrue(root.hitTest(root.convert(body, from: nil))?.isDescendant(of: session) == true, state)
-                try await wait("\(state): a press on the grip of \(chrome.pane) does not move the window", within: 2) { drags(grip) == false }
-                try await wait("\(state): a press in the top rows of \(chrome.pane) does not move the window", within: 2) { drags(body) == false }
+                try await wait("\(state): a press on the grip of \(chrome.pane) does not move the window", within: 2) { window.dragsWindow(at: grip) == false }
+                try await wait("\(state): a press in the top rows of \(chrome.pane) does not move the window", within: 2) { window.dragsWindow(at: body) == false }
             }
         }
         try await check("open")
@@ -140,13 +130,13 @@ import XCTest
         root.layoutSubtreeIfNeeded()
         let edge = sidebar.content.convert(sidebar.content.bounds, to: nil).minX
         XCTAssertGreaterThan(edge - 12, before)
-        try await wait("the wider sidebar's top band moves the window", within: 2) { drags(NSPoint(x: edge - 12, y: window.frame.height - 36)) == true }
+        try await wait("the wider sidebar's top band moves the window", within: 2) { window.dragsWindow(at: NSPoint(x: edge - 12, y: window.frame.height - 36)) == true }
         try await check("wide sidebar")
         sidebar.splitView.setPosition(300, ofDividerAt: 0)
         try await check("narrow sidebar")
         sidebar.isCollapsed = true
         root.layoutSubtreeIfNeeded()
-        try await wait("the band over the panes moves the window, under the tab strip") { drags(NSPoint(x: window.frame.width / 2, y: window.frame.height - 37)) == true }
+        try await wait("the band over the panes moves the window, under the tab strip") { window.dragsWindow(at: NSPoint(x: window.frame.width / 2, y: window.frame.height - 37)) == true }
         sidebar.isCollapsed = false
         try await check("reopened")
     }
@@ -510,9 +500,7 @@ import XCTest
         try await edit(.float(KoSchema.EditFloat(cols: 35, pane: PaneID(number: 2), rows: 10, x: 5, y: 2)))
         try await wait("float for cursor priority") { self.session.floatLayer(of: PaneID(number: 2))?.hasFloats == true }
         try await settle()
-        try await hover(try XCTUnwrap(session.pane(PaneID(number: 2))), true)
         let floatRects = try XCTUnwrap(session.floatLayer(of: PaneID(number: 2))).floatCursorRects(PaneID(number: 2))
-        XCTAssertTrue(floatRects.contains { $0.1 === NSCursor.openHand })
         for rects in [terminal.paneCursorRects, floatRects] {
             let linkRects = rects.filter { $0.1 === NSCursor.pointingHand }.map { $0.0 }
             for (rect, cursor) in rects where cursor !== NSCursor.pointingHand {

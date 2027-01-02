@@ -1546,8 +1546,8 @@ unless the first responder is already a visible pane of that window or a
 control inside it, such as its find field, which then becomes the active
 pane on the server. A sheet over the window and docked sidebar keyboard
 focus keep the first responder. The floating sidebar closes when the
-window resigns key, except when the Move grip transfers key to a float
-of that owner. Then it stays open for the drop and closes when the
+window resigns key, except when a press on a float's Dock button
+transfers key to a float of that owner. Then it stays open for the drop and closes when the
 gesture ends. An open palette closes when the window becomes key. AppKit keeps a window's first
 responder over resign and become key, so without this rule a stale
 responder (the window itself, a hidden pane) survives the activation and
@@ -1619,7 +1619,8 @@ name and the hashed colour and shows no state.
   colour across the top of the chrome. It is at 55% in an unfocused pane, dashed (8pt on, 6pt at 35%
   of it, still) while the runtime starts, and at full colour when it
   failed: the pane's screen shows the message. A float has the band at
-  the same place, under its round corners; a zoomed pane keeps its band.
+  the top of its content, under the title bar, and the bar has no mark
+  of the runtime; a zoomed pane keeps its band.
 - **The label pill.** `RuntimePill`, in the COPY pill's family, at the
   chrome's top-right (8pt in, 22pt high): a 6pt swatch, the name, then
   ` · tools` for a routed pi, ` · starting` with a spinner, or
@@ -1867,25 +1868,21 @@ scroll primary history without sending application mouse reports.
 Mouse and IME coordinates use the grid origin below the strip. Render insets
 never enter set_size or set_grid_size, scroll distances, snaps, output pinning
 or resize anchors; the live bottom remains distance zero. Floats stay inset-free
-in the same shifted grid coordinate space, with the point-to-cell inverse
-unchanged. Floating bounds end at the same pixel-aligned 12pt bottom margin,
+in the same shifted grid coordinate space. Floating bounds end at the same pixel-aligned 12pt bottom margin,
 so a float's existing bottom padding remains above that margin. Dividers have
 six-point hit areas; [Focus treatment](#focus-treatment) marks the focused pane; a
 pane shows the window’s shared toolbar, a painted capsule, only in its top-right hot
 zone: the toolbar frame plus 24pt to its left and below, clipped to the
 pane. It splits, zooms and closes through the same commands as the menus.
-The toolbar's layout is a function of the pane's kind (`PaneChrome.Kind`,
-`PaneToolbar.width(for:)`): a tiled pane's toolbar has the grip, the
-splits, zoom, Float Pane and close in 171pt; a float's has the grip
-("Move pane"), Dock Pane and close in 93pt (design:
-`app/design/floats/NOTES.md`, section G), because a float never splits
-or zooms. Each button has its
+The toolbar belongs to tiled panes: the grip, the splits, zoom, Float
+Pane and close. A float has no toolbar; its commands are in its title bar
+([Float windows](#float-windows)). Each button has its
 label as its tooltip; Float Pane's follows its title. A button that can do
 nothing is drawn disabled at 35%, never hidden (design:
 `app/design/pane-drag/NOTES.md`). While Find is open,
 the toolbar sits 48pt below the content's top, under the Find capsule. In
-a float, Find, the toolbar, the capsule of a paused page and the pills are
-measured from the float's edges, never from the content.
+a float, Find, the capsule of a paused page and the pills are measured
+from the content's top, which is the lower edge of the title bar.
 The toolbar's grip drags a tiled pane: the target's outer quarters dock
 left, right, above or below; its centre swaps. A 22pt
 band inside the tiled area's outer edges takes precedence, docking across the whole
@@ -1918,20 +1915,15 @@ the press. A tiled pane does not drag while zoomed; a float does.
 A tiled grip pops the pane out (design: `app/design/floats/NOTES.md`,
 section A). Outside every target and outside the source, a ghost follows
 the pointer after 4pt of movement. Its size is the pane's size, limited to
-60% of the tiled area and not less than 20 columns × 6 rows. The pointer
-keeps its position relative to the grip. Option over a target or over the
+60% of the tiled area and not less than 20 columns × 6 rows, with the
+height of the title bar above it. The pointer
+keeps its position relative to the grip, thus it is in the bar. Option over a target or over the
 source shows the ghost instead of the bar. The drop sends a `float` edit
-with the ghost's cell geometry (PaneLayout's inverse), and the float becomes
-the active pane. The last tiled pane shows no ghost. A drag by a float's
-grip moves the float. Its only target without Option is New Window
-in the sidebar (below). While Option is held (read on each move, on a change of the
-modifiers and on the drop) and the pointer is over a tiled pane that a
-Kido main window of the float's connection shows, in a ko window of
-the float's session, the drag shows the bar of that pane's outer
-quarter and the drop sends `dock` with the float as the source,
-holding the release frame until the layout shows the dock
-(design: `app/design/floats/NOTES.md`, section F, "Dock into another
-window"). `WindowOwner.floatDropView` finds that main window by the
+with the cell geometry of the ghost below its bar (PaneLayout's inverse), and the float becomes
+the active pane. The last tiled pane shows no ghost.
+
+**The drop targets of a float** are in the main windows of its
+connection. `WindowOwner.floatDropView` finds the main window by the
 screen point, front to back in `NSApp.orderedWindows`, among the
 visible main windows of the same server instance and session whose
 shown ko window is not zoomed (a dock beside a pane hidden by the zoom
@@ -1977,57 +1969,36 @@ window that the drag showed records one visit. The button takes the
 first click of a float that is not key. Space, Return and VoiceOver run
 the command without a drag.
 
-`PaneDrag` names the float's gesture (move or resize). A move
-keeps its frame local and sends one `float` edit on the drop; a resize
-streams its edits. The grip's drag makes the float's content first
-responder, and the float window refuses every other first responder until
-the gesture ends (the selection that the press sends focuses the pane
-when it comes back), so Escape reaches it; Escape or a second click cancels and the
-float returns to its starting position, and the end of every gesture
-gives the first responder back to the pane. While a dock waits
-(`awaitingDock`), the raise of the active float sends no z-order `float`
-edit: the client core applies a `float` edit for a tiled pane as a new
-float, so a late raise would float the docked pane again.
-The grip is the only handle that moves a float (design:
-`app/design/floats/NOTES.md`, section G). The move starts after 4pt of
-movement, and the grip takes the first click, so a float that is not key
-moves with no click before; resize edges follow the pointer immediately. A press
-without movement makes the float the active pane, which raises it ([Float
-windows](#float-windows)). A float has the cell grid's own margin on all
-four sides (`PaneLayout.frame`, with `floatGeometry` as its inverse), and a
-click in a margin only selects. `FloatContent.zones` gives the resize
-handles' hit rects (design: `app/design/floats/NOTES.md`, section C): their outside halves
-lie in the float window's shadow margin, so they work past the main window's
-edge. Precedence is outside-in: the resize corners, the resize edges, the
-toolbar, then the content. The zones exclude
-the grid, so a click on a cell stays Ghostty's also where the margin is
-thinner than a zone's inside part. The cursor rects follow the same zones,
-and the grip shows an open hand. `FloatHandles`, an overlay over the
-content that takes no hit, draws the float's edge line and fades in the
-corner mark while the pointer is over the float. The line is not a border
-of the backing, because a page covers the backing to the float's edge. A moving or resizing float holds its gesture cursor, with the window's
-cursor rects disabled until release or cancellation. Disconnect, removal from the
-window, window resignation or closing, and app deactivation cancel the gesture.
-Placement requests no cursor invalidation during that gesture; release enables
-and invalidates the acquired window's rects once, so overlapping floats use their
-current frames immediately. A gesture sends the float's rounded cell geometry as a
-`float` edit; [Float windows](#float-windows) gives the frame that the
-float keeps. PaneLayout owns the point-to-cell inverse and floating bounds.
-A changed placement cancels an active gesture. Nothing is persisted.
-Ghostty remains exactly the server's whole-cell grid, with the fractional
-size remainder in the right and bottom padding. Chrome, mask, shadow and
-hit areas use the drawn frame. Resizing limits only the dragged edges,
-preserving their opposite edges; a right or bottom resize never moves the
-origin. Each pointer update places only that float, its backing and
-toolbar, and unchanged frames do no placement or cursor invalidation. Full
-placement assigns each pane's final frame once. Placement skips unchanged
-backing, toolbar and scroller frames and retains an installed mask rather
-than assigning it again. Escape stops further edits, not edits that the server already
-applied. A refused edit shows a transient card.
+A press on the title bar with Option held starts the same drag
+(`FloatWindow.sendEvent`), but a release within 4pt then only selects the
+float. The app cannot stop or follow the system's drag of a window, so
+Option counts only at the press. While Option is held, `isMovable` is
+false, and the window server does not start its own move. The window
+reads Option when it changes and when the pointer moves over the float,
+because an app that is not active gets no change of the modifiers. A
+press that the system can take never starts the dock drag, so a float
+does not move and dock in one gesture.
+
+The dock drag makes the float's content first responder, so Escape
+reaches it, and the end of the drag gives the first responder back to the
+pane. While a dock waits (`awaitingDock`), the raise of the active float
+sends no z-order `float` edit: the client core applies a `float` edit for
+a tiled pane as a new float, so a late raise would float the docked pane
+again. A drag holds its cursor, with the window's cursor rects disabled
+until release or cancellation. Disconnect, removal from the window,
+window resignation or closing, and app deactivation cancel the drag.
+
+PaneLayout owns the point-to-cell inverse and floating bounds. Nothing is
+persisted. Ghostty remains exactly the server's whole-cell grid, with the
+fractional size remainder in the right and bottom padding. Full placement
+assigns each pane's final frame once. Placement skips unchanged backing,
+toolbar and scroller frames and retains an installed mask rather than
+assigning it again. A refused edit shows a transient card.
 
 Option means "the other layer" in each pane drag: on a tiled grip it
-pops the pane out, on a float's grip it docks the float. A drag that
-moves a pane starts only at the pane's grip; a
+pops the pane out, on a float's title bar it docks the float. A drag that
+moves a pane starts only at a tiled pane's grip, or at a float's title bar
+or Dock button; a
 drag that starts on a sidebar row or a tab changes the order of
 windows only. So the marks never mix: a line is "between" (a pane
 edge, a window's place in the order), a tint is "this region", an
@@ -2062,7 +2033,7 @@ zooms or removes the window under a still pointer only makes its
 rows refuse: the timer asks `paneDrop` again when it fires. In the
 shown destination the rows keep the outline for the rest of the
 drag, and the destination's WindowView computes the target and
-draws the mark, by the handover of the float's Option dock: pane
+draws the mark, by the handover of a float's dock drag: pane
 edges (the bar) and window edges (the tint), never the centre swap,
 because the swapped pane would go to a window that is no longer
 shown. The pointer can go back to the rows of another window. While
@@ -2085,7 +2056,7 @@ their panes. The last tiled pane of a window may move: its window
 goes with no alert, because no program ends.
 
 **New Window in the sidebar.** After 4pt of movement by the Move
-grip of a tiled pane or a float, or by the Dock button of a float, all free space below the last entry
+grip of a tiled pane, or by the Dock button or the Option drag of a float, all free space below the last entry
 of the source owner's sidebar list becomes one drop target. It follows
 all child rows, other groups, stopped sessions, recent hosts and
 “+ new session”. None of those rows is part of the target.
@@ -2111,16 +2082,14 @@ stops the scroll. A row can then start a full 600ms wait again.
 The closed hand, 1pt inset accent outline and 8% accent fill apply
 to the entire visible target at once, with or without Option. Its
 corners are square. It replaces all other destination marks. A tiled
-drag keeps its chip. Over the target, the drag of a float's Move grip
-hides the float and shows the chip, and it does not spring-load rows.
-The drag of its Dock button keeps the float dimmed at its place. The chip follows
+drag keeps its chip, and a float stays dimmed at its place. The chip follows
 the pointer. It moves above the pointer to avoid the screen edge or
 the label and clears the label by 4pt. Away from the target the
 usual drag rules apply.
 
 The drop checks the source and target again. A different main window
-or float in front of the target blocks the drop. A float that moves with its grip
-and the chip do not. The drop sends one `break_pane` for the existing pane, not a
+or float in front of the target blocks the drop, and so does the float
+of the drag. The chip does not. The drop sends one `break_pane` for the existing pane, not a
 request to start a program or open a macOS window. The drag and the
 palette name the source session and the unzoomed source window or
 float. The client core checks the source again on each layout retry.
@@ -2140,26 +2109,26 @@ keyboard to the moved pane in its main window. The move must not take
 key back from a different owner.
 
 Not built: the title-bar tabs as spring-load targets; a tiled grip
-into the ko window that another Kido window shows; a float's Option
-drag on the sidebar's spring-load; a pop out after a spring-load
+into the ko window that another Kido window shows; a pop out after a spring-load
 (the design keeps "no ghost after a spring-load"); the other palette
 commands of the relayout review (Swap with Next or Previous Pane,
 Equalize Panes, Move Window Left or Right).
 
-The commit drags (a tiled grip and a float's move or Option dock) send one edit
-on the drop, so a cancel restores the layout, the float's frame and the shown
+The commit drags (a tiled grip and the dock drag of a float) send one edit
+on the drop, so a cancel restores the layout and the shown
 window of the press; a selection that the press made stays. The streamed
-drags are the one exception: a float's resize and a divider send their edits
-while they run, and a cancel keeps what the server applied. Outside a
-drop target, release after a 4pt move commits the float's position,
-even over the sidebar or the tabs band.
+drags are the exception: a move or a resize of a float window and a divider
+send their edits while they run. A cancel of a divider drag keeps what the
+server applied, and the system's drag of a window has no cancel in the app.
 
 Every gesture is one typed `Edit` (`KoSchema.Edit`) through the window's
 `LayoutEditor` (`App/Ko/LayoutEditor.swift`). One edit is in flight, on
 the editor's serial utility queue, because `ko_client_edit` waits for the
 server; the core applies the edit to the newest layout and sends it again
 after a conflict. A waiting edit with the same key (a divider or a float)
-is replaced by a later one, so a drag sends only its latest step. The
+is replaced by a later one, so a drag sends only its latest step. A float
+has a second key (`cell`) for the edit that sends a new cell size, because
+that edit has no position and must not replace a waiting move. The
 editor holds the gesture's optimistic state while an edit is in flight and
 until a layout event shows the revision of the last accepted edit; then
 it reports the gestures settled. A failure ends the hold and shows the
@@ -2207,26 +2176,37 @@ so the terminal never moves vertically when the sidebar collapses.
 
 ### Float windows
 
-Each float is a `FloatWindow` (`App/FloatWindow.swift`), a borderless,
-transparent top-level window at the normal level (design:
-`app/design/floats/NOTES.md`, sections B and E). The app draws its
-chrome, border and shadow inside a margin of the window, and `hasShadow`
-is off, so a float looks the same over the main window and past its
-edge. A float is independent of the main window: a move, a resize, a
+Each float is a `FloatWindow` (`App/FloatWindow.swift`), a titled macOS
+window at the normal level (design: `app/design/floats/NOTES.md`, section
+H). The system does its move, its resize, the zoom, the window tiling, the
+shadow and the corners. The title bar has the system's height and
+the terminal's paper, with no line under it. It has the traffic lights,
+the title and the Dock Pane button (`NSTitlebarAccessoryViewController`),
+whose box takes the presses over the height of the bar, so the strip above
+the button does not move the window. The button hides when a narrow float
+would put it nearer than 8pt to the zoom button. The red button asks the
+close question of Close Pane (`windowShouldClose`). The green button
+zooms. With Option, the system's red button asks every Kido window to
+close. A float is independent of the main window: a move, a resize, a
 miniaturize or a full-screen change of the main window, a tab or session
 switch and a zoom leave it on screen. It is an ordinary window that
 stays on the Space where it opened, with `fullScreenAuxiliary` for
 full-screen Spaces. It takes part in ⌘\`
-cycling, Mission Control and the Dock menu under its title, "<pane
-title> — <place>", where the place is the main window's title for the
-float's session ("<session>", or "<host> / <session>" for a remote
-place): a float belongs to its session, not to a ko window. It has no
-miniaturize. Hide Kido hides
+cycling, Mission Control and the Dock menu under its title, the pane's
+title. It has no miniaturize, and no window of the app becomes its tab. Hide Kido hides
 it with the app. The float window has the main window's `WindowOwner` as
 its delegate, so the owner's callbacks that belong to the main window
 (frame save, close, miniaturize, full screen) check that the
 notification's object is the main window; otherwise the close of one
 float would end the client.
+
+**Full screen and the floats.** macOS moves the titled windows of an app
+after one of its windows enters or leaves full screen, and the move comes
+after the end of the change. It would change a float's place on the
+server. So each full-screen change of any Kido window locks each float
+(`isMovable` is false), and the next move of the pointer over the float
+ends its lock. A different change of the screens moves a float as each
+macOS window, and the float sends its new place.
 
 **Which floats show.** A ko session has one list of floats, and no ko
 window owns a float (docs/protocol.md, section 7). A `SessionView`
@@ -2247,7 +2227,7 @@ visibility. The eviction of hot surfaces is
 only for the windows' views; a layer stays while its session has a
 float or a remembered dock. The layer owns one float window for each
 float of its session, keyed by the layout pane, and moves the float's
-backing, pane view and chrome into it. When a pane changes container (a
+pane view and chrome into it. When a pane changes container (a
 float docks, a tiled pane floats, a last-window promotion turns a float
 into the window's pane), `SessionView.update` moves its pane view and
 chrome from the source view to the destination view (`take` and
@@ -2279,55 +2259,66 @@ layout that only changes the order, such as another client's raise,
 sends nothing. A focus on a tiled pane leaves the float windows where
 they are in the window order.
 
-**Position.** Each float window has one position
-(`FloatWindow.Position`): the layout's, a frame during a gesture, a
-frame that waits for a move or dock edit to settle, or a local frame.
-Every frame of a position is a screen frame. A float with the layout's
+**Position.** The window's own frame is the place of a float; the app
+keeps no copy. `FloatWindow.Position` says what the frame stands for: the
+layout's cells, the user's place with the cells that were sent for it
+(`local`), or a move or a dock that waits for its edit to settle. The
+cells of a float count its content, never its title bar. A float with the layout's
 position follows its cells in the owner's pane area; a move of the main
-window turns it into a local frame at its current place
+window turns it into a local one at its current place
 (`freezeFloatOrigins`), so it does not follow the window, while a
-resize or a full-screen change does not. A move sends x, y, cols and
-rows clamped into the owner's own viewport (the cell grid of the pane
-area, not a ko window); the server stores them as given, so the echo
-equals what was sent, and every `float` edit with a size carries the
-app's `cell_px`. A resize of the main window sends nothing and changes
-no float's cells. When the edits settle, the float keeps its
-frame as a local one if the layout's x and y equal what it sent, else
-it takes the layout's. Because the server never moves a float, every
+resize or a full-screen change does not.
+
+Each move or resize of the window that the app did not make goes to
+`WindowView.hostChanged`. It sends one `float` edit when the cells change,
+so a drag sends each new cell and needs no end of the drag, which the
+system does not report for sure. That edit always has x, y, cols, rows and
+the app's `cell_px`, so a later edit can replace a waiting one without
+loss. AppKit also posts `didMove` with an unchanged frame when the main
+window changes size around a float; `movedBySystem` refuses it. The position is clamped into the owner's own viewport (the cell grid
+of the pane area, not a ko window); the size is rounded down to whole
+cells and not clamped, so a float can be larger than the pane area. The
+server stores the cells as given, so the echo equals what was sent. A
+resize of the main window sends nothing and changes no float's cells.
+
+A window that the system tiles or zooms has a size between two cell sizes, and the
+app must not cut it, because that ends the tiling. So one rule gives the
+frame of a local float: a frame that holds the layout's cells stays, and
+the rest of less than one cell is paper at the right and the bottom; else
+the top left corner stays and the window takes the size of the layout's
+cells. The rule also serves a resize by another client, a refused edit and
+a change of the font, which keeps the cells. When the edits settle, the
+float stays local if the layout's x and y equal what it sent, else it
+takes the layout's place. Because the server never moves a float, every
 layout that changes x or y is another client's move and releases a
-local frame (`releaseMovedFloats`). The float's frame is always its
-layout's cols and rows, never resized by the app on its own: a float
-that another client made larger than this pane area, or a pane area
-that shrank, shows the float at its real size. A change of the app's cell
+local place (`releaseMovedFloats`).
+
+AppKit can correct a frame that the app sets, for example to keep the bar
+on the screen. `FloatWindow.place` keeps the frame that it asked for and
+the frame that it got, so the same request is no change. A corrected place
+sends nothing: two Macs with different screens would correct each other
+without end. A window that AppKit made smaller sends its cells once
+(`fit`), because a size can only shrink.
+
+A change of the app's cell
 size sends one `float` edit with the new `cell_px` for each float that
 this owner shows; a layout whose `cell_px` differs from this Mac's sends
-nothing, so two Macs on one server do not alternate. The one
-screen constraint (`FloatWindow.reachable`, `constrainFloats`) keeps the
-grip, the only handle, on the screen: the grip's place in the toolbar at
-rest, with 8pt around it and up to the float's top edge, stays inside the
-visible frame of the screen that holds the most of it. It runs after each
-placement of the floats, at the end of a move or a resize, when the edits
-settle, at a resize of the main window and at a change of the float's
-screen or of the screens, as a move of the least distance and never a
-resize. It changes only the local frame, not the cells that the gesture
-sent; a float with the layout's position that it moves gets a local frame.
-It leaves a float alone while the pointer drags it and while its dock
-waits.
-A pop out holds the ghost's frame until the float appears, and a dock
-holds the release frame until the layout shows the dock.
+nothing, so two Macs on one server do not alternate. A pop out holds the
+ghost's frame until the float appears, and a dock holds the frame until
+the layout shows the dock.
 
 **Float again** (design: `app/design/floats/NOTES.md`, section F). A
 session's float layer also remembers a docked float
 (`WindowView.FloatMemory`): when a layout turns a float tiled, by any
-route (Dock Pane, the Option drop, another client's `unfloat`), the
+route (Dock Pane, the dock drag, another client's `unfloat`), the
 float's screen frame and its cells become `docked` in the layer,
 whichever ko window the pane is tiled in now. Float Pane on such a pane, from
 any Kido window, runs on the owner of the floats (`floatAgainEdit`): it
 sends the remembered cols and rows, and x and y as a move of that
 origin at the current cell size would send them, and the state waits as
 `refloating`. The float that the layout then shows takes the remembered
-screen origin as a local frame at the layout's size, moved by the
-screen rule (`reachable`) the least distance, never resized. The memory
+top left corner as a local place at the layout's size; AppKit can move it
+onto the screen. The memory
 is the layer's, so a dock into any ko window of the session keeps it,
 and no state moves between window views. The memory is used once: any layout that shows the pane as a float ends it,
 also a float from another client, which shows at its cells. A failed
@@ -2344,16 +2335,18 @@ palette, ⌘\`, the Dock menu and Back/Forward are the ways to reach it;
 Back and Forward act from the main window only ("Commands while a float
 is key").
 
-**One drag engine.** The gesture state stays in WindowView. A float
-window's content forwards its press, drag and resize edges to it, and
-every gesture point is a screen point, because the dragged float's
-window moves under the pointer. Insertion bars draw in the main view;
+**One drag engine.** The state of a pane drag stays in WindowView, for a
+tiled pane and for the dock drag of a float, and every point of a drag is
+a screen point. Insertion bars draw in the main view;
 the pop-out ghost is a transient, mouse-transparent child window, so it
 can pass the main window's edge.
 
-**Focus.** A float window can become key but never main: the main window
-stays main, with its title bar active, while a float has the keyboard
-([Focus treatment](#focus-treatment)). A float that becomes key makes
+**Focus.** A float window can become key and main, as any macOS window, so
+the title bar of the main window is then grey
+([Focus treatment](#focus-treatment)). When a key float hides or goes, also
+with its close question open, the app gives the key state to the front
+main window of the same server on the active Space
+(`FloatWindow.withdraw`), because AppKit would select any window in front. A float that becomes key makes
 its pane the active pane; the main window keeps the ko window it shows
 (`WindowOwner.shownWindow`), so the main window's tabs and title come
 from the shown window, and the sidebar from the server's selection. A
@@ -2368,8 +2361,8 @@ makes the target's native window key only when the old one was key; the
 sidebar, the palette and a sheet keep their focus. Dock Pane from a
 float whose session the main window does not show shows that session
 at its last shown window first, and
-an Option drag of a float offers the drop targets of the ko windows
-that the main windows of its connection show (the Option drag above). `WindowOwner.owns` maps a window to its owner
+the dock drag of a float offers the drop targets of the ko windows
+that the main windows of its connection show (the drop targets of a float, above). `WindowOwner.owns` maps a window to its owner
 (the main window or one of its float windows); `inputWindow` and
 `inputResponder` give the key one of them and its first responder. The
 menu commands, the palette, the attendance and the focus report use
@@ -2675,7 +2668,7 @@ an old frame after `leave`.
 
 The page fills the pane's chrome, below the runtime stripe when the
 pane has one, so the stripe, which the chrome draws,
-is never under the page. A float's edge line is over the page. The page does not keep the terminal's cell
+is never under the page. The page does not keep the terminal's cell
 grid: the grid's remainder at the chrome's edges would show as an empty
 strip beside the page. A focus change does not resize the page.
 Edit → Reload Page (⌘R) reloads the focused pane's page; it is enabled
@@ -4297,7 +4290,7 @@ A relayout selects the pane that it moved (`selectedPane(by:)` in
 dragged pane of a swap). It records an entry only when the owner's shown ko
 window changes with it: a relayout inside the shown window, Float Pane and Dock
 Pane there included, has the cause `automatic`; Dock Pane into a window that the
-owner does not show records one. A float's Option dock into another Kido
+owner does not show records one. A float's dock drag into another Kido
 window records one entry in the receiving owner, from its current pane to the
 docked pane; the source owner selects the server's repaired focus of the
 window that it shows, a repair that records nothing. One relayout never
@@ -5425,7 +5418,9 @@ local owner (with Restart Server) and a remote one (with Reconnect), in light
 and dark. A snapshot of a view composes its pixel image with the visible float
 windows of its window in z order, by screen frame and blended source-over
 (`familyImage` in `VisualTests/VisualTestCase.swift`), so a float past
-the main window's edge is in the image. A view with no visible float
+the main window's edge is in the image. A float is captured with its title
+bar; the capture has no shadow, no round corners and pale traffic lights,
+because the window server draws them. A view with no visible float
 window keeps the plain capture. A test-only
 `KIDO_VISUAL` build condition exposes an occlusion bypass through
 `@testable`; normal builds retain their occlusion policy. Each image waits
@@ -5765,8 +5760,10 @@ enabled grip's existing `press` closure for down, drag, up and Escape.
 Stress enumerates the float windows with the main window, sends each
 event to the window under its screen point, and keeps the float windows
 off screen as well.
-Scroller drags and floating edge resizes call their own mouse entry points:
-off-screen `sendEvent` does not reliably reach them. This covers the drag
+A float moves and resizes through `setFrame`, which posts the
+notifications of the system's gesture; its dock drag goes through the
+button's `press`.
+Scroller drags call their own mouse entry points: off-screen `sendEvent` does not reliably reach them. This covers the drag
 logic, not AppKit event delivery or hover.
 Set `KIDO_MTC_VERIFY=1` with `DEVELOPER_DIR` for Main Thread Checker: the runner
 injects it only into Kido and verifies its mapped image in that PID. Injecting
