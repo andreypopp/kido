@@ -164,6 +164,15 @@ private func row(_ mark: PersonMark, _ place: String) -> PeopleSection.Row {
     func testFloatCapsule() async throws { try await floatCapsule(dark: false) }
     func testDarkFloatCapsule() async throws { try await floatCapsule(dark: true) }
 
+    // The server has no runtime: a model event would clear the mark, so the harness takes no more of them.
+    private func showRuntime(in pane: PaneView) {
+        let held = client
+        client = nil
+        addTeardownBlock { @MainActor in self.client = held }
+        pane.runtimeMark = RuntimeMark.known(runtimes[0], routed: false)
+        pane.layoutSubtreeIfNeeded()
+    }
+
     private func paneCapsule(dark: Bool) async throws {
         let name = dark ? "dark" : "light"
         try await start(dark: dark)
@@ -171,6 +180,7 @@ private func row(_ mark: PersonMark, _ place: String) -> PeopleSection.Row {
         func show(_ people: [PersonMark]) async throws {
             pane.people = people
             try await settle()
+            pane.layoutSubtreeIfNeeded()
         }
         try await show([ana])
         XCTAssertNil(pane.peopleCapsule.hitTest(NSPoint(x: pane.peopleCapsule.frame.midX, y: pane.peopleCapsule.frame.midY)))
@@ -181,14 +191,15 @@ private func row(_ mark: PersonMark, _ place: String) -> PeopleSection.Row {
         try await hover(pane, true)
         try await snapshot("\(name)-toolbar", testName: "people-capsule")
         try await hover(pane, false)
-        pane.runtimeMark = RuntimeMark.known(runtimes[0], routed: false)
         try await settle()
+        showRuntime(in: pane)
         try await snapshot("\(name)-runtime", testName: "people-capsule")
         let pill = try XCTUnwrap(pane.peopleCapsule.superview?.subviews.first { $0 is RuntimePill })
         XCTAssertEqual(pane.peopleCapsule.frame.maxX, pill.frame.minX - 6)
         pane.runtimeMark = nil
         pane.showFind()
         try await settle()
+        pane.layoutSubtreeIfNeeded()
         XCTAssertEqual(pane.peopleCapsule.frame.minY, 48)
         try await snapshot("\(name)-find", testName: "people-capsule")
     }
@@ -198,7 +209,7 @@ private func row(_ mark: PersonMark, _ place: String) -> PeopleSection.Row {
         let pane = try XCTUnwrap(session.pane(PaneID(number: 1)))
         pane.people = four
         try await settle()
-        pane.runtimeMark = RuntimeMark.known(runtimes[0], routed: false)
+        showRuntime(in: pane)
         try await snapshot(dark ? "dark" : "light", testName: "people-capsule-narrow")
         XCTAssertFalse(try XCTUnwrap(pane.peopleCapsule.superview?.subviews.first { $0 is RuntimePill }).isHidden)
     }
@@ -206,8 +217,13 @@ private func row(_ mark: PersonMark, _ place: String) -> PeopleSection.Row {
     private func floatCapsule(dark: Bool) async throws {
         try await start(dark: dark, floats: #"[{"pane":\#(String(koPane(rawScript).dropFirst(8).dropLast())),"x":8,"y":4,"cols":40,"rows":10}]"#)
         let float = try XCTUnwrap(session.pane(PaneID(number: 2)))
+        float.window?.appearance = window.appearance
         float.people = [ana]
         try await settle()
+        showRuntime(in: float)
+        let pill = try XCTUnwrap(float.peopleCapsule.superview?.subviews.first { $0 is RuntimePill })
+        XCTAssertEqual(float.peopleCapsule.frame.minY, 8)
+        XCTAssertEqual(float.peopleCapsule.frame.maxX, pill.frame.minX - 6)
         try await snapshot(dark ? "dark" : "light", testName: "people-capsule-float")
     }
 
