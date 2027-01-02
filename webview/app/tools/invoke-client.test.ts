@@ -28,7 +28,11 @@ function invocation(n: number, name: string, args: object = {}): Extract<InvokeE
 
 function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined,
   hook?: Parameters<typeof invocationClient>[3], statement?: () => Promise<never>,
-  write?: Parameters<typeof invocationClient>[4], fetch?: Parameters<typeof invocationClient>[5]) {
+  write: Parameters<typeof invocationClient>[4] = async () => { throw new Error("No source."); },
+  functions: Parameters<typeof invocationClient>[5] = {
+    async fetch() { throw new Error("No table function."); },
+    async changed() { throw new Error("No table function."); },
+  }) {
   const controller = new AbortController();
   const requests: InvokeOperation[] = [];
   const port: InvokePort = { signal: controller.signal, async request(op, signal) {
@@ -49,7 +53,7 @@ function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promi
     operations(signal, current) {
       return { ...invokeCalls(port, signal, current), execute: statement ?? (async () => { throw new Error("Unexpected data request."); }) };
     },
-  }), async () => { throw new Error("Unexpected data request."); }, hook, write, fetch);
+  }), async () => { throw new Error("Unexpected data request."); }, hook, write, functions);
   return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
 }
 
@@ -683,13 +687,17 @@ test("a fetch runs beside 32 handlers, sends its rows or its throw, and an inter
   const signals: AbortSignal[] = [];
   // After an interrupt the hook only hides secrets: it gets nothing to log.
   const f = fixture(undefined, (label, text, failure) => { if (failure) labels.push(label); return text; }, undefined, undefined,
-    async (name, _args, context, stage) => {
+    { async changed(name) { labels.push(`changed ${name}`); }, async fetch(name, _args, context, stage) {
+      assert.equal("changed" in context, false);
       signals.push(context.signal);
       if (name === "bad") { stage("invalid_result"); throw new Error("wrong rows"); }
       if (name === "slow") await gate.promise;
       return { columns: ["id"], rows: [] };
-    });
-  const wait = tool({ description: "Wait.", input: obj({}), output: str(), async run() { await gate.promise; return ""; } });
+    } });
+  const wait = tool({ description: "Wait.", input: obj({}), output: str(), async run(_, ctx) {
+    if (labels.length === 0) { await ctx.changed("ids"); }
+    await gate.promise; return "";
+  } });
   await f.service.register({ wait });
   await f.ready(async () => {});
   for (let n = 1; n <= 32; n++) f.receive(invocation(n, "wait"));
@@ -706,7 +714,7 @@ test("a fetch runs beside 32 handlers, sends its rows or its throw, and an inter
     { type: "rows", rows: { columns: ["id"], rows: [] } },
     { type: "failure", kind: "invalid_result", message: "wrong rows" },
   ]);
-  assert.deepEqual(labels, ['Table function "bad"']);
+  assert.deepEqual(labels, ['changed ids', 'Table function "bad"']);
   gate.resolve();
   await f.close();
 });

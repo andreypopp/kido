@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: SQL and live queries
 group: 'koapp: data'
-order: 5
+order: 6
 ---
 
 You read and change the data with SQL. The database is SQLite 3.55, so the SQL is the SQL of SQLite. A tool uses `ctx.execute`, and a page imports `execute` from `ko:app/data`. Both work in the same way.
@@ -258,6 +258,8 @@ try {
 ```
 
 A live query must be a `SELECT`. Each `SELECT` that you can run with `execute` is also correct as a live query.
+
+A live query can read a [table function](../koapp-functions/#live-queries). It keeps the rows of the function and asks for them again only when the service calls `changed`.
 
 Three points keep a live query correct and fast:
 

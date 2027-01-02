@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+import { tableFunction } from "./functions.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -279,6 +281,40 @@ test("abort of a completed acquisition or a new operation does not close the ser
   await assert.rejects(service.ready({ signal: caller.signal }), /^Error: Service operation cancelled\.$/);
   assert.equal(service.signal.aborted, false);
   assert.deepEqual(b.frames[0].map(frame => frame.type), ["host_hello", "enroll", "auth", "ready"]);
+});
+
+test("after ready the service says that all its table functions can have other rows", async t => {
+  const f = await fixture(t);
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type !== "data") return false;
+    peer.send({ type: "data", id: frame.id, outcome: { type: "changed" } });
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const none = () => tableFunction({ description: "", input: obj({}), output: obj({ n: str() }), run: () => [] });
+  await service.defineFunctions({ issues: none(), pulls: none() });
+  await service.ready();
+  const [, , , ready, changed] = b.frames[0];
+  assert.equal(ready!.type, "ready");
+  assert.deepEqual(changed!.type === "data" && changed!.op, { type: "changed", functions: ["issues", "pulls"] });
+  await service.close();
+});
+
+test("changed is sent while the writes of the window wait", async t => {
+  const f = await fixture(t);
+  const sent = Promise.withResolvers<void>();
+  const b = await f.broker({ request(frame) {
+    if (frame.type !== "data") return false;
+    if (frame.op.type === "changed") sent.resolve();
+    return true;
+  } });
+  const service = await connect(b.tools());
+  await service.defineFunctions({ issues: tableFunction({ description: "", input: obj({}), output: obj({ n: str() }), run: () => [] }) });
+  const waiting = Array.from({ length: 32 }, () => service.execute("SELECT 1").catch(() => {}));
+  const changed = service.changed("issues").catch(() => {});
+  await Promise.race([sent.promise, setTimeout(2000, undefined, { ref: false }).then(() => assert.fail("changed waits"))]);
+  await service.close();
+  await Promise.all([changed, ...waiting]);
 });
 
 test("caller and scope abort close pending handshakes without cancel frames", async t => {

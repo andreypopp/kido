@@ -73,7 +73,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
   });
   const sources = sourceRows({ signal: link.signal, request: data }, transactions.held, guard, service.name);
   const tables = functionRows({ signal: link.signal, request: data }, guard, service.name);
-  const invokes = invocationClient(invoke, transactions, data, onToolFailure, sources.write, tables.fetch);
+  const invokes = invocationClient(invoke, transactions, data, onToolFailure, sources.write, tables);
   const retire = () => { if (!link.signal.aborted) void link.close(); };
   if (invokes.signal.aborted) retire();
   else {
@@ -102,6 +102,10 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
       before();
       return tables.define(functions);
     },
+    async changed(name) {
+      before();
+      return tables.changed(name);
+    },
     async register(tools) {
       before();
       return invokes.service.register(tools);
@@ -112,6 +116,7 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
       await invokes.ready(async options => {
         const reply = await link.request({ type: "ready" }, options?.signal);
         if (reply.type !== "ready") throw new Error("Invalid service readiness reply.");
+        await tables.started();
       }, options);
     },
     async listServices({ signal }: Options = {}) {

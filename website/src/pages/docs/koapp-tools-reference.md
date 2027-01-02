@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: SDK reference
 group: 'koapp: data'
-order: 9
+order: 10
 ---
 
 This page lists each export of the module `ko:app/data`. The module has no package to install: koapp supplies it to a service file in `.koapp/services` and to a page.
@@ -11,7 +11,7 @@ Not each export works in each place:
 
 | Place | Exports that work |
 | --- | --- |
-| A service file | `service`, `table`, `tool`, the schema functions, `id`, `newId`, and all types. A tool gets the data through its context, and `start` through its first argument. |
+| A service file | `service`, `table`, `tableFunction`, `tool`, the schema functions, `id`, `newId`, and all types. A tool gets the data through its context, and `start` through its first argument. |
 | A page | `execute`, `executeBatch`, `watch`, `transact`, `tables`, `describeTable`, `client`, `call`, `search`, `describe`, `newId`, `DataWatchError`, and all types. |
 
 An `options` argument is always optional and always has `signal?: AbortSignal`, which stops the operation.
@@ -25,6 +25,7 @@ service<N extends string, T extends Tools = {}>(name: N, options?: {
   title?: string;
   description?: string;
   tables?: readonly Table[];
+  functions?: Readonly<Record<string, TableFunction>>;
   tools?: T;
   start?: Start;
 }): ServiceDefinition<N, T>
@@ -76,6 +77,19 @@ type Change<Row> = { before?: Row; after?: Row };
 
 The option `source` of a table whose rows come from outside the database. The module does not export these three types: TypeScript knows them inside `source`. `start` writes them with `rows`: `replace` gives the complete set, `put` inserts or updates by `id`, and `delete` takes ids. `write` gets the changes that SQL makes, before the commit: an entry without `before` is an insert, and one without `after` is a delete. A throw refuses the change. See [Tables of outside data](../koapp-sources/) for the rules.
 
+### `tableFunction`, `TableFunction`
+
+```ts
+tableFunction<I, O>(definition: {
+  description: string;
+  input: I;      // an obj() schema: the arguments, in the order of the query
+  output: O;     // an obj() schema: one row
+  run(args: Static<I>, context: { caller: ServiceIdentity; signal: AbortSignal }): Static<O>[] | Promise<Static<O>[]>;
+}): TableFunction
+```
+
+Makes one table function for the option `functions` of a service. Its key there is its name in SQL: `"git.commits"(20, $1)`. An argument is a text, a number or a boolean, and the `opt` ones are last. koapp checks the arguments against `input` before `run`, and the rows against `output` after it. `run` cannot use the database or call a tool. See [Table functions](../koapp-functions/) for the rules.
+
 ### `Start`, `Cleanup`, `RunningService`
 
 ```ts
@@ -83,7 +97,7 @@ type Start = (service: RunningService, signal: AbortSignal) => void | Cleanup | 
 type Cleanup = () => void | Promise<void>;
 ```
 
-The type of the option `start`, and of the function that it can return. `RunningService`, its first argument, has `identity`, `execute`, `executeBatch`, `watch`, `transact`, `tables`, `describeTable`, `client`, `call`, `search`, `describe` and `listServices`. See [Work at the start](../koapp-services/#work-at-the-start).
+The type of the option `start`, and of the function that it can return. `RunningService`, its first argument, has `identity`, `execute`, `executeBatch`, `watch`, `transact`, `tables`, `describeTable`, `client`, `call`, `search`, `describe`, `listServices` and `changed`. `changed(name: string): Promise<void>` says that the rows of the table function `name` of the service are old: each [live query](../koapp-functions/#live-queries) over it calls `run` again. See [Work at the start](../koapp-services/#work-at-the-start).
 
 ### `ServiceIdentity`, `ConnectedService`
 
@@ -114,6 +128,7 @@ The type of the second argument of `run`.
 interface CallContext {
   readonly caller: { readonly id: string; readonly name: string };
   readonly signal: AbortSignal;
+  changed(name: string): Promise<void>;
   execute<R = SqlRow>(sql: string, params?: readonly SqlValue[], options?: Options): Promise<SqlResult<R>>;
   transact<T>(work: (tx: Transaction) => Promise<T>, options?: TransactOptions): Promise<T>;
   client<S>(name: NameOf<S>): ClientOf<S>;
@@ -125,7 +140,7 @@ interface CallContext {
 }
 ```
 
-See [The context of a tool](../koapp-services/#the-context-of-a-tool). `Operations`, `TableOperations` and `TransactionContext` are the three groups of these members, as types.
+See [The context of a tool](../koapp-services/#the-context-of-a-tool). `changed` is the same as that of `RunningService`. `Operations`, `TableOperations` and `TransactionContext` are the three groups of these members, as types.
 
 ### `ClientOf`
 

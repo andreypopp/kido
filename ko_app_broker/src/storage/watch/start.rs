@@ -6,6 +6,7 @@ use crate::storage::hooks::Transaction;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 use std::time::Instant;
 
 use ko_wire::protocol::tools::{Service, data::Watch};
@@ -14,7 +15,7 @@ use crate::ivm_plan::SourceSpec;
 
 use super::super::{
     function_error,
-    sql::{Compiled, Projection, QueryContext, QueryResult, Scalar, Statement},
+    sql::{Compiled, Projection, QueryContext, QueryResult, Rows, Scalar, Statement},
 };
 use super::{
     Caller, Fallback, Kept, Peer, RESEED_KEYS, Registry, STEP_LIMIT, Staging, State, View,
@@ -22,6 +23,7 @@ use super::{
     same_result, statement_bytes,
 };
 
+mod calls;
 mod seed;
 mod step;
 
@@ -41,6 +43,8 @@ pub(in crate::storage) struct Read {
     /// For a run with scans: the rows that accept the plan, read with
     /// [`QueryContext::watch_rows`].
     pub(in crate::storage) check: Statement,
+    /// The rows of the table functions that the view has.
+    pub(in crate::storage) rows: Vec<Arc<Rows>>,
 }
 
 #[derive(Debug)]
@@ -56,6 +60,8 @@ pub(in crate::storage) enum Opened {
     Wait(Run),
     /// Call [`Registry::refresh`] after this run has ended.
     Later(Run),
+    /// The service has to answer first. Nothing to do.
+    Call,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +305,15 @@ impl View {
     }
 }
 
+fn next_run(last: &mut Option<NonZeroU64>) -> Result<Run, WatchError> {
+    let run = match *last {
+        None => NonZeroU64::MIN,
+        Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,
+    };
+    *last = Some(run);
+    Ok(Run(run))
+}
+
 impl Registry {
     pub(in crate::storage) fn open(
         &mut self,
@@ -318,6 +333,13 @@ impl Registry {
         self.observe(compiled)?;
         let existing = self.existing(service, &statement);
         let key = if let Some(key) = existing {
+            // A new watch tries a failed function again.
+            let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
+            if matches!(view.state, State::Recover) {
+                for kept in &mut view.calls {
+                    kept.due |= kept.rows.is_none() && kept.fetch.is_none();
+                }
+            }
             key
         } else {
             let view = View {
@@ -331,6 +353,8 @@ impl Registry {
                 members: 0,
                 state: State::Recover,
                 kept: None,
+                calls: Vec::new(),
+                waits: false,
             };
             if view.retained_bytes() > self.room() {
                 return Err(WatchError::Limit);
@@ -346,8 +370,7 @@ impl Registry {
             Ok(opened) => opened,
             Err(error) => {
                 if view.members == 0 {
-                    self.views.remove(&key);
-                    self.reindex(key);
+                    self.remove_view(key);
                 }
                 return Err(error);
             }
@@ -379,6 +402,7 @@ impl Registry {
         compiled: &Compiled,
         key: Watch,
     ) -> Result<Opened, WatchError> {
+        self.ask(key)?;
         let view = self.view(key)?;
         for run in self.index.runs(key) {
             let Some(flight) = self.runs.get(&run) else {
@@ -398,6 +422,13 @@ impl Registry {
         if !view.state.is_dirty() {
             return Ok(Opened::Ready);
         }
+        if view.waits {
+            // The last rows, if there are some.
+            return Ok(match view.state {
+                State::Recover => Opened::Call,
+                _ => Opened::Ready,
+            });
+        }
         if let Some(opened) = self.live(tx, compiled, key)? {
             return Ok(opened);
         }
@@ -410,7 +441,7 @@ impl Registry {
         });
         let due =
             !self.sqlite_only && !seeding && view.fallback().is_none_or(|f| f.due(self.room()));
-        let run = self.next_run()?;
+        let run = next_run(&mut self.last_run)?;
         let seed = if due {
             self.pending(tx, compiled, key)?
         } else {
@@ -431,11 +462,17 @@ impl Registry {
             },
         );
         self.make_room();
+        let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
+        view.waits = false;
+        let rows = view.calls.iter().filter_map(|kept| kept.rows.clone());
+        let rows = rows.collect();
+        self.reindex(key);
         Ok(Opened::Read(Read {
             run,
             statement,
             scans,
             check,
+            rows,
         }))
     }
 
@@ -596,8 +633,7 @@ impl Registry {
 
     fn drop_unanswered(&mut self, key: Watch) {
         if self.views.get(&key).is_some_and(|view| !view.answered) {
-            self.views.remove(&key);
-            self.reindex(key);
+            self.remove_view(key);
             for (peer, watch) in self.index.subscribers(key).collect::<Vec<_>>() {
                 if let Some(subs) = self.peers.get_mut(&peer) {
                     subs.remove(&watch);
@@ -650,6 +686,8 @@ impl Registry {
             members: 1,
             state,
             kept: None,
+            calls: Vec::new(),
+            waits: false,
         };
         self.views.insert(key, view);
         self.reindex(key);
@@ -671,15 +709,6 @@ impl Registry {
             self.remove_run(run);
             self.ended.push(run);
         }
-    }
-
-    fn next_run(&mut self) -> Result<Run, WatchError> {
-        let run = match self.last_run {
-            None => NonZeroU64::MIN,
-            Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,
-        };
-        self.last_run = Some(run);
-        Ok(Run(run))
     }
 
     fn add_run(&mut self, run: Run, flight: Flight) {

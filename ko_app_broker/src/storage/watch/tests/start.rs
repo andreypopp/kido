@@ -14,6 +14,7 @@ use crate::storage::sql::{Compiled, QueryContext, QueryResult};
 const NAMES: &str = "SELECT name FROM \"sales.customer\" ORDER BY name";
 const STATUSES: &str = "SELECT status FROM \"sales.order\" ORDER BY status";
 
+mod calls;
 mod part2;
 mod seed;
 
@@ -96,12 +97,16 @@ impl Fixture {
     }
 
     fn open(&mut self, who: u64, sql: &str) -> (Watch, Opened) {
+        self.open_with(who, sql, Vec::new())
+    }
+
+    fn open_with(&mut self, who: u64, sql: &str, params: Vec<Scalar>) -> (Watch, Opened) {
         let (registry, service) = (&mut self.registry, &self.service);
         self.db
             .store
             .transaction(WAIT, |tx| {
                 let compiled = sql::compiled(tx);
-                let query = statement(sql, Vec::new());
+                let query = statement(sql, params.clone());
                 Ok(registry.open(tx, &compiled, peer(who), service, query))
             })
             .unwrap()
@@ -533,6 +538,7 @@ impl Model {
             Opened::Step(_) => panic!("a step"),
             Opened::Wait(run) => (run, false),
             Opened::Later(run) => (run, true),
+            Opened::Call => panic!("no view reads a table function"),
         };
         self.waiters.push(Waiter {
             who,

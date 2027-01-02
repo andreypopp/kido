@@ -53,7 +53,7 @@ type TransactionRequest = Framed<TransactionContext>;
 type Operation = { type: SimpleOperation } | DataRequest | InvokeRequest | TransactionRequest;
 type InvokeContext = { type: "invoke"; op: "describe"; name: string }
   | { type: "invoke"; op: Exclude<InvokeOperation["type"], "describe">; tx?: TxHandle };
-type DataContext = { type: "define" | "functions" | "migrate" | "watch" | "tables" } | { type: "rows"; tx?: TxHandle } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
+type DataContext = { type: "define" | "functions" | "changed" | "migrate" | "watch" | "tables" } | { type: "rows"; tx?: TxHandle } | { type: "describe_table"; name: string } | { type: "execute"; tx?: TxHandle }
   | { type: "execute_batch"; count: number } | { type: "next" | "unwatch"; watch: string };
 type Context = { type: SimpleOperation } | { type: "data"; op: DataContext } | InvokeContext | TransactionContext;
 type Root = { ending: boolean };
@@ -98,7 +98,7 @@ function slot(operation: Context): Slot {
   switch (operation.type) {
     case "data": return operation.op.type === "unwatch" ? "unwatch" : operation.op.type === "next" ? "direct"
       : operation.op.type === "watch" ? "watch"
-      : operation.op.type === "tables" || operation.op.type === "describe_table" ? "discovery"
+      : operation.op.type === "tables" || operation.op.type === "describe_table" || operation.op.type === "changed" ? "discovery"
       : takesTx(operation.op) && operation.op.tx !== undefined ? "tx" : "window";
     case "invoke": switch (operation.op) {
       case "return": return "urgent";

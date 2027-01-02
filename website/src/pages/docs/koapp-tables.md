@@ -50,6 +50,7 @@ export default service("billing", {
 
 - `table()` adds the field `id`, the [row id](#row-ids). Do not write it.
 - A table can also get its rows from files or another place outside the database, with the option `source`: see [Tables of outside data](../koapp-sources/). Only such a table can declare its own `id`.
+- For data that is too large to copy, a service can give SQL the rows of a function: see [Table functions](../koapp-functions/).
 - The options are `title`, `description`, `indexes`, `unique` and `source`. All are optional.
 - The table is also the schema of its rows. Use it for the result of a tool, in `arr()`, in `nullable()` and in `Static<typeof invoice>`.
 

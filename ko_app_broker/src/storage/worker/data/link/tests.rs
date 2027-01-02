@@ -557,13 +557,16 @@ fn a_settle_after_the_end_sends_nothing() {
     assert!(!link.interest().writes());
 }
 
+fn notes() -> Service {
+    ko_wire::protocol::decode(br#"{"id":"00000000-0000-4000-8000-000000000001","name":"notes"}"#)
+        .unwrap()
+}
+
 fn call_of(receipt: Receipt) -> Reply {
     Reply::Call {
         sequence: receipt.1,
-        owner: ko_wire::protocol::decode(
-            br#"{"id":"00000000-0000-4000-8000-000000000001","name":"notes"}"#,
-        )
-        .unwrap(),
+        caller: notes(),
+        owner: notes(),
         function: "ids".to_owned(),
         args: Vec::new(),
     }

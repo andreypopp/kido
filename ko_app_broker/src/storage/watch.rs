@@ -3,6 +3,7 @@ use crate::storage::hooks::Transaction;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ko_wire::protocol::tools::{
@@ -17,8 +18,8 @@ use crate::ivm_plan::execute::{Edits, Value};
 use super::function_error;
 
 use super::sql::{
-    Allowance, Changes, Column, Compiled, QueryContext, QueryError, QueryResult, Recorded, Scalar,
-    SchemaVersion, Statement, TableChanges,
+    Allowance, Call, Changes, Column, Compiled, QueryContext, QueryError, QueryResult, Recorded,
+    Rows, Scalar, SchemaVersion, Statement, TableChanges,
 };
 
 mod dirty;
@@ -172,6 +173,9 @@ pub struct Registry {
     peers: BTreeMap<Peer, BTreeMap<Watch, Watch>>,
     views: BTreeMap<Watch, View>,
     index: Index,
+    /// The calls to send: the number, the caller and the call.
+    asked: Vec<(NonZeroU64, Service, Call)>,
+    stopped: Vec<NonZeroU64>,
     stats: WatchStats,
     allowance: Allowance,
     watch_guard: usize,
@@ -211,6 +215,25 @@ struct View {
     /// What a dropped state leaves of the plans that failed. Only a new schema
     /// version clears it.
     kept: Option<Kept>,
+    /// The calls of table functions that the query reached. They stay until the view ends.
+    calls: Vec<KeptCall>,
+    /// The last run missed a call, and the query does not run before something changes.
+    waits: bool,
+}
+
+#[derive(Debug)]
+struct KeptCall {
+    call: Call,
+    rows: Option<Arc<Rows>>,
+    /// The service has to be asked (again).
+    due: bool,
+    fetch: Option<NonZeroU64>,
+}
+
+impl KeptCall {
+    fn wanted(&self) -> bool {
+        self.due && self.fetch.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -259,6 +282,8 @@ impl Registry {
             peers: BTreeMap::new(),
             views: BTreeMap::new(),
             index: Index::default(),
+            asked: Vec::new(),
+            stopped: Vec::new(),
             stats: WatchStats::default(),
             allowance,
             watch_guard: MAX_PEER_SUBSCRIPTIONS,
@@ -416,6 +441,15 @@ impl Registry {
             .observed
             .is_some_and(|observed| observed != compiled.version)
         {
+            for view in self.views.values_mut() {
+                view.calls.retain(|kept| {
+                    let keeps = compiled.defines(&kept.call);
+                    if !keeps {
+                        self.stopped.extend(kept.fetch);
+                    }
+                    keeps
+                });
+            }
             self.invalidate();
             // The new schema can let each statement have a plan.
             for view in self.views.values_mut() {
@@ -508,7 +542,11 @@ impl Registry {
             match &mut view.state {
                 State::Recover => continue,
                 State::Sqlite { result, dirty, .. } => {
-                    *dirty |= tables.keys().any(|source| result.sources.contains(source));
+                    if tables.keys().any(|source| result.sources.contains(source)) {
+                        *dirty = true;
+                        // The new rows can make the missing call unnecessary.
+                        view.waits = false;
+                    }
                 }
                 State::Incremental {
                     plan,
@@ -539,6 +577,14 @@ impl Registry {
             if dirty {
                 self.index.mark(key);
             }
+        }
+        // A view without a result names no table: a commit lets it run again.
+        for key in self.index.waiting() {
+            if let Some(view) = self.views.get_mut(&key) {
+                view.waits = false;
+            }
+            self.reindex(key);
+            self.index.mark(key);
         }
         total = total.saturating_add(self.seed_bytes());
         let staging = Staging {
@@ -590,6 +636,8 @@ impl Registry {
                 members: 1,
                 state: State::Recover,
                 kept: None,
+                calls: Vec::new(),
+                waits: false,
             };
             let available = available
                 .checked_sub(view.retained_bytes())
@@ -696,7 +744,9 @@ impl Registry {
     ) -> Result<bool, WatchError> {
         let view = self.view(self.view_id(peer, watch)?)?;
         view.check_version(after)?;
-        Ok(view.state.is_dirty() || after != Some(view.version.into()))
+        Ok(view.calls.iter().any(KeptCall::wanted)
+            || view.state.is_dirty() && !view.waits
+            || after != Some(view.version.into()))
     }
 
     pub fn unwatch(&mut self, peer: Peer, watch: Watch) -> bool {
@@ -738,8 +788,7 @@ impl Registry {
     fn release(&mut self, key: Watch) {
         if let std::collections::btree_map::Entry::Occupied(mut entry) = self.views.entry(key) {
             if entry.get().members == 1 {
-                entry.remove();
-                self.reindex(key);
+                self.remove_view(key);
                 self.end_runs(Some(key));
             } else {
                 let view = entry.get_mut();
@@ -747,6 +796,13 @@ impl Registry {
             }
         }
         self.account();
+    }
+
+    fn remove_view(&mut self, key: Watch) {
+        let calls = self.views.remove(&key).map(|view| view.calls);
+        self.stopped
+            .extend(calls.into_iter().flatten().filter_map(|kept| kept.fetch));
+        self.reindex(key);
     }
 
     fn refresh_key(
@@ -1056,6 +1112,7 @@ impl View {
         self.kept = self.keeps();
         self.state = State::Recover;
         self.state_bytes = 0;
+        self.waits = false;
     }
 
     fn check_version(&self, after: Option<Version>) -> Result<(), WatchError> {
@@ -1084,7 +1141,13 @@ impl View {
     }
 
     fn retained_bytes(&self) -> usize {
-        self.statement_bytes.saturating_add(self.state_bytes)
+        self.calls.iter().fold(
+            self.statement_bytes.saturating_add(self.state_bytes),
+            |bytes, kept| {
+                let rows = kept.rows.as_ref().map_or(0, |rows| rows.bytes());
+                bytes.saturating_add(kept.call.bytes()).saturating_add(rows)
+            },
+        )
     }
 }
 

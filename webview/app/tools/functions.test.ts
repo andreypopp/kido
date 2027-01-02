@@ -12,7 +12,7 @@ function host() {
   const sent: DataOperation[] = [];
   const port: DataPort = {
     signal: new AbortController().signal,
-    async request(op) { sent.push(op); return { type: "defined" }; },
+    async request(op) { sent.push(op); return { type: op.type === "changed" ? "changed" : "defined" }; },
   };
   return { sent, rows: functionRows(port, nodeGuard, "gh") };
 }
@@ -54,8 +54,8 @@ test("a call checks its arguments and its rows", async () => {
   await assert.rejects(call({ type: "null" }, { type: "null" }, { type: "integer", value: "9007199254740993" }), /safe number range/);
 
   result = [{ number: 7, title: "a", labels: ["x"] }];
-  assert.deepEqual(await call({ type: "null" }), { columns: ["number", "title", "draft", "labels"],
-    rows: [[{ type: "integer", value: "7" }, { type: "text", value: "a" }, { type: "null" }, { type: "text", value: '["x"]' }]] });
+  assert.deepEqual(await call({ type: "null" }), { columns: ["draft", "labels", "number", "title"],
+    rows: [[{ type: "null" }, { type: "text", value: '["x"]' }, { type: "integer", value: "7" }, { type: "text", value: "a" }]] });
   result = [{ number: 7, title: "a", labels: [] }, { number: 8, title: 1, labels: [] }];
   await assert.rejects(call({ type: "null" }), /^TypeError: "gh.issues": row 2, field "title": /);
   assert.equal(stages.at(-1), "invalid_result");
@@ -86,4 +86,29 @@ test("an integer field takes -0 as 0 and refuses a number which is not a safe in
     result = [{ n: 1, m: null, x: 0 }, row];
     await assert.rejects(call(), { message: `"gh.issues": row 2, field "${field}": the number is not a safe integer` });
   }
+});
+
+test("changed() names a defined function and is refused where the database is", async () => {
+  const { sent, rows } = host();
+  await rows.started();
+  assert.equal(sent.length, 0);
+  const none = () => tableFunction({ description: "", input: obj({}), output, run: () => [] });
+  await rows.define({ issues: none(), pulls: none() });
+  await rows.started();
+  await rows.changed("pulls");
+  assert.deepEqual(sent.slice(1), [{ type: "changed", functions: ["issues", "pulls"] }, { type: "changed", functions: ["pulls"] }]);
+  await assert.rejects(rows.changed("isues"),
+    { name: "TypeError", message: 'Table function "isues" is not defined. The functions are: issues, pulls.' });
+  await assert.rejects(nodeGuard.enter(async () => rows.changed("issues"), "No database here."), { message: "No database here." });
+  await assert.rejects(nodeGuard.enter(async () => rows.changed("issues")), { message: "Call changed() after transact()." });
+  assert.equal(sent.length, 3);
+});
+
+test("the columns and cells of the rows are in the order of the names, as the broker reads them", async () => {
+  const { rows } = host();
+  await rows.define({ commits: tableFunction({ description: "", input: obj({}),
+    output: obj({ hash: str(), author: str(), date: str(), Subject: str() }),
+    run: () => [{ hash: "h", author: "a", date: "d", Subject: "s" }] }) });
+  assert.deepEqual(await rows.fetch("commits", [], context, () => {}), { columns: ["Subject", "author", "date", "hash"],
+    rows: [["s", "a", "d", "h"].map(value => ({ type: "text", value }))] });
 });

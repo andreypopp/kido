@@ -10,6 +10,8 @@ export type Service = DataClient & Operations & TableOperations & Pick<Transacti
   readonly signal: AbortSignal;
   /** Replaces the table functions of the service. */
   defineFunctions(functions: Readonly<Record<string, TableFunction>>): Promise<void>;
+  /** Live queries over the table function `name` ask for its rows again. */
+  changed(name: string): Promise<void>;
   register<T extends Tools>(tools: T & CheckedTools<NoInfer<T>>): Promise<void>;
   ready(options?: Options): Promise<void>;
   listServices(options?: Options): Promise<ConnectedService[]>;

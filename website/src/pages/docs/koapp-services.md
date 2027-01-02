@@ -7,7 +7,7 @@ order: 2
 
 A service is one TypeScript file in `.koapp/services`. The [dashboard](../koapp-dashboard/) runs it in Node while it is open. A service has a name, tables and tools. A **tool** is a function that pages, other services and agents call by name.
 
-This page describes the service file, the tools, transactions and errors. [Tables](../koapp-tables/) describes the tables. [Tables of outside data](../koapp-sources/) describes a table that gets its rows from files.
+This page describes the service file, the tools, transactions and errors. [Tables](../koapp-tables/) describes the tables. [Tables of outside data](../koapp-sources/) describes a table that gets its rows from files. [Table functions](../koapp-functions/) describes a function whose rows SQL reads.
 
 ## A service file
 
@@ -58,6 +58,7 @@ The file has one default export, the result of `service(name, options)`. One fil
 | `title` | A short name for people. The dashboard shows it. |
 | `description` | One or two sentences about the service. |
 | `tables` | The list of the tables that the service owns. Each one comes from `table()`. See [Tables](../koapp-tables/). |
+| `functions` | The table functions, one for each key. Each one comes from `tableFunction()`. See [Table functions](../koapp-functions/). |
 | `tools` | The tools, one for each key. Each one comes from `tool()`. |
 | `start` | A function for work that the service does by itself. See [Work at the start](#work-at-the-start). |
 
@@ -135,6 +136,7 @@ The second argument of `run` is the context, `ctx`. It is the tool's connection 
 | `ctx.call(name, args)` | Call a tool by its full name, without types. |
 | `ctx.search(query?)`, `ctx.describe(name)` | Find tools and read their schemas. |
 | `ctx.tables(query?)`, `ctx.describeTable(name)` | Find tables of all services and read their schemas and indexes. |
+| `ctx.changed(name)` | Say that the rows of a [table function](../koapp-functions/#live-queries) of this service are old. |
 | `ctx.caller` | Who called the tool: `{ id, name }`. |
 | `ctx.signal` | An `AbortSignal` that aborts when the call is cancelled or the service stops. |
 

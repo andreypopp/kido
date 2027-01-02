@@ -14,10 +14,11 @@ const pages = {
   'koapp-commands': [{ id: 'running-checking-and-building', lift: true }, { id: 'files-and-packages' }],
 } as const satisfies Record<string, readonly { id: string; lift?: true }[]>;
 // The site has its own text for these. "Services and tools" (src/pages/docs/koapp-services.md),
-// "Data in pages" (koapp-data-pages.md), "Tables" (koapp-tables.md) and "Tables of outside data"
-// (koapp-sources.md) are the text for the four sections on dashboard services.
+// "Data in pages" (koapp-data-pages.md), "Tables" (koapp-tables.md), "Tables of outside data"
+// (koapp-sources.md) and "Table functions" (koapp-functions.md) are the text for the five
+// sections on dashboard services.
 const omitted = ['setup', 'write-a-dashboard-service', 'keep-the-rows-of-a-table-outside-the-database',
-  'call-dashboard-services-from-a-page', 'change-the-fields-of-a-table'];
+  'read-the-rows-of-a-function-with-sql', 'call-dashboard-services-from-a-page', 'change-the-fields-of-a-table'];
 
 // A reference of the guide to a design document, as a section of the site.
 const designs: Record<string, string> = {

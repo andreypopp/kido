@@ -68,6 +68,12 @@ thread_local! {
 }
 
 impl Compiled {
+    /// Whether the function of the call is still there, with the same definition.
+    pub(in crate::storage) fn defines(&self, call: &super::Call) -> bool {
+        let function = self.schema.functions.get(&call.name());
+        function.is_some_and(|function| **function == *call.function)
+    }
+
     fn read(tx: &Transaction<'_>, version: SchemaVersion) -> rusqlite::Result<Arc<Self>> {
         let database = check_transaction(tx)?;
         #[cfg(test)]

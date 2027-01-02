@@ -89,6 +89,8 @@ pub(in crate::storage::worker) enum ToStorage {
         credit: Sender<()>,
     },
     Report(Run, Report),
+    /// The rows of a call of a view, or why there are none.
+    Called(NonZeroU64, Result<sql::Rows, job::Refusal>),
 }
 
 /// A job which waits for the rows of its call.
@@ -133,6 +135,10 @@ pub(in crate::storage::worker) enum FromStorage {
     Answered(NonZeroU64, Output),
     Catalog(worker::Reply),
     Done(Ended),
+    /// A view asks for the rows of a call, with a number and the caller.
+    Call(NonZeroU64, Service, Box<sql::Call>),
+    /// The view of the call is gone.
+    StopCall(NonZeroU64),
     /// Only wakes the link thread, which reads the gauge.
     Large,
     /// Start no new read for a time, so that a checkpoint can restart the WAL.
@@ -324,6 +330,7 @@ impl<'pool> Child<'pool> {
                 Ok(())
             }
             ToStorage::Report(run, report) => self.report(database, run, report),
+            ToStorage::Called(number, answer) => self.fetched(number, answer),
             ToStorage::Retire(peer) => {
                 self.registry.retire_peer(Peer::new(peer));
                 self.cancel_waiters(peer, None)
@@ -405,6 +412,13 @@ impl<'pool> Child<'pool> {
             return self.queue(error(sequence, Failure::Cancelled)?);
         }
         match op {
+            Operation::Changed { functions } => {
+                self.registry.changed(&actor, &functions);
+                self.send(&Reply::Result {
+                    sequence,
+                    outcome: Outcome::Changed {},
+                })
+            }
             Operation::Unwatch { watch } => {
                 self.registry.unwatch(Peer::new(peer), watch);
                 self.cancel_waiters(peer, Some(watch))?;
@@ -663,7 +677,10 @@ mod tests {
 
     use std::sync::mpsc;
 
-    use ko_wire::protocol::tools::{Message, data::Watch};
+    use ko_wire::protocol::tools::{
+        Message,
+        data::{FunctionRows, Watch},
+    };
 
     use super::*;
     use crate::storage::{
@@ -1233,5 +1250,101 @@ mod tests {
         child.close().unwrap();
         pool.close().unwrap();
         database.close().unwrap();
+    }
+
+    /// What the storage thread does after each message.
+    fn settle(child: &mut Child<'_>, database: &mut Database) {
+        child.ended(database).unwrap();
+        while child.refresh_one(database).unwrap() {}
+        child.ended(database).unwrap();
+    }
+
+    #[test]
+    fn a_next_whose_call_is_fetched_again_is_idle_after_its_time() {
+        with_child(|child, database, actor, receiver| {
+            let ids = r#"{"name":"ids","args":[],"schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}}"#;
+            let define = format!(r#"{{"type":"functions","functions":[{ids}]}}"#);
+            child
+                .handle(database, job(actor, 1, 1, operation(&define)))
+                .unwrap();
+            said(receiver);
+            child
+                .handle(database, job(actor, 2, 1, watch("SELECT 1")))
+                .unwrap();
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            let call =
+                sql::Call::fixture(actor, &ko_wire::protocol::decode(ids.as_bytes()).unwrap());
+            child
+                .handle(
+                    database,
+                    ToStorage::Report(run, Report::Missing(call.clone())),
+                )
+                .unwrap();
+            settle(child, database);
+            let number = receiver
+                .try_iter()
+                .find_map(|message| match message {
+                    FromStorage::Call(number, ..) => Some(number),
+                    _ => None,
+                })
+                .unwrap();
+            let rows = FunctionRows {
+                columns: vec!["id".to_owned()],
+                rows: Vec::new(),
+            };
+            let memory = sql::Memory::new(&rows, &Default::default()).unwrap();
+            let rows = sql::Rows::new(call, rows, memory).unwrap();
+            child
+                .handle(database, ToStorage::Called(number, Ok(rows)))
+                .unwrap();
+            settle(child, database);
+            let run = said(receiver).1.unwrap();
+            child.registry.acknowledged(run);
+            child
+                .handle(database, ToStorage::Report(run, answered()))
+                .unwrap();
+            let opened = opened(&said(receiver).0[0]);
+            let changed = r#"{"type":"changed","functions":["ids"]}"#;
+            child
+                .handle(database, job(actor, 3, 2, operation(changed)))
+                .unwrap();
+            said(receiver);
+            let next = Operation::Next {
+                watch: opened,
+                after: Some(NonZeroU64::MIN.into()),
+            };
+            child.handle(database, job(actor, 4, 1, next)).unwrap();
+            settle(child, database);
+            let messages: Vec<_> = receiver.try_iter().collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| matches!(message, FromStorage::Call(..))),
+                "{messages:?}"
+            );
+            let sequence = NonZeroU64::new(4).unwrap();
+            child.watches.expire(sequence);
+            child.deliver(sequence, false).unwrap();
+            settle(child, database);
+            let messages: Vec<_> = receiver.try_iter().collect();
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| matches!(message, FromStorage::StopCall(_))),
+                "{messages:?}"
+            );
+            let idle = messages.into_iter().any(|message| match message {
+                FromStorage::Data(output) | FromStorage::Answered(_, output) => matches!(
+                    decoded(output),
+                    Reply::Result {
+                        outcome: Outcome::Idle { .. },
+                        ..
+                    }
+                ),
+                _ => false,
+            });
+            assert!(idle);
+        });
     }
 }

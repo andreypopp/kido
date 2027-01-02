@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ko_wire::protocol::tools::data::compact_fits;
 use ko_wire::protocol::tools::{
     Service,
     data::{Operation, Outcome},
@@ -215,7 +216,20 @@ pub(super) fn finish<T>(
 }
 
 /// Why a job was refused, and the text for the app if the statement itself has one.
-pub(super) type Refusal = (Failure, Option<Message>);
+pub(in crate::storage) type Refusal = (Failure, Option<Message>);
+
+/// Why no `Reply::Call` can hold the arguments of `call`.
+pub(in crate::storage) fn too_large(call: &sql::Call) -> Option<Refusal> {
+    if compact_fits(&call.args(), sql::MAX_CHANGE_BYTES) {
+        return None;
+    }
+    let text = format!(
+        "the arguments of \"{}.{}\" are larger than 15.9 MiB",
+        call.owner().name.as_ref(),
+        call.function()
+    );
+    Some((Failure::Refused, Message::try_from(text).ok()))
+}
 
 pub(super) fn refusal(sequence: NonZeroU64, (kind, message): Refusal) -> io::Result<Output> {
     Output::record(&Reply::Error {

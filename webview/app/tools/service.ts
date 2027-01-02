@@ -155,7 +155,7 @@ export function service<const N extends string, T extends Tools = {}>(name: N, o
 
 const running = {
   identity: true, execute: true, executeBatch: true, watch: true, transact: true,
-  tables: true, describeTable: true, search: true, describe: true, call: true, client: true, listServices: true,
+  changed: true, tables: true, describeTable: true, search: true, describe: true, call: true, client: true, listServices: true,
 } satisfies Record<keyof RunningService, true>;
 
 /** The error of one part, with the stack of the thrown value. */

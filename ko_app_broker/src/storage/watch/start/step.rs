@@ -49,7 +49,7 @@ impl Registry {
             return Ok(None);
         }
         if changes > self.step_keys {
-            let run = self.next_run()?;
+            let run = super::next_run(&mut self.last_run)?;
             self.add_run(
                 run,
                 Flight {

@@ -390,9 +390,21 @@ impl Data {
     /// Gives each call of a table function to its service.
     fn fetch(&mut self, grant: &mut Grant, tools: &mut Tools) -> bool {
         while let Some(call) = self.link.take_call() {
-            self.calls.push_back(call);
+            // A call of a job goes before those of views.
+            let view = self.calls.iter().position(|call| call.receipt.of_watch());
+            let at = view.filter(|_| !call.receipt.of_watch());
+            self.calls.insert(at.unwrap_or(self.calls.len()), call);
+        }
+        // After the calls: a call can be in both.
+        while let Some(receipt) = self.link.take_stopped() {
+            self.calls.retain(|call| call.receipt != receipt);
+            if let Some(invocation) = self.fetching.remove(&receipt) {
+                tools.stop_fetch(&invocation);
+            }
         }
         let mut changed = false;
+        // The services which have no place.
+        let mut full = Vec::new();
         for _ in 0..self.calls.len() {
             let lease = match grant.refresh() {
                 Ok(Some(lease)) => lease,
@@ -406,7 +418,11 @@ impl Data {
                 break;
             };
             // Its job can have ended while it waited.
-            if !self.jobs.contains_key(&call.receipt) {
+            if !call.receipt.of_watch() && !self.jobs.contains_key(&call.receipt) {
+                continue;
+            }
+            if full.contains(&call.owner) {
+                self.calls.push_back(call);
                 continue;
             }
             match tools.fetch(&call.owner, &call.function, &call.args, &call.caller, lease) {
@@ -414,6 +430,7 @@ impl Data {
                     self.fetching.insert(call.receipt, invocation);
                 }
                 Ok(None) => {
+                    full.push(call.owner.clone());
                     self.calls.push_back(call);
                     continue;
                 }
@@ -1958,9 +1975,148 @@ mod tests {
         send(
             h.worker.get_ref(),
             &format!(
-                r#"{{"type":"call","sequence":{sequence},"owner":{SERVICE},"function":"ids","args":[]}}"#
+                r#"{{"type":"call","sequence":{sequence},"caller":{SERVICE},"owner":{SERVICE},"function":"ids","args":[]}}"#
             ),
         );
+    }
+
+    /// The `Call` record of the worker for the view `number`.
+    fn view_record(h: &Harness, number: u64, owner: &str) {
+        let sequence = (1u64 << 60) | number;
+        send(
+            h.worker.get_ref(),
+            &format!(
+                r#"{{"type":"call","sequence":{sequence},"caller":{owner},"owner":{owner},"function":"ids","args":[]}}"#
+            ),
+        );
+    }
+
+    fn stop_record(h: &Harness, number: u64) {
+        let sequence = (1u64 << 60) | number;
+        send(
+            h.worker.get_ref(),
+            &format!(r#"{{"type":"stop_call","sequence":{sequence}}}"#),
+        );
+    }
+
+    fn fetched(peer: &mut BufReader<UnixStream>) -> InvocationId {
+        match read(peer) {
+            Reply::Event {
+                event: ko_wire::protocol::tools::invoke::Event::Fetch { invocation, .. },
+                ..
+            } => invocation,
+            reply => panic!("expected a fetch: {reply:?}"),
+        }
+    }
+
+    fn give(h: &mut Harness, peer: &BufReader<UnixStream>, id: u32, invocation: &InvocationId) {
+        send(
+            peer.get_ref(),
+            &format!(
+                r#"{{"type":"invoke","id":{id},"op":{{"type":"return","invocation":{},"outcome":{{"type":"rows","rows":{{"columns":[],"rows":[]}}}}}}}}"#,
+                protocol::json(invocation)
+            ),
+        );
+        h.turn().unwrap();
+        h.turn().unwrap();
+    }
+
+    #[test]
+    fn the_end_of_a_view_stops_a_call_which_waits_and_one_which_runs() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.ready_service(SERVICE);
+        h.pending();
+        view_record(&h, 1, SERVICE);
+        h.turn().unwrap();
+        stop_record(&h, 1);
+        h.turn().unwrap();
+        h.live();
+        h.turn().unwrap();
+        assert_eq!(silent(&mut peer), None);
+        peer.get_ref().set_nonblocking(false).unwrap();
+        view_record(&h, 2, SERVICE);
+        h.turn().unwrap();
+        let running = fetched(&mut peer);
+        stop_record(&h, 2);
+        h.turn().unwrap();
+        assert!(matches!(
+            read::<Reply>(&mut peer),
+            Reply::Event {
+                event: ko_wire::protocol::tools::invoke::Event::Interrupt { invocation },
+                ..
+            } if invocation == running
+        ));
+        h.stop();
+    }
+
+    #[test]
+    fn a_lost_worker_and_a_stop_leave_no_call_of_a_view() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.ready_service(SERVICE);
+        let mut running = Vec::new();
+        for number in 1..=8 {
+            view_record(&h, number, SERVICE);
+            h.turn().unwrap();
+            running.push(fetched(&mut peer));
+        }
+        view_record(&h, 9, SERVICE);
+        h.turn().unwrap();
+        assert_eq!((h.data.fetching.len(), h.data.calls.len()), (8, 1));
+        h.worker.get_ref().shutdown(Shutdown::Both).unwrap();
+        let end = until(GUARD).unwrap();
+        while h.turn().is_ok() {
+            assert!(Instant::now() < end);
+        }
+        h.data.stop(&mut h.grant).unwrap();
+        assert!(h.data.fetching.is_empty() && h.data.calls.is_empty());
+        send(
+            peer.get_ref(),
+            &format!(
+                r#"{{"type":"invoke","id":4,"op":{{"type":"return","invocation":{},"outcome":{{"type":"rows","rows":{{"columns":[],"rows":[]}}}}}}}}"#,
+                protocol::json(&running[0])
+            ),
+        );
+        h.peer_turn();
+        h.peer_turn();
+        assert!(matches!(read::<Reply>(&mut peer), Reply::Invoke { .. }));
+        h.stop();
+    }
+
+    #[test]
+    fn a_job_goes_before_waiting_views_and_a_full_service_holds_back_no_other() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut notes = h.ready_service(SERVICE);
+        let mut other = h.ready_service(OTHER);
+        let job = h.job(&notes);
+        let mut running = Vec::new();
+        for number in 1..=8 {
+            view_record(&h, number, SERVICE);
+            h.turn().unwrap();
+            running.push(fetched(&mut notes));
+        }
+        view_record(&h, 9, SERVICE);
+        view_record(&h, 10, OTHER);
+        call_record(&h, job);
+        h.turn().unwrap();
+        fetched(&mut other);
+        assert_eq!(silent(&mut notes), None);
+        notes.get_ref().set_nonblocking(false).unwrap();
+        give(&mut h, &notes, 4, &running[0]);
+        assert!(matches!(read::<Reply>(&mut notes), Reply::Invoke { .. }));
+        let next = fetched(&mut notes);
+        give(&mut h, &notes, 5, &next);
+        assert!(matches!(
+            read::<WorkerRequest>(&mut h.worker),
+            WorkerRequest::Called { sequence, .. } if sequence == (1 << 60) | 1
+        ));
+        assert!(matches!(
+            read::<WorkerRequest>(&mut h.worker),
+            WorkerRequest::Called { sequence, .. } if sequence == job
+        ));
+        h.stop();
     }
 
     #[test]

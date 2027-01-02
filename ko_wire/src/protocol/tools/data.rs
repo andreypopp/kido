@@ -1117,6 +1117,7 @@ data_enum!(Operation, "Operation" {
         after: Option<Version>,
     },
     Unwatch { watch: Watch },
+    Changed { functions: Vec<String> },
     Tables { query: TableQuery },
     DescribeTable { name: TableName },
     Migrate {
@@ -1142,6 +1143,7 @@ impl Operation {
             Self::ExecuteBatch { statements } => {
                 batch_fits(statements, BATCH_INPUT_BYTES, Statement::charge)
             }
+            Self::Changed { functions } => functions.iter().all(|name| identifier(name)),
             Self::Migrate { services, .. } => services.iter().all(|service| {
                 service
                     .tables
@@ -1169,6 +1171,7 @@ impl Operation {
                 Outcome::Reset { .. } | Outcome::Patch { .. } | Outcome::Idle { .. }
             ),
             Self::Unwatch { .. } => matches!(outcome, Outcome::Unwatched { .. }),
+            Self::Changed { .. } => matches!(outcome, Outcome::Changed {}),
             Self::Tables { .. } => matches!(outcome, Outcome::Tables { .. }),
             Self::Migrate { .. } => matches!(outcome, Outcome::Migrated { .. }),
             Self::DescribeTable { name } => matches!(
@@ -1181,6 +1184,7 @@ impl Operation {
 
 data_enum!(Outcome, "Outcome" {
     Defined {},
+    Changed {},
     Rows {},
     Executed { result: Query },
     Batch {
@@ -1219,6 +1223,7 @@ impl Outcome {
     fn valid(&self) -> bool {
         match self {
             Self::Defined {}
+            | Self::Changed {}
             | Self::Rows {}
             | Self::Idle { .. }
             | Self::Unwatched { .. }

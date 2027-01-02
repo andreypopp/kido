@@ -106,6 +106,9 @@ enum Request {
     },
 }
 
+/// With the number of a call of a watch: its `sequence`. No job has this bit.
+pub(in crate::storage) const WATCH_CALL: u64 = 1 << 60;
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
@@ -122,9 +125,14 @@ enum Reply {
     /// with them after `Request::Called`.
     Call {
         sequence: NonZeroU64,
+        caller: Service,
         owner: Service,
         function: String,
         args: Vec<Cell>,
+    },
+    /// The view which asked with `Reply::Call` is gone. Only for the call of a watch.
+    StopCall {
+        sequence: NonZeroU64,
     },
     Pong {
         sequence: NonZeroU64,

@@ -3,8 +3,8 @@ import { requestData, type DataPort } from "./data-access.ts";
 import { decodeRow } from "./data-values.ts";
 import { DATA_BYTES, type Argument, type Cell, type Definition, type FunctionRows } from "./data-wire.ts";
 import { dropNulls, validator, type JsonSchema } from "./definitions.ts";
-import type { Guard } from "./guard.ts";
-import { rowEncoder } from "./rows.ts";
+import { refuseInside, type Guard } from "./guard.ts";
+import { columnsOf, rowEncoder } from "./rows.ts";
 import { tableSchema } from "./table-schema.ts";
 import type { Service as Identity } from "./wire.ts";
 
@@ -100,7 +100,7 @@ function prepare(service: string, name: string, value: TableFunction): Prepared 
     encode(rows) {
       if (!Array.isArray(rows)) throw new TypeError(`${label}: Expected run() to return a list of rows.`);
       const encoded: FunctionRows = {
-        columns: Object.keys(schema.properties),
+        columns: columnsOf(schema),
         rows: Array.from(rows, (row, at) => toCells(safe(dropNulls(schema, row), at + 1), label, `row ${at + 1}`)),
       };
       const bytes = encoder.encode(JSON.stringify(encoded)).byteLength;
@@ -116,7 +116,23 @@ function prepare(service: string, name: string, value: TableFunction): Prepared 
 /** The table functions of one connected service. */
 export function functionRows(port: DataPort, guard: Guard, service: string) {
   let prepared = new Map<string, Prepared>();
+  async function changed(names: string[]) {
+    const reply = await requestData(port, { type: "changed", functions: names });
+    if (reply.type !== "changed") throw new Error("Invalid changed reply.");
+  }
   return {
+    /** The rows of the function are old: live queries ask for them again. */
+    async changed(name: string): Promise<void> {
+      refuseInside(guard, "Call changed() after transact().");
+      if (!prepared.has(name)) {
+        throw new TypeError(`Table function "${name}" is not defined. The functions are: ${[...prepared.keys()].join(", ")}.`);
+      }
+      await changed([name]);
+    },
+    /** After a start of the service each function can have other rows. */
+    async started() {
+      if (prepared.size) await changed([...prepared.keys()]);
+    },
     async define(given: Readonly<Record<string, TableFunction>>) {
       const next = new Map(Object.entries(given).map(([name, value]) => [name, prepare(service, name, value)]));
       const definitions = Array.from(next.values(), entry => entry.definition);
@@ -142,4 +158,4 @@ export function functionRows(port: DataPort, guard: Guard, service: string) {
     },
   };
 }
-export type Fetch = ReturnType<typeof functionRows>["fetch"];
+export type FunctionClient = Pick<ReturnType<typeof functionRows>, "fetch" | "changed">;

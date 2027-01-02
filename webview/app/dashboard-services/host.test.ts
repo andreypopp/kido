@@ -597,7 +597,7 @@ test("tables, tools and start() of a definition run in order, and each error nam
     });`);
   await host.started();
   assert.deepEqual(events, [["a", "One", {}], ["a", "Two", { unique: [["x"]] }], ["run"], "tables", "a.One", "ready"]);
-  assert.deepEqual(members.sort(), ["call", "client", "describe", "describeTable", "execute", "executeBatch", "identity", "listServices", "search", "tables", "transact", "watch"]);
+  assert.deepEqual(members.sort(), ["call", "changed", "client", "describe", "describeTable", "execute", "executeBatch", "identity", "listServices", "search", "tables", "transact", "watch"]);
   events.length = 0;
   for (const [name, body] of [
     ["b", "tables: [table('Bad', {})]"],

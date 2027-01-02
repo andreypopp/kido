@@ -43,6 +43,8 @@ export interface Operations {
 }
 
 export interface CallContext extends Operations, TableOperations, TransactionContext {
+  /** Live queries over the table function `name` of this service ask for its rows again. */
+  changed(name: string): Promise<void>;
   readonly caller: { readonly id: string; readonly name: string };
 }
 

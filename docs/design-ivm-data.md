@@ -471,8 +471,7 @@ waits for it but its query. Its signal aborts when the query ends.
 
 A transaction that is open keeps its lock or snapshot, so a function is
 refused in `transact()` and in a tool that joined a transaction. A batch is
-permitted, because its transaction starts again with the rows. Live queries
-refuse a function.
+permitted, because its transaction starts again with the rows.
 
 A service sends its complete set of functions at each start, also an empty
 one. An equal set writes nothing. A change writes only the definitions,
@@ -481,6 +480,46 @@ connection reads the schema again. SQLite has no safe call that removes a
 module, so a module that refuses takes the place of a removed function. The
 functions of a service that does not run stay defined, and a query gets
 `unavailable`, as there is no last copy.
+
+### Live queries over a function
+
+A `Next` of a client ends after 20 seconds without a change, and `run` can
+need more time. Two clients can also share one view. So the view owns each
+call, not a job, and the view keeps the rows of each call. A view uses
+SQLite for such a query, never a plan, and each change is a complete reset.
+
+A commit to a table of the query runs the query again with the kept rows. It
+makes no fetch. `changed()` of the service marks the calls of a function in
+each view, and returns before a fetch. The SDK sends it for all functions
+after each `ready`, so the broker needs no record of a start. A fetch starts
+only when a client waits for the next result. Thus a client that does not
+read causes no fetch, and no other mechanism holds back a service.
+
+A view has at most one fetch at a time for each call. A mark that comes
+during a fetch gives one more fetch after it, and more marks give no more.
+All marked calls of a view start together, and each answer runs the query.
+Two views with equal calls make two fetches, because `run` gets the caller.
+A call of a job goes before the calls of views in the 8 places of a service.
+
+The first fetch of a view waits for a service that is not ready: the start
+of the service answers it. Without this a page that opens with the dashboard
+would fail, and no client starts a failed watch again. A throw in the first
+fetch fails the watch with its message. An error of a later fetch, of any
+kind, never ends a watch of a view that has rows, also a watch that opens
+then: the old rows stay and the client sees nothing. The log of the service
+has the throw. The next try is at the next mark, so a table that changes
+often does not send a failing service one request for each commit. Arguments
+that are too large for a call are no error of a fetch but of the query: they
+end the watch, as each other query that fails.
+
+The kept rows of a call go only with the view, or when the function gets
+another definition. A call that the query no longer reaches stays, or a row
+that goes and comes back would cause an outside call each time. A view goes
+at an unwatch, at the cancel of its first `watch`, and when its last client
+disconnects. Then the signal of a running `run` aborts. The kept rows and
+the arguments of the calls count in the memory of the watches, not in the
+64 MiB of the jobs. Rows that do not fit there at the first fetch give
+`busy`.
 
 ## Transaction callbacks
 

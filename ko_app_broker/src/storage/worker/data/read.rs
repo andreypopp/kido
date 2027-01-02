@@ -586,6 +586,7 @@ fn watch_run(
             Err(RecvTimeoutError::Disconnected) => return again(read),
         }
     }
+    let loaded = db.functions().load(read.rows.clone());
     let schema = schema.transaction();
     let outcome = (|| {
         let tx = db.transaction().map_err(job::storage)?;
@@ -634,9 +635,12 @@ fn watch_run(
         _ if cancel.interrupted() && !matches!(outcome, Err(Rejection::Fatal(_))) => Read::RunEnded,
         Ok(None) => again(read),
         Ok(Some(())) => Read::RunEnded,
-        Err(Rejection::Job(kind)) => report(Report::Failed(kind, None)),
-        Err(Rejection::Statement(kind, text)) => report(Report::Failed(kind, Some(text))),
-        Err(Rejection::Fatal(error)) => fatal(error),
+        Err(rejection) => match (rejection, loaded.take_missing()) {
+            (Rejection::Fatal(error), _) => fatal(error),
+            (_, Some(call)) => report(Report::Missing(call)),
+            (Rejection::Statement(kind, text), None) => report(Report::Failed(kind, Some(text))),
+            (Rejection::Job(kind), None) => report(Report::Failed(kind, None)),
+        },
     }
 }
 

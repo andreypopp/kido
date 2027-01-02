@@ -520,13 +520,11 @@ fn authorize<'db>(
                     if let Some(function) = function.filter(|_| main || empty_read) {
                         let full = function.name();
                         let declared = |column: &(ColumnSpec, bool)| column.0.name == column_name;
-                        if mode == Mode::Watch {
-                            let _ = seen.refused.set(format!(
-                                "a live query cannot read \"{full}\" yet; use execute"
-                            ));
-                            false
-                        } else if column_name.is_empty() || function.columns.iter().any(declared) {
-                            true
+                        if column_name.is_empty() || function.columns.iter().any(declared) {
+                            seen.reads.lock().is_ok_and(|mut reads| {
+                                reads.entry(TableName::from(full.as_str())).or_default();
+                                true
+                            })
                         } else {
                             // The hidden columns of the arguments, and the rowid.
                             let _ = seen.refused.set(format!("no such column: {column_name}"));

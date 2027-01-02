@@ -53,9 +53,12 @@ const ID_BYTES = 128 * 1024;
 const PAGE_ROWS = 10_000;
 const PAGE_BYTES = 7_000_000;
 
+/** The broker has the fields by name, and refuses function rows in another order. */
+export const columnsOf = (schema: Definition["schema"]) => Object.keys(schema.properties).sort();
+
 /** Makes the cells of one row of `schema`. `label` names the table, `row` the row. */
 export function rowEncoder(schema: Definition["schema"]) {
-  const columns = Object.keys(schema.properties);
+  const columns = columnsOf(schema);
   const compiled = compile(schema, { formats });
   return (value: unknown, label: string, row: string): Cell[] => {
     const parsed = compiled.validate(value);
@@ -115,7 +118,7 @@ export function sourceRows(port: DataPort, held: Held, guard: Guard, service: st
     const entry = { ...source, filled: false };
     tables.set(name, entry);
     const label = `Table "${name}"`;
-    const columns = Object.keys(schema.properties);
+    const columns = columnsOf(schema);
     const toCells = rowEncoder(schema);
     const target = `"${`${service}.${name}`.replaceAll('"', '""')}"`;
 

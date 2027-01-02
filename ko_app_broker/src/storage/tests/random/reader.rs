@@ -139,6 +139,7 @@ impl Reader<'_> {
 
     fn opened(&mut self, client: usize, opened: Opened) -> Result<(), Stop> {
         match opened {
+            Opened::Call => return Err(broken("a call of a table function".to_owned())),
             Opened::Ready => {
                 // Rows that are ready are those of now.
                 let full = self.full()?;

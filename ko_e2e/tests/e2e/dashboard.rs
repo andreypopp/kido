@@ -4121,12 +4121,48 @@ fn dashboard_table_functions_give_their_rows_to_queries() {
     let saved = fs::read_to_string(project.join("saved")).unwrap_or_default();
     assert_eq!(saved, "new 1\nnew 2\n", "{inserted}");
 
-    let (ok, out) = koapp(r#"watch "SELECT number FROM \"github.issues\"('open')""#);
-    assert!(!ok);
-    assert!(
-        out.contains(r#"a live query cannot read "github.issues" yet; use execute"#),
-        "{out}"
+    let watch = |sql: &str, to: &str| {
+        let sql = sql.replace('"', r#"\""#);
+        let (ok, out) = koapp(&format!(r#"watch --initial "{sql}" >{to} 2>&1 & :"#));
+        assert!(ok, "{out}");
+    };
+    let shows = |file: &str, text: &str| {
+        poll(text, || {
+            fs::read_to_string(project.join(file)).is_ok_and(|all| all.contains(text))
+        });
+    };
+    let calls =
+        || fs::read_to_string(project.join("calls")).map_or(0, |calls| calls.lines().count());
+    let stale = || {
+        let (ok, out) = koapp("call github.stale '{}'");
+        assert!(ok, "{out}");
+    };
+    watch(
+        r#"SELECT i.title, s.title AS saved FROM "github.issues"('live', 2) i LEFT JOIN "github.Saved" s ON s.id = CAST(i.number AS TEXT)"#,
+        "watched",
     );
+    shows("watched", r#""title":"live 1","saved":"new 1""#);
+    let (ok, out) = query(r#"UPDATE "github.Saved" SET title = 'seen' WHERE id = '1'"#);
+    assert!(ok, "{out}");
+    shows("watched", r#""saved":"seen""#);
+    assert_eq!(calls(), 1);
+
+    fs::write(project.join("suffix"), " later").unwrap();
+    stale();
+    shows("watched", "live 1 later");
+    fs::write(project.join("suffix"), "throw").unwrap();
+    stale();
+    poll("the function throws", || calls() == 3);
+    let (ok, out) = query(r#"UPDATE "github.Saved" SET title = 'kept' WHERE id = '1'"#);
+    assert!(ok, "{out}");
+    shows("watched", r#""title":"live 1 later","saved":"kept""#);
+
+    fs::write(project.join("suffix"), " again").unwrap();
+    let mut source = fs::read_to_string(&file).unwrap();
+    source.push_str("// Starts the service again.\n");
+    fs::write(&file, source).unwrap();
+    shows("watched", "live 1 again");
+
     for command in ["search issues", "describe github.issues"] {
         let (ok, out) = koapp(command);
         assert!(ok, "{out}");
@@ -4137,13 +4173,23 @@ fn dashboard_table_functions_give_their_rows_to_queries() {
         );
     }
 
+    let source = fs::read_to_string(&file).unwrap();
     fs::remove_file(&file).unwrap();
-    poll("the service stops", || dashboard.services().is_empty());
+    // Each `koapp watch` which runs is a service too.
+    poll("the service stops", || {
+        dashboard
+            .services()
+            .iter()
+            .all(|service| service["name"] != "github")
+    });
     let (ok, out) = query(r#"SELECT * FROM "github.issues"('open')"#);
     assert!(!ok);
     assert!(
         out.contains(r#""github.issues" is not available: the service "github" is not ready"#),
         "{out}"
     );
+    watch(r#"SELECT title FROM "github.issues"('late', 1)"#, "waits");
+    fs::write(&file, source).unwrap();
+    shows("waits", "late 1 again");
     dashboard.stop();
 }

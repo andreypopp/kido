@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { inspect } from "node:util";
 import { hostTools } from "./client.ts";
 import { arr, bool, id, int, nullable, obj, oneOf, opt, str, tool, type ClientOf, type Operations, type Static } from "./definitions.ts";
+import { tableFunction } from "./functions.ts";
 import { tableSchema } from "./table-schema.ts";
 import { runDefinition, service, serviceDefinition, table } from "./service.ts";
 import { dataClient } from "./data-client.ts";
@@ -46,6 +47,13 @@ export function types(client: Operations["client"]) {
   service("s", { tools: { x: { description: "" } } });
   // @ts-expect-error lifecycle is the host's
   service("s", { start(self) { self.ready(); } });
+  service("s", { start(self) { void self.changed("issues"); } });
+  tool({ description: "", input: obj({}), output: str(), async run(_, ctx) { await ctx.changed("issues"); return ""; } });
+  tableFunction({ description: "", input: obj({}), output: obj({ n: int() }), run: (_, context) => {
+    // @ts-expect-error run() cannot say that its own rows are old
+    void context.changed;
+    return [];
+  } });
   service("s", { async start() {} });
   return [added, same];
 }

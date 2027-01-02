@@ -107,6 +107,34 @@ const link = table("Link", { id: str({ minLength: 1 }), title: str() }, {
 - For a table that has rows: write them outside first, add `source`, then
   `koapp migrate --empty links.Link`.
 
+## A function that SQL reads as a table
+
+When the data is too large to copy, or each question has arguments, such as
+a search, give the service a table function. Nothing is stored.
+
+```ts
+const commits = tableFunction({
+  description: "The newest commits, of all authors or of one.",
+  input: obj({ limit: int(), author: opt(str()) }),   // by position; opt ones last
+  output: obj({ hash: str(), subject: str() }),
+  async run({ limit, author }, { signal }) { return []; },   // the rows, checked against output
+});
+// service("git", { functions: { commits }, ... })
+// SELECT subject FROM "git.commits"(20, $1) ORDER BY subject
+```
+
+- Read "Read the rows of a function with SQL" in the guide before you
+  write one: it has a complete program.
+- An argument is a text, a number or a boolean, and in SQL a value or a
+  parameter, never a column.
+- `run` cannot use the database or call a tool. A throw refuses the query.
+- Read-only. The rows have no fixed order. `transact()` refuses a
+  function: read before. When the service does not run, a query fails.
+- A live query keeps the rows and does not call `run` again by itself.
+  Call `service.changed("commits")` in `start`, such as from a timer, or
+  `ctx.changed("commits")` in a tool, when the outside changed.
+- No `koapp migrate`. The rows of one call can have 15.9 MiB.
+
 ## SQL
 
 - Tables are `"service.Table"`, in double quotes. Parameters are `$1`, `$2`,

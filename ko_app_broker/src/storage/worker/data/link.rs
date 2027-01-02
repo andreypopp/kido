@@ -15,8 +15,8 @@ use ko_wire::protocol::tools::{
 
 use super::frame::{Input, Output};
 use super::{
-    Command, Failure, Refused, Reply, Request, ToolOp, ToolResult, TxOp, TxResult, checked_command,
-    invalid,
+    Command, Failure, Refused, Reply, Request, ToolOp, ToolResult, TxOp, TxResult, WATCH_CALL,
+    checked_command, invalid,
 };
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -33,6 +33,13 @@ const RECORDS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Receipt(NonZeroU64, NonZeroU64);
+
+impl Receipt {
+    /// Whether this is the call of a view, which has no job.
+    pub(crate) fn of_watch(self) -> bool {
+        self.1.get() & WATCH_CALL != 0
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PeerHandle(NonZeroU64, NonZeroU64);
@@ -138,6 +145,8 @@ pub struct DataLink {
     /// One job at a time holds the write lock, so at most one `Write` is here.
     write: Option<SourceWrite>,
     calls: VecDeque<FunctionCall>,
+    /// The calls of views which are gone.
+    stopped: VecDeque<Receipt>,
     prepares: VecDeque<Receipt>,
     prepared: BTreeSet<Receipt>,
     /// Bytes of the requests of the jobs that did not end or park.
@@ -202,6 +211,7 @@ impl DataLink {
             control: VecDeque::new(),
             write: None,
             calls: VecDeque::new(),
+            stopped: VecDeque::new(),
             prepares: VecDeque::new(),
             prepared: BTreeSet::new(),
             held: 0,
@@ -409,9 +419,13 @@ impl DataLink {
         self.calls.pop_front()
     }
 
+    pub(crate) fn take_stopped(&mut self) -> Option<Receipt> {
+        self.stopped.pop_front()
+    }
+
     /// Answers a call. A job which ended takes no answer.
     pub(crate) fn called(&mut self, receipt: Receipt, answer: Result<FunctionRows, Refused>) {
-        if self.jobs.contains_key(&receipt) {
+        if receipt.of_watch() || self.jobs.contains_key(&receipt) {
             self.control.push_back(Request::Called {
                 sequence: receipt.1,
                 answer,
@@ -496,6 +510,7 @@ impl DataLink {
                 || !self.dispatched.is_empty()
                 || self.write.is_some()
                 || !self.calls.is_empty()
+                || !self.stopped.is_empty()
                 || outstanding)
                 .then(Instant::now),
         ]
@@ -800,30 +815,39 @@ impl DataLink {
             }
             return Ok(());
         }
+        if let Reply::StopCall { sequence } = reply {
+            let receipt = Receipt(self.epoch, sequence);
+            if !receipt.of_watch() {
+                return Err(invalid());
+            }
+            self.stopped.push_back(receipt);
+            return Ok(());
+        }
         if let Reply::Call {
             sequence,
+            caller,
             owner,
             function,
             args,
         } = reply
         {
             let receipt = Receipt(self.epoch, sequence);
-            let job = self.asking(receipt, false)?;
-            let caller = job.peer().and_then(|peer| self.peers.get(&peer));
-            // The peer can be gone while its job ends.
-            if let Some(caller) = caller.and_then(Clone::clone) {
-                self.calls.push_back(FunctionCall {
-                    receipt,
-                    caller,
-                    owner,
-                    function,
-                    args,
-                });
+            if !receipt.of_watch() {
+                self.asking(receipt, false)?;
             }
+            self.calls.push_back(FunctionCall {
+                receipt,
+                caller,
+                owner,
+                function,
+                args,
+            });
             return Ok(());
         }
         let sequence = match &reply {
-            Reply::Write { .. } | Reply::Call { .. } => return Err(invalid()),
+            Reply::Write { .. } | Reply::Call { .. } | Reply::StopCall { .. } => {
+                return Err(invalid());
+            }
             Reply::Pong { sequence } => {
                 if sequence.get() > self.pings {
                     return Err(invalid());
@@ -1035,6 +1059,7 @@ impl TxExpected {
 #[derive(Debug)]
 enum Expected {
     Define,
+    Changed,
     Rows,
     Migrate,
     Execute,
@@ -1062,6 +1087,7 @@ impl Expected {
                 after: *after,
             },
             Operation::Unwatch { watch } => Self::Unwatch(*watch),
+            Operation::Changed { .. } => Self::Changed,
             Operation::Tables { .. } | Operation::DescribeTable { .. } => return None,
         })
     }
@@ -1069,6 +1095,7 @@ impl Expected {
     fn matches(&self, outcome: &Outcome) -> bool {
         match (self, outcome) {
             (Self::Define, Outcome::Defined {})
+            | (Self::Changed, Outcome::Changed {})
             | (Self::Rows, Outcome::Rows {})
             | (Self::Migrate, Outcome::Migrated { .. })
             | (Self::Execute, Outcome::Executed { .. })

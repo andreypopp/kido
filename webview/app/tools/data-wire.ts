@@ -25,11 +25,11 @@ export type DataOperation = { type: "define"; definition: Definition }
   | { type: "functions"; functions: Definition[] } | { type: "rows"; rows: Rows }
   | { type: "execute"; statement: Statement } | { type: "watch"; statement: Statement }
   | { type: "execute_batch"; statements: Statement[] }
-  | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string }
+  | { type: "next"; watch: string; after?: string } | { type: "unwatch"; watch: string } | { type: "changed"; functions: string[] }
   | { type: "tables"; query: string } | { type: "describe_table"; name: string }
   | { type: "migrate"; root: string; sql: string; services: { name: string; tables: Definition[] }[];
     drop: string[]; empty: string[]; check: boolean; backup: boolean };
-export type DataResult = { type: "defined" } | { type: "rows" } | { type: "executed"; result: Query }
+export type DataResult = { type: "defined" } | { type: "changed" } | { type: "rows" } | { type: "executed"; result: Query }
   | { type: "batch"; results: Query[] }
   | { type: "reset"; watch: string; version: string; columns: string[]; items: Item[] }
   | { type: "patch"; watch: string; from: string; to: string; remove: string[]; put: Put[] }
@@ -270,6 +270,7 @@ function operationShape(value: unknown): value is DataOperation {
     case "next": return shape(value, ["type", "watch"], ["after"]) && isDataToken(value.watch)
       && (!Object.hasOwn(value, "after") || isDataToken(value.after));
     case "unwatch": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
+    case "changed": return shape(value, ["type", "functions"]) && array(value.functions, Infinity, id);
     case "tables": return shape(value, ["type", "query"]) && text(value.query) && bytes(value.query) <= QUERY_BYTES;
     case "describe_table": return shape(value, ["type", "name"]) && isTableName(value.name);
     case "migrate": return shape(value, ["type", "root", "sql", "services", "drop", "empty", "check", "backup"])
@@ -283,7 +284,7 @@ function operationShape(value: unknown): value is DataOperation {
 function resultShape(value: unknown): value is DataResult {
   if (!record(value)) return false;
   switch (value.type) {
-    case "defined": case "rows": return shape(value, ["type"]);
+    case "defined": case "rows": case "changed": return shape(value, ["type"]);
     case "executed": return shape(value, ["type", "result"]) && queryCharge(value.result) !== undefined;
     case "batch": return shape(value, ["type", "results"]) && batchFits(value.results, RESULT_BYTES, queryCharge);
     case "reset": {
@@ -345,6 +346,7 @@ export function matchesData(operation: Sent, result: DataResult): boolean {
     case "watch": return result.type === "reset";
     case "next": return result.type === "reset" || result.type === "patch" || result.type === "idle";
     case "unwatch": return result.type === "unwatched";
+    case "changed": return result.type === "changed";
     case "tables": return result.type === "tables";
     case "migrate": return result.type === "migrated";
     // Table names are ASCII.

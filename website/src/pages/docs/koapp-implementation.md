@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: Implementation details
 group: 'koapp: data'
-order: 10
+order: 11
 ---
 
 This page has the details behind the other pages of this group: how the parts work, the limits, and the cases at the edges. You do not need it to write an app. Read [Getting started](../koapp-dashboard/) and the [tutorial](../koapp-data-tutorial/) first, and come here when a page sends you or when something behaves in a way that you did not expect.

@@ -477,6 +477,7 @@ impl Steps {
                 Self::rows_of_sqlite(f, who, watch, view);
             }
             Opened::Later(run) => panic!("later {run:?}"),
+            Opened::Call => panic!("no view reads a table function"),
         }
     }
 

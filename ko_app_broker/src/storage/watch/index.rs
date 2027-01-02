@@ -52,6 +52,8 @@ pub(super) struct Index {
     /// view reads the same until the view loses it.
     live: BTreeSet<Watch>,
     specs: OnceCell<Vec<SourceSpec>>,
+    /// The answered views without a result which wait for the rows of a call.
+    waiting: BTreeSet<Watch>,
 }
 
 impl Index {
@@ -65,6 +67,13 @@ impl Index {
         };
         if changed {
             self.specs.take();
+        }
+        if view
+            .is_some_and(|view| view.waits && view.answered && matches!(view.state, State::Recover))
+        {
+            self.waiting.insert(key);
+        } else {
+            self.waiting.remove(&key);
         }
         let statement = if let Some(entry) = self.views.remove(&key) {
             self.held = self.held.saturating_sub(entry.bytes);
@@ -124,6 +133,10 @@ impl Index {
         union: impl FnOnce(&BTreeSet<Watch>) -> Vec<SourceSpec>,
     ) -> &[SourceSpec] {
         self.specs.get_or_init(|| union(&self.live))
+    }
+
+    pub(super) fn waiting(&self) -> Vec<Watch> {
+        self.waiting.iter().copied().collect()
     }
 
     pub(super) fn held(&self) -> usize {

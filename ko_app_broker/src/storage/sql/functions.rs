@@ -20,18 +20,35 @@ use serde::de::IgnoredAny;
 
 use super::Scalar;
 use super::schema::{self, Function};
+use crate::TableName;
 use crate::ivm_plan::Kind;
 
 /// The rows of all jobs which wait or run.
 const ROWS_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Call {
     pub(super) function: Arc<Function>,
-    pub(super) args: Vec<Cell>,
+    pub(super) args: Arc<[Cell]>,
 }
 
 impl Call {
+    /// A call without arguments, for a test which has no reader to miss one.
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    pub(in crate::storage) fn fixture(
+        owner: &Service,
+        definition: &ko_wire::protocol::tools::data::Definition,
+    ) -> Self {
+        let function = Function::compile(owner.clone(), definition.clone())
+            .unwrap()
+            .1;
+        Self {
+            function: Arc::new(function),
+            args: Arc::default(),
+        }
+    }
+
     pub(in crate::storage) fn owner(&self) -> &Service {
         &self.function.owner
     }
@@ -45,11 +62,30 @@ impl Call {
         &self.args
     }
 
+    /// The name in SQL.
+    pub(in crate::storage) fn name(&self) -> TableName {
+        TableName::from(self.function.name().as_str())
+    }
+
+    pub(in crate::storage) fn bytes(&self) -> usize {
+        cell_bytes(self.args.iter())
+    }
+
     /// Why a transaction, which keeps its snapshot or lock, cannot make the call.
     pub(in crate::storage) fn in_transaction(&self) -> String {
         let name = self.function.name();
         format!("\"{name}\" cannot run in a transaction; read it before transact()")
     }
+}
+
+fn cell_bytes<'a>(cells: impl IntoIterator<Item = &'a Cell>) -> usize {
+    cells
+        .into_iter()
+        .map(|cell| match cell {
+            Cell::Text { value } | Cell::Json { value } => value.len().saturating_add(32),
+            _ => 32,
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// The part of the rows of one call in `ROWS_BYTES`.
@@ -62,15 +98,7 @@ pub(in crate::storage) struct Memory {
 impl Memory {
     /// `None` if the other rows leave no room. One call alone always has room.
     pub(in crate::storage) fn new(rows: &FunctionRows, total: &Arc<AtomicUsize>) -> Option<Self> {
-        let bytes = rows
-            .rows
-            .iter()
-            .flat_map(|row| &row.0)
-            .map(|cell| match cell {
-                Cell::Text { value } | Cell::Json { value } => value.len().saturating_add(32),
-                _ => 32,
-            })
-            .fold(0, usize::saturating_add);
+        let bytes = cell_bytes(rows.rows.iter().flat_map(|row| &row.0));
         total
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 (used == 0 || used.saturating_add(bytes) <= ROWS_BYTES)
@@ -95,10 +123,14 @@ impl Drop for Memory {
 pub struct Rows {
     call: Call,
     rows: Vec<Vec<Scalar>>,
-    _memory: Memory,
+    memory: Memory,
 }
 
 impl Rows {
+    pub(in crate::storage) fn bytes(&self) -> usize {
+        self.memory.bytes
+    }
+
     /// The call comes back if the rows have another form than the output of the function.
     pub(in crate::storage) fn new(
         call: Call,
@@ -136,11 +168,7 @@ impl Rows {
             })
             .collect::<Option<Vec<_>>>();
         match checked {
-            Some(rows) => Ok(Self {
-                call,
-                rows,
-                _memory: memory,
-            }),
+            Some(rows) => Ok(Self { call, rows, memory }),
             None => Err(call),
         }
     }
@@ -388,12 +416,12 @@ unsafe impl VTabCursor for Cursor<'_> {
         self.rows = run
             .rows
             .iter()
-            .find(|rows| rows.call.args == cells && *rows.call.function == **function)
+            .find(|rows| *rows.call.args == *cells && *rows.call.function == **function)
             .cloned();
         if self.rows.is_none() {
             let call = Call {
                 function: Arc::clone(function),
-                args: cells,
+                args: cells.into(),
             };
             // Where the rows can be fetched, the caller drops this refusal and runs again.
             let refused = refusal(call.in_transaction());
@@ -821,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn a_watch_and_a_migration_call_no_function() {
+    fn a_watch_reads_a_function_and_a_migration_calls_none() {
         let f = Fixture::new();
         let db = &f.db.store.connection;
         let tx = Transaction::new_unchecked(db, TransactionBehavior::Deferred).unwrap();
@@ -831,13 +859,20 @@ mod tests {
             params: Vec::new(),
         };
         let watch = QueryContext::reading(&tx, &compiled).unwrap();
-        let error = watch
-            .run(&statement, Mode::Watch, &mut (1 << 20))
-            .unwrap_err();
-        assert_eq!(
-            error.into_sql().to_string(),
-            "a live query cannot read \"sales.issues\" yet; use execute"
-        );
+        let _loaded = tx.functions().load(vec![]);
+        let run = |sql: &str| {
+            let statement = Statement {
+                sql: sql.to_owned(),
+                params: Vec::new(),
+            };
+            watch.run(&statement, Mode::Watch, &mut (1 << 20))
+        };
+        let error = run(r#"SELECT "1" FROM "sales.issues"('a')"#).unwrap_err();
+        assert_eq!(error.into_sql().to_string(), "no such column: 1");
+        let result = run(r#"SELECT number FROM "sales.issues"('a') LIMIT 0"#).unwrap();
+        assert!(result.sources.contains(&TableName::from("sales.issues")));
+        let result = run(r#"SELECT n FROM "sales.note""#).unwrap();
+        assert!(!result.sources.contains(&TableName::from("sales.issues")));
         drop(tx);
         db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 1)
             .unwrap();
@@ -904,7 +939,7 @@ mod tests {
         let checked = |answer: FunctionRows| {
             let call = Call {
                 function: Arc::clone(&compiled),
-                args: Vec::new(),
+                args: Arc::default(),
             };
             let memory = Memory::new(&answer, &total).unwrap();
             Rows::new(call, answer, memory).is_ok()

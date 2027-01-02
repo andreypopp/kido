@@ -39,6 +39,8 @@ const FIRST: usize = 256;
 #[derive(Debug)]
 pub(in crate::storage::worker) enum Report {
     Answered(QueryResult),
+    /// The query reads a table function with arguments whose rows the view does not have.
+    Missing(sql::Call),
     Failed(Failure, Option<Message>),
     Fatal(io::Error),
     Rows(Portion),
@@ -361,6 +363,8 @@ impl Child<'_> {
     fn apply(&mut self, sequence: NonZeroU64, opened: Opened, at_once: bool) -> io::Result<()> {
         match opened {
             Opened::Ready => self.deliver(sequence, at_once),
+            // The waiter stays parked until the answer of the service.
+            Opened::Call => Ok(()),
             Opened::Wait(run) => {
                 self.watches.join(sequence, run, false);
                 Ok(())
@@ -524,6 +528,10 @@ impl Child<'_> {
         flight.answered |= matches!(report, Report::Answered(_));
         match report {
             Report::Fatal(error) => Err(error),
+            Report::Missing(call) => match self.registry.missing(run, call) {
+                None => self.refresh_run(database, run),
+                Some((kind, message)) => self.report(database, run, Report::Failed(kind, message)),
+            },
             Report::Failed(kind, message) => {
                 self.registry.cancel(run);
                 if answered {
@@ -767,9 +775,40 @@ impl Child<'_> {
         Ok(())
     }
 
+    /// The answer of the service to a call of a view.
+    pub(super) fn fetched(
+        &mut self,
+        number: NonZeroU64,
+        answer: Result<sql::Rows, job::Refusal>,
+    ) -> io::Result<()> {
+        let Some(((kind, message), subscribers)) = self.registry.fetched(number, answer) else {
+            return Ok(());
+        };
+        for watched in subscribers {
+            if let Some(&sequence) = self.watches.watched.get(&watched)
+                && self
+                    .watches
+                    .waiters
+                    .get(&sequence)
+                    .is_some_and(|waiter| waiter.opening)
+            {
+                self.refuse_waiter(sequence, kind, message.clone())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Stops the runs that the registry ended, and refreshes the watches which still wait.
+    /// Sends the calls of the views to the link thread, and their ends.
     pub(super) fn ended(&mut self, database: &mut Database) -> io::Result<()> {
         loop {
+            // In this order: a call can be in both.
+            for (number, caller, call) in self.registry.take_asked() {
+                self.post(FromStorage::Call(number, caller, Box::new(call)))?;
+            }
+            for number in self.registry.take_stopped() {
+                self.post(FromStorage::StopCall(number))?;
+            }
             let ended = self.registry.take_ended();
             if ended.is_empty() {
                 return Ok(());

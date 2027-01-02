@@ -1,7 +1,7 @@
 import { tableAccess, type DataPort } from "./data-access.ts";
 import { toolHandler, type CallContext, type CheckedTools, type Operations, type Options, type Tools } from "./definitions.ts";
 import { invokeCalls, invokeDiscovery, requestInvoke, type InvokePort } from "./invoke-calls.ts";
-import type { Fetch } from "./functions.ts";
+import type { FunctionClient } from "./functions.ts";
 import { interruptible } from "./interruptible.ts";
 import type { Service } from "./service-types.ts";
 import type { TableChange } from "./data-wire.ts";
@@ -41,8 +41,7 @@ function thrown(error: unknown): { message: string; logged: unknown } {
 
 export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation" | "outside">,
   data: DataPort["request"], hook: ToolFailure = (_, text) => text,
-  write: (change: TableChange, signal: AbortSignal) => Promise<void> = async () => { throw new Error("No source."); },
-  fetch: Fetch = async () => { throw new Error("No table function."); }) {
+  write: (change: TableChange, signal: AbortSignal) => Promise<void>, functions: FunctionClient) {
   const lifetime = new AbortController();
   const signal: AbortSignal = AbortSignal.any([port.signal, lifetime.signal]);
   const handlers = new Map<string, NonNullable<ReturnType<typeof toolHandler>>>();
@@ -183,7 +182,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
       let kind = "failed" as Failed;
       try {
         const context = { caller: Object.freeze({ ...caller }), signal: scoped };
-        outcome = { type: "rows", rows: await interruptible(scoped, () => fetch(name, args, context, value => { kind = value; })) };
+        outcome = { type: "rows", rows: await interruptible(scoped, () => functions.fetch(name, args, context, value => { kind = value; })) };
       } catch (error) {
         outcome = failure(`Table function "${name}"`, error, kind, kind !== "invalid_arguments" && !scoped.aborted);
       }
@@ -265,7 +264,7 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
         const frame = transactions.invocation(invocation, inherited, scoped, "read_only" in event, failed);
         const context: CallContext = { ...invokeDiscovery(port, frame.context.signal),
           ...tableAccess({ signal: frame.context.signal, request: data }), ...frame.context,
-          caller: Object.freeze({ ...event.caller }) };
+          changed: functions.changed, caller: Object.freeze({ ...event.caller }) };
         return await frame.finish(() => {
           started = true;
           return run(event, context, result => {

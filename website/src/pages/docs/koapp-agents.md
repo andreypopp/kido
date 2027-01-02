@@ -2,7 +2,7 @@
 layout: ../../layouts/Docs.astro
 title: Agents
 group: 'koapp: data'
-order: 8
+order: 9
 ---
 
 An agent in [koa](../koa-getting-started/) can use the services and the data of your project. It gets six tools for this. With them it finds the tools of your services, calls them, and reads and changes the tables with SQL.
