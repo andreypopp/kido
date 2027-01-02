@@ -201,9 +201,8 @@ final class SessionView: NSView {
     }
     var outageBannerVisible: () -> Bool = { false }
     var ownsFloats: () -> Bool = { true }
-    var floatTitle: (PaneID, SessionID) -> String = { _, _ in "" }
     var floatDropView: (CGPoint, PaneID) -> WindowView? = { _, _ in nil }
-    var dockFloat: (KoSchema.Edit, WindowView) -> Void = { _, _ in }
+    var dockFloat: (KoSchema.Edit, WindowView, WindowID?) -> Void = { _, _, _ in }
     var hostFocusChanged: (NSResponder?, NSResponder?) -> Void = { _, _ in }
     func contains(_ pane: PaneView) -> Bool { views.contains { $0.contains(pane) } }
     var hostWindows: [FloatWindow] { views.flatMap(\.hostWindows) }
@@ -250,29 +249,29 @@ final class SessionView: NSView {
     var reorder = Reorder()
     var onPaneChange: () -> Void = {}
     var sidebarFocused: () -> Bool = { false }
-    var paneDrop: (NSPoint, PaneID, PaneDropRoute, PaneDragOffer.NewWindow?, PaneDropMotion) -> PaneDropPlace = { _, _, _, _, _ in .refuses }
+    var paneDrop: (NSPoint, PaneID, WindowID?, PaneDragOffer.NewWindow?, PaneDropMotion) -> PaneDropPlace = { _, _, _, _, _ in .refuses }
     var paneDragMarks: (PaneDragMarks?) -> Void = { _ in }
-    var paneDragOffer: (PaneID, WindowView.Content) -> PaneDragOffer = { pane, content in
-        let allowed: Set<WindowID>? = if case .window = content { [] } else { nil }
-        return .init(pane: pane, allowed: allowed)
-    }
+    var paneDragOffer: (PaneID, WindowView.Content) -> PaneDragOffer = { pane, _ in .init(pane: pane, allowed: []) }
     var floatMoveEnded: (FloatWindow) -> Void = { _ in }
     var rowTitle: (PaneID) -> String = { $0.description }
     var springLoadDelay: TimeInterval = 0.6
-    var springLoadWindow: (WindowID) -> Void = { _ in }
+    var springLoadWindow: (WindowID, _ keepingFocus: Bool) -> Void = { _, _ in }
     private(set) var updating = false
-    private var showAfterUpdate: WindowID?
+    private var showAfterUpdate: (window: WindowID, keepingFocus: Bool)?
 
-    func restoreWindowAfterDrag(_ window: WindowID) {
-        if updating { showAfterUpdate = window }
-        else { springLoadWindow(window); windows[window]?.focusActive(force: true) }
+    func restoreWindowAfterDrag(_ window: WindowID, keepingFocus: Bool) {
+        if updating { showAfterUpdate = (window, keepingFocus) }
+        else {
+            springLoadWindow(window, keepingFocus)
+            if !keepingFocus { windows[window]?.focusActive(force: true) }
+        }
     }
 
     private func finishUpdate(_ previous: Bool) {
         updating = previous
-        if !updating, let window = showAfterUpdate {
+        if !updating, let pending = showAfterUpdate {
             showAfterUpdate = nil
-            springLoadWindow(window)
+            springLoadWindow(pending.window, pending.keepingFocus)
         }
     }
     let runtime: GhosttyRuntime
@@ -401,9 +400,10 @@ final class SessionView: NSView {
             focused.window?.makeKeyAndOrderFront(nil)
             focused.window?.makeFirstResponder(focused.inputResponder)
         }
-        if paneFocused, let selected, selected != previous, let previousView,
+        if paneFocused, !floatLayers.values.contains(where: { $0.movingFloat != nil }), let selected, selected != previous, let previousView,
            let next = views.first(where: { $0.displayedPanes.contains { $0.pane == selected } }), next !== previousView {
-            focusPane(selected, makeKey: wasKey)
+            // A closed float has given the key state to the window in front.
+            focusPane(selected, makeKey: wasKey && focused.map { pane($0.pane) === $0 } == true)
         }
         if sentSize == nil { self.shown?.sizeClient() }
     }
@@ -451,11 +451,11 @@ final class SessionView: NSView {
         views.forEach { $0.editsSettled() }
     }
 
-    var springLoading: Bool { windows.values.contains { $0.springLoading } }
-    private var shown: WindowView? { windows.values.first { !$0.isHidden } }
+    var springLoading: Bool { views.contains { $0.springLoading } }
+    var shown: WindowView? { windows.values.first { !$0.isHidden } }
     var activePane: PaneView? { shown?.activePane }
 
-    func show(_ window: WindowID?) {
+    func show(_ window: WindowID?, keepingFocus: Bool = false) {
         let previousUpdate = updating
         updating = true
         defer { finishUpdate(previousUpdate) }
@@ -467,7 +467,7 @@ final class SessionView: NSView {
         recent.removeAll { $0 == window }
         recent.insert(window, at: 0)
         let created = view.present()
-        view.focusActive(force: focused)
+        if !keepingFocus { view.focusActive(force: focused) }
         views.forEach { $0.refreshFloatIdentity() }
         debug("switch \(last?.description ?? "-")->\(window): created \(created), shown in \(milliseconds(since: start))")
     }
@@ -593,7 +593,7 @@ final class SessionView: NSView {
             if let previous = reportedCellPixels, let next, previous != next, ownsFloats(),
                let sessions = try? client?.model().layout.layout.openSessions {
                 for session in sessions {
-                    for float in session.floats { edit(.float(KoSchema.EditFloat(cellPx: next, pane: float.pane)), .float(float.pane)) }
+                    for float in session.floats { edit(.float(KoSchema.EditFloat(cellPx: next, pane: float.pane)), .cell(float.pane)) }
                 }
             }
             reportedCellPixels = next

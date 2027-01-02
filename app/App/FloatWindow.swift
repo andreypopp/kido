@@ -2,44 +2,88 @@ import AppKit
 import KoModel
 import PaneGeometry
 
-struct CellPoint: Equatable {
-    var x: Int
-    var y: Int
-}
-
 final class FloatWindow: OwnerWindow {
-    static let radius: CGFloat = 10
-    static var margin: CGFloat { ceil(2 * Chrome.floatShadow.blur + abs(Chrome.floatShadow.offset)) }
+    private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable]
+    static let barHeight = NSWindow.frameRect(forContentRect: .zero, styleMask: style).height
+    private static let resizeEdge: CGFloat = 4
+    private static let dockGap: CGFloat = 8
+    // The buttons, one letter of the title and the Dock button.
+    static let minWidth: CGFloat = 124
 
     enum Position: Equatable {
         case layout
-        case dragging(frame: CGRect, sent: CellPoint?)
-        case awaitingMove(frame: CGRect, sent: CellPoint)
-        case local(frame: CGRect, sent: CellPoint)
-        case awaitingDock(frame: CGRect)
+        case local(sent: Geometry)
+        case awaitingMove(sent: Geometry)
+        case awaitingDock(sent: Geometry)
     }
 
     let content = FloatContent()
+    let dock = IconButton("pip.enter", "Dock Pane", size: 15, hoverStyle: .titlebar)
+    private let dockBox = DockBox(frame: NSRect(x: 0, y: 0, width: 34, height: FloatWindow.barHeight))
+    private var flagsMonitor: Any?
+    private var locked = false
     var position = Position.layout
-    var rect = CGRect.zero
+    private var placed: (asked: CGRect, got: CGRect)?
+    // False while our own call changes the frame.
+    var movedBySystem: Bool { placed.map { $0.got != frame } ?? false }
+    var contentFrame: CGRect { contentRect(forFrameRect: frame) }
     var becameKey: () -> Void = {}
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
     var hostedSheet: NSWindow? { super.attachedSheet }
     override var attachedSheet: NSWindow? { super.attachedSheet ?? (delegate as? WindowOwner)?.window.attachedSheet }
 
     init(owner: NSWindowDelegate?) {
-        super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false, input: false)
+        super.init(contentRect: .zero, styleMask: Self.style, backing: .buffered, defer: false, input: false)
         delegate = owner
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
+        titlebarAppearsTransparent = true
+        titlebarSeparatorStyle = .none
+        tabbingMode = .disallowed
+        animationBehavior = .none
+        isRestorable = false
         isReleasedWhenClosed = false
-        level = .normal
         collectionBehavior = [.fullScreenAuxiliary, .participatesInCycle]
-        isExcludedFromWindowsMenu = false
         content.isHidden = true
         contentView = content
+        dock.frame = NSRect(x: 0, y: 5, width: 28, height: 22)
+        dockBox.addSubview(dock)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.view = dockBox
+        accessory.layoutAttribute = .right
+        addTitlebarAccessoryViewController(accessory)
+        content.superview?.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            if NSEvent.pressedMouseButtons == 0 { self?.updateMovable(event.modifierFlags) }
+            return event
+        }
+        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification, NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(lockFrame), name: name, object: nil)
+        }
+    }
+
+    private func updateMovable(_ flags: NSEvent.ModifierFlags) { isMovable = !locked && !flags.contains(.option) }
+    // A full screen change moves a movable window after did…, so only the pointer ends the lock.
+    @objc private func lockFrame() {
+        locked = true
+        isMovable = false
+    }
+    override func mouseEntered(with event: NSEvent) { updateMovable(event.modifierFlags); super.mouseEntered(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        locked = false
+        updateMovable(event.modifierFlags)
+        super.mouseMoved(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        let bar = CGRect(x: Self.resizeEdge, y: frame.height - Self.barHeight, width: frame.width - 2 * Self.resizeEdge, height: Self.barHeight - Self.resizeEdge)
+        if event.type == .leftMouseDown, attachedSheet == nil, let pane = content.pane, bar.contains(event.locationInWindow),
+           !(content.superview?.hitTest(event.locationInWindow) is NSButton) {
+            if event.modifierFlags.contains(.option), !isMovable, dock.isEnabled {
+                makeKeyAndOrderFront(nil)
+                content.logical?.beginDock(pane, event, clickDocks: false)
+                return
+            }
+            content.logical?.pressedBar(pane, key: isKeyWindow)
+        }
+        super.sendEvent(event)
     }
 
     override func becomeKey() {
@@ -47,9 +91,19 @@ final class FloatWindow: OwnerWindow {
         becameKey()
     }
 
-    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
-        if case .dragging = position, responder !== content { return false }
-        return super.makeFirstResponder(responder)
+    func place(_ asked: CGRect) -> Bool {
+        let target = frameRect(forContentRect: asked)
+        if let zoom = standardWindowButton(.zoomButton) {
+            dockBox.isHidden = target.width - dockBox.frame.width + dock.frame.minX - zoom.convert(zoom.bounds, to: nil).maxX < Self.dockGap
+        }
+        if frame == target || placed.map({ $0 == (asked, frame) }) == true {
+            placed = (asked, frame)
+            return false
+        }
+        placed = nil
+        setFrame(target, display: false)
+        placed = (asked, frame)
+        return true
     }
 
     @discardableResult
@@ -57,10 +111,13 @@ final class FloatWindow: OwnerWindow {
         guard content.isHidden == shown else { return false }
         content.isHidden = !shown
         if shown {
+            // AppKit corrects the frame of a window as it shows.
+            let before = placed
+            placed = nil
             orderFront(nil)
+            placed = before.map { ($0.asked, frame) }
         } else {
-            (delegate as? WindowOwner)?.floatClosing(self)
-            orderOut(nil)
+            withdraw()
         }
         return true
     }
@@ -69,97 +126,50 @@ final class FloatWindow: OwnerWindow {
         if !content.isHidden { orderFront(nil) }
     }
 
-    private static func handle(_ frame: CGRect) -> CGRect {
-        let toolbar = PaneChrome.restingToolbar(.floating, width: frame.width)
-        let grip = PaneToolbar.gripFrame.offsetBy(dx: toolbar.minX, dy: toolbar.minY).insetBy(dx: -8, dy: -8)
-        let shown = CGRect(x: grip.minX, y: 0, width: grip.width, height: grip.maxY).intersection(CGRect(origin: .zero, size: frame.size))
-        return CGRect(x: frame.minX + shown.minX, y: frame.maxY - shown.maxY, width: shown.width, height: shown.height)
-    }
-
-    static func reachable(_ frame: CGRect, screens: [(frame: CGRect, visible: CGRect)], fallback: CGRect?) -> CGRect {
-        func most(_ rect: CGRect) -> CGRect? {
-            screens.filter { $0.frame.intersects(rect) }.max {
-                let a = rect.intersection($0.frame), b = rect.intersection($1.frame)
-                return a.width * a.height < b.width * b.height
-            }?.visible
-        }
-        let handle = handle(frame)
-        guard let visible = most(handle) ?? most(frame) ?? fallback else { return frame }
-        return frame.offsetBy(dx: min(max(handle.minX, visible.minX), visible.maxX - handle.width) - handle.minX,
-                              dy: min(max(handle.minY, visible.minY), visible.maxY - handle.height) - handle.minY)
+    // A float can be main, so AppKit would give the key state to any window in front.
+    private func withdraw() {
+        let owner = delegate as? WindowOwner, key = isKeyWindow || hostedSheet?.isKeyWindow == true
+        owner?.floatClosing(self)
+        orderOut(nil)
+        if key, let main = owner?.keyHeir, main.isVisible, main.isOnActiveSpace { main.makeKey() }
     }
 
     func detach() {
-        (delegate as? WindowOwner)?.floatClosing(self)
-        orderOut(nil)
+        withdraw()
+        flagsMonitor.map(NSEvent.removeMonitor)
+        flagsMonitor = nil
         delegate = nil
         contentView = NSView()
         close()
+    }
+
+    private final class DockBox: NSView {
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func hitTest(_ point: NSPoint) -> NSView? { !isHidden && frame.contains(point) ? subviews.first : nil }
     }
 }
 
 final class FloatContent: NSView {
     weak var logical: WindowView?
     var pane: PaneID?
-    var chrome = CGRect.zero { didSet { handles.frame = chrome } }
-    var grid = CGRect.zero
-    let handles = FloatHandles()
+    // `inLiveResize` is not documented during the end call.
+    private(set) var resizing = false
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(_ views: [NSView]) { subviews = views + [handles] }
-
-    static func zones(_ r: CGRect) -> [(NSCursor.FrameResizePosition, CGRect)] {
-        func square(_ x: CGFloat, _ y: CGFloat, in inside: CGFloat, out: CGFloat, _ dx: CGFloat, _ dy: CGFloat) -> CGRect {
-            CGRect(x: dx > 0 ? x - inside : x - out, y: dy > 0 ? y - inside : y - out, width: inside + out, height: inside + out)
-        }
-        return [
-            (.bottomRight, square(r.maxX, r.maxY, in: 12, out: 8, 1, 1)),
-            (.topLeft, square(r.minX, r.minY, in: 6, out: 6, -1, -1)),
-            (.topRight, square(r.maxX, r.minY, in: 6, out: 6, 1, -1)),
-            (.bottomLeft, square(r.minX, r.maxY, in: 6, out: 6, -1, 1)),
-            (.top, CGRect(x: r.minX, y: r.minY - 4, width: r.width, height: 8)),
-            (.bottom, CGRect(x: r.minX, y: r.maxY - 4, width: r.width, height: 8)),
-            (.left, CGRect(x: r.minX - 4, y: r.minY, width: 8, height: r.height)),
-            (.right, CGRect(x: r.maxX - 4, y: r.minY, width: 8, height: r.height)),
-        ]
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        resizing = true
+        if let pane { logical?.beginResize(pane) }
     }
 
-    static func zone(at point: NSPoint, in r: CGRect, grid: CGRect) -> NSCursor.FrameResizePosition? {
-        grid.contains(point) ? nil : zones(r).first { $0.1.contains(point) }?.0
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        resizing = false
+        logical?.resizeEnded()
     }
 
-    private func zone(_ point: NSPoint) -> NSCursor.FrameResizePosition? {
-        logical == nil ? nil : Self.zone(at: point, in: chrome, grid: grid)
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        guard !isHidden, bounds.contains(local) else { return nil }
-        if zone(local) != nil { return self }
-        return chrome.contains(local) ? super.hitTest(point) : nil
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let pane, let edge = zone(convert(event.locationInWindow, from: nil)) else { return }
-        logical?.beginEdgeResize(pane, edge, event)
-    }
-    override func mouseDragged(with event: NSEvent) { logical?.continueDrag(event) }
-    override func mouseUp(with event: NSEvent) { logical?.continueDrag(event) }
-    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-    override func mouseMoved(with event: NSEvent) {
-        handles.show(chrome.insetBy(dx: -4, dy: -4).contains(convert(event.locationInWindow, from: nil)))
-    }
-    override func mouseExited(with event: NSEvent) { handles.show(false) }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, logical?.cancelsDrag == true { logical?.cancelDrag() } else { super.keyDown(with: event) }
     }
@@ -168,70 +178,4 @@ final class FloatContent: NSView {
         guard let pane, let rects = logical?.floatCursorRects(pane) else { return }
         for (rect, cursor) in rects { addCursorRect(rect, cursor: cursor) }
     }
-}
-
-final class FloatHandles: NSView {
-    private static let fade: TimeInterval = 0.12
-    var foreground = NSColor.clear { didSet { needsLayout = true } }
-    private let edge = CALayer()
-    private let mark = CAShapeLayer()
-
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        edge.cornerRadius = FloatWindow.radius
-        mark.opacity = 0
-        mark.fillColor = nil
-        mark.lineWidth = 1
-        layer?.addSublayer(edge)
-        layer?.addSublayer(mark)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsLayout = true
-    }
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            edge.borderColor = Chrome.hairline.cgColor
-            mark.strokeColor = Chrome.floatCornerMark(foreground).cgColor
-        }
-        edge.borderWidth = 1 / (window?.backingScaleFactor ?? 2)
-        edge.frame = bounds
-        mark.frame = bounds
-        let corner = CGPoint(x: bounds.maxX - 3, y: bounds.maxY - 3), path = CGMutablePath()
-        for length in [CGFloat(8), 4] {
-            path.move(to: CGPoint(x: corner.x - length, y: corner.y))
-            path.addLine(to: CGPoint(x: corner.x, y: corner.y - length))
-        }
-        mark.path = path
-        CATransaction.commit()
-    }
-
-    func show(_ on: Bool) {
-        let target: Float = on ? 1 : 0
-        guard mark.opacity != target else { return }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = mark.presentation()?.opacity ?? mark.opacity
-        fade.toValue = target
-        fade.duration = Self.fade
-        mark.opacity = target
-        mark.add(fade, forKey: "fade")
-    }
-
-    #if KIDO_VISUAL
-    var marked: Bool { mark.opacity > 0 }
-    #endif
 }

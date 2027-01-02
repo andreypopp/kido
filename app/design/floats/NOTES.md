@@ -812,3 +812,158 @@ same.
 - The resize zones: the four corners and the four edges, as
   today. The move band goes.
 - `--ko-inset-top` stays 0 in a float.
+
+## H · A float is a titled system window (2027-01-01; the user decided the points below, the details are the designer's)
+
+The user (board todo "Redesign floating windows"): "I want floating
+windows have some short titlebar, I think it's be useful to be able to
+drag the window. I also think we should be able to to move pane toolbar
+to to the titlebar as button - dock pane. So "move pane" button then
+goes as we can just move by dragging by the titlebar. The dock button
+should work the following: on click it should just dock; on drag we
+should be able to dock to any side of the current window or through the
+sidebar. the titlebar should also have common traffic light and in
+general the window should be normal os window wrt interactions."
+
+@ko's direction: a titled, closable, miniaturizable, resizable
+`NSWindow` with the system's shadow, corners, move, resize and tiling.
+Red is Close Pane with its question. Yellow is the Dock.
+
+Drawings: `titlebar/build.mjs` makes
+`/tmp/kido-design-mockups/float-titlebar/index.html`, and
+`titlebar/shots/` has its pictures, light and dark. They are static
+HTML. The numbers are measured on macOS 27.0.1 with a small AppKit
+program: a titled window has a 32pt bar, 14pt buttons at x 9, 32, 55
+and 9pt from the top, and a 13pt semibold title at x 82; a utility
+panel has a 24pt bar, 10pt buttons at x 8, 25, 42 and an 11pt regular
+centred title. The shadow and the corner radius are drawn by eye.
+
+Decided by the user (2027-01-01, through @ko):
+
+- The bar is 32pt, the system's.
+- The title stands after the traffic lights.
+- Green is full screen, "like in macOS, Option-green must zoom (follow
+  standard interactions)". So no `fullScreenNone`; the designer's
+  recommendation of zoom alone is not taken.
+- The Option drag of the title bar stays (below).
+
+A float in full screen (the designer, on @ko's proposal):
+
+- The Dock button stays in the bar, which shows at the screen's top as
+  in each full-screen window. A click leaves full screen first and
+  then docks at the default place. If the float cannot dock, the
+  button is disabled as in a window.
+- The button's drag and the Option drag of the bar do not start in
+  full screen: the main window is on another Space and shows no
+  target. The button takes a click only.
+- Red asks the close question as in a window. After a dock or a close
+  the system returns to the Space of the session's window.
+- The float keeps the pane's size in cells; in full screen the cells
+  follow the screen, as in a resize.
+
+From the planner's probes (2027-01-01, through @ko; the designer
+agrees):
+
+- **A runtime float has no mark in the bar.** It keeps its name pill
+  in the content, as a tiled runtime pane. The 3pt stripe stands at
+  the content's top, under the bar, as in a tiled pane; the corners do
+  not cut it there. This replaces "In a runtime" below and the row of
+  the mockup that draws the circle and the name in the bar.
+- **Option must be held at the press.** The app cannot stop or follow
+  a system window drag. So a press on the bar with Option held starts
+  the Dock button's drag: the float stays where it is, dimmed, and the
+  chip follows the pointer. A press without Option is the system's
+  move, and Option pressed later does nothing. This replaces the look
+  in "Option during a drag of the title bar stays" below and section 6
+  of the mockup. The user agreed.
+
+Details of the build (the designer, 2027-01-01; the user has not seen
+them):
+
+- A float shows and goes without the system's window animation.
+- An Option click on the bar with no movement only selects the float.
+  It does not dock.
+- The Dock button has its 14% fill also during the Option drag of the
+  bar.
+- The least width of 124pt is for the user's resize. Another client can
+  make a float narrower. Then the title goes first. If the Dock button
+  comes nearer than 8pt to the green button (a float under about
+  111pt), the button hides: it never covers the traffic lights and is
+  never cut. Dock Pane stays in the menu and the palette.
+- The ghost of a tiled pane that pops out is 32pt higher, for the bar.
+  It stays a plain outline.
+- In a tiled or zoomed float, the rest of less than one cell is paper
+  at the right and the bottom.
+
+The designer's recommendations, as first written:
+
+- **Height: 32pt, the system's.** The only shorter bar without hacks is
+  the utility panel's 24pt. It is a panel: small buttons, a small
+  title, and the panel rules for key state and the window list. That is
+  against "common traffic light" and "normal os window".
+- **Title: after the buttons, the system's place and type.** Centred is
+  drawn as the alternative.
+- **Green: zoom, not full screen** (`fullScreenNone`). A float in full
+  screen is a Space of its own, away from its session's window. Zoom
+  also keeps the system's tiling menu on the green button.
+- The bar has the theme's paper and no line under it. A terminal keeps
+  its grid margin; a page begins under the bar.
+- In a runtime: the sidebar's mark after the title (the 6pt circle in
+  the runtime's colour and the name, 11pt secondary). The 3pt stripe
+  goes: the system's corners would cut it. The title is cut first.
+- Not key: the system's grey buttons and faint title. The content keeps
+  the 45% wash and the hollow cursor (section F).
+- Least width: 124pt (the buttons, one letter, the Dock button).
+
+The Dock button:
+
+- The toolbar's Dock glyph (`pip.enter`, 15pt regular) in a 28 by 22pt
+  box with 6pt corners, 6pt before the bar's right edge, secondary ink.
+  Pointer over it: 8% foreground fill and full ink. Pressed and during
+  its drag: 14% fill. It cannot dock: 35%, as each disabled toolbar
+  button. Tooltip "Dock Pane".
+- A click docks at the default place (section F's rule).
+- A drag starts after 4pt. It is a pane drag (`pane-drag/NOTES.md`):
+  the float stays where it is with the source's dim (`outageAlpha`),
+  the chip with the pane's name follows the pointer with the closed
+  hand. Targets: the 4pt bar at a pane's edge, the tint on a window's
+  half, the rows of another window of the session (outline, 600 ms,
+  then that window shows), and New Window after the last window (the
+  float stays dimmed at its place, also over it). A release on no target, or Escape, ends
+  the drag; the float is as before.
+- The button takes the first click of a float that is not key.
+
+What goes from the sections before:
+
+- The hover toolbar over a float's content (Move, Dock, Close; G).
+- The corner mark and the own resize zones (C, G). The system resizes.
+- `FloatWindow.reachable` (G). The system keeps the bar reachable.
+- The own edge line, corners and shadow (E, G).
+- No miniaturize, no entry in the window list, no Bring All to Front
+  (E). A float is in the Dock and in the Window menu as each window.
+- "A float does not spring-load" (pane-drag): the button's drag does.
+
+**Option during a drag of the title bar stays** (the user, 2027-01-01,
+through @ko: the user keeps the Option drag; it docks the whole float
+with the targets of the button's drag). The look is the designer's:
+
+- The float moves with the pointer at full strength, as in each move.
+- While Option is held, the target under the pointer shows its mark
+  (the 4pt bar, the tint on a window's half, the rows' outline with the
+  600 ms spring-load, New Window), and a release docks there.
+- Over the sidebar the float is hidden and the chip with the pane's
+  name shows at the pointer, so that the rows stay in view. Off the
+  sidebar the float shows again at the pointer.
+- Option released: the marks go, and the drag is a plain move. Option
+  is read on each move and on the release.
+- Escape, or a release with Option on no target: the float returns to
+  the frame of the press.
+
+What stays: a float has no sidebar row (F); no focus stroke; the close
+question (D); the size follows the server's cells, so a resize goes in
+cell steps; the other pane capsules (Find, COPY, breadcrumb, paused
+page) stand 8pt under the content's top.
+
+Not drawn: a float in full screen, the close question on the titled window, a float over a
+full-screen main window, the Window menu, the bar with a very large
+font size.

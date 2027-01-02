@@ -34,15 +34,9 @@ final class PaneChrome: NSView {
     var stripe: CGFloat { runtimeMark == nil ? 0 : Self.stripeBand }
     var runtimeMark: RuntimeMark? { didSet { if runtimeMark != oldValue { needsDisplay = true } } }
     var runtimeFocused = true { didSet { if runtimeFocused != oldValue { needsDisplay = true } } }
-    enum Kind { case tiled, floating }
-    var kind = Kind.tiled
-    static func restingToolbar(_ kind: Kind, width: CGFloat) -> CGRect {
-        let toolbar = PaneToolbar.width(for: kind)
-        return CGRect(x: max(0, width - 8 - toolbar), y: 8, width: min(toolbar, width), height: 32)
-    }
     var toolbarFrame: CGRect {
-        let top = kind == .floating ? 0 : content.minY, find = subviews.contains { $0 is PaneFind }
-        var frame = Self.restingToolbar(kind, width: bounds.width)
+        let top = content.minY, find = subviews.contains { $0 is PaneFind }
+        var frame = CGRect(x: max(0, bounds.width - 8 - PaneToolbar.width), y: 8, width: min(PaneToolbar.width, bounds.width), height: 32)
         if find { frame.origin.y = top + 48 }
         if let paused = subviews.lazy.compactMap({ $0 as? PausedCapsule }).first {
             if find { if paused.row == .second { frame.origin.y = top + 88 } }
@@ -111,6 +105,7 @@ final class PaneChrome: NSView {
 }
 
 final class PaneDropPreview: NSView {
+    private static let radius: CGFloat = 10
     var rect: CGRect? { didSet { if rect != oldValue { needsDisplay = true } } }
     var ghost: CGRect? { didSet { if ghost != oldValue { needsDisplay = true } } }
     override var isFlipped: Bool { true }
@@ -118,7 +113,7 @@ final class PaneDropPreview: NSView {
     override func draw(_ dirtyRect: NSRect) {
         if let ghost {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                let path = NSBezierPath(roundedRect: ghost.insetBy(dx: 0.5, dy: 0.5), xRadius: FloatWindow.radius, yRadius: FloatWindow.radius)
+                let path = NSBezierPath(roundedRect: ghost.insetBy(dx: 0.5, dy: 0.5), xRadius: Self.radius, yRadius: Self.radius)
                 Chrome.dropGhostFill.setFill()
                 path.fill()
                 Chrome.dropGhostStroke.setStroke()
@@ -233,20 +228,17 @@ final class PaneToolbar: PaneCapsule {
     private let zoom = IconButton("arrow.up.left.and.arrow.down.right", "Zoom pane", size: 15)
     private let right = IconButton("rectangle.split.2x1", "Split right", size: 15)
     private let down = IconButton("rectangle.split.1x2", "Split down", size: 15)
-    private let float = IconButton("pip.enter", "Float pane", size: 15)
+    private let float = IconButton("pip.exit", "Float pane", size: 15)
     private let close = IconButton("xmark", "Close pane", size: 15)
     private var zoomed: Bool?
     #if KIDO_VISUAL
     var visualAnimationsEnded = 0
     #endif
-    private static let floatImages = ["pip.exit", "pip.enter"].map {
-        NSImage(systemSymbolName: $0, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
-    }
     private static let zoomImages = ["arrow.up.left.and.arrow.down.right", "arrow.down.right.and.arrow.up.left"].map {
         NSImage(systemSymbolName: $0, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
     }
 
-    static func width(for kind: PaneChrome.Kind) -> CGFloat { kind == .floating ? 93 : 171 }
+    static let width: CGFloat = 171
     static let gripFrame = CGRect(x: 3, y: 3, width: 26, height: 26)
 
     init(runtime: GhosttyRuntime) {
@@ -256,26 +248,15 @@ final class PaneToolbar: PaneCapsule {
             button.acceptsFirstClick = button === grip
             addSubview(button)
         }
+        // Without the scale that IconButton applies, as the zoom images.
+        float.image = NSImage(systemSymbolName: "pip.exit", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
         separatorX = [137]
         alphaValue = 0
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, canZoom: Bool, canDrag: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
-        let floating = (superview as? PaneChrome)?.kind == .floating
-        for button in [right, down, zoom] { button.isHidden = floating }
-        float.frame.origin.x = floating ? 29 : 107
-        close.frame.origin.x = floating ? 64 : 142
-        separatorX = [floating ? 59 : 137]
         float.isEnabled = floatState?.isEnabled == true
-        float.image = Self.floatImages[floatState == .dock || floatState == .cannotDock ? 1 : 0]
-        float.toolTip = floatState == .dock || floatState == .cannotDock ? "Dock pane" : "Float pane"
-        float.setAccessibilityLabel(float.toolTip)
         float.invoke = { if floatState?.isEnabled == true { command(.float) } }
-        let label = floating ? "Move pane" : "Drag pane"
-        if grip.toolTip != label {
-            grip.toolTip = label
-            grip.setAccessibilityLabel(label)
-        }
         grip.isEnabled = canDrag
         grip.press = canDrag ? drag : nil
         right.invoke = { command(.split(.right)) }

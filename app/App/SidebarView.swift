@@ -34,18 +34,13 @@ struct PaneDropHit {
     var step: (() -> PaneDropPlace)? = nil
 }
 
-enum PaneDropRoute {
-    case tiled(arrived: WindowID?)
-    case float
-}
-
 struct PaneDragOffer {
     struct NewWindow {
         let mark: PaneDragMarks.NewWindow
         let edit: KoSchema.Edit
     }
     let pane: PaneID
-    let allowed: Set<WindowID>?
+    let allowed: Set<WindowID>
     var newWindow: NewWindow? = nil
 
     func marks(_ target: PaneDragMarks.Target? = nil) -> PaneDragMarks {
@@ -66,7 +61,7 @@ struct PaneDragMarks: Equatable {
     }
     let pane: PaneID
     let target: Target?
-    let allowed: Set<WindowID>?
+    let allowed: Set<WindowID>
     let newWindow: NewWindow?
 }
 
@@ -599,13 +594,12 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         positionTail()
     }
 
-    func paneDropHit(at point: NSPoint, source: PaneID, route: PaneDropRoute, newWindow: PaneDragOffer.NewWindow?) -> PaneDropHit {
+    func paneDropHit(at point: NSPoint, source: PaneID, arrived: WindowID?, newWindow: PaneDragOffer.NewWindow?) -> PaneDropHit {
         let local = convert(point, from: nil)
         let viewport = listViewport
         guard viewport.contains(local) else { return .init(place: .refuses) }
         func rowPlace() -> PaneDropPlace {
-            guard case .tiled(let arrived) = route,
-                  let (target, row) = pane(contentRow(at: table.convert(point, from: nil))), acceptsPane(source, in: target),
+            guard let (target, row) = pane(contentRow(at: table.convert(point, from: nil))), acceptsPane(source, in: target),
                   row.root != shownWindow() || arrived == row.root, !zoomed(row.root) else { return .refuses }
             return .rows(row.root)
         }
@@ -1076,12 +1070,12 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             }
             cell.action = { [weak self] in self?.locationAction($0) }
             cell.contextMenu = { [weak self] in self?.locationMenu($0) }
-            cell.alphaValue = paneDrag?.allowed == nil ? 1 : theme.outageAlpha
+            cell.alphaValue = paneDrag == nil ? 1 : theme.outageAlpha
             return cell
         case .session(let header):
             let cell = tableView.makeView(withIdentifier: SessionHeaderCell.id, owner: nil) as? SessionHeaderCell ?? SessionHeaderCell(metrics)
             cell.metrics = metrics; cell.gap = gap(before: index, in: items); cell.theme = theme; cell.configure(header)
-            cell.refusesPaneDrag = paneDrag?.allowed != nil && header.target != content.selected
+            cell.refusesPaneDrag = paneDrag != nil && header.target != content.selected
             cell.fold = { [weak self] in self?.toggleSession($0) }
             cell.contextMenu = { [weak self] target in self?.sessionMenu(target) }
             cell.action = { [weak self] target, action in self?.sessionAction(target, action) }
@@ -1092,10 +1086,9 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             cell.theme = theme
             cell.appearanceState = content.availability(for: target) == .ready ? .ready : .outage
             cell.configure(row, now: now(target), closing: isClosing(target, row.id))
-            cell.refusesPaneDrag = paneDrag.flatMap { marks in
-                guard let allowed = marks.allowed else { return nil }
+            cell.refusesPaneDrag = paneDrag.map { marks in
                 let source: Bool = if case .pane(_, let pane) = row.id { pane == marks.pane } else { false }
-                return target != content.selected || !allowed.contains(row.root) || source
+                return target != content.selected || !marks.allowed.contains(row.root) || source
             } ?? false
             cell.press = { [weak self] in if let index = self?.items.firstIndex(where: { $0.id == .pane(target, row.id) }) { self?.activate(index, focus: .pane) } }
             cell.disclosure.invoke = { [weak self] in if case .branch(let expanded, _) = row.disclosure { self?.setExpanded(target, row.id, !expanded) } }

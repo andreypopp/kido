@@ -13,6 +13,7 @@ import PaneGeometry
     enum Key: Hashable {
         case divider(PaneID)
         case float(PaneID)
+        case cell(PaneID)
     }
 
     private enum State {

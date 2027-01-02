@@ -30,6 +30,17 @@ private final class Gate: @unchecked Sendable {
 
     private func editor(_ gate: Gate) -> LayoutEditor { LayoutEditor { try gate.perform($0) } }
 
+    func testACellEditDoesNotReplaceAWaitingMove() async throws {
+        let gate = Gate()
+        let editor = editor(gate)
+        let pane = PaneID(number: 1)
+        editor.submit(rename("a"))
+        editor.submit(rename("b"), key: .float(pane))
+        editor.submit(rename("c"), key: .cell(pane))
+        for _ in 0..<3 { gate.release() }
+        await waitAsync("all three edits are sent") { gate.edits == ["a", "b", "c"] }
+    }
+
     func testDockPaneTargetsTheShownWindowsFocusUnlessItsParentIsTiledThere() throws {
         let data = Data(#"{"id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","cols":80,"rows":24,"focus":"pane_2","vars":{},"tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]}}],"floats":[{"pane":"pane_3","x":1,"y":1,"cols":20,"rows":6,"z":0,"border":false,"title":""}]}"#.utf8)
         let session = try JSONDecoder().decode(KoSchema.OpenSession.self, from: data)

@@ -2286,12 +2286,10 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         var view = responder as? NSView
         while let current = view {
             if let pane = current as? PaneView { return pane }
-            if let content = current as? FloatContent {
-                return content.subviews.compactMap { $0 as? PaneView }.first { $0.pane == content.pane }
-            }
             view = (current as? PaneCapsule)?.pane ?? (current as? WebviewPaneView)?.pane ?? (current as? PagePlaceholder)?.pane ?? current.superview
         }
-        return nil
+        guard let content = ((responder as? NSView)?.window as? FloatWindow)?.content else { return nil }
+        return content.subviews.compactMap { $0 as? PaneView }.first { $0.pane == content.pane }
     }
 
     @objc func findNext(_ sender: Any? = nil) { snapScroll(); find?.next() }

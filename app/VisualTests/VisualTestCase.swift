@@ -21,7 +21,7 @@ import WebKit
     let rect = area ?? view.bounds
     guard let window = view.window, let base = capture(view, rect) else { return NSImage() }
     let main = window.convertToScreen(view.convert(rect, to: nil))
-    let parts = hosts.compactMap { host in host.contentView.flatMap { content in capture(content, content.bounds).map { ($0, host.frame) } } }
+    let parts = hosts.compactMap { host in host.contentView?.superview.flatMap { root in capture(root, root.bounds).map { ($0, host.frame, host.alphaValue) } } }
     let union = extend ? parts.reduce(main) { $0.union($1.1) } : main
     var canvas = base
     var origin = CGPoint.zero
@@ -44,7 +44,7 @@ import WebKit
     // Both bitmaps hold premultiplied 8-bit RGBA at the same scale, so a float's pixels go over the picture by integer arithmetic;
     // drawing them through a context would blend in another colour space and change the shadow's pixels.
     let scale = CGFloat(canvas.pixelsWide) / canvas.size.width
-    for (rep, frame) in parts {
+    for (rep, frame, alpha) in parts {
         guard canvas.bitsPerPixel == 32, rep.bitsPerPixel == 32, let target = canvas.bitmapData, let source = rep.bitmapData else {
             draw(rep, in: CGRect(x: frame.minX - union.minX, y: frame.minY - union.minY, width: frame.width, height: frame.height))
             continue
@@ -53,9 +53,11 @@ import WebKit
         for row in 0..<rep.pixelsHigh where (0..<canvas.pixelsHigh).contains(y0 + row) {
             for column in 0..<rep.pixelsWide where (0..<canvas.pixelsWide).contains(x0 + column) {
                 let s = source + row * rep.bytesPerRow + column * 4, t = target + (y0 + row) * canvas.bytesPerRow + (x0 + column) * 4
-                let inverse = 255 - Int(s[3])
+                let opacity = Int((alpha * 255).rounded())
+                func faded(_ channel: Int) -> Int { (Int(s[channel]) * opacity + 127) / 255 }
+                let inverse = 255 - faded(3)
                 if inverse == 255 { continue }
-                for channel in 0..<4 { t[channel] = UInt8(min(255, Int(s[channel]) + (Int(t[channel]) * inverse + 127) / 255)) }
+                for channel in 0..<4 { t[channel] = UInt8(min(255, faded(channel) + (Int(t[channel]) * inverse + 127) / 255)) }
             }
         }
     }

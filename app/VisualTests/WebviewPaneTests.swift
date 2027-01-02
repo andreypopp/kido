@@ -1171,7 +1171,7 @@ import PaneGeometry
         let model = try client.model()
         let row = try XCTUnwrap(model.pane(tiled.pane))
         let sessionID = try XCTUnwrap(model.layout.layout.locate(tiled.pane)?.session.id)
-        session.floatTitle = { [weak self] pane, _ in self?.koModel?.pane(pane)?.label ?? "" }
+        session.rowTitle = { [weak self] pane in self?.koModel?.pane(pane)?.label ?? "" }
         let report = #"printf '%s' '{"type":"set","id":"","state":"idle","title":"Page float"}' | "$1" api -X POST --input - "/panes/$KO_PANE/status" >/dev/null; shift; exec "$@""#
         let argv = ["/bin/sh", "-c", report, "page-float", tools.ko] + row.command
         let edit = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: argv))), rows: 12, session: sessionID, x: 8, y: 4)))
@@ -1191,8 +1191,7 @@ import PaneGeometry
         let float = try XCTUnwrap(pane.window as? FloatWindow)
         for dark in [false, true] {
             if dark { try await darken() }
-            let backing = try XCTUnwrap(float.content.subviews.compactMap { $0 as? NSBox }.first)
-            XCTAssertEqual(backing.fillColor, pane.paperColor)
+            XCTAssertEqual(float.backgroundColor, runtime.background)
             XCTAssertEqual(pane.layer?.backgroundColor, pane.paperColor.cgColor)
             XCTAssertEqual(pane.paperColor.isDark, dark)
             XCTAssertEqual(float.title, "Page float")
@@ -1200,7 +1199,7 @@ import PaneGeometry
             let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
             root.cacheDisplay(in: root.bounds, to: bitmap)
             let scale = CGFloat(bitmap.pixelsWide) / root.bounds.width
-            for point in [NSPoint(x: backing.frame.minX + 30, y: backing.frame.minY + 8), NSPoint(x: backing.frame.minX + 2, y: backing.frame.midY)] {
+            for point in [NSPoint(x: 30, y: 8), NSPoint(x: 2, y: root.bounds.midY)] {
                 let color = try XCTUnwrap(bitmap.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))?.usingColorSpace(.sRGB))
                 XCTAssertEqual(color.alphaComponent, 1, accuracy: 1 / 255)
             }
