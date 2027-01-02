@@ -574,7 +574,7 @@ import XCTest
         XCTAssertFalse(owner.window.isVisible)
     }
 
-    func testTheBarHasTheDockButtonAndMovesTheWindow() throws {
+    func testTheBarHasTheDockButton() throws {
         let (owner, _) = try shown(twoFloats)
         let session = try XCTUnwrap(owner.testSession)
         let host = try float(session, PaneID(number: 2))
@@ -583,10 +583,10 @@ import XCTest
         XCTAssertTrue(host.dock.isEnabled)
         let title = NSPoint(x: 100, y: host.frame.height - 16)
         let dock = host.dock.convert(CGPoint(x: host.dock.bounds.midX, y: host.dock.bounds.midY), to: nil)
-        wait("the title moves the window") { host.dragsWindow(at: title) == true }
+        XCTAssertFalse(host.isMovable)
+        wait("AppKit has the drag region") { host.dragsWindow(at: title) != nil }
+        XCTAssertEqual(host.dragsWindow(at: title), false)
         XCTAssertEqual(host.dragsWindow(at: dock), false)
-        host.mouseMoved(with: try mouse(.mouseMoved, barPoint(host), in: host, flags: .option))
-        wait("with Option the bar moves nothing") { host.dragsWindow(at: title) == false }
     }
 
     func testAnOptionPressInTheBarStartsTheDockDrag() throws {
@@ -599,18 +599,9 @@ import XCTest
             NSApp.postEvent(try mouse(.leftMouseUp, point, in: host, flags: flags), atStart: true)
             host.sendEvent(try mouse(.leftMouseDown, point, in: host, flags: flags))
         }
+        host.visualDrag = { _ in }
         try press(barPoint(host), flags: [])
         XCTAssertFalse(layer.visualPaneDragging)
-        func changeFlags(_ flags: NSEvent.ModifierFlags) throws {
-            NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: host.windowNumber,
-                                                           context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 58)))
-        }
-        host.mouseMoved(with: try mouse(.mouseMoved, barPoint(host), in: host))
-        try changeFlags(.option)
-        XCTAssertFalse(host.isMovable, "Option alone stops the system's move")
-        try changeFlags([])
-        XCTAssertTrue(host.isMovable)
-        try changeFlags(.option)
         try press(barPoint(host, below: 2), flags: .option)
         XCTAssertFalse(layer.visualPaneDragging)
         host.sendEvent(try mouse(.leftMouseDown, barPoint(host), in: host, flags: .option))
@@ -688,6 +679,7 @@ import XCTest
         _ = try client.edit(.float(.init(pane: other, z: 2)))
         wait("the other float covers it") { top() == other && session.floatLayer(of: id)?.active == id }
         ownerCaughtUp(owner, client)
+        host.visualDrag = { _ in }
         NSApp.postEvent(try mouse(.leftMouseUp, barPoint(host), in: host), atStart: true)
         host.sendEvent(try mouse(.leftMouseDown, barPoint(host), in: host))
         wait("the press raises the float") { top() == id }
@@ -1162,6 +1154,42 @@ import XCTest
         XCTAssertEqual(host.position, .layout)
     }
 
+    func testAChangeOfTheSpaceKeepsAFloatThatTheAppPlaced() throws {
+        let (owner, client) = try shown(twoFloats)
+        let session = try XCTUnwrap(owner.testSession)
+        let id = PaneID(number: 2)
+        let host = try float(session, id)
+        let other = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 400, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        other.collectionBehavior = .fullScreenPrimary
+        addTeardownBlock { @MainActor in other.close() }
+        other.makeKeyAndOrderFront(nil)
+        let entered = expectation(forNotification: NSWindow.didEnterFullScreenNotification, object: other)
+        other.toggleFullScreen(nil)
+        wait(for: [entered], timeout: 5)
+        let before = host.frame.origin
+        _ = try client.edit(.float(.init(pane: id, x: 20, y: 8)))
+        wait("the other client's move shows") { host.frame.origin != before && !session.editing() }
+        let origin = host.frame.origin
+        let edits = recorded(session)
+        // The pointer comes to rest on the bar during the change.
+        let exiting = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: other, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                guard let moved = NSEvent.mouseEvent(with: .mouseMoved, location: NSPoint(x: host.frame.width / 2, y: host.frame.height - 16), modifierFlags: [], timestamp: 0, windowNumber: host.windowNumber,
+                                                     context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return XCTFail("no event") }
+                host.mouseMoved(with: moved)
+            }
+        }
+        addTeardownBlock { NotificationCenter.default.removeObserver(exiting) }
+        let changed = expectation(forNotification: NSApplication.didChangeScreenParametersNotification, object: nil)
+        other.toggleFullScreen(nil)
+        wait(for: [changed], timeout: 5)
+        wait("the edits settle") { !session.editing() }
+        XCTAssertEqual(host.frame.origin, origin)
+        XCTAssertEqual(edits.floats.map { "\($0)" }, [])
+        XCTAssertEqual(floats(client).first { $0.pane == id }.map { [$0.x, $0.y] }, [20, 8])
+    }
+
     func testSidebarResizeAndFullscreenKeepTheLocalOrigin() throws {
         let (owner, client) = try shown(twoFloats)
         let session = try XCTUnwrap(owner.testSession)
@@ -1193,14 +1221,96 @@ import XCTest
             XCTAssertEqual(floats(client).first { $0.pane == id }.map { [$0.x, $0.y] }, [place.x, place.y], what)
             XCTAssertTrue(host.isVisible && !host.content.isHidden, what)
             XCTAssertFalse(host.isMovable, what)
-            host.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
-            XCTAssertTrue(host.isMovable, what)
         }
         try fullScreen(owner.window, "enter")
         try fullScreen(owner.window, "exit")
         let (other, _) = try shown(#""windows":[{"name":"other","tree":\#(sleep)}]"#)
         try fullScreen(other.window, "another owner enters")
         try fullScreen(other.window, "another owner exits")
+    }
+
+    func testAPressInTheBarStartsTheSystemsDrag() throws {
+        let (owner, client) = try shown(twoFloats)
+        let session = try XCTUnwrap(owner.testSession)
+        let id = PaneID(number: 2), other = PaneID(number: 3)
+        let host = try float(session, id)
+        let layer = try XCTUnwrap(session.floatLayer(of: id))
+        var drags = 0
+        host.visualDrag = { _ in drags += 1 }
+        let content = host.convertPoint(toScreen: NSPoint(x: host.frame.width / 2, y: 20))
+        let dock = host.convertPoint(toScreen: host.dock.convert(CGPoint(x: host.dock.bounds.midX, y: host.dock.bounds.midY), to: nil))
+        func press(_ point: NSPoint, flags: NSEvent.ModifierFlags = [], clicks: Int = 1) throws {
+            NSApp.postEvent(try mouse(.leftMouseUp, content, in: host, flags: flags), atStart: true)
+            host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: host.convertPoint(fromScreen: point), modifierFlags: flags, timestamp: 0,
+                                                            windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)))
+            XCTAssertFalse(host.isMovable)
+        }
+        XCTAssertFalse(host.isMovable)
+        func above() -> Bool { NSApp.orderedWindows.first { $0 === host || $0 === owner.window } === host }
+        owner.window.order(.above, relativeTo: host.windowNumber)
+        XCTAssertFalse(above())
+        func top() -> PaneID? { floats(client).max { $0.z < $1.z }?.pane }
+        try client.select(KO_SELECT_PANE, id)
+        wait("the float is on top") { top() == id && !session.editing() }
+        _ = try client.edit(.float(.init(pane: other, z: 2)))
+        wait("the other float covers it") { top() == other && layer.active == id }
+        ownerCaughtUp(owner, client)
+        owner.window.order(.above, relativeTo: host.windowNumber)
+        let edits = recorded(session)
+        try press(barPoint(host), flags: .command)
+        XCTAssertEqual(drags, 1, "Command moves without a raise")
+        XCTAssertFalse(above())
+        XCTAssertEqual(edits.floats.map { "\($0)" }, [])
+        drags = 0
+        try press(barPoint(host))
+        XCTAssertEqual(drags, 1, "a press with no move before it")
+        XCTAssertTrue(above())
+        try press(barPoint(host), flags: .option)
+        XCTAssertTrue(layer.visualPaneDragging)
+        NSApp.sendEvent(try mouse(.leftMouseUp, barPoint(host), in: host, flags: .option))
+        try press(dock)
+        NSApp.sendEvent(try mouse(.leftMouseUp, content, in: host))
+        try press(content)
+        XCTAssertEqual(drags, 1)
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 50), styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        host.beginSheet(sheet)
+        try press(barPoint(host))
+        XCTAssertEqual(drags, 2, "AppKit's title bar moves a window with a sheet")
+        host.endSheet(sheet)
+        try press(barPoint(host), clicks: 2)
+        XCTAssertEqual(drags, 2)
+    }
+
+    func testAFloatWithItsBarAboveTheScreenComesBack() {
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        XCTAssertFalse(FloatWindow.barShows(frame, on: [CGRect(x: 0, y: -600, width: 1000, height: 800)]))
+        XCTAssertTrue(FloatWindow.barShows(frame, on: [CGRect(x: 0, y: -600, width: 1000, height: 880)]))
+        let usable = FloatWindow.belowMenuBar(CGRect(x: 0, y: 0, width: 1000, height: 800), visible: CGRect(x: 0, y: 80, width: 1000, height: 695))
+        XCTAssertTrue(FloatWindow.barShows(CGRect(x: 100, y: -250, width: 400, height: 300), on: [usable]), "a bar behind the Dock")
+        XCTAssertFalse(FloatWindow.barShows(frame, on: [CGRect(x: 370, y: 0, width: 1000, height: 800)]), "only the Dock button is left")
+        XCTAssertTrue(FloatWindow.barShows(frame, on: [CGRect(x: 360, y: 0, width: 1000, height: 800)]))
+    }
+
+    func testAFloatThatLosesItsScreenComesBack() throws {
+        let (owner, _) = try shown(twoFloats)
+        let session = try XCTUnwrap(owner.testSession)
+        let host = try float(session, PaneID(number: 2))
+        func barShows() -> Bool { FloatWindow.barShows(host.frame, on: NSScreen.screens.map { FloatWindow.belowMenuBar($0.frame, visible: $0.visibleFrame) }) }
+        XCTAssertTrue(barShows())
+        let edits = recorded(session)
+        // AppKit clamps a move of a window that shows, and the delegate would send this one.
+        let delegate = host.delegate, above = NSScreen.screens.map(\.frame.maxY).max()! + 100
+        host.delegate = nil
+        host.orderOut(nil)
+        host.setFrameOrigin(NSPoint(x: host.frame.minX, y: above))
+        host.delegate = delegate
+        XCTAssertFalse(barShows())
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        wait("the edits settle") { !session.editing() }
+        XCTAssertTrue(barShows())
+        XCTAssertEqual(edits.floats.count, 1)
+        host.orderFront(nil)
     }
 
     func testThePaletteFindsAFloatingChildWithoutASidebarRow() throws {
@@ -1499,7 +1609,6 @@ import XCTest
         let dock = session.dockFloat
         session.dockFloat = { edit, destination, pressed in edits.append(edit); dock(edit, destination, pressed) }
         let start = barPoint(host)
-        host.mouseMoved(with: try mouse(.mouseMoved, start, in: host, flags: .option))
         host.sendEvent(try mouse(.leftMouseDown, start, in: host, flags: .option))
         NSApp.sendEvent(try mouse(.leftMouseDragged, end, in: host, flags: .option))
         XCTAssertNotNil(destination.visualPreview.rect, "the other window draws the bar")

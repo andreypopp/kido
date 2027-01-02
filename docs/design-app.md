@@ -1972,12 +1972,10 @@ the command without a drag.
 A press on the title bar with Option held starts the same drag
 (`FloatWindow.sendEvent`), but a release within 4pt then only selects the
 float. The app cannot stop or follow the system's drag of a window, so
-Option counts only at the press. While Option is held, `isMovable` is
-false, and the window server does not start its own move. The window
-reads Option when it changes and when the pointer moves over the float,
-because an app that is not active gets no change of the modifiers. A
-press that the system can take never starts the dock drag, so a float
-does not move and dock in one gesture.
+Option counts only at the press. Each other press, also with Option when
+the float cannot dock, starts the system's drag (`performDrag`), so a
+float does not move and dock in one gesture. As in macOS, Command moves
+the float without a raise.
 
 The dock drag makes the float's content first responder, so Escape
 reaches it, and the end of the drag gives the first responder back to the
@@ -2200,13 +2198,19 @@ its delegate, so the owner's callbacks that belong to the main window
 notification's object is the main window; otherwise the close of one
 float would end the client.
 
-**Full screen and the floats.** macOS moves the titled windows of an app
-after one of its windows enters or leaves full screen, and the move comes
-after the end of the change. It would change a float's place on the
-server. So each full-screen change of any Kido window locks each float
-(`isMovable` is false), and the next move of the pointer over the float
-ends its lock. A different change of the screens moves a float as each
-macOS window, and the float sends its new place.
+**A change of the Space and the floats.** At each change of the Space,
+also to or from a full-screen window, macOS puts a movable window back to
+the last frame that the user gave it, if the app set a newer one. The
+float would then send its old place to the server. So a float is never
+movable (`isMovable` is false), and the first click of a press in its
+title bar starts the system's drag with `performDrag`. A second click
+goes to AppKit, which does the double-click action of macOS. The system
+tiles, zooms and resizes an immovable window as usual, but does not put
+it back on a screen after the screens change. The float does that itself
+when no screen has a part of its title bar that can start a drag
+(`screensChanged`), and sends its new place if the server is connected.
+A bar behind the Dock counts as on the screen, because macOS reports a
+change of the screens also when the Space changes.
 
 **Which floats show.** A ko session has one list of floats, and no ko
 window owns a float (docs/protocol.md, section 7). A `SessionView`

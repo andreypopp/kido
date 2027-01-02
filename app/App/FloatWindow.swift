@@ -7,6 +7,7 @@ final class FloatWindow: OwnerWindow {
     static let barHeight = NSWindow.frameRect(forContentRect: .zero, styleMask: style).height
     private static let resizeEdge: CGFloat = 4
     private static let dockGap: CGFloat = 8
+    private static let dockWidth: CGFloat = 34
     // The buttons, one letter of the title and the Dock button.
     static let minWidth: CGFloat = 124
 
@@ -19,9 +20,7 @@ final class FloatWindow: OwnerWindow {
 
     let content = FloatContent()
     let dock = IconButton("pip.enter", "Dock Pane", size: 15, hoverStyle: .titlebar)
-    private let dockBox = DockBox(frame: NSRect(x: 0, y: 0, width: 34, height: FloatWindow.barHeight))
-    private var flagsMonitor: Any?
-    private var locked = false
+    private let dockBox = DockBox(frame: NSRect(x: 0, y: 0, width: FloatWindow.dockWidth, height: FloatWindow.barHeight))
     var position = Position.layout
     private var placed: (asked: CGRect, got: CGRect)?
     // False while our own call changes the frame.
@@ -34,6 +33,8 @@ final class FloatWindow: OwnerWindow {
     init(owner: NSWindowDelegate?) {
         super.init(contentRect: .zero, styleMask: Self.style, backing: .buffered, defer: false, input: false)
         delegate = owner
+        // AppKit puts a movable window back to its last user frame at each change of the Space.
+        isMovable = false
         titlebarAppearsTransparent = true
         titlebarSeparatorStyle = .none
         tabbingMode = .disallowed
@@ -49,39 +50,40 @@ final class FloatWindow: OwnerWindow {
         accessory.view = dockBox
         accessory.layoutAttribute = .right
         addTitlebarAccessoryViewController(accessory)
-        content.superview?.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
-        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            if NSEvent.pressedMouseButtons == 0 { self?.updateMovable(event.modifierFlags) }
-            return event
-        }
-        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification, NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
-            NotificationCenter.default.addObserver(self, selector: #selector(lockFrame), name: name, object: nil)
-        }
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
-    private func updateMovable(_ flags: NSEvent.ModifierFlags) { isMovable = !locked && !flags.contains(.option) }
-    // A full screen change moves a movable window after did…, so only the pointer ends the lock.
-    @objc private func lockFrame() {
-        locked = true
-        isMovable = false
+    // The Dock hides no window; only the menu bar does.
+    static func belowMenuBar(_ screen: CGRect, visible: CGRect) -> CGRect {
+        CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: visible.maxY - screen.minY)
     }
-    override func mouseEntered(with event: NSEvent) { updateMovable(event.modifierFlags); super.mouseEntered(with: event) }
-    override func mouseMoved(with event: NSEvent) {
-        locked = false
-        updateMovable(event.modifierFlags)
-        super.mouseMoved(with: event)
+
+    // Only the part of the bar that can start a drag counts.
+    static func barShows(_ frame: CGRect, on screens: [CGRect]) -> Bool {
+        let bar = CGRect(x: frame.minX + resizeEdge, y: frame.maxY - barHeight, width: max(1, frame.width - 2 * resizeEdge - dockWidth), height: barHeight)
+        return screens.contains { $0.intersects(bar) }
+    }
+
+    @objc private func screensChanged() {
+        guard !Self.barShows(frame, on: NSScreen.screens.map { Self.belowMenuBar($0.frame, visible: $0.visibleFrame) }) else { return }
+        setFrame(constrainFrameRect(frame, to: NSScreen.screens.first { $0.frame.intersects(frame) } ?? NSScreen.main), display: false)
     }
 
     override func sendEvent(_ event: NSEvent) {
         let bar = CGRect(x: Self.resizeEdge, y: frame.height - Self.barHeight, width: frame.width - 2 * Self.resizeEdge, height: Self.barHeight - Self.resizeEdge)
         if event.type == .leftMouseDown, attachedSheet == nil, let pane = content.pane, bar.contains(event.locationInWindow),
            !(content.superview?.hitTest(event.locationInWindow) is NSButton) {
-            if event.modifierFlags.contains(.option), !isMovable, dock.isEnabled {
+            if event.modifierFlags.contains(.option), dock.isEnabled {
                 makeKeyAndOrderFront(nil)
                 content.logical?.beginDock(pane, event, clickDocks: false)
                 return
             }
-            content.logical?.pressedBar(pane, key: isKeyWindow)
+            let command = event.modifierFlags.contains(.command)
+            if !command { content.logical?.pressedBar(pane, key: isKeyWindow) }
+            if event.clickCount == 1 {
+                if !command { makeKeyAndOrderFront(nil) }
+                return performDrag(with: event)
+            }
         }
         super.sendEvent(event)
     }
@@ -136,8 +138,6 @@ final class FloatWindow: OwnerWindow {
 
     func detach() {
         withdraw()
-        flagsMonitor.map(NSEvent.removeMonitor)
-        flagsMonitor = nil
         delegate = nil
         contentView = NSView()
         close()
