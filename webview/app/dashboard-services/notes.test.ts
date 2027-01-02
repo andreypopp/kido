@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once, EventEmitter } from "node:events";
-import fs, { existsSync, type FSWatcher } from "node:fs";
+import fs, { existsSync, mkdirSync, renameSync, type FSWatcher } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -213,8 +213,9 @@ for (const replaced of [false, true]) {
     await writeFile(join(notes, "a.md"), "one");
     const { minute, holds, running } = run(t, source);
     await holds({ "a.md": "one" });
-    await rename(notes, `${notes}.away`);
-    if (replaced) await mkdir(notes);
+    // In one tick: on Linux the event of the move arrives between two awaited calls.
+    renameSync(notes, `${notes}.away`);
+    if (replaced) mkdirSync(notes);
     // The event of the move can be lost.
     AbortSignal.timeout(1000).addEventListener("abort", minute);
     const late = new Promise((_, reject) => AbortSignal.timeout(10_000).addEventListener("abort", () => reject(new Error("still runs"))));
